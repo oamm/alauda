@@ -1,3 +1,4 @@
+import { WorkspaceShell } from "../test/WorkspaceShell";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SecurityWorkspace } from "./SecurityWorkspace";
@@ -38,7 +39,7 @@ beforeEach(() => {
 
 describe("Security workspace", () => {
   it("uses accessible tabs and canonical resource tables", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     expect(screen.getByRole("heading", { name: "Security" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Users" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("table", { name: "Users" })).toBeInTheDocument();
@@ -51,7 +52,7 @@ describe("Security workspace", () => {
   });
 
   it("creates users in a shared dialog and keeps password out of the list", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     await screen.findByRole("table", { name: "Users" });
     fireEvent.click(screen.getByRole("button", { name: "Create user" }));
     const dialog = screen.getByRole("dialog", { name: "Create user" });
@@ -70,7 +71,7 @@ describe("Security workspace", () => {
       id: `user-${index}`, username: `operator-${index}`, displayName: `Operator ${index}`,
       email: `operator-${index}@example.local`, role: "Operator", enabled: true,
     })));
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     const table = await screen.findByRole("table", { name: "Users" });
     expect(within(table).getByText("operator-0")).toBeInTheDocument();
     expect(within(table).queryByText("operator-26")).not.toBeInTheDocument();
@@ -80,7 +81,7 @@ describe("Security workspace", () => {
   });
 
   it("distinguishes an empty filter result from an empty user catalog", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     await screen.findByRole("table", { name: "Users" });
     fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "absent" } });
     expect(screen.getByText("No matching users")).toBeInTheDocument();
@@ -88,7 +89,7 @@ describe("Security workspace", () => {
   });
 
   it("shows an API token only once inside its creation dialog", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     fireEvent.click(screen.getByRole("tab", { name: "API tokens" }));
     await screen.findByRole("table", { name: "API tokens" });
     expect(screen.queryByText("one-time-token-secret")).not.toBeInTheDocument();
@@ -103,7 +104,7 @@ describe("Security workspace", () => {
   });
 
   it("keeps Application Key scope and Environment selection explicit", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     fireEvent.click(screen.getByRole("tab", { name: "Application keys" }));
     await screen.findByRole("table", { name: "Application keys" });
     expect(screen.getAllByText("stg").length).toBeGreaterThan(0);
@@ -121,7 +122,7 @@ describe("Security workspace", () => {
   });
 
   it("revokes a session through the shared action menu and confirmation dialog", async () => {
-    render(<SecurityWorkspace environments={environments} />);
+    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
     fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
     await screen.findByRole("table", { name: "Sessions" });
     fireEvent.keyDown(screen.getAllByRole("button", { name: "Actions for root session" })[0], { key: "Enter" });

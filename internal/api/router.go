@@ -8,6 +8,7 @@ import (
 	"github.com/company/service-registry/internal/alerts"
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -18,6 +19,15 @@ func RegisterRoutes(mux *http.ServeMux, db *storage.Database) {
 
 // RegisterRoutesWithConfig installs API endpoints with optional auth enforcement.
 func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *config.Config) {
+	RegisterRoutesWithDiscovery(mux, db, cfg, nil)
+}
+
+// RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
+func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker) {
+	insights := config.DefaultDiscoveryInsights()
+	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
+		insights = cfg.DiscoveryInsights
+	}
 	// A configured server is always protected; only the legacy nil-config test helper bypasses auth.
 	authEnabled := cfg != nil && (cfg.Auth.Enabled || !cfg.Server.DevMode)
 	authRepo := auth.NewRepository(db)
@@ -39,15 +49,15 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 	secure := func(handler http.Handler) http.Handler {
 		return publicErrors(hardeningMiddleware(rateLimit(auth.MiddlewareWithCookieName(authEnabled, authService, cookieName, environmentAuthorization(db, auth.AuditMiddleware(auditRepo, handler))))))
 	}
-	RegisterConnectHandlersWithMiddleware(mux, db, secure)
+	registerConnectHandlers(mux, db, secure, insights)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
 	registerHealthResultsREST(apiMux, storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
 	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), nil))
 	registerAuthREST(apiMux, authHandler{service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
-	RegisterRESTResources(apiMux, db)
-	RegisterPublicContractREST(apiMux, db)
+	registerRESTResources(apiMux, db, insights)
+	registerPublicContractREST(apiMux, db, insights, tracker)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

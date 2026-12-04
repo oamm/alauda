@@ -16,26 +16,33 @@ import (
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
 // Server represents the registry HTTP server
 type Server struct {
-	db      *storage.Database
-	cfg     *config.Config
-	webFS   fs.FS
-	server  *http.Server
-	listen  net.Listener
-	monitor *health.Monitor
+	db               *storage.Database
+	cfg              *config.Config
+	webFS            fs.FS
+	server           *http.Server
+	listen           net.Listener
+	monitor          *health.Monitor
+	discoveryTracker *discovery.Tracker
 }
 
 // New creates a new registry server
 func New(db *storage.Database, cfg *config.Config, webFS fs.FS) *Server {
+	var tracker *discovery.Tracker
+	if cfg.DiscoveryInsights.Enabled {
+		tracker = discovery.NewTracker(db, cfg.DiscoveryInsights.FlushInterval, cfg.DiscoveryInsights.ConsumerTracking)
+	}
 	return &Server{
-		db:    db,
-		cfg:   cfg,
-		webFS: webFS,
+		db:               db,
+		cfg:              cfg,
+		webFS:            webFS,
+		discoveryTracker: tracker,
 	}
 }
 
@@ -68,7 +75,7 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	api.RegisterRoutesWithConfig(mux, s.db, s.cfg)
+	api.RegisterRoutesWithDiscovery(mux, s.db, s.cfg, s.discoveryTracker)
 
 	// Create HTTP server
 	s.server = &http.Server{
@@ -85,6 +92,7 @@ func (s *Server) Start() error {
 		return fmt.Errorf("failed to listen on %s: %w", s.server.Addr, err)
 	}
 	s.listen = listener
+	s.discoveryTracker.Start()
 
 	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), nil)
 	healthRepo := storage.NewHealthRepositoryWithAlerts(s.db, alertEngine)
@@ -109,6 +117,9 @@ func (s *Server) Start() error {
 
 	// Start server (blocks until shutdown)
 	if err := s.server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.discoveryTracker.Stop(ctx)
 		return err
 	}
 
@@ -124,7 +135,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	slog.Info("Shutting down server...")
-	return s.server.Shutdown(ctx)
+	err := s.server.Shutdown(ctx)
+	s.discoveryTracker.Stop(ctx)
+	return err
 }
 
 // healthz returns 200 if the server is alive

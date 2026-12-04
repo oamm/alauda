@@ -7,7 +7,7 @@ import {
   validateEndpoint,
   type EndpointFormValue,
 } from "../lib/endpoint-form";
-import { CatalogRow, StatusBadge, ResourceList } from "./ui";
+import { CatalogRow, ResourceList } from "./ui";
 
 function Editor({ kind = "HTTP" }: { kind?: string }) {
   const [value, setValue] = useState<EndpointFormValue>(
@@ -86,20 +86,23 @@ describe("Compact catalog rows", () => {
     render(
       <ResourceList label="Catalog">
         <CatalogRow
+          id="catalog-1"
           name={name}
-          metadata="2 instances"
-          status={<StatusBadge status="unknown" />}
+          instanceCount={2}
+          status="Unknown"
           selected
+          tabIndex={0}
           onSelect={() => {}}
+          onToggle={() => {}}
+          onFocus={() => {}}
         />
       </ResourceList>,
     );
     expect(screen.getAllByText(name)).toHaveLength(1);
-    expect(screen.getByTitle(name)).toBeInTheDocument();
     expect(screen.getByRole("button", { name })).toHaveAttribute(
-      "aria-pressed",
+      "aria-current",
       "true",
     );
-    expect(screen.getByText("2 instances")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name })).toHaveAccessibleDescription("2 instances, Unknown");
   });
 });

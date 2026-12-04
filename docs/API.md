@@ -267,6 +267,8 @@ message ListEnvironmentsResponse {
 
 ## Services Catalog (catalog.proto)
 
+`GetService` and `ListServices` include the `DiscoveryInsights` projection. Pass `environment_id` to scope those insights to one environment. `ListServices` accepts `discovery_activity` and `sort`, using the same values as the public service list. See [Service Discovery Insights](SERVICE_DISCOVERY.md#service-discovery-insights).
+
 ```protobuf
 syntax = "proto3";
 

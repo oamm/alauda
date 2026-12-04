@@ -6,6 +6,10 @@ This repository contains the complete blueprint for a modern, lightweight, self-
 
 For storage provider configuration, local development, migration, and backup guidance, see [STORAGE.md](STORAGE.md).
 
+For web console components, tokens, and validation, see the [UI design system](ui-design-system.md).
+
+For upgrade guidance, see the [v0.3.0 release notes](releases/v0.3.0.md) and the [changelog](../CHANGELOG.md).
+
 ---
 
 ## 📚 Documentation Structure

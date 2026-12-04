@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { Plus } from "lucide-react";
+import { useEffect, useState } from "react";
 import type {
   HealthCheck,
   HealthCheckRecord,
@@ -19,6 +20,7 @@ import {
   Button,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogBody,
@@ -26,7 +28,7 @@ import {
   SearchInput,
   FormField,
   FilterBar,
-  PageHeader,
+  ContextualAction,
   StatGroup,
   Stat,
   Tabs,
@@ -35,7 +37,10 @@ import {
   TabsContent,
   ResourceList,
   ResourceRow,
-  StatusBadge,
+  StatusIndicator,
+  HealthStatus,
+  ExecutionStatus,
+  resolveStatus,
   EmptyState,
   Pagination,
   Table,
@@ -54,6 +59,8 @@ import {
 } from "../components/ui";
 
 type Props = {
+  view?: "overview" | "checks";
+  onViewChange?: (view: "overview" | "checks") => void;
   instances: ServiceInstance[];
   healthStates: HealthStateView[];
   healthChecks: HealthCheck[];
@@ -80,23 +87,17 @@ type Props = {
 function typeName(value: string) {
   return value.replace("HEALTH_CHECK_TYPE_", "");
 }
-function resultLabel(value: string) {
-  return value === "healthy"
-    ? "Healthy"
-    : value === "unhealthy"
-      ? "Unhealthy"
-      : "Unknown";
-}
 function targetLabel(item: HealthCheckRecord) {
   return `${item.service} · ${item.environment} · ${item.instance} · ${item.endpoint} :${item.port}`;
 }
 
 export function HealthWorkspace(props: Props) {
-  const [tab, setTab] = useState(() =>
+  const [localView, setLocalView] = useState<"overview" | "checks">(
     new URLSearchParams(window.location.search).has("serviceId")
       ? "checks"
       : "overview",
   );
+  const tab = props.view ?? localView;
   const [editor, setEditor] = useState<HealthCheck | "new">();
   const [editorInstance, setEditorInstance] = useState<string>();
   const [service, setService] = useState("");
@@ -117,12 +118,11 @@ export function HealthWorkspace(props: Props) {
   const [selected, setSelected] = useState<HealthCheckRecord>();
   const [running, setRunning] = useState("");
   const [runError, setRunError] = useState("");
-  const scopedService = useMemo(
-    () => new URLSearchParams(window.location.search).get("serviceId") || "",
-    [],
-  );
+  const scopedService =
+    new URLSearchParams(window.location.search).get("serviceId") || "";
   useEffect(() => {
     setService(scopedService);
+    setEnvironment("");
     setPage(1);
   }, [scopedService, props.selectedEnvironmentId]);
   useEffect(() => {
@@ -131,7 +131,8 @@ export function HealthWorkspace(props: Props) {
     const params = new URLSearchParams();
     if (search.trim()) params.set("search", search.trim());
     if (service) params.set("serviceId", service);
-    if (environment) params.set("environmentId", environment);
+    const environmentId = props.selectedEnvironmentId || environment;
+    if (environmentId) params.set("environmentId", environmentId);
     if (enabledFilter) params.set("enabled", enabledFilter);
     if (resultFilter) params.set("latestStatus", resultFilter);
     params.set("page", String(page));
@@ -160,6 +161,7 @@ export function HealthWorkspace(props: Props) {
     search,
     service,
     environment,
+    props.selectedEnvironmentId,
     enabledFilter,
     resultFilter,
     page,
@@ -169,7 +171,8 @@ export function HealthWorkspace(props: Props) {
   const scope = allRows.filter(
     (row) =>
       (!service || row.service?.id === service) &&
-      (!environment || row.environment?.id === environment) &&
+      (!props.selectedEnvironmentId ||
+        row.environment?.id === props.selectedEnvironmentId) &&
       [
         row.instance.name,
         row.instance.address,
@@ -214,7 +217,6 @@ export function HealthWorkspace(props: Props) {
     }
   }
   function openChecks() {
-    setTab("checks");
     const next = new URLSearchParams(window.location.search);
     if (service) next.set("serviceId", service);
     else next.delete("serviceId");
@@ -277,23 +279,15 @@ export function HealthWorkspace(props: Props) {
     />
   );
   return (
-    <div className="grid min-w-0 gap-3">
-      <PageHeader
-        title="Health"
-        description="Operational health and monitoring across services."
-        action={
-          tab === "overview" ? (
-            <Button variant="primary" onClick={() => configure()}>
-              Create health check
-            </Button>
-          ) : undefined
-        }
-      />
+    <div className="grid min-w-0 gap-4">
+      <ContextualAction label="Create health check" icon={Plus} onClick={() => configure()} />
       <Tabs
         value={tab}
         onValueChange={(value) => {
-          setTab(value);
-          if (value === "checks") openChecks();
+          const nextView = value === "checks" ? "checks" : "overview";
+          setLocalView(nextView);
+          props.onViewChange?.(nextView);
+          if (nextView === "checks") openChecks();
         }}
       >
         <div className="flex flex-wrap items-center gap-1">
@@ -325,12 +319,22 @@ export function HealthWorkspace(props: Props) {
                     scope.filter((row) => row.status === "unhealthy").length
                   }
                 />
-                <Stat label="Degraded" value={scope.filter((row) => row.status === "degraded").length} />
+                <Stat
+                  label="Degraded"
+                  value={
+                    scope.filter((row) => row.status === "degraded").length
+                  }
+                />
                 <Stat
                   label="Unknown"
                   value={scope.filter((row) => row.status === "unknown").length}
                 />
-                <Stat label="Disabled" value={scope.filter((row) => row.status === "disabled").length} />
+                <Stat
+                  label="Disabled"
+                  value={
+                    scope.filter((row) => row.status === "disabled").length
+                  }
+                />
                 <Stat
                   label="Checks"
                   value={scope.reduce(
@@ -349,7 +353,14 @@ export function HealthWorkspace(props: Props) {
                     setPage(1);
                   }}
                 >
-                  {["all", "healthy", "degraded", "unhealthy", "unknown", "disabled"].map((s) => (
+                  {[
+                    "all",
+                    "healthy",
+                    "degraded",
+                    "unhealthy",
+                    "unknown",
+                    "disabled",
+                  ].map((s) => (
                     <option key={s} value={s}>
                       {s === "all"
                         ? "All statuses"
@@ -370,22 +381,6 @@ export function HealthWorkspace(props: Props) {
                   {props.services.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.displayName || s.name}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
-              <FormField label="Environment">
-                <Select
-                  value={environment}
-                  onChange={(e) => {
-                    setEnvironment(e.target.value);
-                    setPage(1);
-                  }}
-                >
-                  <option value="">All environments in scope</option>
-                  {props.environments.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.name}
                     </option>
                   ))}
                 </Select>
@@ -470,7 +465,7 @@ export function HealthWorkspace(props: Props) {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <StatusBadge status={row.status} />
+                            <HealthStatus status={row.status} />
                           </TableCell>
                           <TableCell>{overviewActions(row)}</TableCell>
                         </TableRow>
@@ -503,7 +498,7 @@ export function HealthWorkspace(props: Props) {
                             </span>
                           </>
                         }
-                        status={<StatusBadge status={row.status} />}
+                        status={<HealthStatus status={row.status} />}
                         action={overviewActions(row)}
                       />
                     ))}
@@ -531,6 +526,7 @@ export function HealthWorkspace(props: Props) {
             search={search}
             service={service}
             environment={environment}
+            scopedEnvironment={props.selectedEnvironmentId}
             enabled={enabledFilter}
             result={resultFilter}
             services={props.services}
@@ -566,7 +562,6 @@ export function HealthWorkspace(props: Props) {
             onRun={run}
             onEdit={openEdit}
             onDelete={props.onDelete}
-            onCreate={() => configure()}
             onResults={props.onResults}
           />
         </TabsContent>
@@ -582,42 +577,44 @@ export function HealthWorkspace(props: Props) {
             <DialogTitle>
               {editor === "new" ? "Create health check" : "Edit health check"}
             </DialogTitle>
+            <DialogDescription>
+              Set the monitored endpoint and execution settings.
+            </DialogDescription>
           </DialogHeader>
-          <DialogBody>
-            {editor ? (
-              <HealthCheckForm
-                key={
-                  editor === "new"
-                    ? `new-${editorInstance || "global"}`
-                    : editor.id
-                }
-                instances={props.instances}
-                endpoints={props.endpoints}
-                services={props.services}
-                environments={props.environments}
-                deployments={props.deployments}
-                serviceId={
-                  editorInstance
-                    ? allRows.find((row) => row.instance.id === editorInstance)
-                        ?.service?.id
-                    : service || undefined
-                }
-                instanceId={editorInstance}
-                environmentId={
-                  editorInstance
-                    ? allRows.find((row) => row.instance.id === editorInstance)
-                        ?.environment?.id
-                    : environment || props.selectedEnvironmentId
-                }
-                check={editor === "new" ? undefined : editor}
-                onSaved={async () => {
-                  setEditor(undefined);
-                  await props.onSaved();
-                }}
-                onCancel={() => setEditor(undefined)}
-              />
-            ) : null}
-          </DialogBody>
+          {editor ? (
+            <HealthCheckForm
+              inDialog
+              key={
+                editor === "new"
+                  ? `new-${editorInstance || "global"}`
+                  : editor.id
+              }
+              instances={props.instances}
+              endpoints={props.endpoints}
+              services={props.services}
+              environments={props.environments}
+              deployments={props.deployments}
+              serviceId={
+                editorInstance
+                  ? allRows.find((row) => row.instance.id === editorInstance)
+                      ?.service?.id
+                  : service || undefined
+              }
+              instanceId={editorInstance}
+              environmentId={
+                editorInstance
+                  ? allRows.find((row) => row.instance.id === editorInstance)
+                      ?.environment?.id
+                  : environment || props.selectedEnvironmentId
+              }
+              check={editor === "new" ? undefined : editor}
+              onSaved={async () => {
+                setEditor(undefined);
+                await props.onSaved();
+              }}
+              onCancel={() => setEditor(undefined)}
+            />
+          ) : null}
         </DialogContent>
       </Dialog>
     </div>
@@ -634,6 +631,7 @@ function CheckCatalog(props: {
   search: string;
   service: string;
   environment: string;
+  scopedEnvironment: string;
   enabled: string;
   result: string;
   services: Service[];
@@ -651,7 +649,6 @@ function CheckCatalog(props: {
   onRun: (id: string) => Promise<void>;
   onEdit: (item: HealthCheckRecord) => void;
   onDelete: (check: HealthCheck) => void;
-  onCreate: () => void;
   onResults: (id?: string) => void;
 }) {
   const pageCount = Math.max(1, Math.ceil(props.total / props.pageSize));
@@ -694,9 +691,6 @@ function CheckCatalog(props: {
             </p>
           ) : null}
         </div>
-        <Button variant="primary" size="sm" onClick={props.onCreate}>
-          Create health check
-        </Button>
       </div>
       <FilterBar
         collapseAfter={4}
@@ -727,11 +721,11 @@ function CheckCatalog(props: {
             onChange={(e) => props.onResult(e.target.value)}
           >
             <option value="">All results</option>
-            <option value="healthy">Healthy</option>
-            <option value="unhealthy">Unhealthy</option>
-            <option value="degraded">Degraded</option>
-            <option value="unknown">Unknown</option>
-            <option value="disabled">Disabled</option>
+            {["healthy", "unhealthy", "unknown"].map((value) => (
+              <option key={value} value={value}>
+                {resolveStatus("execution", value).label}
+              </option>
+            ))}
           </Select>
         </FormField>
         <FormField label="Service">
@@ -747,19 +741,21 @@ function CheckCatalog(props: {
             ))}
           </Select>
         </FormField>
-        <FormField label="Environment">
-          <Select
-            value={props.environment}
-            onChange={(e) => props.onEnvironment(e.target.value)}
-          >
-            <option value="">All environments</option>
-            {props.environments.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
-          </Select>
-        </FormField>
+        {!props.scopedEnvironment ? (
+          <FormField label="Environment">
+            <Select
+              value={props.environment}
+              onChange={(e) => props.onEnvironment(e.target.value)}
+            >
+              <option value="">All environments</option>
+              {props.environments.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+        ) : null}
       </FilterBar>
       {props.error ? (
         <Alert tone="danger" title="Health checks unavailable">
@@ -783,11 +779,6 @@ function CheckCatalog(props: {
             props.total
               ? "Try changing the selected filters."
               : "Create a Health Check to monitor a Service Instance or Endpoint."
-          }
-          action={
-            !props.total ? (
-              <Button onClick={props.onCreate}>Create health check</Button>
-            ) : undefined
           }
         />
       ) : (
@@ -825,9 +816,8 @@ function CheckCatalog(props: {
                     <TableCell>{targetLabel(item)}</TableCell>
                     <TableCell>{item.intervalSeconds}s</TableCell>
                     <TableCell>
-                      <StatusBadge
+                      <StatusIndicator domain="execution"
                         status={item.latestStatus}
-                        label={resultLabel(item.latestStatus)}
                       />
                     </TableCell>
                     <TableCell>
@@ -836,9 +826,8 @@ function CheckCatalog(props: {
                         : "Not run"}
                     </TableCell>
                     <TableCell>
-                      <StatusBadge
+                      <StatusIndicator domain="configuration"
                         status={item.enabled ? "enabled" : "disabled"}
-                        label={item.enabled ? "Enabled" : "Disabled"}
                       />
                     </TableCell>
                     <TableCell>{itemActions(item)}</TableCell>
@@ -866,13 +855,12 @@ function CheckCatalog(props: {
                           ? formatTimestamp(item.latestResultAt)
                           : "Not run"}
                       </span>
-                      <span>Last result: {resultLabel(item.latestStatus)}</span>
+                      <span>Last result: <StatusIndicator domain="execution" status={item.latestStatus} /></span>
                     </>
                   }
                   status={
-                    <StatusBadge
+                    <StatusIndicator domain="configuration"
                       status={item.enabled ? "enabled" : "disabled"}
-                      label={item.enabled ? "Enabled" : "Disabled"}
                     />
                   }
                   action={itemActions(item)}
@@ -954,11 +942,14 @@ function CheckDetail(props: {
   if (!item) return null;
   return (
     <Drawer open onOpenChange={(open) => !open && props.onClose()}>
-      <DrawerContent size="lg">
+      <DrawerContent size="lg" density="compact">
         <DialogHeader>
-          <div className="flex items-start justify-between gap-3">
+          <div className="alauda-detail-dialog-heading">
             <div>
               <DialogTitle>{item.name}</DialogTitle>
+              <DialogDescription>
+                Health check configuration and latest execution.
+              </DialogDescription>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 {typeName(item.type)} · every {item.intervalSeconds}s
               </p>
@@ -966,19 +957,17 @@ function CheckDetail(props: {
                 {targetLabel(item)}
               </p>
             </div>
-            <StatusBadge
+            <StatusIndicator domain="configuration" variant="badge"
               status={item.enabled ? "enabled" : "disabled"}
-              label={item.enabled ? "Enabled" : "Disabled"}
             />
           </div>
         </DialogHeader>
         <DialogBody>
-          <div className="grid gap-4">
+          <div className="alauda-detail-stack">
             <Section title="Latest result" divider={false}>
               <Inline>
-                <StatusBadge
+                <StatusIndicator domain="execution"
                   status={item.latestStatus}
-                  label={resultLabel(item.latestStatus)}
                 />
                 {item.latestResultAt ? (
                   <span className="text-xs text-[var(--text-muted)]">
@@ -1056,9 +1045,7 @@ function CheckDetail(props: {
                           : `${result.latencyMs} ms`)
                       }
                       status={
-                        <StatusBadge
-                          status={result.success ? "healthy" : "unhealthy"}
-                        />
+                        <ExecutionStatus success={result.success} />
                       }
                     />
                   ))}

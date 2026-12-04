@@ -1,25 +1,66 @@
-import { ChevronRight } from "lucide-react";
+import { Fragment } from "react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "./button";
+import { Tooltip } from "./tooltip";
 
-export function Breadcrumb({ items }: { items: string[] }) {
+export type BreadcrumbItem = {
+  label: string;
+  href?: string;
+  onNavigate?: () => void;
+};
+
+export function Breadcrumb({
+  items,
+  currentId,
+}: {
+  items: BreadcrumbItem[];
+  currentId?: string;
+}) {
   return (
-    <nav
-      aria-label="Breadcrumb"
-      className="flex flex-wrap items-center gap-1 text-xs text-[var(--text-muted)]"
-    >
-      {items.map((item, index) => (
-        <span
-          className="inline-flex items-center gap-1"
-          key={`${item}-${index}`}
-        >
-          {index ? <ChevronRight size={12} aria-hidden="true" /> : null}
-          <span
-            className={cn(index === items.length - 1 && "text-[var(--text)]")}
-          >
-            {item}
-          </span>
-        </span>
+    <nav aria-label="Breadcrumb" className="alauda-breadcrumb">
+      {items.map(({ label, href, onNavigate }, index) => (
+        <Fragment key={href ?? label}>
+          {index > 0 ? <ChevronRight size={14} aria-hidden="true" /> : null}
+          {href ? (
+            <Tooltip label={label}>
+              <a
+                aria-label={label}
+                href={href}
+                onClick={(event) => {
+                  if (
+                    !onNavigate ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onNavigate();
+                }}
+              >
+                <span className="alauda-breadcrumb-parent-label">{label}</span>
+                <ArrowLeft
+                  className="alauda-breadcrumb-back"
+                  size={16}
+                  aria-hidden="true"
+                />
+              </a>
+            </Tooltip>
+          ) : (
+            <Tooltip label={label}>
+              <h1
+                id={currentId}
+                aria-current="page"
+                className="alauda-truncate"
+                tabIndex={index > 0 ? 0 : undefined}
+              >
+                {label}
+              </h1>
+            </Tooltip>
+          )}
+        </Fragment>
       ))}
     </nav>
   );

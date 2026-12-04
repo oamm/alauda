@@ -1,3 +1,4 @@
+import { notify } from "./ui/sonner";
 import { useState } from "react";
 import {
   APIError,
@@ -18,7 +19,7 @@ import {
   type HealthCheckValue,
 } from "../lib/health-check-form";
 import {
-  ActionGroup,
+  DialogForm,
   Alert,
   Button,
   FormField,
@@ -40,6 +41,7 @@ export type HealthCheckFormProps = {
   initialInstanceId?: string;
   endpointId?: string;
   check?: HealthCheck;
+  inDialog?: boolean;
   onSaved: (check: HealthCheck) => void | Promise<void>;
   onCancel: () => void;
 };
@@ -131,6 +133,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           });
       setSaved(true);
       try {
+        notify.success("Health check saved", check.name);
         await props.onSaved(check);
       } catch {
         setError(
@@ -149,7 +152,25 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     }
   }
   return (
-    <form className="grid min-w-0 gap-3" onSubmit={submit}>
+    <DialogForm
+      inDialog={props.inDialog}
+      onSubmit={submit}
+      actions={
+        <>
+          <Button variant="ghost" disabled={saving} onClick={props.onCancel}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={saving}
+            loading={saving}
+          >
+            {editing ? "Save changes" : "Create health check"}
+          </Button>
+        </>
+      }
+    >
       {error ? (
         <Alert
           tone="danger"
@@ -168,7 +189,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           ) : null}
         </Alert>
       ) : null}
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
         {!editing && props.services && !props.serviceId ? (
           <FormField label="Service">
             <Select
@@ -321,19 +342,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           />
         </FormField>
       </div>
-      <ActionGroup>
-        <Button variant="ghost" disabled={saving} onClick={props.onCancel}>
-          Cancel
-        </Button>
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={saving}
-          loading={saving}
-        >
-          {editing ? "Save changes" : "Create health check"}
-        </Button>
-      </ActionGroup>
-    </form>
+    </DialogForm>
   );
 }

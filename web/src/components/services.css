@@ -1,0 +1,316 @@
+.services-layout-new {
+  display: grid;
+  grid-template-columns:
+    clamp(
+      var(--service-list-min),
+      var(--service-catalog-width, var(--service-list-initial)),
+      var(--service-list-max)
+    )
+    var(--space-4) minmax(0, 1fr);
+  align-items: start;
+}
+
+.services-layout-new[data-resizing] {
+  user-select: none;
+}
+.service-resize {
+  width: var(--resize-handle);
+  min-height: var(--row-height);
+  height: 100%;
+  justify-self: center;
+  cursor: col-resize;
+  touch-action: none;
+}
+.service-resize:hover,
+.service-resize:focus-visible,
+[data-resizing] > .service-resize {
+  background: var(--selected);
+}
+.service-back.alauda-button {
+  display: none;
+}
+
+.service-detail-new {
+  min-width: 0;
+  padding: 0;
+}
+.service-detail-new > div > .tab-content {
+  min-width: 0;
+  padding: var(--detail-padding);
+}
+.service-section-new {
+  display: grid;
+  gap: var(--detail-section-gap);
+}
+.service-section-new > .alauda-section-heading {
+  padding: 0 0 var(--detail-related-gap);
+}
+.service-discovery-insights {
+  min-width: 0;
+  padding: var(--space-4);
+  border: var(--border-size) solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+.service-discovery-insights header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.service-discovery-insights h3 {
+  font: var(--type-empty-section);
+}
+.service-discovery-insights header .alauda-icon-button[data-size] {
+  width: var(--detail-action-control);
+  height: var(--detail-action-control);
+  min-width: var(--detail-action-control);
+  min-height: var(--detail-action-control);
+}
+.alauda-entity-details .service-discovery-insights .alauda-icon-button[data-size] > svg {
+  width: var(--discovery-info-icon);
+  height: var(--discovery-info-icon);
+}
+.service-discovery-insights dl {
+  display: grid;
+  gap: var(--space-4);
+}
+.service-discovery-insights dt,
+.service-discovery-note {
+  color: var(--text-muted);
+  font: var(--type-meta);
+}
+.service-discovery-note {
+  margin-bottom: var(--space-3);
+}
+.service-discovery-insights dd {
+  margin-top: var(--space-1);
+  color: var(--text);
+  font: var(--type-detail-summary);
+  overflow-wrap: anywhere;
+}
+.service-discovery-total {
+  font-variant-numeric: tabular-nums;
+}
+.service-discovery-insights dl small,
+.service-consumer-table small {
+  display: block;
+  color: var(--text-muted);
+  font: var(--type-explorer-compact);
+}
+.service-consumer-relationships > header {
+  margin-bottom: var(--space-1);
+}
+.service-consumer-panel:not([hidden]) {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+}
+.service-consumer-filters,
+.service-consumer-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.service-consumer-filters > :first-child { flex: 1 1 160px; }
+.service-consumer-filters > .alauda-select-wrap {
+  width: auto;
+  max-width: 100%;
+}
+.service-consumer-range {
+  color: var(--text-muted);
+  font: var(--type-meta);
+}
+.service-consumer-table.alauda-table {
+  min-width: 256px;
+  table-layout: fixed;
+}
+.service-consumer-table th:first-child { width: 40%; }
+.service-consumer-table th:last-child { width: 30%; }
+.service-consumer-table thead th {
+  font: var(--type-explorer-compact);
+  white-space: normal;
+}
+.service-consumer-table :is(th, td) {
+  padding: var(--space-2) var(--space-3);
+}
+.service-consumer-table :is(td:first-child, td:first-child small) {
+  overflow-wrap: anywhere;
+}
+.service-consumer-table :is(strong, a) {
+  display: block;
+  font: var(--type-detail-control);
+  line-height: var(--space-4);
+}
+.service-consumer-table a {
+  width: fit-content;
+  color: var(--accent-strong);
+}
+.service-consumer-table a:hover {
+  text-decoration: underline;
+}
+.service-consumer-table time {
+  white-space: nowrap;
+  font: var(--type-meta);
+}
+.service-consumer-skeleton {
+  display: grid;
+  gap: var(--space-2);
+}
+.service-consumer-skeleton > span { height: var(--row-height); }
+.service-consumer-coverage {
+  display: grid;
+  gap: var(--space-2);
+  border-top: var(--border-size) solid var(--border);
+  padding-block-start: var(--space-2);
+}
+.service-consumer-coverage header { margin: 0; }
+.service-consumer-coverage h4 { font: var(--type-detail-subsection); }
+.service-consumer-coverage strong {
+  margin-inline-start: auto;
+  font: var(--type-detail-summary);
+}
+.service-consumer-coverage progress {
+  appearance: none;
+  height: var(--status-inline-gap);
+  width: 100%;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--info-indicator);
+}
+.service-consumer-coverage progress::-webkit-progress-bar { background: var(--surface-muted); }
+.service-consumer-coverage progress::-webkit-progress-value { background: var(--info-indicator); }
+.service-consumer-coverage progress::-moz-progress-bar { background: var(--info-indicator); }
+.service-consumer-counts {
+  justify-content: space-between;
+  color: var(--text-muted);
+  font: var(--type-meta);
+}
+@container entity-detail (min-width: 420px) {
+  .service-discovery-insights dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container entity-detail (min-width: 640px) {
+  .service-discovery-insights dl {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.service-detail-new .compact-list-new > div {
+  gap: var(--detail-related-gap);
+  padding-block: var(--detail-related-gap);
+  overflow-wrap: anywhere;
+}
+.service-detail-new .compact-list-new .alauda-status {
+  flex-shrink: 0;
+}
+
+.service-instance-group {
+  overflow: hidden;
+  border: var(--border-size) solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.service-instance-group h4 > button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: var(--row-height);
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-muted);
+  padding-inline: var(--space-3);
+}
+.service-instance-group h4 > button:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+.service-instance-group h4 svg {
+  flex-shrink: 0;
+}
+.service-instance-group h4 [aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.service-instance-group h4 > button > span:last-child {
+  margin-left: auto;
+  color: var(--text-muted);
+  font: var(--type-meta);
+  white-space: nowrap;
+}
+
+.service-instance-table {
+  table-layout: fixed;
+  min-width: var(--instance-table-min);
+}
+.service-instance-table col:nth-child(1) {
+  width: 24%;
+}
+.service-instance-table col:nth-child(2) {
+  width: 28%;
+}
+.service-instance-table col:nth-child(3) {
+  width: 12%;
+}
+.service-instance-table col:nth-child(4) {
+  width: 20%;
+}
+.service-instance-table col:nth-child(5) {
+  width: 16%;
+}
+.service-address {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.service-address > button.alauda-icon-button {
+  opacity: 0;
+  flex-shrink: 0;
+  margin-block: calc(-1 * var(--space-2));
+}
+tr:hover .service-address > button.alauda-icon-button,
+.service-address:focus-within > button.alauda-icon-button {
+  opacity: 1;
+}
+.service-instance-table .service-instance-link {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: var(--space-1);
+}
+@media (hover: none) {
+  .service-address > button.alauda-icon-button {
+    opacity: 1;
+  }
+}
+@media (width < 1200px) {
+  .services-layout-new {
+    display: block;
+  }
+  .service-resize,
+  .service-detail-new,
+  .services-layout-new[data-detail-open="true"] .service-catalog-new {
+    display: none;
+  }
+  .services-layout-new[data-detail-open="true"] .service-detail-new {
+    display: block;
+  }
+  .service-back.alauda-button {
+    display: inline-flex;
+    margin: var(--space-2) var(--space-2) 0;
+  }
+}
+.form-stack-new {
+  display: grid;
+  gap: var(--form-gap);
+}
+.service-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--form-gap);
+}
+@media (width < 768px) {
+  .service-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

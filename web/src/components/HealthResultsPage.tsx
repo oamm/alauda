@@ -13,7 +13,7 @@ import {
 import { formatTimestamp } from "../utils/format";
 import { allHealthTypes } from "../lib/health-check-form";
 import {
-  PageHeader,
+  ContextualAction,
   FilterBar,
   FormField,
   Input,
@@ -34,13 +34,16 @@ import {
   DrawerContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogBody,
   DialogFooter,
   DefinitionList,
-  StatusBadge,
+  ExecutionStatus,
+  resolveStatus,
   FilterChip,
   ResourceList,
   ResourceRow,
+  Section,
   Inline,
   Pagination,
 } from "./ui";
@@ -277,17 +280,8 @@ export function HealthResultsPage(props: Props) {
     );
   }
   return (
-    <div className="grid min-w-0 gap-3">
-      <PageHeader
-        title="Health results"
-        description="Search and inspect health-check executions across services."
-        action={
-          <Button variant="ghost" onClick={props.onBack}>
-            <ArrowLeft size={14} aria-hidden="true" />
-            Back to Health
-          </Button>
-        }
-      />
+    <div className="grid min-w-0 gap-4">
+      <ContextualAction label="Back to Health" icon={ArrowLeft} variant="ghost" onClick={props.onBack} />
       <div className="health-results-surface">
         <FilterBar
           collapseAfter={5}
@@ -318,8 +312,8 @@ export function HealthResultsPage(props: Props) {
             })),
           )}
           {select("status", "Result", [
-            { id: "healthy", name: "Healthy" },
-            { id: "unhealthy", name: "Unhealthy" },
+            { id: "healthy", name: resolveStatus("execution", "healthy").label },
+            { id: "unhealthy", name: resolveStatus("execution", "unhealthy").label },
           ])}
           <FormField label="Search">
             <SearchInput
@@ -420,7 +414,7 @@ export function HealthResultsPage(props: Props) {
                     <TableHead>Target</TableHead>
                     <TableHead>Check</TableHead>
                     <TableHead>Result</TableHead>
-                    <TableHead>Duration</TableHead>
+                    <TableHead numeric>Duration</TableHead>
                     <TableHead>
                       <span className="sr-only">Open details</span>
                     </TableHead>
@@ -449,11 +443,9 @@ export function HealthResultsPage(props: Props) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <StatusBadge
-                          status={result.success ? "healthy" : "unhealthy"}
-                        />
+                        <ExecutionStatus success={result.success} />
                       </TableCell>
-                      <TableCell>
+                      <TableCell numeric>
                         <span
                           className={
                             result.latencyMs == null
@@ -515,9 +507,7 @@ export function HealthResultsPage(props: Props) {
                           {result.check} · {typeName(result.type)}
                         </span>
                         <span>
-                          <StatusBadge
-                            status={result.success ? "healthy" : "unhealthy"}
-                          />
+                          <ExecutionStatus success={result.success} />
                         </span>
                         <span
                           className={
@@ -539,9 +529,7 @@ export function HealthResultsPage(props: Props) {
                       </>
                     }
                     status={
-                      <StatusBadge
-                        status={result.success ? "healthy" : "unhealthy"}
-                      />
+                      <ExecutionStatus success={result.success} />
                     }
                     action={
                       <IconButton
@@ -660,30 +648,28 @@ function ResultDetail(props: {
   if (!result) return null;
   return (
     <Drawer open onOpenChange={(open) => !open && props.onClose()}>
-      <DrawerContent size="lg">
+      <DrawerContent size="lg" density="compact">
         <DialogHeader>
-          <div className="flex items-start justify-between gap-3">
+          <div className="alauda-detail-dialog-heading">
             <div>
               <DialogTitle>{result.check}</DialogTitle>
+              <DialogDescription>Execution result and target information.</DialogDescription>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 {result.service} · {result.environment} · {result.instance}
               </p>
             </div>
-            <StatusBadge status={result.success ? "healthy" : "unhealthy"} />
+            <ExecutionStatus variant="badge" success={result.success} />
           </div>
         </DialogHeader>
         <DialogBody>
-          <div className="grid gap-4">
-            <section>
-              <h3 className="m-0 text-sm font-semibold">Execution</h3>
+          <div className="alauda-detail-stack">
+            <Section title="Execution" divider={false}>
               <DefinitionList>
                 <dt>Timestamp</dt>
                 <dd>{formatTimestamp(result.timestamp)}</dd>
                 <dt>Result</dt>
                 <dd>
-                  <StatusBadge
-                    status={result.success ? "healthy" : "unhealthy"}
-                  />
+                  <ExecutionStatus success={result.success} />
                 </dd>
                 <dt>Duration</dt>
                 <dd
@@ -696,9 +682,8 @@ function ResultDetail(props: {
                   {duration(result.latencyMs)}
                 </dd>
               </DefinitionList>
-            </section>
-            <section>
-              <h3 className="m-0 text-sm font-semibold">Target</h3>
+            </Section>
+            <Section title="Target">
               <DefinitionList>
                 <dt>Service</dt>
                 <dd>{result.service}</dd>
@@ -719,9 +704,8 @@ function ResultDetail(props: {
                 <dt>Path</dt>
                 <dd>{result.path || "Not specified"}</dd>
               </DefinitionList>
-            </section>
-            <section>
-              <h3 className="m-0 text-sm font-semibold">Health Check</h3>
+            </Section>
+            <Section title="Health Check">
               <DefinitionList>
                 <dt>Name</dt>
                 <dd>{result.check}</dd>
@@ -730,19 +714,18 @@ function ResultDetail(props: {
                 <dt>Expected status</dt>
                 <dd>{result.expectedStatus || "Not specified"}</dd>
               </DefinitionList>
-            </section>
+            </Section>
             {!result.success ? (
-              <section>
-                <h3 className="m-0 text-sm font-semibold">Failure</h3>
+              <Section title="Failure">
                 <DefinitionList>
                   <dt>Reason</dt>
-                  <dd>{result.errorType || "Unhealthy result"}</dd>
+                  <dd>{result.errorType || "Failed execution"}</dd>
                   <dt>Diagnostic</dt>
                   <dd className="break-words">
                     {result.errorMessage || "No diagnostic message recorded."}
                   </dd>
                 </DefinitionList>
-              </section>
+              </Section>
             ) : null}
           </div>
         </DialogBody>

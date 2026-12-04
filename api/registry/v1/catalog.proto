@@ -16,6 +16,24 @@ message Service {
   map<string, string> metadata = 6;
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp updated_at = 8;
+  DiscoveryInsights discovery_insights = 9;
+}
+
+message DiscoveryInsights {
+  bool tracking_enabled = 1;
+  google.protobuf.Timestamp last_discovered_at = 2;
+  int64 discovery_count = 3;
+  string activity_status = 4;
+  ConsumerInsights consumer_insights = 5;
+}
+
+message ConsumerInsights {
+  bool tracking_enabled = 1;
+  int64 known_consumer_count = 2;
+  int64 identified_discovery_count = 3;
+  int64 unidentified_discovery_count = 4;
+  int64 unattributed_discovery_count = 5;
+  int64 historical_unclassified_discovery_count = 6;
 }
 
 message ServiceDeployment {
@@ -67,11 +85,16 @@ message CreateServiceRequest {
   map<string, string> metadata = 5;
 }
 message CreateServiceResponse { Service service = 1; }
-message GetServiceRequest { string id = 1; }
+message GetServiceRequest {
+  string id = 1;
+  string environment_id = 2;
+}
 message GetServiceResponse { Service service = 1; }
 message ListServicesRequest {
   PaginationRequest pagination = 1;
   string environment_id = 2;
+  string discovery_activity = 3;
+  string sort = 4;
 }
 message ListServicesResponse {
   repeated Service services = 1;

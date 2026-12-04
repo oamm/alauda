@@ -43,15 +43,23 @@ func AggregateHealth(healthy, unhealthy, unknown int) string {
 // CurrentHealth reads the latest completed execution of each active check.
 // The same snapshot drives public catalog, management, discovery and the UI.
 func (r *HealthRepository) CurrentHealth(ctx context.Context, environmentID string) (HealthStatusSnapshot, error) {
-	return currentHealth(ctx, r.db, environmentID, "", environmentAccess(ctx))
+	return currentHealth(ctx, r.db, environmentID, "", environmentAccess(ctx), nil)
+}
+
+// CurrentHealthForServices uses the same projection but reads only the requested catalog page.
+func (r *HealthRepository) CurrentHealthForServices(ctx context.Context, environmentID string, serviceIDs []string) (HealthStatusSnapshot, error) {
+	if len(serviceIDs) == 0 {
+		return HealthStatusSnapshot{}, nil
+	}
+	return currentHealth(ctx, r.db, environmentID, "", environmentAccess(ctx), serviceIDs)
 }
 
 func currentInstanceHealthTx(ctx context.Context, tx transaction, instanceID string) (string, error) {
-	snapshot, err := currentHealth(ctx, tx, "", instanceID, nil)
+	snapshot, err := currentHealth(ctx, tx, "", instanceID, nil, nil)
 	return snapshot.Instances[instanceID], err
 }
 
-func currentHealth(ctx context.Context, queryer healthStatusQueryer, environmentID, instanceID string, allowedEnvironments []string) (HealthStatusSnapshot, error) {
+func currentHealth(ctx context.Context, queryer healthStatusQueryer, environmentID, instanceID string, allowedEnvironments, serviceIDs []string) (HealthStatusSnapshot, error) {
 	snapshot := HealthStatusSnapshot{Services: map[string]string{}, Instances: map[string]string{}, Monitored: map[string]bool{}}
 	query := `SELECT d.service_id, si.id, si.enabled, d.health_enabled,
 	 hc.id, hc.interval_seconds, hc.type, hc.endpoint_id,
@@ -74,6 +82,12 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	if instanceID != "" {
 		query += " AND si.id=?"
 		args = append(args, instanceID)
+	}
+	if len(serviceIDs) > 0 {
+		query += " AND d.service_id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(serviceIDs)), ",") + ")"
+		for _, id := range serviceIDs {
+			args = append(args, id)
+		}
 	}
 	if len(allowedEnvironments) > 0 {
 		query += " AND d.environment_id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(allowedEnvironments)), ",") + ")"

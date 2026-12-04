@@ -3,7 +3,9 @@ package api
 import (
 	"encoding/json"
 	"github.com/company/service-registry/internal/contract"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/problem"
+	"github.com/company/service-registry/internal/storage"
 	"net/http"
 	"reflect"
 	"strings"
@@ -130,7 +132,37 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["DiscoveryInstance"] = objectSchema(schemaMap{"name": key, "address": schemaMap{"type": "string", "description": "Hostname or IP address. URI schemes are not accepted."}, "healthState": schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}}, "name", "address")
 	schemas["Resolve"] = objectSchema(schemaMap{"service": stringSchema(), "environment": stringSchema(), "instance": schemaRef("DiscoveryInstance"), "endpoint": schemaRef("DiscoveryEndpoint"), "resolvedValue": schemaMap{"type": "string", "description": "Convenience value: HTTP/HTTPS URI, otherwise host:port. Structured instance and endpoint fields are authoritative."}}, "service", "environment", "instance", "endpoint")
 	healthStatus := schemaMap{"type": "string", "enum": []string{"Healthy", "Degraded", "Unhealthy", "Unknown", "Disabled"}}
-	schemas["Service"] = objectSchema(schemaMap{"id": stringSchema(), "name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "healthStatus": healthStatus}, "id", "name", "displayName", "description", "tags", "metadata", "healthStatus")
+	discoveryStatuses := []string{"RECENT", "IDLE", "INACTIVE", "NEVER_DISCOVERED"}
+	schemas["DiscoveryInsights"] = objectSchema(schemaMap{
+		"trackingEnabled":  schemaMap{"type": "boolean"},
+		"lastDiscoveredAt": schemaMap{"type": "string", "format": "date-time", "nullable": true, "description": "Last persisted successful resolution in the visible scope, in UTC."},
+		"discoveryCount":   schemaMap{"type": "string", "pattern": "^[0-9]+$", "description": "Nonnegative 64-bit counter encoded as decimal text."},
+		"activityStatus":   schemaMap{"type": "string", "enum": []any{"RECENT", "IDLE", "INACTIVE", "NEVER_DISCOVERED", nil}, "nullable": true, "description": "Derived from the configured thresholds. Null when tracking is disabled and no history is recorded."},
+		"consumerInsights": schemaRef("ConsumerInsights"),
+	}, "trackingEnabled", "lastDiscoveredAt", "discoveryCount", "activityStatus")
+	schemas["ConsumerInsights"] = dtoSchema(reflect.TypeOf(consumerInsightsDTO{}))
+	counter := schemaMap{"type": "string", "pattern": "^[0-9]+$", "description": "Nonnegative 64-bit counter encoded as decimal text."}
+	for _, name := range []string{"identifiedDiscoveryCount", "unidentifiedDiscoveryCount", "unattributedDiscoveryCount", "historicalUnclassifiedDiscoveryCount"} {
+		schemas["ConsumerInsights"].(schemaMap)["properties"].(schemaMap)[name] = counter
+	}
+	dateTime := schemaMap{"type": "string", "format": "date-time"}
+	trust := schemaMap{"type": "string", "enum": []string{"SELF_REPORTED"}}
+	classification := schemaMap{"type": "string", "enum": []string{"REGISTERED", "EXTERNAL"}}
+	schemas["IncomingConsumerRelationship"] = objectSchema(schemaMap{
+		"consumerName": key, "consumerNamespace": stringSchema(), "consumerType": classification,
+		"registeredServiceId": stringSchema(), "firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime,
+		"discoveryCount": counter, "identityTrust": trust,
+	}, "consumerName", "consumerNamespace", "consumerType", "firstDiscoveredAt", "lastDiscoveredAt", "discoveryCount", "identityTrust")
+	schemas["OutgoingConsumerRelationship"] = objectSchema(schemaMap{
+		"serviceId": stringSchema(), "serviceName": key, "displayName": stringSchema(),
+		"firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime, "discoveryCount": counter, "identityTrust": trust,
+	}, "serviceId", "serviceName", "displayName", "firstDiscoveredAt", "lastDiscoveredAt", "discoveryCount", "identityTrust")
+	for page, item := range map[string]string{"IncomingConsumerPage": "IncomingConsumerRelationship", "OutgoingConsumerPage": "OutgoingConsumerRelationship"} {
+		schemas[page] = objectSchema(schemaMap{"items": arraySchema(schemaRef(item)), "discoveryInsights": schemaRef("DiscoveryInsights"),
+			"pagination": objectSchema(schemaMap{"page": schemaMap{"type": "integer"}, "pageSize": schemaMap{"type": "integer"}, "total": schemaMap{"type": "integer"}}, "page", "pageSize", "total"),
+		}, "items", "pagination", "discoveryInsights")
+	}
+	schemas["Service"] = objectSchema(schemaMap{"id": stringSchema(), "name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "healthStatus": healthStatus, "discoveryInsights": schemaRef("DiscoveryInsights")}, "id", "name", "displayName", "description", "tags", "metadata", "healthStatus", "discoveryInsights")
 	schemas["HealthStatusSnapshot"] = objectSchema(schemaMap{"services": schemaMap{"type": "object", "additionalProperties": healthStatus}, "instances": schemaMap{"type": "object", "additionalProperties": healthStatus}, "monitored": schemaMap{"type": "object", "additionalProperties": schemaMap{"type": "boolean"}}}, "services", "instances", "monitored")
 	schemas["ServiceCreate"] = objectSchema(schemaMap{"name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap}, "name")
 	schemas["EnvironmentCreate"] = objectSchema(schemaMap{"key": key, "name": stringSchema(), "description": stringSchema(), "tags": stringMap}, "key")
@@ -139,6 +171,10 @@ func buildPublicOpenAPI() schemaMap {
 	for name, item := range map[string]string{"Services": "Service", "Environments": "Environment", "Instances": "Instance", "Endpoints": "Endpoint", "Checks": "HealthCheck", "Results": "HealthResult"} {
 		field := strings.ToLower(name)
 		props := schemaMap{field: arraySchema(schemaRef(item)), "nextPageToken": stringSchema()}
+		if name == "Services" {
+			props["totalSize"] = schemaMap{"type": "integer", "minimum": 0}
+			props["pagination"] = schemaRef("Pagination")
+		}
 		if name == "Instances" || name == "Endpoints" {
 			props["service"] = stringSchema()
 			props["environment"] = stringSchema()
@@ -188,8 +224,33 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/environments/{environmentKey}", "get", "Get Environment by key", "registry.read", "Environment", "200", "", false, false)
 	add("/api/v1/environments/{environmentKey}/services", "get", "List Environment Services", "registry.read", "Services", "200", "", false, true)
 	add("/api/v1/environments/{environmentKey}/services/{serviceName}", "get", "Get Environment Service", "registry.read", "Service", "200", "", false, false)
+	for _, path := range []string{"/api/v1/services", "/api/v1/environments/{environmentKey}/services"} {
+		list := paths[path].(schemaMap)["get"].(schemaMap)
+		list["parameters"] = append(list["parameters"].([]any),
+			queryParameter("discoveryActivity", false, schemaMap{"type": "string", "enum": discoveryStatuses}),
+			queryParameter("sort", false, schemaMap{"type": "string", "enum": storage.ServiceCatalogSorts}),
+			queryParameter("health", false, schemaMap{"type": "string", "enum": []string{"healthy", "degraded", "unhealthy", "unknown"}}),
+			queryParameter("search", false, stringSchema()),
+			queryParameter("tag", false, stringSchema()),
+			queryParameter("ids", false, schemaMap{"type": "string", "description": "Comma-separated list of up to 200 service IDs."}),
+		)
+	}
 	base := "/api/v1/services/{serviceKey}"
 	add(base, "get", "Get Service", "registry.read", "Service", "200", "", true, false)
+	for suffix, model := range map[string]string{"consumers": "IncomingConsumerPage", "dependencies": "OutgoingConsumerPage"} {
+		path := base + "/" + suffix
+		add(path, "get", "List observed discovery relationships", "registry.read", model, "200", "", false, false)
+		op := paths[path].(schemaMap)["get"].(schemaMap)
+		op["parameters"] = append(op["parameters"].([]any),
+			queryParameter("environment", false, key),
+			queryParameter("page", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100000, "default": 1}),
+			queryParameter("pageSize", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}),
+			queryParameter("search", false, schemaMap{"type": "string", "maxLength": 256}),
+			queryParameter("sort", false, schemaMap{"type": "string", "enum": []string{"recent", "count", "name"}}))
+		if suffix == "consumers" {
+			op["parameters"] = append(op["parameters"].([]any), queryParameter("consumerType", false, classification))
+		}
+	}
 	add(base+"/instances", "get", "List Instances regardless of discovery eligibility", "registry.read", "Instances", "200", "", true, true)
 	add(base+"/instances", "post", "Atomic idempotent registration UPSERT", "registry.write", "RegistrationResponse", "200", "Registration", false, false)
 	op := paths[base+"/instances"].(schemaMap)["post"].(schemaMap)
@@ -220,6 +281,12 @@ func buildPublicOpenAPI() schemaMap {
 		add(path, "get", "Discover usable endpoints without ID lookup", "discovery.read", model, "200", "", true, false)
 		op := paths[path].(schemaMap)["get"].(schemaMap)
 		op["parameters"] = append(op["parameters"].([]any), queryParameter("endpoint", false, key), queryParameter("health", false, schemaMap{"type": "string", "enum": []string{"usable", "healthy", "all"}, "default": "usable"}))
+		for _, name := range []string{discovery.ConsumerHeader, discovery.ConsumerNamespaceHeader} {
+			op["parameters"] = append(op["parameters"].([]any), schemaMap{
+				"in": "header", "name": name, "required": false, "schema": key,
+				"description": "Optional self-reported consumer metadata. Invalid values are ignored for attribution. This header does not change discovery selection or permissions.",
+			})
+		}
 		op["description"] = "Enabled Environment/Instances/Endpoints only. usable excludes known Unhealthy/Disabled and allows Unknown/Degraded; healthy requires fresh Healthy; all includes health states but not disabled lifecycle resources. Missing checks, disabled monitoring and stale health become Unknown. Healthy candidates rank first, then name order. Resolve selects named Endpoint, otherwise Primary, then lexicographic Endpoint name. No load balancing. Cache-Control: no-store."
 	}
 

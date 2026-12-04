@@ -1,13 +1,3 @@
-:root {
-  --control-height-sm: 32px;
-  --control-height-md: 36px;
-  --control-height-lg: 40px;
-  --chip-height: 26px;
-  --field-height: var(--control-height-md);
-  --field-radius: 5px;
-  --field-gap: 4px;
-  --form-gap: 12px;
-}
 .alauda-auth-form {
   display: grid;
   gap: var(--form-gap);
@@ -264,71 +254,6 @@ textarea.alauda-control:read-only {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-panel);
-}
-.alauda-button {
-  min-height: var(--control-height-md);
-  height: var(--control-height-md);
-  padding: 0 12px;
-  border-radius: var(--field-radius);
-  line-height: 20px;
-  font-size: 13px;
-}
-.alauda-button[data-size="sm"] {
-  height: var(--control-height-sm);
-  min-height: var(--control-height-sm);
-  padding: 0 10px;
-  font-size: 12px;
-}
-.alauda-button[data-size="lg"] {
-  height: var(--control-height-lg);
-  min-height: var(--control-height-lg);
-}
-.alauda-button[data-variant="ghost"],
-.alauda-button[data-variant="link"] {
-  border-color: transparent;
-}
-.alauda-button[data-variant="link"] {
-  padding-inline: 0;
-  white-space: normal;
-  text-align: left;
-}
-.alauda-button.alauda-icon-button {
-  padding: 0;
-}
-.alauda-button.alauda-icon-button[data-size="sm"] {
-  width: var(--control-height-sm);
-  min-width: var(--control-height-sm);
-}
-.alauda-button.alauda-icon-button[data-size="md"] {
-  width: var(--control-height-md);
-  min-width: var(--control-height-md);
-}
-.alauda-button.alauda-icon-button[data-size="lg"] {
-  width: var(--control-height-lg);
-  min-width: var(--control-height-lg);
-}
-.alauda-button[data-variant="primary"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
-}
-.alauda-button[data-variant="primary"]:hover:not(:disabled) {
-  background: var(--accent-strong);
-  border-color: var(--accent-strong);
-}
-.alauda-button[data-variant="secondary"]:hover:not(:disabled),
-.alauda-button[data-variant="ghost"]:hover:not(:disabled) {
-  background: var(--surface-muted);
-  border-color: var(--border);
-}
-.alauda-button[data-variant="danger"]:hover:not(:disabled) {
-  background: var(--danger-bg-strong);
-  border-color: var(--danger-text);
-}
-.alauda-button[data-variant="link"]:hover:not(:disabled) {
-  background: transparent;
-  border-color: transparent;
-  text-decoration: underline;
 }
 .alauda-filter-bar {
   display: flex;
@@ -707,17 +632,3 @@ textarea.alauda-control:read-only {
     grid-template-columns: 1fr;
   }
 }
-.alauda-catalog-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  min-width: 0;
-  border-bottom: 1px solid var(--border);
-}
-.alauda-catalog-row:last-child { border-bottom: 0; }
-.alauda-catalog-row.is-selected { background: var(--surface-muted); box-shadow: inset 2px 0 var(--accent); }
-.alauda-catalog-link { display: grid; gap: 0; min-width: 0; flex: 1; padding: 0; border: 0; background: transparent; text-align: left; }
-.alauda-catalog-identity { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); }
-.alauda-catalog-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
-.alauda-catalog-meta { color: var(--text-muted); font-size: 12px; line-height: 16px; }

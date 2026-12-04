@@ -1,4 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
+import { ServiceExplorer, type ServiceExplorerProps } from "./ServiceExplorer";
+import { ServiceDiscoveryInsights } from "./ServiceDiscoveryInsights";
+import "./services.css";
+import { FormEvent, useId, useRef, useState, type CSSProperties } from "react";
 import { ServiceHealthView } from "./ServiceHealthView";
 import { HealthCheckForm } from "./HealthCheckForm";
 import { EndpointEditor } from "./EndpointEditor";
@@ -8,7 +11,16 @@ import {
   getEndpointKindCapabilities,
   type EndpointFormValue,
 } from "../lib/endpoint-form";
-import { Copy, MoreHorizontal, Plus, Trash2, Pencil } from "lucide-react";
+import {
+  ArrowLeft,
+  Boxes,
+  ChevronRight,
+  Clock,
+  Copy,
+  Plus,
+  Trash2,
+  Pencil,
+} from "lucide-react";
 
 import {
   AvailabilitySummary,
@@ -30,11 +42,9 @@ import {
 } from "../utils/format";
 import {
   ActionGroup,
+  ActionMenu,
+  notify,
   Button,
-  Card,
-  Checkbox,
-  CatalogRow,
-  ResourceList,
   Dialog,
   DialogBody,
   DialogContent,
@@ -44,13 +54,12 @@ import {
   DialogTitle,
   Alert,
   EmptyState,
+  EntityDetailHeader,
+  EntitySummary,
   FormField,
   FormSection,
   IconButton,
   Input,
-  SearchInput,
-  Stat,
-  StatGroup,
   Section,
   Workspace,
   ActivityList,
@@ -62,12 +71,11 @@ import {
   TableCell,
   DefinitionList,
   Inline,
-  PageHeader,
-  Pagination,
+  ContextualAction,
   Select,
   SectionHeader,
-  Skeleton,
-  StatusBadge,
+  StatusIndicator,
+  HealthStatus,
   Switch,
   Tabs,
   TabsContent,
@@ -96,12 +104,9 @@ type ServicesWorkspaceProps = {
   onHealthResults: (serviceId?: string, checkId?: string) => void;
   onHealthChecks?: (serviceId: string) => void;
   onConfigureInstance?: (instance: ServiceInstance) => void;
-  loading: boolean;
   error: string;
   environments: Environment[];
   services: Service[];
-  filteredServices: Service[];
-  visibleServices: Service[];
   deployments: ServiceDeployment[];
   instances: ServiceInstance[];
   endpoints: Endpoint[];
@@ -115,25 +120,14 @@ type ServicesWorkspaceProps = {
     availability30d?: AvailabilitySummary;
   };
   selectedEnvironmentId: string;
-  currentEnvironmentName: string;
   selectedServiceId: string;
   onSelectService: (id: string) => void;
-  serviceSearch: string;
-  setServiceSearch: (value: string) => void;
-  serviceHealthFilter: string;
-  setServiceHealthFilter: (value: string) => void;
-  serviceTagFilter: string;
-  setServiceTagFilter: (value: string) => void;
-  servicePage: number;
-  servicePageCount: number;
-  setServicePage: (value: number) => void;
-  selectedBulkServiceIds: string[];
-  toggleBulkService: (id: string) => void;
-  selectVisibleServices: () => void;
-  clearBulkSelection: () => void;
-  handleCopySelectedServiceIds: () => void;
-  handleDeleteSelectedServices: () => void;
-  bulkActionRunning: boolean;
+  detailOpen: boolean;
+  onBackToServices: () => void;
+  explorer: Omit<
+    ServiceExplorerProps,
+    "id" | "headingRef" | "selectedId" | "onNavigate"
+  >;
   serviceTab: string;
   setServiceTab: (value: string) => void;
   serviceForm: ServiceForm;
@@ -195,19 +189,26 @@ type ServicesWorkspaceProps = {
   savingHealthCheck: boolean;
   handleRunHealthCheck: (id: string) => Promise<void>;
   startEditHealthCheck: (check: HealthCheck) => void;
-  testResult: string;
   setError: (value: string) => void;
 };
 
 export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   const [healthInstanceContext, setHealthInstanceContext] = useState<string>();
-  const [activeTab, setActiveTab] = useState(props.serviceTab);
-  useEffect(() => setActiveTab(props.serviceTab), [props.serviceTab]);
+  const catalogId = useId();
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const drag = useRef<{ x: number; width: number }>();
+  const [catalogWidth, setCatalogWidth] = useState<number>(
+    () =>
+      Math.round(Number(localStorage.getItem("alauda.service-list-width"))) ||
+      0,
+  );
+  const [resizing, setResizing] = useState(false);
   const selectedService = props.services.find(
     (service) => service.id === props.selectedServiceId,
   );
   const selectedDeployments = props.deployments.filter(
-    (deployment) => deployment.serviceId === props.selectedServiceId,
+    (deployment) => deployment.serviceId === selectedService?.id,
   );
   const deploymentIds = new Set(
     selectedDeployments.map((deployment) => deployment.id),
@@ -215,6 +216,25 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   const selectedInstances = props.instances.filter((instance) =>
     deploymentIds.has(instance.deploymentId),
   );
+  function bounds() {
+    const style = getComputedStyle(document.documentElement);
+    return {
+      min: parseInt(style.getPropertyValue("--service-list-min"), 10) || 280,
+      max: parseInt(style.getPropertyValue("--service-list-max"), 10) || 480,
+    };
+  }
+
+  function resize(width: number, persist: boolean) {
+    const { min, max } = bounds();
+    const next = Math.min(max, Math.max(min, width));
+    setCatalogWidth(next);
+    if (persist)
+      localStorage.setItem("alauda.service-list-width", String(next));
+  }
+
+  function focusOnCompactScreen(target: HTMLHeadingElement | null) {
+    if (window.innerWidth < 1200) requestAnimationFrame(() => target?.focus());
+  }
   const instanceIds = new Set(selectedInstances.map((instance) => instance.id));
   const selectedEndpoints = props.endpoints.filter((endpoint) =>
     instanceIds.has(endpoint.instanceId),
@@ -226,193 +246,179 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
     (event) => event.serviceId === props.selectedServiceId,
   );
   const status = selectedService ? serviceStatus(selectedService) : "unknown";
+  const environmentCount = new Set(
+    selectedDeployments.map((deployment) => deployment.environmentId),
+  ).size;
+  const counts = [
+    { label: "Environments", value: environmentCount },
+    { label: "Instances", value: selectedInstances.length },
+    { label: "Endpoints", value: selectedEndpoints.length },
+  ];
 
   return (
     <section className="services-workspace-new">
-      <PageHeader
-        title="Services"
-        description={`${pluralize(props.filteredServices.length, "service")} ${props.selectedEnvironmentId ? `in ${props.currentEnvironmentName}` : "across all environments"}.`}
-        action={
-          <Button
-            onClick={() => props.setShowCreateService(true)}
-            type="button"
-            variant="primary"
-          >
-            <Plus size={16} />
-            Create service
-          </Button>
-        }
+      <ContextualAction
+        label="Create service"
+        icon={Plus}
+        onClick={() => {
+          props.setError("");
+          props.setShowCreateService(true);
+        }}
       />
-      <div className="services-layout-new">
-        <Card className="service-catalog-new">
-          <div className="service-filters-new">
-            <FormField label="Search">
-              <SearchInput
-                aria-label="Search services"
-                placeholder="Search services"
-                value={props.serviceSearch}
-                onChange={(event) => props.setServiceSearch(event.target.value)}
-              />
-            </FormField>
-            <div className="service-filter-pair">
-              <FormField label="Health">
-                <Select
-                  value={props.serviceHealthFilter}
-                  onChange={(event) =>
-                    props.setServiceHealthFilter(event.target.value)
-                  }
-                >
-                  <option value="all">All health</option>
-                  <option value="healthy">Healthy</option>
-                  <option value="degraded">Degraded</option>
-                  <option value="unhealthy">Unhealthy</option>
-                  <option value="unknown">Unknown</option>
-                </Select>
-              </FormField>
-              <FormField label="Tag">
-                <Input
-                  aria-label="Filter by tag"
-                  placeholder="Any tag"
-                  value={props.serviceTagFilter}
-                  onChange={(event) =>
-                    props.setServiceTagFilter(event.target.value)
-                  }
-                />
-              </FormField>
-            </div>
-            {props.serviceSearch ||
-            props.serviceHealthFilter !== "all" ||
-            props.serviceTagFilter ? (
-              <Button
-                onClick={() => {
-                  props.setServiceSearch("");
-                  props.setServiceHealthFilter("all");
-                  props.setServiceTagFilter("");
-                }}
-                size="sm"
-                type="button"
-                variant="link"
-              >
-                Clear filters
-              </Button>
-            ) : null}
-          </div>
-          {props.selectedBulkServiceIds.length ? (
-            <div className="service-bulk-new">
-              <span>{props.selectedBulkServiceIds.length} selected</span>
-              <Button
-                onClick={props.selectVisibleServices}
-                size="sm"
-                type="button"
-              >
-                Select visible
-              </Button>
-              <Button
-                onClick={props.handleCopySelectedServiceIds}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                <Copy size={14} />
-                Copy IDs
-              </Button>
-              <Button
-                disabled={props.bulkActionRunning}
-                onClick={props.handleDeleteSelectedServices}
-                size="sm"
-                type="button"
-                variant="danger"
-              >
-                {props.bulkActionRunning ? "Deleting" : "Delete"}
-              </Button>
-              <Button
-                onClick={props.clearBulkSelection}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                Clear
-              </Button>
-            </div>
-          ) : null}
-          {props.loading ? (
-            <div className="service-skeleton-list">
-              <Skeleton className="h-14" />
-              <Skeleton className="h-14" />
-              <Skeleton className="h-14" />
-              <Skeleton className="h-14" />
-            </div>
-          ) : props.filteredServices.length === 0 ? (
-            <EmptyState
-              title="No matching services"
-              description="No catalog services match the current search, health, and tag filters."
-            />
-          ) : (
-            <ResourceList label="Services catalog">
-              {props.visibleServices.map((service) => (
-                <ServiceListItem
-                  key={service.id}
-                  service={service}
-                  selected={service.id === props.selectedServiceId}
-                  selectedBulk={props.selectedBulkServiceIds.includes(
-                    service.id,
-                  )}
-                  instanceCount={
-                    props.instances.filter((instance) =>
-                      new Set(
-                        props.deployments
-                          .filter(
-                            (deployment) => deployment.serviceId === service.id,
-                          )
-                          .map((deployment) => deployment.id),
-                      ).has(instance.deploymentId),
-                    ).length
-                  }
-                  status={serviceStatus(service)}
-                  onSelect={() => props.onSelectService(service.id)}
-                  onToggle={() => props.toggleBulkService(service.id)}
-                />
-              ))}
-            </ResourceList>
-          )}
-          <Pagination
-            page={props.servicePage}
-            pageCount={props.servicePageCount}
-            onPageChange={props.setServicePage}
-          />
-        </Card>
-        <Workspace className="service-detail-new" aria-label="Service details">
+      <div
+        className="services-layout-new"
+        data-detail-open={props.detailOpen && Boolean(selectedService)}
+        data-resizing={resizing || undefined}
+        style={
+          catalogWidth
+            ? ({
+                "--service-catalog-width": `${catalogWidth}px`,
+              } as CSSProperties)
+            : undefined
+        }
+      >
+        <ServiceExplorer
+          {...props.explorer}
+          id={catalogId}
+          headingRef={listHeading}
+          selectedId={props.selectedServiceId}
+          onNavigate={(id) => {
+            props.onSelectService(id);
+            requestAnimationFrame(() =>
+              focusOnCompactScreen(detailHeading.current),
+            );
+          }}
+        />
+        <div
+          className="service-resize"
+          role="separator"
+          aria-label="Resize service list"
+          aria-orientation="vertical"
+          aria-controls={catalogId}
+          aria-valuemin={280}
+          aria-valuemax={480}
+          aria-valuenow={Math.min(480, Math.max(280, catalogWidth || 360))}
+          tabIndex={0}
+          onKeyDown={(event) => {
+            const current =
+              event.currentTarget.previousElementSibling?.getBoundingClientRect()
+                .width || 360;
+            const { min, max } = bounds();
+            const target = {
+              ArrowLeft: current - 8,
+              ArrowRight: current + 8,
+              Home: min,
+              End: max,
+            }[event.key];
+            if (target === undefined) return;
+            event.preventDefault();
+            resize(target, true);
+          }}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            drag.current = {
+              x: event.clientX,
+              width:
+                event.currentTarget.previousElementSibling?.getBoundingClientRect()
+                  .width || 360,
+            };
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setResizing(true);
+          }}
+          onPointerMove={(event) => {
+            if (drag.current)
+              resize(
+                drag.current.width + event.clientX - drag.current.x,
+                false,
+              );
+          }}
+          onPointerUp={(event) => {
+            if (drag.current)
+              resize(drag.current.width + event.clientX - drag.current.x, true);
+            drag.current = undefined;
+            setResizing(false);
+          }}
+          onLostPointerCapture={() => {
+            drag.current = undefined;
+            setResizing(false);
+          }}
+        />
+        <Workspace
+          className="service-detail-new alauda-entity-details"
+          aria-label="Service details"
+        >
           {selectedService ? (
             <>
-              <ServiceDetailHeader
-                service={selectedService}
-                status={status}
-                instanceCount={selectedInstances.length}
-                endpointCount={selectedEndpoints.length}
-                environmentCount={selectedDeployments.length}
-                onEdit={() => {
-                  props.setEditingServiceId(selectedService.id);
-                  props.setServiceEditForm({
-                    name: selectedService.name,
-                    displayName:
-                      selectedService.displayName || selectedService.name,
-                    description: selectedService.description ?? "",
-                  });
+              <Button
+                className="service-back"
+                variant="ghost"
+                onClick={() => {
+                  props.onBackToServices();
+                  focusOnCompactScreen(listHeading.current);
                 }}
-                onDelete={() => props.handleDeleteService(selectedService)}
-                onCopy={() =>
-                  navigator.clipboard
-                    .writeText(selectedService.id)
-                    .then(() => props.setError("Service ID copied."))
-                    .catch(() => props.setError("Failed to copy service ID."))
+              >
+                <ArrowLeft size={16} aria-hidden="true" /> Back to services
+              </Button>
+              <EntityDetailHeader
+                icon={Boxes}
+                title={selectedService.displayName || selectedService.name}
+                headingRef={detailHeading}
+                status={<HealthStatus variant="badge" status={selectedService.healthStatus} />}
+                description={selectedService.description}
+                metadata={
+                  props.serviceTab === "overview"
+                    ? undefined
+                    : [
+                        pluralize(environmentCount, "environment"),
+                        pluralize(selectedInstances.length, "instance"),
+                        pluralize(selectedEndpoints.length, "endpoint"),
+                      ].join(" · ")
+                }
+                actions={
+                  <>
+                    <IconButton
+                      label="Edit service"
+                      variant="ghost"
+                      onClick={() => {
+                        props.setError("");
+                        props.setEditingServiceId(selectedService.id);
+                        props.setServiceEditForm({
+                          name: selectedService.name,
+                          displayName:
+                            selectedService.displayName || selectedService.name,
+                          description: selectedService.description ?? "",
+                        });
+                      }}
+                    >
+                      <Pencil size={16} aria-hidden="true" />
+                    </IconButton>
+                    <ActionMenu
+                      label="Service actions"
+                      items={[
+                        {
+                          label: "Copy ID",
+                          onSelect: () =>
+                            navigator.clipboard
+                              .writeText(selectedService.id)
+                              .then(() => notify.success("Service ID copied."))
+                              .catch(() =>
+                                props.setError("Failed to copy service ID."),
+                              ),
+                        },
+                        {
+                          label: "Delete service",
+                          onSelect: () =>
+                            props.handleDeleteService(selectedService),
+                          destructive: true,
+                        },
+                      ]}
+                    />
+                  </>
                 }
               />
               <Tabs
-                value={activeTab}
-                onValueChange={(value) => {
-                  setActiveTab(value);
-                  props.setServiceTab(value);
-                }}
+                value={props.serviceTab}
+                onValueChange={props.setServiceTab}
               >
                 <TabsList aria-label="Service sections">
                   <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -423,11 +429,13 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                 </TabsList>
                 <TabsContent value="overview">
                   <ServiceOverview
-                    environmentCount={selectedDeployments.length}
+                    counts={counts}
+                    discoveryInsights={selectedService.discoveryInsights}
+                    discoveryNow={props.explorer.discoveryNow}
                     service={selectedService}
+                    discoveryEnvironment={props.environments.find(({ id }) => id === props.selectedEnvironmentId)?.key}
+                    onNavigate={props.onSelectService}
                     status={status}
-                    instances={selectedInstances}
-                    endpoints={selectedEndpoints}
                     healthChecks={selectedHealthChecks}
                     availability={props.availability}
                     events={selectedEvents}
@@ -488,6 +496,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
             </>
           ) : (
             <EmptyState
+              variant="section"
               title="Select a service"
               description="Choose a service from the catalog to inspect its configuration and operational state."
             />
@@ -497,6 +506,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
       <ServiceFormDialog
         open={props.showCreateService}
         title="Create service"
+        error={props.error}
         form={props.serviceForm}
         setForm={props.setServiceForm}
         saving={props.savingService}
@@ -507,6 +517,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
         <ServiceFormDialog
           open
           title="Edit service"
+          error={props.error}
           form={props.serviceEditForm}
           setForm={props.setServiceEditForm}
           saving={props.savingService}
@@ -532,113 +543,25 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   );
 }
 
-function ServiceListItem({
-  service,
-  selected,
-  selectedBulk,
-  instanceCount,
-  status,
-  onSelect,
-  onToggle,
-}: {
-  service: Service;
-  selected: boolean;
-  selectedBulk: boolean;
-  instanceCount: number;
-  status: string;
-  onSelect: () => void;
-  onToggle: () => void;
-}) {
-  return (
-    <CatalogRow
-      name={service.displayName || service.name}
-      selected={selected}
-      onSelect={onSelect}
-      metadata={pluralize(instanceCount, "instance")}
-      status={<StatusBadge status={status} />}
-      selection={
-        <Checkbox
-          aria-label={`Select ${service.displayName || service.name} for bulk actions`}
-          checked={selectedBulk}
-          onCheckedChange={onToggle}
-        />
-      }
-    />
-  );
-}
-
-function ServiceDetailHeader({
-  service,
-  status,
-  instanceCount,
-  endpointCount,
-  environmentCount,
-  onEdit,
-  onDelete,
-  onCopy,
-}: {
-  service: Service;
-  status: string;
-  instanceCount: number;
-  endpointCount: number;
-  environmentCount: number;
-  onEdit: () => void;
-  onDelete: () => void;
-  onCopy: () => void;
-}) {
-  return (
-    <div className="service-detail-header-new">
-      <div>
-        <Inline>
-          <h2>{service.displayName || service.name}</h2>
-          <StatusBadge status={status} />
-        </Inline>
-        <p className="service-detail-meta">
-          {service.name} · {environmentCount}{" "}
-          {environmentCount === 1 ? "environment" : "environments"} ·{" "}
-          {instanceCount} {instanceCount === 1 ? "instance" : "instances"} ·{" "}
-          {endpointCount} {endpointCount === 1 ? "endpoint" : "endpoints"}
-        </p>
-        {service.description ? (
-          <p className="service-detail-description">{service.description}</p>
-        ) : null}
-      </div>
-      <details className="service-actions-menu">
-        <summary aria-label="Service actions">
-          <MoreHorizontal size={18} />
-        </summary>
-        <div>
-          <Button onClick={onEdit} size="sm" type="button" variant="ghost">
-            Edit service
-          </Button>
-          <Button onClick={onCopy} size="sm" type="button" variant="ghost">
-            <Copy size={14} />
-            Copy ID
-          </Button>
-          <Button onClick={onDelete} size="sm" type="button" variant="danger">
-            Delete service
-          </Button>
-        </div>
-      </details>
-    </div>
-  );
-}
-
 function ServiceOverview({
-  environmentCount,
+  counts,
+  discoveryInsights,
+  discoveryNow,
   service,
+  discoveryEnvironment,
+  onNavigate,
   status,
-  instances,
-  endpoints,
   healthChecks,
   availability,
   events,
 }: {
-  environmentCount: number;
+  counts: React.ComponentProps<typeof EntitySummary>["items"];
+  discoveryInsights?: Service["discoveryInsights"];
+  discoveryNow: number;
   service: Service;
+  discoveryEnvironment?: string;
+  onNavigate: (id: string) => void;
   status: string;
-  instances: ServiceInstance[];
-  endpoints: Endpoint[];
   healthChecks: HealthCheck[];
   availability: ServicesWorkspaceProps["availability"];
   events: EventRecord[];
@@ -648,53 +571,66 @@ function ServiceOverview({
     ["7 days", availability.availability7d],
     ["30 days", availability.availability30d],
   ];
+  const observedHealth =
+    healthChecks.some((check) => check.enabled) &&
+    ["healthy", "degraded", "unhealthy"].includes(status);
   return (
-    <div className="service-section-new">
-      <StatGroup label="Service summary">
-        <Stat label="Environments" value={environmentCount} />
-        <Stat label="Instances" value={instances.length} />
-        <Stat label="Endpoints" value={endpoints.length} />
-        <Stat
-          label="Status"
-          value={status.charAt(0).toUpperCase() + status.slice(1)}
+    <div className="alauda-detail-stack">
+      <EntitySummary label="Service summary" items={counts} />
+      {discoveryInsights && (
+        <ServiceDiscoveryInsights
+          key={JSON.stringify([service.id, discoveryEnvironment])}
+          insights={discoveryInsights}
+          now={discoveryNow}
+          service={service.name}
+          environment={discoveryEnvironment}
+          onNavigate={onNavigate}
         />
-      </StatGroup>
-      <div className="service-summary-grid-new">
-        <Section title="Availability">
-          <div className="availability-summary-new">
-            {windows.map(([label, summary]) => (
-              <div key={label}>
-                <span>{label}</span>
-                <strong>
-                  {typeof summary?.availabilityPercent === "number"
-                    ? `${summary.availabilityPercent.toFixed(2)}%`
-                    : "No data"}
-                </strong>
-              </div>
-            ))}
-          </div>
+      )}
+      <div className="alauda-overview-columns">
+        <Section title="Availability" divider={false}>
+          <dl className="alauda-overview-availability">
+            {windows.map(([label, summary]) => {
+              const hasData =
+                typeof summary?.availabilityPercent === "number" &&
+                (observedHealth ||
+                  summary.incidentCount > 0 ||
+                  summary.downtimeSeconds > 0);
+              return (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd data-no-data={!hasData || undefined}>
+                    {hasData
+                      ? `${summary.availabilityPercent.toFixed(2)}%`
+                      : "No data"}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
         </Section>
-        <Section title="Monitoring">
+        <Section title="Monitoring" divider={false}>
           {healthChecks.length ? (
             <div className="compact-list-new">
               {healthChecks.slice(0, 4).map((check) => (
                 <div key={check.id}>
                   <strong>{check.name}</strong>
-                  <StatusBadge
+                  <StatusIndicator domain="configuration"
                     status={check.enabled ? "enabled" : "disabled"}
                   />
                 </div>
               ))}
             </div>
           ) : (
-            <EmptyState
-              title="No health monitoring"
-              description={`${service.displayName || service.name} has no health checks configured.`}
-            />
+            <EmptyState variant="inline" text="No health checks configured." />
           )}
         </Section>
       </div>
-      <Section title="Recent activity">
+      <Section
+        title="Recent activity"
+        divider={false}
+        className="alauda-overview-recent"
+      >
         {events.length ? (
           <ActivityList
             items={events.slice(0, 5).map((event) => ({
@@ -706,8 +642,9 @@ function ServiceOverview({
           />
         ) : (
           <EmptyState
-            title="No recent activity"
-            description="No events have been recorded for this service in the selected scope."
+            variant="inline"
+            icon={Clock}
+            text="No events recorded for this service in the selected scope."
           />
         )}
       </Section>
@@ -726,6 +663,7 @@ type InstanceWorkspaceProps = ServicesWorkspaceProps & {
 
 function ServiceInstances(props: InstanceWorkspaceProps) {
   const [selectedId, setSelectedId] = useState("");
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const selected = props.instances.find(
     (instance) => instance.id === selectedId,
   );
@@ -745,114 +683,168 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
       <SectionHeader
         title="Instances"
         action={
-          props.instances.length ? (
-            <Button
-              onClick={() => props.setShowAddRuntime(true)}
-              variant="primary"
-            >
-              <Plus size={16} />
-              Add instance
-            </Button>
-          ) : undefined
+          <Button
+            onClick={() => {
+              props.setError("");
+              props.setShowAddRuntime(true);
+            }}
+            variant="primary"
+          >
+            <Plus size={16} /> Add instance
+          </Button>
         }
       />
       {props.instances.length === 0 ? (
         <EmptyState
+          variant="section"
           title="No instances yet"
           description="Add an instance to register service addresses and endpoints."
-          action={
-            <Button
-              onClick={() => props.setShowAddRuntime(true)}
-              variant="primary"
-            >
-              <Plus size={14} />
-              Add instance
-            </Button>
-          }
         />
       ) : (
         <div className="grid gap-4">
-          {props.deployments.map((deployment) => {
-            const instances = props.instances.filter(
-              (instance) => instance.deploymentId === deployment.id,
+          {props.environments.map((environment) => {
+            const deployments = new Set(
+              props.deployments
+                .filter((item) => item.environmentId === environment.id)
+                .map((item) => item.id),
             );
+            const instances = props.instances.filter((instance) =>
+              deployments.has(instance.deploymentId),
+            );
+            if (!instances.length) return null;
+            const expanded = !collapsed.includes(environment.id);
+            const groupId = `instances-${environment.id}`;
             return (
-              <Section
-                key={deployment.id}
-                title={environmentName(
-                  props.environments,
-                  deployment.environmentId,
-                )}
-                description={pluralize(instances.length, "instance")}
-                divider={false}
-              >
-                <Table
-                  aria-label={`Instances in ${environmentName(props.environments, deployment.environmentId)}`}
-                >
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Instance</TableHead>
-                      <TableHead>Address</TableHead>
-                      <TableHead>Endpoints</TableHead>
-                      <TableHead>Monitoring</TableHead>
-                      <TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {instances.map((instance) => {
-                      const checks = props.healthChecks.filter(
-                        (check) => check.instanceId === instance.id,
-                      );
-                      const state = props.healthStates.find(
-                        (item) => item.instanceId === instance.id,
-                      );
-                      return (
-                        <TableRow key={instance.id}>
-                          <TableCell>
-                            <Button
-                              variant="link"
-                              onClick={() => openInstance(instance)}
-                              aria-label={`View details for ${instance.name}`}
-                            >
-                              {instance.name}
-                            </Button>
-                          </TableCell>
-                          <TableCell>
-                            {instance.address}
-                            {instance.port ? `:${instance.port}` : ""}
-                          </TableCell>
-                          <TableCell>
-                            {
-                              props.endpoints.filter(
-                                (endpoint) =>
-                                  endpoint.instanceId === instance.id,
-                              ).length
-                            }
-                          </TableCell>
-                          <TableCell>
-                            <span className="text-xs text-[var(--text-muted)]">
-                              {checks.length
-                                ? pluralize(checks.length, "health check")
-                                : "Not configured"}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge
-                              status={
-                                !instance.enabled
-                                  ? "disabled"
-                                  : state?.currentState
-                                    ? formatHealthState(state.currentState)
-                                    : "enabled"
+              <section key={environment.id} className="service-instance-group">
+                <h4 className="alauda-detail-subsection">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-controls={groupId}
+                    onClick={() =>
+                      setCollapsed((current) =>
+                        expanded
+                          ? [...current, environment.id]
+                          : current.filter((id) => id !== environment.id),
+                      )
+                    }
+                  >
+                    <ChevronRight size={16} aria-hidden="true" />
+                    <span className="alauda-truncate" title={environment.name}>
+                      {environment.name}
+                    </span>
+                    <span>{pluralize(instances.length, "instance")}</span>
+                  </button>
+                </h4>
+                <div id={groupId} hidden={!expanded}>
+                  <Table
+                    className="service-instance-table"
+                    aria-label={`Instances in ${environment.name}`}
+                  >
+                    <colgroup>
+                      <col />
+                      <col />
+                      <col />
+                      <col />
+                      <col />
+                    </colgroup>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Instance</TableHead>
+                        <TableHead>Address</TableHead>
+                        <TableHead numeric>Endpoints</TableHead>
+                        <TableHead>Monitoring</TableHead>
+                        <TableHead>Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {instances.map((instance) => {
+                        const checks = props.healthChecks.filter(
+                          (check) => check.instanceId === instance.id,
+                        );
+                        const state = props.healthStates.find(
+                          (item) => item.instanceId === instance.id,
+                        );
+                        const address = instance.port
+                          ? `${instance.address}:${instance.port}`
+                          : instance.address;
+                        return (
+                          <TableRow key={instance.id}>
+                            <TableCell>
+                              <Button
+                                variant="link"
+                                className="service-instance-link"
+                                onClick={() => openInstance(instance)}
+                                title={instance.name}
+                                aria-label={`View details for ${instance.name}`}
+                              >
+                                <span className="alauda-truncate">
+                                  {instance.name}
+                                </span>
+                              </Button>
+                            </TableCell>
+                            <TableCell>
+                              <div className="service-address">
+                                <code
+                                  className="alauda-truncate"
+                                  title={address}
+                                >
+                                  {address}
+                                </code>
+                                <IconButton
+                                  variant="ghost"
+                                  label={`Copy address for ${instance.name}`}
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(
+                                        address,
+                                      );
+                                      notify.success("Address copied", address);
+                                    } catch {
+                                      notify.error(
+                                        "Unable to copy address",
+                                        address,
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <Copy size={16} />
+                                </IconButton>
+                              </div>
+                            </TableCell>
+                            <TableCell numeric>
+                              {
+                                props.endpoints.filter(
+                                  (endpoint) =>
+                                    endpoint.instanceId === instance.id,
+                                ).length
                               }
-                            />
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </Section>
+                            </TableCell>
+                            <TableCell>
+                              <StatusIndicator
+                                domain="monitoring"
+                                status={checks.length ? "configured" : "not configured"}
+                                label={checks.length ? pluralize(checks.length, "health check") : undefined}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <HealthStatus
+                                status={
+                                  !instance.enabled
+                                    ? "disabled"
+                                    : state?.currentState
+                                      ? state.currentState
+                                      : undefined
+                                }
+                              />
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              </section>
             );
           })}
         </div>
@@ -924,7 +916,14 @@ function InstanceDetails(
         }
       }}
     >
-      <DialogContent size={editorOpen ? "md" : "lg"}>
+      <DialogContent
+        size={editorOpen ? "md" : "lg"}
+        density={
+          editorOpen || props.editingInstanceId === instance.id
+            ? undefined
+            : "compact"
+        }
+      >
         <DialogHeader>
           <DialogTitle>
             {editorOpen
@@ -947,7 +946,7 @@ function InstanceDetails(
           ) : (
             <>
               <Inline>
-                <StatusBadge
+                <StatusIndicator domain="configuration" variant="badge"
                   status={instance.enabled ? "enabled" : "disabled"}
                 />
                 <Button size="sm" variant="ghost" onClick={editInstance}>
@@ -994,21 +993,17 @@ function InstanceDetails(
                         <TableBody>
                           {endpoints.map((endpoint) => (
                             <TableRow key={endpoint.id}>
-                              <TableCell>
-                                {formatKind(endpoint.kind)}
-                              </TableCell>
+                              <TableCell>{formatKind(endpoint.kind)}</TableCell>
                               <TableCell>:{endpoint.port}</TableCell>
                               <TableCell>
-                                {endpointPath(
-                                  endpoint.kind,
-                                  endpoint.path,
-                                ) || "-"}
+                                {endpointPath(endpoint.kind, endpoint.path) ||
+                                  "-"}
                               </TableCell>
                               <TableCell>
                                 {endpoint.primary ? "Primary" : "-"}
                               </TableCell>
                               <TableCell>
-                                <StatusBadge
+                                <StatusIndicator domain="configuration"
                                   status={
                                     endpoint.enabled ? "enabled" : "disabled"
                                   }
@@ -1056,6 +1051,7 @@ function InstanceDetails(
                       </Table>
                     ) : (
                       <EmptyState
+                        variant="section"
                         title="No endpoints yet"
                         description="Add an endpoint for this instance."
                         action={
@@ -1096,6 +1092,7 @@ function InstanceDetails(
                       </>
                     ) : (
                       <EmptyState
+                        variant="section"
                         title="No monitoring configured"
                         description="Configure a health check for this instance."
                         action={
@@ -1261,16 +1258,15 @@ function ServiceIncidents({ incidents }: { incidents: Incident[] }) {
           {incidents.map((incident) => (
             <div key={incident.id}>
               <strong>{incident.reason}</strong>
-              <StatusBadge
-                status={incident.state
-                  .replace("INCIDENT_STATE_", "")
-                  .toLowerCase()}
+              <StatusIndicator domain="incident"
+                status={incident.state}
               />
             </div>
           ))}
         </div>
       ) : (
         <EmptyState
+          variant="section"
           title="No incidents"
           description="No incidents have been recorded for this service in the selected scope."
         />
@@ -1297,6 +1293,7 @@ function ServiceEvents({ events }: { events: EventRecord[] }) {
         </div>
       ) : (
         <EmptyState
+          variant="section"
           title="No events"
           description="No service events have been recorded in the selected scope."
         />
@@ -1308,6 +1305,7 @@ function ServiceEvents({ events }: { events: EventRecord[] }) {
 function ServiceFormDialog({
   open,
   title,
+  error,
   form,
   setForm,
   saving,
@@ -1316,6 +1314,7 @@ function ServiceFormDialog({
 }: {
   open: boolean;
   title: string;
+  error: string;
   form: ServiceForm;
   setForm: React.Dispatch<React.SetStateAction<ServiceForm>>;
   saving: boolean;
@@ -1324,7 +1323,7 @@ function ServiceFormDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
-      <DialogContent size="sm">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
@@ -1333,6 +1332,7 @@ function ServiceFormDialog({
         </DialogHeader>
         <form onSubmit={onSubmit}>
           <DialogBody>
+            {error ? <Alert tone="danger" title={error} /> : null}
             <div className="form-stack-new">
               <FormField label="Name">
                 <Input
@@ -1408,6 +1408,7 @@ function AddInstanceDialog(
         </DialogHeader>
         <form onSubmit={props.handleRegisterInstance}>
           <DialogBody>
+            {props.error ? <Alert tone="danger" title={props.error} /> : null}
             <div className="form-stack-new">
               <FormField label="Environment">
                 <Select
@@ -1429,7 +1430,7 @@ function AddInstanceDialog(
                   ))}
                 </Select>
               </FormField>
-              <div className="form-grid-new">
+              <div className="service-form-grid">
                 <FormField label="Instance name">
                   <Input
                     required
@@ -1649,24 +1650,26 @@ function HealthDialog(
           <DialogTitle>
             {check ? "Edit health check" : "Configure health"}
           </DialogTitle>
+          <DialogDescription>
+            Configure how Alauda monitors this service instance.
+          </DialogDescription>
         </DialogHeader>
-        <DialogBody>
-          <HealthCheckForm
-            key={props.editingHealthCheckId}
-            check={check}
-            instances={props.instances}
-            endpoints={props.endpoints}
-            serviceId={props.selectedServiceId}
-            initialInstanceId={props.healthTargetInstanceId}
-            instanceId={props.lockedInstanceId}
-            environmentId={props.selectedEnvironmentId}
-            onCancel={() => props.setEditingHealthCheckId("")}
-            onSaved={async () => {
-              props.setEditingHealthCheckId("");
-              await props.onHealthSaved();
-            }}
-          />
-        </DialogBody>
+        <HealthCheckForm
+          inDialog
+          key={props.editingHealthCheckId}
+          check={check}
+          instances={props.instances}
+          endpoints={props.endpoints}
+          serviceId={props.selectedServiceId}
+          initialInstanceId={props.healthTargetInstanceId}
+          instanceId={props.lockedInstanceId}
+          environmentId={props.selectedEnvironmentId}
+          onCancel={() => props.setEditingHealthCheckId("")}
+          onSaved={async () => {
+            props.setEditingHealthCheckId("");
+            await props.onHealthSaved();
+          }}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -1682,7 +1685,4 @@ function environmentName(environments: Environment[], id: string) {
 }
 function formatKind(value: string) {
   return getEndpointKindCapabilities(value)?.displayName ?? value;
-}
-function formatHealthState(value: string) {
-  return value.replace("HEALTH_STATE_", "").toLowerCase();
 }

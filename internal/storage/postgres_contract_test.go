@@ -48,6 +48,8 @@ func TestPostgresStorageContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	runSharedStorageContract(t, ctx, db)
+	runDiscoveryStorageContract(t, ctx, db)
+	runConsumerStorageContract(t, ctx, db)
 }
 
 func TestSQLiteStorageContract(t *testing.T) {
@@ -62,6 +64,8 @@ func TestSQLiteStorageContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	runSharedStorageContract(t, ctx, db)
+	runDiscoveryStorageContract(t, ctx, db)
+	runConsumerStorageContract(t, ctx, db)
 }
 
 func runSharedStorageContract(t *testing.T, ctx context.Context, db *Database) {

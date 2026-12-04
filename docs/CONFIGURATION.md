@@ -38,6 +38,26 @@ rateLimit:
   burst: 60
 ```
 
+## Discovery Insights
+
+```yaml
+discoveryInsights:
+  enabled: true
+  flushInterval: 15s
+  recentlyDiscoveredThreshold: 1h
+  inactiveThreshold: 24h
+  consumerTracking:
+    enabled: true
+    maxConsumersPerService: 1000
+    maxConsumerRelationships: 100000
+    maxConsumerNameLength: 128
+    maxConsumerNamespaceLength: 128
+```
+
+Durations must be positive. The inactivity threshold must exceed the recent threshold. Disabling collection preserves the stored counts and timestamps. This setting is independent of OpenTelemetry. See [Service Discovery Insights](SERVICE_DISCOVERY.md#service-discovery-insights) for classification, persistence, and visibility.
+
+Consumer limits must be positive. The identity lengths can be lowered to match the installation's naming policy, with 128 as the maximum. General `discoveryInsights.enabled: false` stops both kinds of collection. Setting only `consumerTracking.enabled: false` preserves consumer relationships and continues recording general discovery activity as historical unclassified. Lowering the cardinality limits preserves existing records and constrains new relationships. All Alauda replicas should use the same limits.
+
 ## Environment Variables
 
 | Variable                                  | Description                                   |

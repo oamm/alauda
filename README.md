@@ -2,6 +2,8 @@
 
 Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
 
+[Release notes for v0.3.0](docs/releases/v0.3.0.md) · [Changelog](CHANGELOG.md)
+
 Run Alauda with the public container image:
 
 ```sh
@@ -17,6 +19,8 @@ docker pull oamm/alauda:latest
 - `alauda` CLI for automation and public management workflows
 - PostgreSQL and SQLite-backed persistence
 - Runtime registration and service discovery workflows
+- Discovery Insights with persisted lookup counts, last discovery timestamps, and activity filters
+- Consumer Insights with optional caller identity, incoming and outgoing discovery relationships, and attribution coverage
 
 ## Web Console
 
@@ -25,6 +29,14 @@ docker pull oamm/alauda:latest
 ![Service inventory and endpoint detail](docs/assets/screenshots/alauda-service-inventory.png)
 
 ![Health check execution history](docs/assets/screenshots/alauda-health-results.png)
+
+## Discovery and Consumer Insights
+
+In Services, open a service's Overview to see its last recorded discovery, total discoveries, known consumers, and observed relationships. The service explorer can sort and filter by discovery activity independently of health.
+
+Clients can send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on discovery requests. Use the calling application's stable name across replicas. .NET applications using the companion Lynx SDK can set `ConsumerName` and `ConsumerNamespace` in `AddAlaudaClient`, or use `ALAUDA_CONSUMER_NAME` and `ALAUDA_CONSUMER_NAMESPACE`.
+
+Consumer identities are self-reported. A relationship records successful resolution through Alauda. It does not establish subsequent application traffic. See [Service Discovery](docs/SERVICE_DISCOVERY.md#consumer-insights) and [configuration](docs/CONFIGURATION.md#discovery-insights).
 
 ## Choose a Storage Provider
 

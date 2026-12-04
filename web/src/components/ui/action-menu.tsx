@@ -6,16 +6,18 @@ import { useRef } from "react";
 export function ActionMenu({
   label,
   items,
+  triggerClassName,
 }: {
   label: string;
-  items: Array<{ label: string; onSelect: () => void; disabled?: boolean }>;
+  triggerClassName?: string;
+  items: Array<{ label: string; onSelect: () => void; disabled?: boolean; destructive?: boolean }>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingAction = useRef<(() => void) | null>(null);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <IconButton ref={trigger} label={label} variant="ghost">
+        <IconButton ref={trigger} label={label} variant="ghost" className={triggerClassName}>
           <MoreHorizontal size={16} />
         </IconButton>
       </DropdownMenu.Trigger>
@@ -42,6 +44,7 @@ export function ActionMenu({
                 pendingAction.current = item.onSelect;
               }}
               disabled={item.disabled}
+              data-destructive={item.destructive || undefined}
               className="alauda-menu-item"
             >
               {item.label}

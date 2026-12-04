@@ -5,6 +5,7 @@ import (
 
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
 	"github.com/company/service-registry/internal/alerts"
+	"github.com/company/service-registry/internal/config"
 	healthsvc "github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
@@ -18,13 +19,17 @@ func RegisterConnectHandlers(mux *http.ServeMux, db *storage.Database) {
 
 // RegisterConnectHandlersWithMiddleware mounts generated ConnectRPC handlers through a wrapper.
 func RegisterConnectHandlersWithMiddleware(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler) {
+	registerConnectHandlers(mux, db, wrap, config.DefaultDiscoveryInsights())
+}
+
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions) {
 	alertRepo := storage.NewAlertRepository(db)
 	alertEngine := alerts.NewEngine(alertRepo, nil)
 
 	path, handler := registryv1connect.NewEnvironmentServiceHandler(&environmentHandler{repo: storage.NewEnvironmentRepository(db)})
 	mux.Handle(path, wrap(handler))
 
-	path, handler = registryv1connect.NewCatalogServiceHandler(&catalogHandler{repo: storage.NewServiceRepository(db)})
+	path, handler = registryv1connect.NewCatalogServiceHandler(&catalogHandler{repo: storage.NewServiceRepository(db), db: db, insights: insights})
 	mux.Handle(path, wrap(handler))
 
 	path, handler = registryv1connect.NewDeploymentServiceHandler(&deploymentHandler{repo: storage.NewDeploymentRepository(db)})
@@ -69,7 +74,9 @@ type environmentHandler struct {
 
 type catalogHandler struct {
 	registryv1connect.UnimplementedCatalogServiceHandler
-	repo *storage.ServiceRepository
+	repo     *storage.ServiceRepository
+	db       *storage.Database
+	insights insightsOptions
 }
 
 type deploymentHandler struct {

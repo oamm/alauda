@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -73,7 +74,9 @@ func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request
 		publicStorageError(w, err)
 		return
 	}
-	writeJSON(w, 201, publicServiceData(item))
+	data := publicServiceData(item)
+	data["discoveryInsights"] = insightsJSON(a.insights, discovery.Activity{}, time.Now().UTC())
+	writeJSON(w, 201, data)
 }
 func publicServiceData(item *v1.Service) map[string]any {
 	return map[string]any{"name": item.Name, "displayName": item.DisplayName, "description": item.Description, "tags": item.Tags, "metadata": item.Metadata, "id": item.Id, "healthStatus": "Unknown"}
@@ -136,6 +139,14 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 		}
 		data := publicServiceData(svc)
 		data["healthStatus"] = healthOrUnknown(snapshot.Services[svc.Id])
+		summary, err := a.services.ConsumerSummary(r.Context(), svc.Id, env.Id)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		insight := insightsJSON(a.insights, summary.Activity, time.Now().UTC())
+		insight.ConsumerInsights = consumerInsights(a.insights, summary)
+		data["discoveryInsights"] = insight
 		writeJSON(w, 200, data)
 		return
 	}

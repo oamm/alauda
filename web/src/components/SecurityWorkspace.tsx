@@ -1,3 +1,4 @@
+import { notify } from "./ui/sonner";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Copy, Plus, RefreshCw } from "lucide-react";
 
@@ -24,6 +25,7 @@ import {
   ActionMenu,
   Alert,
   Button,
+  IconButton,
   Checkbox,
   Dialog,
   DialogBody,
@@ -37,7 +39,7 @@ import {
   FormField,
   FormSection,
   Input,
-  PageHeader,
+  ContextualAction,
   Pagination,
   PasswordInput,
   ResourceList,
@@ -46,7 +48,7 @@ import {
   SectionHeader,
   Select,
   Skeleton,
-  StatusBadge,
+  StatusIndicator,
   Table,
   TableBody,
   TableCell,
@@ -87,10 +89,11 @@ function expiration(hours: string) {
 }
 
 function statusFor(enabled: boolean, expiresAt?: string, revokedAt?: string) {
-  if (revokedAt || !enabled) return <StatusBadge status="revoked" />;
+  if (revokedAt) return <StatusIndicator domain="security" status="revoked" />;
+  if (!enabled) return <StatusIndicator domain="security" status="disabled" />;
   if (expiresAt && Date.parse(expiresAt) <= Date.now())
-    return <StatusBadge status="expired" />;
-  return <StatusBadge status="active" />;
+    return <StatusIndicator domain="security" status="expired" />;
+  return <StatusIndicator domain="security" status="active" />;
 }
 
 function ScopeChoices({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
@@ -193,7 +196,6 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
   const [loading, setLoading] = useState(true);
   const [tokensLoading, setTokensLoading] = useState(false);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
 
   async function refresh() {
     setLoading(true);
@@ -231,7 +233,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         const created = await createUser(userForm);
         setUserForm(initialUser);
         setDialog(null);
-        setMessage(`Created user ${created.username}.`);
+        notify.success(`Created user ${created.username}.`);
         await refresh();
       } else if (dialog === "token") {
         const created = await createApiToken({
@@ -241,7 +243,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         setTokenForm(initialToken);
         setSecret(created.secret || "");
         if (!created.secret) setDialog(null);
-        setMessage("API token created.");
+        notify.success("API token created.");
         setTokens(await listApiTokens(ownerId));
       } else if (dialog === "key") {
         const created = await createApplicationKey({
@@ -252,7 +254,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         setKeyForm(initialKey);
         setSecret(created.secret || "");
         if (!created.secret) setDialog(null);
-        setMessage("Application key created.");
+        notify.success("Application key created.");
         setKeys(await listApplicationKeys());
       }
     } catch (err) {
@@ -279,7 +281,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
       }
       setDialog(null);
       setRevokeTarget(undefined);
-      setMessage(`${revokeTarget.name} revoked.`);
+      notify.success(`${revokeTarget.name} revoked.`);
     } catch (err) {
       setError(errorMessage(err, "Failed to revoke access"));
     } finally {
@@ -302,7 +304,6 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     setTab(next as SecurityTab);
     setSearch("");
     setStatusFilter("all");
-    setMessage("");
   }
   const matches = (parts: Array<string | undefined>) =>
     parts.join(" ").toLowerCase().includes(search.trim().toLowerCase());
@@ -328,7 +329,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
   const filtered = Boolean(search.trim()) || statusFilter !== "all";
   const userRows: Resource[] = users.filter((user) => matches([user.username, user.displayName, user.email, user.role]) &&
     (statusFilter === "all" || (user.enabled ? "active" : "disabled") === statusFilter)).map((user) => {
-    const status = <StatusBadge status={user.enabled ? "active" : "disabled"} />;
+    const status = <StatusIndicator domain="security" status={user.enabled ? "active" : "disabled"} />;
     return { id: user.id, title: <strong>{user.username}</strong>,
       description: <span>{user.displayName || user.email} · {user.role}</span>, status,
       cells: [<strong>{user.username}</strong>, user.displayName || "", user.email, user.role,
@@ -339,7 +340,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     statusMatches(token.enabled, token.expiresAt)).map((token) => {
     const status = statusFor(token.enabled, token.expiresAt);
     const action = token.enabled ? <ActionMenu label={`Actions for ${token.name}`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(token.id, "token", token.name) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(token.id, "token", token.name) },
     ]} /> : null;
     return { id: token.id, title: <strong>{token.name}</strong>,
       description: <span>{users.find((user) => user.id === token.userId)?.username || token.userId} · {token.scopes.join(", ")}</span>,
@@ -354,13 +355,13 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     statusMatches(key.enabled, key.expiresAt)).map((key) => {
     const status = statusFor(key.enabled, key.expiresAt);
     const action = key.enabled ? <ActionMenu label={`Actions for ${key.name}`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(key.id, "key", key.name) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(key.id, "key", key.name) },
     ]} /> : null;
     const access = key.environmentIds?.length ? key.environmentIds.map((id) =>
       environments.find((env) => env.id === id)?.key || id).join(", ") : "All environments";
     return { id: key.id, title: <strong>{key.name}</strong>,
       description: <span>{key.scopes.join(", ")} · {access}</span>, status, action,
-      cells: [<strong>{key.name}</strong>, key.scopes.join(", "), access,
+      cells: [<strong>{key.name}</strong>, <code>{key.scopes.join(", ")}</code>, <code>{access}</code>,
         key.createdAt ? formatTimestamp(key.createdAt) : "",
         key.expiresAt ? formatTimestamp(key.expiresAt) : "Never", status, action] };
   });
@@ -370,20 +371,24 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     const user = users.find((item) => item.id === session.userId)?.username || session.userId;
     const status = statusFor(!session.revokedAt, session.expiresAt, session.revokedAt);
     const action = !session.revokedAt ? <ActionMenu label={`Actions for ${user} session`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(session.id, "session", `${user} session`) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(session.id, "session", `${user} session`) },
     ]} /> : null;
     return { id: session.id, title: <strong>{user}</strong>,
       description: <span>{session.clientIp || "IP unknown"} · {session.userAgent || "Unknown client"}</span>, status, action,
       cells: [<strong>{user}</strong>, session.userAgent || "Unknown client",
-        session.clientIp || "", formatTimestamp(session.lastActivityAt),
+        <code>{session.clientIp || "—"}</code>, formatTimestamp(session.lastActivityAt),
         formatTimestamp(session.createdAt), formatTimestamp(session.expiresAt), status, action] };
   });
 
   return (
-    <section className="grid min-w-0 gap-3">
-      <PageHeader title="Security" description="Manage users, credentials, and active sessions." />
-      {error && !dialog ? <Alert tone="danger" title="Security data unavailable">{error}</Alert> : null}
-      {message && !dialog ? <Alert tone="success" title={message} /> : null}
+    <section className="grid min-w-0 gap-4">
+      {tab === "users" ? <ContextualAction label="Create user" icon={Plus}
+        onClick={() => { setError(""); setDialog("user"); }} /> : null}
+      {tab === "tokens" ? <ContextualAction label="Create API token" icon={Plus} disabled={!ownerId}
+        onClick={() => { setError(""); setDialog("token"); }} /> : null}
+      {tab === "keys" ? <ContextualAction label="Create application key" icon={Plus}
+        onClick={() => { setError(""); setDialog("key"); }} /> : null}
+      {error && !dialog ? <Alert tone="danger" title="Security data unavailable">{error}<div><Button onClick={() => { setError(""); void refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh security data"))); }}>Retry</Button></div></Alert> : null}
       <Tabs value={tab} onValueChange={changeTab} className="min-w-0">
         <TabsList aria-label="Security views">
           <TabsTrigger value="users">Users</TabsTrigger>
@@ -396,7 +401,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
             columns={["Username", "Name", "Email", "Role", "Created", "Status", "Actions"]}
             rows={userRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
             emptyTitle="No users" emptyDescription="Create a user to grant access."
-            action={<Button variant="primary" onClick={() => { setError(""); setDialog("user"); }}><Plus size={16} />Create user</Button>} />
+          />
         </TabsContent>
         <TabsContent value="tokens">
           <ResourceView title="API tokens" description="Personal credentials used to access Alauda APIs."
@@ -406,14 +411,14 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
               {users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
             </Select></FormField>{statusFilterControl}</>}
             emptyTitle="No API tokens" emptyDescription="Create a token for this user to access Alauda APIs."
-            action={<Button variant="primary" disabled={!ownerId} onClick={() => { setError(""); setDialog("token"); }}><Plus size={16} />Create API token</Button>} />
+          />
         </TabsContent>
         <TabsContent value="keys">
           <ResourceView title="Application keys" description="Credentials used by services and automation."
             columns={["Name", "Scopes", "Environment access", "Created", "Expires", "Status", "Actions"]}
             rows={keyRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
             emptyTitle="No application keys" emptyDescription="Create a key for service-to-service access or automation."
-            action={<Button variant="primary" onClick={() => { setError(""); setDialog("key"); }}><Plus size={16} />Create application key</Button>} />
+          />
         </TabsContent>
         <TabsContent value="sessions">
           <ResourceView title="Sessions" description="Review active sessions and revoke access you do not recognize."
@@ -424,7 +429,10 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         </TabsContent>
       </Tabs>
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) closeDialog(); }}>
-        <DialogContent size={dialog === "key" ? "lg" : "md"}>
+        <DialogContent
+          size={dialog === "key" ? "lg" : "md"}
+          density={secret ? "compact" : undefined}
+        >
           <DialogHeader>
             <DialogTitle>{secret ? `${dialog === "token" ? "API token" : "Application key"} created` :
               dialog === "revoke" ? "Revoke access" : dialog === "user" ? "Create user" :
@@ -440,7 +448,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
             <>
               <DialogBody><div className="flex min-w-0 items-center gap-2">
                 <code className="min-w-0 flex-1 break-all rounded border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-xs">{secret}</code>
-                <Button aria-label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret)}><Copy size={16} /></Button>
+                <IconButton label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret).then(() => notify.success("Copied to clipboard")).catch(() => notify.error("Unable to copy secret"))}><Copy size={16} /></IconButton>
               </div></DialogBody>
               <DialogFooter><Button variant="primary" onClick={closeDialog}>Done</Button></DialogFooter>
             </>

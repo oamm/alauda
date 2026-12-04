@@ -1,4 +1,11 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  isDiscoverySort,
+  servicePageSize,
+  serviceSortOptions,
+  sortServices,
+  type ServiceSort,
+} from "./lib/service-explorer";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import "./App.css";
 import {
@@ -10,6 +17,9 @@ import {
   type EndpointFormValue,
 } from "./lib/endpoint-form";
 import "./components/ui/ui.css";
+import "./components/ui/console.css";
+import "./components/ui/compact-detail.css";
+import "./components/ui/status-indicator.css";
 import { AppShell } from "./components/AppShell";
 import { SecurityWorkspace } from "./components/SecurityWorkspace";
 import {
@@ -17,24 +27,14 @@ import {
   Input,
   PasswordInput,
   Alert,
+  ConfirmationDialog,
+  LoadingState,
+  Toaster,
+  notify,
   Button as FormButton,
 } from "./components/ui";
-import { AvailabilityCard, MetricCard } from "./components/Cards";
-import {
-  EmptyState,
-  IconButton,
-  PageHeader,
-  ResourceLink,
-  StatusBadge,
-} from "./components/OperationsUI";
 import { ActiveView } from "./types";
-import {
-  formatActivityTimestamp,
-  formatDuration,
-  formatEventType,
-  formatTimestamp,
-  pluralize,
-} from "./utils/format";
+import { pluralize } from "./utils/format";
 import { RuntimeTopology } from "./components/RuntimeTopology";
 import { HealthWorkspace } from "./views/HealthWorkspace";
 import { HealthResultsPage } from "./components/HealthResultsPage";
@@ -54,6 +54,7 @@ import {
   deleteHealthCheck,
   deleteInstance,
   deleteService,
+  DiscoveryActivity,
   Endpoint,
   Environment,
   EventRecord,
@@ -67,15 +68,16 @@ import {
   getAvailability,
   getCurrentSession,
   listAlertPolicies,
-  listDeployments,
+  listDeploymentsPage,
   listEndpoints,
   listHealthChecks,
   listEnvironments,
   listEvents,
   listIncidents,
-  listInstances,
+  listInstancesPage,
   listNotificationChannels,
   listServices,
+  listServicesPage,
   login,
   logout,
   registerServiceInstance,
@@ -83,6 +85,7 @@ import {
   runHealthCheck,
   verifyIncidentRecovery,
   Service,
+  ServiceCatalogPage,
   setBearerToken,
   setAuthenticationFailureHandler,
   testNotificationChannel,
@@ -93,6 +96,26 @@ import {
   updateService,
   UserAccount,
 } from "./api";
+
+const emptyServicePage: Service[] = [];
+
+function mergeDiscoveryInsights(services: Service[], updates: Service[]) {
+  const byId = new Map(updates.map((service) => [service.id, service.discoveryInsights]));
+  let changed = false;
+  const next = services.map((service) => {
+    const incoming = byId.get(service.id);
+    const current = service.discoveryInsights;
+    if (!incoming || (
+      current?.lastDiscoveredAt === incoming.lastDiscoveredAt &&
+      current?.discoveryCount === incoming.discoveryCount &&
+      current?.trackingEnabled === incoming.trackingEnabled &&
+      current?.activityStatus === incoming.activityStatus
+    )) return service;
+    changed = true;
+    return { ...service, discoveryInsights: incoming };
+  });
+  return changed ? next : services;
+}
 
 function endpointMutationError(error: unknown, name: string): string {
   if (error instanceof APIError && error.code === "already_exists") {
@@ -116,7 +139,9 @@ function newRegistrationEndpoint(overrides: Partial<EndpointFormValue> = {}) {
   return newEndpoint([], overrides);
 }
 
-function healthStateViews(snapshot: Awaited<ReturnType<typeof getHealthStatus>>): HealthStateView[] {
+function healthStateViews(
+  snapshot: Awaited<ReturnType<typeof getHealthStatus>>,
+): HealthStateView[] {
   return Object.entries(snapshot.instances).map(([instanceId, status]) => ({
     instanceId,
     currentState: `HEALTH_STATE_${status.toUpperCase()}`,
@@ -129,9 +154,13 @@ function healthStateViews(snapshot: Awaited<ReturnType<typeof getHealthStatus>>)
 function AuthenticatedApp({
   onLogout,
   canAdmin,
+  canWriteCatalog,
+  canReadCatalog,
 }: {
   onLogout: () => Promise<void>;
   canAdmin: boolean;
+  canWriteCatalog: boolean;
+  canReadCatalog: boolean;
 }) {
   const initialPath = parseApplicationPath(window.location.pathname);
   const [activeView, setActiveView] = useState<ActiveView>(
@@ -140,9 +169,11 @@ function AuthenticatedApp({
       ? "dashboard"
       : initialPath.view,
   );
-  const [healthResultsRoute, setHealthResultsRoute] = useState(
-    window.location.pathname === "/health/results",
+  const [healthRoute, setHealthRoute] = useState(() =>
+    healthRouteFor(window.location.pathname),
   );
+  const healthResultsRoute =
+    activeView === "health" && healthRoute === "results";
   const [environments, setEnvironments] = useState<Environment[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [deployments, setDeployments] = useState<ServiceDeployment[]>([]);
@@ -172,8 +203,34 @@ function AuthenticatedApp({
   );
   const [serviceSearch, setServiceSearch] = useState("");
   const [serviceHealthFilter, setServiceHealthFilter] = useState("all");
+  const [discoveryActivity, setDiscoveryActivity] = useState<DiscoveryActivity | "all">("all");
+  const [discoveryNow, setDiscoveryNow] = useState(Date.now);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [discoveryRetry, setDiscoveryRetry] = useState(0);
+  const [serverServicePage, setServerServicePage] = useState<{
+    queryKey: string;
+    page: number;
+    result: ServiceCatalogPage;
+  }>();
+  const [serverServiceError, setServerServiceError] = useState<{ key: string; message: string }>();
+  const discoveryPoll = useRef<{ environmentId: string; ids: string[] }>();
   const [serviceTagFilter, setServiceTagFilter] = useState("");
   const [servicePage, setServicePage] = useState(1);
+  const [preferredServiceSort, setPreferredServiceSort] = useState<ServiceSort>(
+    () => {
+      const saved = localStorage.getItem("alauda.service-sort");
+      return (
+        serviceSortOptions.find(({ value }) => value === saved)?.value ??
+        "name-asc"
+      );
+    },
+  );
+  const [loadedCatalogScope, setLoadedCatalogScope] = useState<string>();
+  const [catalogError, setCatalogError] = useState("");
+  const [instanceCounts, setInstanceCounts] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
+  const initialServiceSelection = useRef(false);
   const [serviceTab, setServiceTab] = useState<
     | "overview"
     | "instances"
@@ -204,21 +261,34 @@ function AuthenticatedApp({
   const [alertsSection, setAlertsSection] = useState<"policies" | "channels">(
     "policies",
   );
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(
+    () => localStorage.getItem("alauda.theme") === "dark",
+  );
+  const [serviceDetailOpen, setServiceDetailOpen] = useState(
+    Boolean(initialPath.serviceId),
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const loadSequence = useRef(0);
+  const catalogScope = useRef("");
+  const [confirmation, setConfirmation] = useState<{
+    title: string;
+    description: string;
+    run: () => Promise<void>;
+  }>();
+  const [confirming, setConfirming] = useState(false);
+  const [confirmationError, setConfirmationError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [catalogUnavailable, setCatalogUnavailable] = useState(false);
   const [savingService, setSavingService] = useState(false);
   const [savingRegistration, setSavingRegistration] = useState(false);
   const [savingRuntimeEdit, setSavingRuntimeEdit] = useState(false);
-  const [savingHealthCheck, setSavingHealthCheck] = useState(false);
   const [savingChannel, setSavingChannel] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [bulkActionRunning, setBulkActionRunning] = useState(false);
   const [resolvingIncidentId, setResolvingIncidentId] = useState("");
   const [incidentActionMessage, setIncidentActionMessage] = useState("");
   const [testingChannelId, setTestingChannelId] = useState("");
-  const [testResult, setTestResult] = useState("");
   const [authToken] = useState("");
-  const [authMessage, setAuthMessage] = useState("");
   const [error, setError] = useState("");
   const [registrationSuccess, setRegistrationSuccess] = useState("");
   const [registeredRuntime, setRegisteredRuntime] = useState<{
@@ -282,7 +352,6 @@ function AuthenticatedApp({
     setBearerToken(authToken);
   }, [authToken]);
 
-
   const selectedServiceDeployments = useMemo(
     () =>
       deployments.filter(
@@ -335,48 +404,132 @@ function AuthenticatedApp({
       ),
     [selectedServiceInstances],
   );
-  const servicePageSize = 25;
+  const catalogReady = loadedCatalogScope === selectedEnvironmentId;
+  const canSortByInstances =
+    catalogReady && instanceCounts.size === services.length;
+  const serviceSort =
+    !canSortByInstances && preferredServiceSort.startsWith("instances-")
+      ? "name-asc"
+      : preferredServiceSort;
+  const serverDiscoveryCatalog = discoveryActivity !== "all" || isDiscoverySort(serviceSort);
+  const environmentKey = environments.find(({ id }) => id === selectedEnvironmentId)?.key;
+  const discoveryPageParams = useMemo(() => ({
+    ...(environmentKey ? { environment: environmentKey } : {}),
+    sort: serviceSort,
+    ...(discoveryActivity === "all" ? {} : { discoveryActivity }),
+    ...(serviceSearch.trim() ? { search: serviceSearch.trim() } : {}),
+    ...(serviceTagFilter.trim() ? { tag: serviceTagFilter.trim() } : {}),
+    ...(serviceHealthFilter === "all" ? {} : { health: serviceHealthFilter }),
+  }), [environmentKey, serviceSort, discoveryActivity, serviceSearch, serviceTagFilter, serviceHealthFilter]);
+  const discoveryQueryKey = JSON.stringify(discoveryPageParams);
   const filteredServices = useMemo(() => {
     const query = serviceSearch.trim().toLowerCase();
     const tagQuery = serviceTagFilter.trim().toLowerCase();
-    return services.filter((service) => {
-      const searchText = [
-        service.name,
-        service.displayName,
-        service.description,
-        formatMap(service.tags),
-        formatMap(service.metadata),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (query && !searchText.includes(query)) {
+    if (!catalogReady) return [];
+    const matching = services.filter((service) => {
+      if (query) {
+        const searchText = [
+          service.name,
+          service.displayName,
+          service.description,
+          formatMap(service.tags),
+          formatMap(service.metadata),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!searchText.includes(query)) return false;
+      }
+      if (tagQuery && !formatMap(service.tags).toLowerCase().includes(tagQuery))
         return false;
-      }
-      if (
-        tagQuery &&
-        !formatMap(service.tags).toLowerCase().includes(tagQuery)
-      ) {
-        return false;
-      }
-      if (serviceHealthFilter === "all") {
-        return true;
-      }
-      const serviceStatus = serviceOperationalStatus(service);
-      return serviceHealthFilter === serviceStatus;
+      return (
+        serviceHealthFilter === "all" ||
+        serviceHealthFilter === serviceOperationalStatus(service)
+      );
     });
+    return sortServices(matching, isDiscoverySort(serviceSort) ? "name-asc" : serviceSort, instanceCounts);
   }, [
+    catalogReady,
+    instanceCounts,
     serviceHealthFilter,
     serviceSearch,
+    serviceSort,
     serviceTagFilter,
     services,
   ]);
-  const servicePageCount = Math.max(
-    1,
-    Math.ceil(filteredServices.length / servicePageSize),
+  const duplicateServiceNames = useMemo(() => {
+    const names = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const service of services) {
+      const name = service.displayName || service.name;
+      if (names.has(name)) duplicates.add(name);
+      names.add(name);
+    }
+    return duplicates;
+  }, [services]);
+  const currentServerQuery = serverServicePage?.queryKey === discoveryQueryKey ? serverServicePage : undefined;
+  const serviceTotal = serverDiscoveryCatalog ? currentServerQuery?.result.totalSize : filteredServices.length;
+  const servicePageCount = serviceTotal === undefined ? servicePage : Math.max(1, Math.ceil(serviceTotal / servicePageSize));
+  const currentServicePage = Math.min(servicePage, servicePageCount);
+  const currentServerPage = currentServerQuery?.page === currentServicePage ? currentServerQuery.result : undefined;
+  const localServicePage = useMemo(
+    () =>
+      filteredServices.slice(
+        (currentServicePage - 1) * servicePageSize,
+        currentServicePage * servicePageSize,
+      ),
+    [currentServicePage, filteredServices],
   );
-  const visibleServices = filteredServices.slice(
-    (servicePage - 1) * servicePageSize,
-    servicePage * servicePageSize,
+  const visibleServices = serverDiscoveryCatalog ? currentServerPage?.services ?? emptyServicePage : localServicePage;
+  const remotePageKey = `${discoveryQueryKey}:${currentServicePage}`;
+  const discoveryPageError = serverDiscoveryCatalog && serverServiceError?.key === remotePageKey
+    ? serverServiceError.message : "";
+
+  useEffect(() => {
+    if (activeView !== "services" || !catalogReady || !serverDiscoveryCatalog) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void listServicesPage({
+        ...discoveryPageParams,
+        pageSize: String(servicePageSize),
+        pageToken: String((currentServicePage - 1) * servicePageSize),
+      }, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setServerServicePage({ queryKey: discoveryQueryKey, page: currentServicePage, result });
+          setServerServiceError(undefined);
+          setServices((current) => mergeDiscoveryInsights(current, result.services));
+        })
+        .catch((err: unknown) => {
+          if (!controller.signal.aborted) setServerServiceError({
+            key: remotePageKey,
+            message: err instanceof Error ? err.message : "Unable to load services by discovery activity.",
+          });
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeView, catalogReady, serverDiscoveryCatalog, discoveryPageParams, discoveryQueryKey, remotePageKey,
+    currentServicePage, catalogRevision, discoveryNow, discoveryRetry]);
+
+  useEffect(() => {
+    if (activeView !== "services" || !catalogReady || !services.some(({ discoveryInsights }) => discoveryInsights)) {
+      discoveryPoll.current = undefined;
+      return;
+    }
+    const ids = new Set(serverDiscoveryCatalog ? [] : visibleServices.map(({ id }) => id));
+    if (selectedServiceId && (!serverDiscoveryCatalog || !visibleServices.some(({ id }) => id === selectedServiceId))) {
+      ids.add(selectedServiceId);
+    }
+    discoveryPoll.current = { environmentId: selectedEnvironmentId, ids: [...ids] };
+  }, [activeView, catalogReady, services, visibleServices, selectedServiceId, selectedEnvironmentId, serverDiscoveryCatalog]);
+  const visibleServiceIds = useMemo(
+    () => new Set(visibleServices.map(({ id }) => id)),
+    [visibleServices],
+  );
+  const visibleBulkServiceIds = selectedBulkServiceIds.filter((id) =>
+    visibleServiceIds.has(id),
   );
   const filteredIncidents = useMemo(() => {
     const query = incidentSearch.trim().toLowerCase();
@@ -445,7 +598,7 @@ function AuthenticatedApp({
   );
 
   async function loadCatalog(environmentId = selectedEnvironmentId) {
-    setError("");
+    const sequence = ++loadSequence.current;
     const nextEnvironments = await listEnvironments();
     const environmentKey = nextEnvironments.find(
       (environment) => environment.id === environmentId,
@@ -473,48 +626,66 @@ function AuthenticatedApp({
         ? listAlertPolicies({ environmentId: environmentId || undefined })
         : Promise.resolve([]),
     ]);
+    const deploymentPage = await listDeploymentsPage({
+      environmentId: environmentId || undefined,
+    });
+    const visibleServiceIDs = new Set(nextServices.map(({ id }) => id));
+    const scopedDeployments = (deploymentPage.deployments ?? []).filter(
+      ({ serviceId }) => visibleServiceIDs.has(serviceId),
+    );
+    const instancePages = await Promise.all(
+      scopedDeployments.map(({ id }) => listInstancesPage(id)),
+    );
+    const nextInstances = instancePages.flatMap(
+      ({ instances }) => instances ?? [],
+    );
+    const counts = new Map<string, number>();
+    if (!deploymentPage.pagination?.nextPageToken) {
+      for (const id of visibleServiceIDs) counts.set(id, 0);
+      for (const [index, page] of instancePages.entries()) {
+        const { serviceId } = scopedDeployments[index];
+        const current = counts.get(serviceId);
+        if (page.pagination?.nextPageToken) counts.delete(serviceId);
+        else if (current !== undefined)
+          counts.set(serviceId, current + (page.instances?.length ?? 0));
+      }
+    }
+    const nextEndpoints = (
+      await Promise.all(
+        nextInstances.map((instance) => listEndpoints(instance.id)),
+      )
+    ).flat();
+    if (
+      sequence !== loadSequence.current ||
+      environmentId !== catalogScope.current
+    )
+      return;
     setEnvironments(nextEnvironments);
-    setServices(nextServices.map((service) => ({
-      ...service,
-      healthStatus: (nextStatus.services[service.id] || "Unknown") as Service["healthStatus"],
-    })));
+    setServices(
+      nextServices.map((service) => ({
+        ...service,
+        healthStatus: (nextStatus.services[service.id] ||
+          "Unknown") as Service["healthStatus"],
+      })),
+    );
     setHealthChecks(nextHealthChecks);
     setIncidents(nextIncidents);
     setEvents(nextEvents);
     setAvailability(nextAvailability);
     setNotificationChannels(nextChannels);
     setAlertPolicies(nextPolicies);
-    const nextDeployments = await listDeployments({
-      environmentId: environmentId || undefined,
-    });
-    const visibleServiceIDs = new Set(
-      nextServices.map((service) => service.id),
-    );
-    const scopedDeployments = nextDeployments.filter((deployment) =>
-      visibleServiceIDs.has(deployment.serviceId),
-    );
-    const nextInstances = (
-      await Promise.all(
-        scopedDeployments.map((deployment) => listInstances(deployment.id)),
-      )
-    ).flat();
-    const nextEndpoints = (
-      await Promise.all(
-        nextInstances.map((instance) => listEndpoints(instance.id)),
-      )
-    ).flat();
     const nextHealthStates = healthStateViews(nextStatus);
     setDeployments(scopedDeployments);
     setInstances(nextInstances);
     setEndpoints(nextEndpoints);
     setHealthStates(nextHealthStates);
-    setSelectedServiceId((current) => {
-      if (nextServices.some((service) => service.id === current)) {
-        return current;
-      }
-      return nextServices[0]?.id ?? "";
-    });
-    setServicePage(1);
+    setLoadedCatalogScope(environmentId);
+    setInstanceCounts(counts);
+    setCatalogRevision((current) => current + 1);
+    setDiscoveryNow(Date.now());
+    setCatalogError("");
+    setCatalogUnavailable(false);
+    setLoading(false);
   }
 
   async function loadOperationalData(environmentId = selectedEnvironmentId) {
@@ -529,31 +700,63 @@ function AuthenticatedApp({
   }
 
   useEffect(() => {
-    loadCatalog()
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "Failed to load catalog");
-      })
-      .finally(() => setLoading(false));
+    const request = loadCatalog();
+    const sequence = loadSequence.current;
+    void request.catch((err: unknown) => {
+      if (sequence !== loadSequence.current) return;
+      setError(err instanceof Error ? err.message : "Failed to load catalog");
+      setCatalogError(
+        err instanceof Error ? err.message : "Failed to load catalog",
+      );
+      setCatalogUnavailable(true);
+      setLoading(false);
+    });
   }, []);
 
   useEffect(() => {
     if (!environments.length) return;
+    const controller = new AbortController();
     const timer = window.setInterval(async () => {
-      const environmentKey = environments.find((item) => item.id === selectedEnvironmentId)?.key;
+      const environmentKey = environments.find(
+        (item) => item.id === selectedEnvironmentId,
+      )?.key;
+      setDiscoveryNow(Date.now());
+      const poll = discoveryPoll.current;
+      if (poll?.environmentId === selectedEnvironmentId && poll.ids.length) {
+        void listServicesPage({
+          ...(environmentKey ? { environment: environmentKey } : {}),
+          ids: poll.ids.join(","),
+          pageSize: String(poll.ids.length),
+        }, controller.signal).then(({ services: updates }) => {
+          if (!controller.signal.aborted && selectedEnvironmentId === catalogScope.current) {
+            setServices((current) => mergeDiscoveryInsights(current, updates));
+          }
+        }).catch(() => undefined);
+      }
       try {
         const snapshot = await getHealthStatus(environmentKey);
-        setServices((current) => current.map((service) => ({
-          ...service,
-          healthStatus: (snapshot.services[service.id] || "Unknown") as Service["healthStatus"],
-        })));
+        if (selectedEnvironmentId !== catalogScope.current) return;
+        setServices((current) =>
+          current.map((service) => ({
+            ...service,
+            healthStatus: (snapshot.services[service.id] ||
+              "Unknown") as Service["healthStatus"],
+          })),
+        );
         setHealthStates(healthStateViews(snapshot));
       } catch {
-        setServices((current) => current.map((service) => ({ ...service, healthStatus: "Unknown" })));
+        if (selectedEnvironmentId !== catalogScope.current) return;
+        setServices((current) =>
+          current.map((service) => ({ ...service, healthStatus: "Unknown" })),
+        );
         setHealthStates([]);
         setError("Current health is unavailable.");
       }
     }, 30_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
   }, [environments, selectedEnvironmentId]);
 
   useEffect(() => {
@@ -563,7 +766,8 @@ function AuthenticatedApp({
     source.addEventListener("registry-event", (message) => {
       const event = JSON.parse((message as MessageEvent).data) as EventRecord;
       setEvents((current) => [event, ...current].slice(0, 100));
-      loadCatalog().catch(() => undefined);
+      if (selectedEnvironmentId === catalogScope.current)
+        void loadCatalog().catch(() => undefined);
     });
     source.onerror = () => {
       source.close();
@@ -573,11 +777,40 @@ function AuthenticatedApp({
 
   useEffect(() => {
     setServicePage(1);
-  }, [serviceHealthFilter, serviceSearch, serviceTagFilter]);
+  }, [
+    selectedEnvironmentId,
+    serviceHealthFilter,
+    discoveryActivity,
+    serviceSearch,
+    preferredServiceSort,
+    serviceTagFilter,
+  ]);
 
   useEffect(() => {
     setServicePage((current) => Math.min(current, servicePageCount));
   }, [servicePageCount]);
+
+  useEffect(() => {
+    setSelectedBulkServiceIds((current) => (current.length ? [] : current));
+  }, [
+    activeView,
+    selectedEnvironmentId,
+    serviceHealthFilter,
+    discoveryActivity,
+    serviceSearch,
+    preferredServiceSort,
+    serviceSort,
+    serviceTagFilter,
+    currentServicePage,
+  ]);
+
+  useEffect(() => {
+    setSelectedBulkServiceIds((current) =>
+      current.every((id) => visibleServiceIds.has(id))
+        ? current
+        : current.filter((id) => visibleServiceIds.has(id)),
+    );
+  }, [visibleServiceIds]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -587,9 +820,10 @@ function AuthenticatedApp({
           ? "dashboard"
           : path.view,
       );
-      setHealthResultsRoute(window.location.pathname === "/health/results");
+      setHealthRoute(healthRouteFor(window.location.pathname));
+      setServiceDetailOpen(Boolean(path.serviceId));
       if (path.serviceId) setSelectedServiceId(path.serviceId);
-      if (path.serviceTab) setServiceTab(path.serviceTab);
+      setServiceTab(path.serviceTab);
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -597,13 +831,23 @@ function AuthenticatedApp({
 
   useEffect(() => {
     const nextPath =
-      activeView === "health" && healthResultsRoute
-        ? "/health/results"
-        : applicationPath(activeView, selectedServiceId, serviceTab);
+      activeView === "health" && healthRoute !== "overview"
+        ? `/health/${healthRoute}`
+        : applicationPath(
+            activeView,
+            serviceDetailOpen ? selectedServiceId : "",
+            serviceTab,
+          );
     if (window.location.pathname !== nextPath) {
       window.history.replaceState({}, "", nextPath);
     }
-  }, [activeView, selectedServiceId, serviceTab, healthResultsRoute]);
+  }, [
+    activeView,
+    selectedServiceId,
+    serviceDetailOpen,
+    serviceTab,
+    healthRoute,
+  ]);
 
   function navigateHealthResults(
     serviceId?: string,
@@ -617,7 +861,7 @@ function AuthenticatedApp({
     if (instanceId) params.set("instanceId", instanceId);
     if (environmentId) params.set("environmentId", environmentId);
     setActiveView("health");
-    setHealthResultsRoute(true);
+    setHealthRoute("results");
     window.history.pushState(
       {},
       "",
@@ -626,17 +870,42 @@ function AuthenticatedApp({
   }
   function navigateTo(view: ActiveView) {
     if (!canAdmin && (view === "alerts" || view === "security")) return;
-    setHealthResultsRoute(false);
+    setHealthRoute("overview");
     setActiveView(view);
-    const nextPath = applicationPath(
-      view,
-      view === "services" ? selectedServiceId : "",
-      serviceTab,
-    );
+    setServiceDetailOpen(false);
+    const nextPath = applicationPath(view, "", serviceTab);
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, "", nextPath);
     }
   }
+
+  function openService(id: string) {
+    setSelectedServiceId(id);
+    setServiceDetailOpen(true);
+    const path = applicationPath("services", id, serviceTab);
+    if (activeView === "services" && window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+  }
+
+  useEffect(() => {
+    if (!catalogReady) return;
+    if (!initialServiceSelection.current) {
+      if (serverDiscoveryCatalog && !currentServerPage) return;
+      initialServiceSelection.current = true;
+      if (!selectedServiceId) {
+        setSelectedServiceId(visibleServices[0]?.id ?? "");
+        return;
+      }
+    }
+    if (
+      selectedServiceId &&
+      !services.some(({ id }) => id === selectedServiceId)
+    ) {
+      setSelectedServiceId("");
+      setServiceDetailOpen(false);
+    }
+  }, [catalogReady, currentServerPage, selectedServiceId, serverDiscoveryCatalog, services, visibleServices]);
 
   async function navigateServiceHealth(
     serviceId: string,
@@ -644,9 +913,9 @@ function AuthenticatedApp({
   ) {
     if (environmentId !== selectedEnvironmentId)
       await handleEnvironmentChange(environmentId);
-    setSelectedServiceId(serviceId);
+    openService(serviceId);
     setServiceTab("health");
-    setHealthResultsRoute(false);
+    setHealthRoute("overview");
     setActiveView("services");
     window.history.pushState(
       {},
@@ -667,34 +936,74 @@ function AuthenticatedApp({
   }, [environments, selectedEnvironmentId, selectedServiceId]);
 
   useEffect(() => {
-    if (!selectedServiceId) {
-      setServiceAvailability({});
-      return;
-    }
-    getAvailability({
+    let active = true;
+    setServiceAvailability({});
+    if (!selectedServiceId || activeView !== "services") return;
+    void getAvailability({
       environmentId: selectedEnvironmentId || undefined,
       serviceId: selectedServiceId,
     })
-      .then(setServiceAvailability)
-      .catch(() => setServiceAvailability({}));
-  }, [selectedEnvironmentId, selectedServiceId]);
+      .then((value) => {
+        if (active) setServiceAvailability(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeView, selectedEnvironmentId, selectedServiceId]);
 
-  async function handleEnvironmentChange(environmentId: string) {
-    setSelectedEnvironmentId(environmentId);
-    setLoading(true);
+  async function refreshCatalog(environmentId = selectedEnvironmentId) {
+    setError("");
+    setCatalogError("");
+    setRefreshing(true);
     try {
       await loadCatalog(environmentId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load catalog");
+      if (environmentId !== catalogScope.current) return;
+      const message =
+        err instanceof Error ? err.message : "Failed to load catalog";
+      setCatalogError(message);
+      if (activeView !== "services") setError(message);
     } finally {
-      setLoading(false);
+      setRefreshing(false);
+    }
+  }
+
+  async function handleEnvironmentChange(environmentId: string) {
+    catalogScope.current = environmentId;
+    setSelectedEnvironmentId(environmentId);
+    setServicePage(1);
+    await refreshCatalog(environmentId);
+  }
+
+  function requestDeletion(
+    title: string,
+    description: string,
+    run: () => Promise<void>,
+  ) {
+    setConfirmationError("");
+    setConfirmation({ title, description, run });
+  }
+
+  async function confirmDeletion() {
+    if (!confirmation || confirming) return;
+    setConfirmationError("");
+    setConfirming(true);
+    try {
+      await confirmation.run();
+      setConfirmation(undefined);
+    } catch (err) {
+      setConfirmationError(
+        err instanceof Error ? err.message : "Deletion failed.",
+      );
+    } finally {
+      setConfirming(false);
     }
   }
 
   async function handleLogout() {
     await onLogout();
   }
-
 
   async function handleCreateService(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -703,10 +1012,11 @@ function AuthenticatedApp({
     try {
       const service = await createService(serviceForm);
       setServiceForm({ name: "", displayName: "", description: "" });
-      await loadCatalog(selectedEnvironmentId);
-      setSelectedServiceId(service.id);
-      setServiceTab("overview");
       setShowCreateService(false);
+      notify.success("Service created", service.displayName || service.name);
+      await refreshCatalog();
+      setServiceTab("overview");
+      openService(service.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create service");
     } finally {
@@ -730,9 +1040,10 @@ function AuthenticatedApp({
         tags: current.tags ?? {},
         metadata: current.metadata ?? {},
       });
-      await loadCatalog(selectedEnvironmentId);
       setSelectedServiceId(service.id);
       setEditingServiceId("");
+      notify.success("Service updated", service.displayName || service.name);
+      await refreshCatalog();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update service");
     } finally {
@@ -740,24 +1051,20 @@ function AuthenticatedApp({
     }
   }
 
-  async function handleDeleteService(service: Service) {
-    const confirmed = window.confirm(
-      `Delete service ${service.displayName || service.name}?`,
+  function handleDeleteService(service: Service) {
+    requestDeletion(
+      `Delete ${service.displayName || service.name}?`,
+      "This permanently removes the service from the registry.",
+      async () => {
+        await deleteService(service.id);
+        setEditingServiceId("");
+        setSelectedBulkServiceIds((current) =>
+          current.filter((id) => id !== service.id),
+        );
+        notify.success("Service deleted", service.displayName || service.name);
+        await refreshCatalog();
+      },
     );
-    if (!confirmed) {
-      return;
-    }
-    setSavingService(true);
-    setError("");
-    try {
-      await deleteService(service.id);
-      await loadCatalog(selectedEnvironmentId);
-      setEditingServiceId("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete service");
-    } finally {
-      setSavingService(false);
-    }
   }
 
   function updateRegistrationEndpoint(
@@ -872,7 +1179,8 @@ function AuthenticatedApp({
         metadata: current?.metadata ?? {},
       });
       setEditingInstanceId("");
-      await loadCatalog(selectedEnvironmentId);
+      notify.success("Instance updated");
+      await refreshCatalog();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to update instance",
@@ -889,30 +1197,15 @@ function AuthenticatedApp({
     const relatedChecks = healthChecks.filter(
       (check) => check.instanceId === instance.id,
     ).length;
-    const confirmed = window.confirm(
-      `Delete instance ${instance.name}?\n\nThis will also remove:\n- ${pluralize(
-        relatedEndpoints,
-        "endpoint",
-      )}\n- ${pluralize(
-        relatedChecks,
-        "health check",
-      )}\n\nExisting incident/event history will be preserved where appropriate.`,
+    requestDeletion(
+      `Delete instance ${instance.name}?`,
+      `This removes ${pluralize(relatedEndpoints, "endpoint")} and ${pluralize(relatedChecks, "health check")}.`,
+      async () => {
+        await deleteInstance(instance.id);
+        notify.success("Instance deleted", instance.name);
+        await refreshCatalog();
+      },
     );
-    if (!confirmed) {
-      return;
-    }
-    setSavingRuntimeEdit(true);
-    setError("");
-    try {
-      await deleteInstance(instance.id);
-      await loadCatalog(selectedEnvironmentId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to delete instance",
-      );
-    } finally {
-      setSavingRuntimeEdit(false);
-    }
   }
 
   async function handleUpdateEndpoint(event: FormEvent<HTMLFormElement>) {
@@ -979,50 +1272,31 @@ function AuthenticatedApp({
     setEditingHealthCheckId(check.id);
   }
 
-  async function handleDeleteHealthCheck(check: HealthCheck) {
-    const confirmed = window.confirm(`Delete health check ${check.name}?`);
-    if (!confirmed) {
-      return;
-    }
-    setSavingHealthCheck(true);
-    setError("");
-    try {
-      await deleteHealthCheck(check.id);
-      await loadCatalog(selectedEnvironmentId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to delete health check",
-      );
-    } finally {
-      setSavingHealthCheck(false);
-    }
+  function handleDeleteHealthCheck(check: HealthCheck) {
+    requestDeletion(
+      `Delete health check ${check.name}?`,
+      "This removes the health check configuration.",
+      async () => {
+        await deleteHealthCheck(check.id);
+        notify.success("Health check deleted", check.name);
+        await refreshCatalog();
+      },
+    );
   }
 
   async function handleDeleteEndpoint(endpoint: Endpoint) {
     const relatedChecks = healthChecks.filter(
       (check) => check.endpointId === endpoint.id,
     ).length;
-    const confirmed = window.confirm(
-      `Delete endpoint ${endpoint.name}?\n\nThis will also remove or detach:\n- ${pluralize(
-        relatedChecks,
-        "health check",
-      )}\n\nExisting incident/event history will be preserved where appropriate.`,
+    requestDeletion(
+      `Delete endpoint ${endpoint.name}?`,
+      `This also removes or detaches ${pluralize(relatedChecks, "health check")}.`,
+      async () => {
+        await deleteEndpoint(endpoint.id);
+        notify.success("Endpoint deleted", endpoint.name);
+        await refreshCatalog();
+      },
     );
-    if (!confirmed) {
-      return;
-    }
-    setSavingRuntimeEdit(true);
-    setError("");
-    try {
-      await deleteEndpoint(endpoint.id);
-      await loadCatalog(selectedEnvironmentId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to delete endpoint",
-      );
-    } finally {
-      setSavingRuntimeEdit(false);
-    }
   }
 
   async function handleRegisterInstance(event: FormEvent<HTMLFormElement>) {
@@ -1083,8 +1357,8 @@ function AuthenticatedApp({
         endpoints: [newRegistrationEndpoint()],
       }));
       setRegistrationStep(0);
-      await loadCatalog(selectedEnvironmentId);
-      setSelectedServiceId(serviceId);
+
+      openService(serviceId);
       setServiceTab("instances");
       if (!registration.instance) {
         throw new Error("Registration returned no instance");
@@ -1096,9 +1370,10 @@ function AuthenticatedApp({
         endpoints: registration.endpoints ?? [],
       });
       setRegistrationSuccess("Instance added successfully.");
-      setAuthMessage(
+      notify.success(
         `Instance added successfully: ${registration.instance.name}.`,
       );
+      await refreshCatalog();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to register service",
@@ -1115,38 +1390,55 @@ function AuthenticatedApp({
   }
 
   async function handleDeleteSelectedServices() {
-    if (selectedBulkServiceIds.length === 0) {
+    if (!canWriteCatalog || visibleBulkServiceIds.length === 0) {
       return;
     }
-    const confirmed = window.confirm(
-      `Delete ${pluralize(selectedBulkServiceIds.length, "selected service")}?`,
+    const targets = services.filter((service) =>
+      visibleBulkServiceIds.includes(service.id),
     );
-    if (!confirmed) {
-      return;
-    }
-    setBulkActionRunning(true);
-    setError("");
-    try {
-      await Promise.all(selectedBulkServiceIds.map((id) => deleteService(id)));
-      setSelectedBulkServiceIds([]);
-      await loadCatalog(selectedEnvironmentId);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to delete services",
-      );
-    } finally {
-      setBulkActionRunning(false);
-    }
+    requestDeletion(
+      `Delete ${pluralize(targets.length, "selected service")}?`,
+      targets.map((service) => service.displayName || service.name).join(", "),
+      async () => {
+        setBulkActionRunning(true);
+        try {
+          const results = await Promise.allSettled(
+            targets.map((service) => deleteService(service.id)),
+          );
+          const removed = targets.filter(
+            (_, index) => results[index].status === "fulfilled",
+          );
+          setSelectedBulkServiceIds((current) =>
+            current.filter(
+              (id) => !removed.some((service) => service.id === id),
+            ),
+          );
+          if (removed.length)
+            notify.success(`Deleted ${pluralize(removed.length, "service")}`);
+          await refreshCatalog();
+          const remaining = targets.filter(
+            (_, index) => results[index].status === "rejected",
+          );
+          targets.splice(0, targets.length, ...remaining);
+          if (remaining.length)
+            throw new Error(
+              `Could not delete: ${remaining.map((service) => service.displayName || service.name).join(", ")}.`,
+            );
+        } finally {
+          setBulkActionRunning(false);
+        }
+      },
+    );
   }
 
   async function handleCopySelectedServiceIds() {
-    if (selectedBulkServiceIds.length === 0) {
+    if (!canReadCatalog || visibleBulkServiceIds.length === 0) {
       return;
     }
     setError("");
     try {
-      await navigator.clipboard.writeText(selectedBulkServiceIds.join(","));
-      setTestResult("Selected service IDs copied.");
+      await navigator.clipboard.writeText(visibleBulkServiceIds.join(","));
+      notify.success("Selected service IDs copied.");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to copy service IDs",
@@ -1163,11 +1455,7 @@ function AuthenticatedApp({
   }
 
   function selectVisibleServices() {
-    setSelectedBulkServiceIds((current) =>
-      Array.from(
-        new Set([...current, ...visibleServices.map((service) => service.id)]),
-      ),
-    );
+    setSelectedBulkServiceIds(visibleServices.map(({ id }) => id));
   }
 
   async function handleRunHealthCheck(id: string) {
@@ -1192,11 +1480,12 @@ function AuthenticatedApp({
     try {
       const response = await verifyIncidentRecovery(id);
       await loadOperationalData(selectedEnvironmentId);
-      setIncidentActionMessage(
-        response.recovered
-          ? "Recovery verified. The Incident has been resolved."
-          : `Condition still present. ${response.reason || "The latest verification failed."}`,
-      );
+      if (response.recovered)
+        notify.success("Recovery verified. The Incident has been resolved.");
+      else
+        setIncidentActionMessage(
+          `Condition still present. ${response.reason || "The latest verification failed."}`,
+        );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to verify recovery",
@@ -1213,13 +1502,15 @@ function AuthenticatedApp({
     try {
       await resolveIncidentManually(id, note);
       await loadOperationalData(selectedEnvironmentId);
-      setIncidentActionMessage("Incident resolved manually.");
+      notify.success("Incident resolved manually.");
+      return true;
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : "Failed to resolve incident manually",
       );
+      return false;
     } finally {
       setResolvingIncidentId("");
     }
@@ -1229,7 +1520,6 @@ function AuthenticatedApp({
     event.preventDefault();
     setSavingChannel(true);
     setError("");
-    setTestResult("");
     try {
       const configuration =
         channelForm.type === "webhook"
@@ -1275,14 +1565,16 @@ function AuthenticatedApp({
         to: "",
       });
       setEditingChannelId("");
-      await loadCatalog(selectedEnvironmentId);
-      setActiveView("alerts");
+      notify.success(editingChannelId ? "Channel updated" : "Channel created");
+      await refreshCatalog();
+      return true;
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
           : "Failed to create notification channel",
       );
+      return false;
     } finally {
       setSavingChannel(false);
     }
@@ -1327,10 +1619,12 @@ function AuthenticatedApp({
         channelIds: "",
       });
       setEditingPolicyId("");
-      await loadCatalog(selectedEnvironmentId);
-      setActiveView("alerts");
+      notify.success(editingPolicyId ? "Policy updated" : "Policy created");
+      await refreshCatalog();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create policy");
+      return false;
     } finally {
       setSavingPolicy(false);
     }
@@ -1339,10 +1633,9 @@ function AuthenticatedApp({
   async function handleTestChannel(id: string) {
     setTestingChannelId(id);
     setError("");
-    setTestResult("");
     try {
       await testNotificationChannel(id);
-      setTestResult("Test notification sent.");
+      notify.success("Test notification sent.");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to test notification",
@@ -1404,12 +1697,6 @@ function AuthenticatedApp({
     });
   }
 
-  const currentEnvironmentName =
-    environments.find((environment) => environment.id === selectedEnvironmentId)
-      ?.name ?? "All environments";
-  const openIncidentCount = incidents.filter(
-    (incident) => incident.state === "INCIDENT_STATE_OPEN",
-  ).length;
   void savingRuntimeEdit;
   void registrationSuccess;
   void registrationStep;
@@ -1447,7 +1734,6 @@ function AuthenticatedApp({
     alertPolicies,
     notificationChannels,
     selectedEnvironmentId,
-    currentEnvironmentName,
     incidentStateFilter,
     incidentSearch,
     eventTypeFilter,
@@ -1465,6 +1751,7 @@ function AuthenticatedApp({
     testingChannelId,
     resolvingIncidentId,
     incidentActionMessage,
+    error,
     onIncidentStateFilter: setIncidentStateFilter,
     onIncidentSearch: setIncidentSearch,
     onEventTypeFilter: setEventTypeFilter,
@@ -1473,7 +1760,10 @@ function AuthenticatedApp({
     onAlertsSection: setAlertsSection,
     onEnvironmentSaved: async (environment: Environment, created: boolean) => {
       const scope = created ? environment.id : selectedEnvironmentId;
-      if (created) setSelectedEnvironmentId(scope);
+      if (created) {
+        catalogScope.current = scope;
+        setSelectedEnvironmentId(scope);
+      }
       await loadCatalog(scope);
     },
     onViewEnvironmentServices: async (environmentId: string) => {
@@ -1494,851 +1784,303 @@ function AuthenticatedApp({
     onVerifyIncident: (id: string) => {
       void handleVerifyIncident(id);
     },
-    onResolveIncidentManually: (id: string, note: string) => {
-      void handleResolveIncidentManually(id, note);
-    },
+    onResolveIncidentManually: handleResolveIncidentManually,
     onSelectedIncident: setSelectedIncidentId,
     onViewChange: (
       view: "environments" | "services" | "incidents" | "alerts" | "events",
     ) => navigateTo(view),
-    onSelectService: setSelectedServiceId,
+    onSelectService: (id: string) => {
+      navigateTo("services");
+      openService(id);
+    },
   };
+
+  const hideWorkspace =
+    (loading || catalogUnavailable) &&
+    activeView !== "services" &&
+    activeView !== "security" &&
+    !healthResultsRoute;
 
   return (
     <AppShell
       canAdmin={canAdmin}
       activeView={activeView}
-      currentEnvironmentName={currentEnvironmentName}
+      contextualActionsEnabled={!hideWorkspace}
+      context={
+        activeView === "services" && serviceDetailOpen
+          ? services.find((service) => service.id === selectedServiceId)
+              ?.displayName ||
+            services.find((service) => service.id === selectedServiceId)?.name
+          : activeView === "health" && healthRoute !== "overview"
+            ? healthRoute === "results"
+              ? "Results"
+              : "Checks"
+            : undefined
+      }
       darkMode={darkMode}
       environments={environments}
-      openIncidentCount={openIncidentCount}
+      refreshing={refreshing}
       selectedEnvironmentId={selectedEnvironmentId}
       onEnvironmentChange={handleEnvironmentChange}
-      onRefresh={() => loadCatalog()}
+      onRefresh={() => void refreshCatalog()}
       onLogout={() => {
         void handleLogout();
       }}
-      onSecurityOpen={() => {
-        navigateTo("security");
+      onToggleDarkMode={() => {
+        localStorage.setItem("alauda.theme", darkMode ? "light" : "dark");
+        setDarkMode(!darkMode);
       }}
-      onToggleDarkMode={() => setDarkMode((value) => !value)}
       onViewChange={navigateTo}
     >
-      {loading ? <div className="status">Loading registry data...</div> : null}
-
-      {error && !healthResultsRoute && (
-        <div className="error" role="alert">
-          {error}
-        </div>
-      )}
-
-      {!healthResultsRoute && testResult && (
-        <div className="success">{testResult}</div>
-      )}
-      {!healthResultsRoute && authMessage && (
-        <div className="success">{authMessage}</div>
-      )}
-
-      {activeView === "dashboard" ? (
-        <OperationalWorkspace {...operationalProps} view="dashboard" />
-      ) : activeView === "services" ? (
-        <ServicesWorkspace
-          onHealthSaved={() => loadCatalog(selectedEnvironmentId)}
-          onHealthResults={navigateHealthResults}
-          onHealthChecks={(serviceId) => {
-            setActiveView("health");
-            setHealthResultsRoute(false);
-            window.history.pushState(
-              {},
-              "",
-              `/health/checks?serviceId=${encodeURIComponent(serviceId)}`,
-            );
-          }}
-          error={error}
-          loading={loading}
-          environments={environments}
-          services={services}
-          filteredServices={filteredServices}
-          visibleServices={visibleServices}
-          deployments={deployments}
-          instances={instances}
-          endpoints={endpoints}
-          healthChecks={healthChecks}
-          healthStates={healthStates}
-          incidents={incidents}
-          events={events}
-          availability={serviceAvailability}
-          selectedEnvironmentId={selectedEnvironmentId}
-          currentEnvironmentName={currentEnvironmentName}
-          selectedServiceId={selectedServiceId}
-          onSelectService={setSelectedServiceId}
-          serviceSearch={serviceSearch}
-          setServiceSearch={setServiceSearch}
-          serviceHealthFilter={serviceHealthFilter}
-          setServiceHealthFilter={setServiceHealthFilter}
-          serviceTagFilter={serviceTagFilter}
-          setServiceTagFilter={setServiceTagFilter}
-          servicePage={servicePage}
-          servicePageCount={servicePageCount}
-          setServicePage={setServicePage}
-          selectedBulkServiceIds={selectedBulkServiceIds}
-          toggleBulkService={toggleBulkService}
-          selectVisibleServices={selectVisibleServices}
-          clearBulkSelection={() => setSelectedBulkServiceIds([])}
-          handleCopySelectedServiceIds={handleCopySelectedServiceIds}
-          handleDeleteSelectedServices={handleDeleteSelectedServices}
-          bulkActionRunning={bulkActionRunning}
-          serviceTab={serviceTab}
-          setServiceTab={(value) => setServiceTab(value as typeof serviceTab)}
-          serviceForm={serviceForm}
-          setServiceForm={setServiceForm}
-          showCreateService={showCreateService}
-          setShowCreateService={setShowCreateService}
-          handleCreateService={handleCreateService}
-          editingServiceId={editingServiceId}
-          setEditingServiceId={setEditingServiceId}
-          serviceEditForm={serviceEditForm}
-          setServiceEditForm={setServiceEditForm}
-          handleUpdateService={handleUpdateService}
-          handleDeleteService={handleDeleteService}
-          savingService={savingService}
-          showAddRuntime={showAddRuntime}
-          setShowAddRuntime={setShowAddRuntime}
-          registrationForm={registrationForm}
-          setRegistrationForm={setRegistrationForm}
-          registrationSuccess={registrationSuccess}
-          savingRegistration={savingRegistration}
-          addRegistrationEndpoint={addRegistrationEndpoint}
-          removeRegistrationEndpoint={removeRegistrationEndpoint}
-          setPrimaryRegistrationEndpoint={setPrimaryRegistrationEndpoint}
-          updateRegistrationEndpoint={updateRegistrationEndpoint}
-          handleRegisterInstance={handleRegisterInstance}
-          closeRuntimeDialog={closeRuntimeDialog}
-          registeredRuntime={registeredRuntime ?? undefined}
-          editingInstanceId={editingInstanceId}
-          setEditingInstanceId={setEditingInstanceId}
-          instanceEditForm={instanceEditForm}
-          setInstanceEditForm={setInstanceEditForm}
-          handleUpdateInstance={handleUpdateInstance}
-          handleDeleteInstance={handleDeleteInstance}
-          savingRuntimeEdit={savingRuntimeEdit}
-          editingEndpointId={editingEndpointId}
-          addingEndpointInstanceId={addingEndpointInstanceId}
-          startAddEndpoint={startAddEndpoint}
-          setEditingEndpointId={setEditingEndpointId}
-          setAddingEndpointInstanceId={setAddingEndpointInstanceId}
-          endpointEditForm={endpointEditForm}
-          setEndpointEditForm={setEndpointEditForm}
-          handleUpdateEndpoint={handleUpdateEndpoint}
-          handleDeleteEndpoint={handleDeleteEndpoint}
-          editingHealthCheckId={editingHealthCheckId}
-          setEditingHealthCheckId={setEditingHealthCheckId}
-          healthTargetInstanceId={healthTargetInstanceId}
-          setHealthTargetInstanceId={setHealthTargetInstanceId}
-          handleDeleteHealthCheck={handleDeleteHealthCheck}
-          savingHealthCheck={savingHealthCheck}
-          handleRunHealthCheck={handleRunHealthCheck}
-          startEditHealthCheck={startEditHealthCheck}
-          testResult={testResult}
-          setError={setError}
+      <Toaster />
+      {confirmation ? (
+        <ConfirmationDialog
+          {...confirmation}
+          pending={confirming}
+          error={confirmationError}
+          onCancel={() => setConfirmation(undefined)}
+          onConfirm={() => void confirmDeletion()}
         />
-      ) : activeView === "environments" ? (
-        <OperationalWorkspace {...operationalProps} view="environments" />
-      ) : activeView === "health" ? (
-        healthResultsRoute ? (
-          <HealthResultsPage
-            services={services}
-            environments={environments}
-            instances={instances}
-            endpoints={endpoints}
-            checks={healthChecks}
-            deployments={deployments}
-            onService={(serviceId, environmentId) =>
-              void navigateServiceHealth(serviceId, environmentId)
-            }
-            onInstance={(instanceId, serviceId, environmentId) =>
-              navigateHealthResults(
-                serviceId,
-                undefined,
-                instanceId,
-                environmentId,
-              )
-            }
-            onBack={() => {
-              const serviceId = new URLSearchParams(window.location.search).get(
-                "serviceId",
+      ) : null}
+      {error &&
+      !healthResultsRoute &&
+      !(activeView === "services" && error === catalogError) ? (
+        <Alert tone="danger" title={error}>
+          {!services.length || error.includes("unavailable") ? (
+            <FormButton
+              onClick={() => void refreshCatalog()}
+              disabled={refreshing}
+            >
+              Retry
+            </FormButton>
+          ) : null}
+        </Alert>
+      ) : null}
+
+      {loading && hideWorkspace ? <LoadingState /> : null}
+      <div hidden={hideWorkspace} className="alauda-view">
+        {activeView === "dashboard" ? (
+          <OperationalWorkspace {...operationalProps} view="dashboard" />
+        ) : activeView === "services" ? (
+          <ServicesWorkspace
+            onHealthSaved={() => loadCatalog(selectedEnvironmentId)}
+            onHealthResults={navigateHealthResults}
+            onHealthChecks={(serviceId) => {
+              setActiveView("health");
+              setHealthRoute("checks");
+              window.history.pushState(
+                {},
+                "",
+                `/health/checks?serviceId=${encodeURIComponent(serviceId)}`,
               );
-              if (serviceId) {
-                setSelectedServiceId(serviceId);
-                setServiceTab("health");
-                setHealthResultsRoute(false);
-                setActiveView("services");
-                window.history.pushState(
-                  {},
-                  "",
-                  `/services/${encodeURIComponent(serviceId)}/health`,
-                );
-              } else navigateTo("health");
             }}
-          />
-        ) : (
-          <HealthWorkspace
-            services={services}
-            environments={environments}
-            deployments={deployments}
-            endpoints={endpoints}
             error={error}
+            environments={environments}
+            services={catalogReady ? services : []}
+            deployments={deployments}
             instances={instances}
+            endpoints={endpoints}
             healthChecks={healthChecks}
             healthStates={healthStates}
+            incidents={incidents}
+            events={events}
+            availability={serviceAvailability}
             selectedEnvironmentId={selectedEnvironmentId}
-            healthStatusFilter={healthStatusFilter}
-            setHealthStatusFilter={setHealthStatusFilter}
-            onRun={handleRunHealthCheck}
-            onDelete={handleDeleteHealthCheck}
-            onSaved={() => loadCatalog(selectedEnvironmentId)}
-            loading={loading}
-            onServiceHealth={(serviceId, environmentId) =>
-              void navigateServiceHealth(serviceId, environmentId)
-            }
-            onInstanceResults={(instanceId, serviceId, environmentId) =>
-              navigateHealthResults(
-                serviceId,
-                undefined,
-                instanceId,
-                environmentId,
-              )
-            }
-            onResults={(checkId) => navigateHealthResults(undefined, checkId)}
+            selectedServiceId={selectedServiceId}
+            onSelectService={openService}
+            detailOpen={serviceDetailOpen}
+            onBackToServices={() => navigateTo("services")}
+            explorer={{
+              services: visibleServices,
+              total: catalogReady ? serviceTotal : undefined,
+              instanceCounts,
+              duplicateNames: duplicateServiceNames,
+              loading: (!catalogReady && !catalogError) || (serverDiscoveryCatalog && !currentServerPage && !discoveryPageError),
+              error: catalogError || discoveryPageError,
+              onRetry: () => {
+                if (discoveryPageError) setDiscoveryRetry((current) => current + 1);
+                else void refreshCatalog();
+              },
+              canWrite: canWriteCatalog,
+              canCopy: canReadCatalog,
+              query: serviceSearch,
+              onQuery: setServiceSearch,
+              health: serviceHealthFilter,
+              onHealth: setServiceHealthFilter,
+              discoveryActivity,
+              onDiscoveryActivity: setDiscoveryActivity,
+              discoveryNow,
+              tag: serviceTagFilter,
+              onTag: setServiceTagFilter,
+              sort: serviceSort,
+              canSortByInstances,
+              onSort: (value) => {
+                localStorage.setItem("alauda.service-sort", value);
+                setPreferredServiceSort(value);
+              },
+              scrollKey: JSON.stringify([
+                selectedEnvironmentId,
+                serviceSearch,
+                serviceHealthFilter,
+                discoveryActivity,
+                serviceTagFilter,
+                preferredServiceSort,
+                currentServicePage,
+              ]),
+              page: currentServicePage,
+              pageCount: servicePageCount,
+              onPage: setServicePage,
+              bulkIds: visibleBulkServiceIds,
+              onToggleBulk: toggleBulkService,
+              onSelectPage: selectVisibleServices,
+              onClearBulk: () => setSelectedBulkServiceIds([]),
+              onCopyBulk: () => void handleCopySelectedServiceIds(),
+              onDeleteBulk: () => void handleDeleteSelectedServices(),
+              deleting: bulkActionRunning,
+            }}
+            serviceTab={serviceTab}
+            setServiceTab={(value) => {
+              setServiceDetailOpen(true);
+              setServiceTab(value as typeof serviceTab);
+            }}
+            serviceForm={serviceForm}
+            setServiceForm={setServiceForm}
+            showCreateService={showCreateService}
+            setShowCreateService={setShowCreateService}
+            handleCreateService={handleCreateService}
+            editingServiceId={editingServiceId}
+            setEditingServiceId={setEditingServiceId}
+            serviceEditForm={serviceEditForm}
+            setServiceEditForm={setServiceEditForm}
+            handleUpdateService={handleUpdateService}
+            handleDeleteService={handleDeleteService}
+            savingService={savingService}
+            showAddRuntime={showAddRuntime}
+            setShowAddRuntime={setShowAddRuntime}
+            registrationForm={registrationForm}
+            setRegistrationForm={setRegistrationForm}
+            registrationSuccess={registrationSuccess}
+            savingRegistration={savingRegistration}
+            addRegistrationEndpoint={addRegistrationEndpoint}
+            removeRegistrationEndpoint={removeRegistrationEndpoint}
+            setPrimaryRegistrationEndpoint={setPrimaryRegistrationEndpoint}
+            updateRegistrationEndpoint={updateRegistrationEndpoint}
+            handleRegisterInstance={handleRegisterInstance}
+            closeRuntimeDialog={closeRuntimeDialog}
+            registeredRuntime={registeredRuntime ?? undefined}
+            editingInstanceId={editingInstanceId}
+            setEditingInstanceId={setEditingInstanceId}
+            instanceEditForm={instanceEditForm}
+            setInstanceEditForm={setInstanceEditForm}
+            handleUpdateInstance={handleUpdateInstance}
+            handleDeleteInstance={handleDeleteInstance}
+            savingRuntimeEdit={savingRuntimeEdit}
+            editingEndpointId={editingEndpointId}
+            addingEndpointInstanceId={addingEndpointInstanceId}
+            startAddEndpoint={startAddEndpoint}
+            setEditingEndpointId={setEditingEndpointId}
+            setAddingEndpointInstanceId={setAddingEndpointInstanceId}
+            endpointEditForm={endpointEditForm}
+            setEndpointEditForm={setEndpointEditForm}
+            handleUpdateEndpoint={handleUpdateEndpoint}
+            handleDeleteEndpoint={handleDeleteEndpoint}
+            editingHealthCheckId={editingHealthCheckId}
+            setEditingHealthCheckId={setEditingHealthCheckId}
+            healthTargetInstanceId={healthTargetInstanceId}
+            setHealthTargetInstanceId={setHealthTargetInstanceId}
+            handleDeleteHealthCheck={handleDeleteHealthCheck}
+            savingHealthCheck={confirming}
+            handleRunHealthCheck={handleRunHealthCheck}
+            startEditHealthCheck={startEditHealthCheck}
+            setError={setError}
           />
-        )
-      ) : activeView === "incidents" ? (
-        <OperationalWorkspace {...operationalProps} view="incidents" />
-      ) : false ? (
-        <section className="content-grid incidents-grid">
-          <PageHeader
-            title="Incidents"
-            context={`${filteredIncidents.length} incidents · ${openIncidentCount} open`}
-            description="Triage active breakage, inspect impact, and resolve incidents without losing service context."
-          />
-          <div className="panel">
-            <div className="panel-heading">
-              <h2>Availability</h2>
-              <span>{selectedEnvironmentId ? "Filtered" : "Global"}</span>
-            </div>
-            <div className="availability-grid">
-              <AvailabilityCard
-                label="24h"
-                summary={availability.availability24h}
-              />
-              <AvailabilityCard
-                label="7d"
-                summary={availability.availability7d}
-              />
-              <AvailabilityCard
-                label="30d"
-                summary={availability.availability30d}
-              />
-            </div>
-          </div>
-
-          <div className="panel">
-            <div className="panel-heading">
-              <h2>Incidents</h2>
-              <span>{filteredIncidents.length} shown</span>
-            </div>
-            <div className="metrics-grid compact-metrics">
-              <MetricCard
-                label="Open"
-                value={
-                  incidents.filter(
-                    (incident) => incident.state === "INCIDENT_STATE_OPEN",
-                  ).length
-                }
-                detail="active incidents"
-              />
-              <MetricCard
-                label="Resolved"
-                value={
-                  incidents.filter(
-                    (incident) => incident.state === "INCIDENT_STATE_RESOLVED",
-                  ).length
-                }
-                detail="history"
-              />
-            </div>
-            <div className="filter-bar">
-              <label>
-                State
-                <select
-                  value={incidentStateFilter}
-                  onChange={(event) =>
-                    setIncidentStateFilter(event.target.value)
-                  }
-                >
-                  <option value="all">All incidents</option>
-                  <option value="open">Open</option>
-                  <option value="resolved">Resolved</option>
-                </select>
-              </label>
-              <label>
-                Search
-                <input
-                  value={incidentSearch}
-                  onChange={(event) => setIncidentSearch(event.target.value)}
-                />
-              </label>
-            </div>
-            <div className="table">
-              {filteredIncidents.length === 0 ? (
-                <EmptyState
-                  title="No incidents match"
-                  description="No incidents match the current state and search filters."
-                />
-              ) : (
-                filteredIncidents.map((incident) => (
-                  <div className="incident-row" key={incident.id}>
-                    <div>
-                      <StatusBadge
-                        status={formatIncidentState(incident.state)}
-                      />
-                      <span>{incident.reason || "No reason recorded"}</span>
-                    </div>
-                    <ResourceLink
-                      onClick={() => {
-                        setSelectedServiceId(incident.serviceId);
-                        setActiveView("services");
-                      }}
-                    >
-                      {incident.serviceId || incident.instanceId}
-                    </ResourceLink>
-                    <span>{formatTimestamp(incident.openedAt)}</span>
-                    <span>
-                      {incident.resolvedAt
-                        ? formatDuration(incident.durationSeconds)
-                        : "Open"}
-                    </span>
-                    <button
-                      disabled={
-                        incident.state !== "INCIDENT_STATE_OPEN" ||
-                        resolvingIncidentId === incident.id
-                      }
-                      onClick={() => handleVerifyIncident(incident.id)}
-                      type="button"
-                    >
-                      {resolvingIncidentId === incident.id
-                        ? "Checking..."
-                        : "Verify recovery"}
-                    </button>
-                    <button
-                      onClick={() => setSelectedIncidentId(incident.id)}
-                      type="button"
-                    >
-                      Details
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-          {selectedIncident ? (
-            <div aria-modal="true" className="modal-backdrop" role="dialog">
-              <div className="modal">
-                <div className="panel-heading">
-                  <h2>Incident Detail</h2>
-                  <IconButton
-                    label="Close dialog"
-                    onClick={() => setSelectedIncidentId("")}
-                    type="button"
-                  >
-                    x
-                  </IconButton>
-                </div>
-                <dl className="detail-list">
-                  <dt>ID</dt>
-                  <dd>{selectedIncident!.id}</dd>
-                  <dt>State</dt>
-                  <dd>
-                    <StatusBadge
-                      status={formatIncidentState(selectedIncident!.state)}
-                    />
-                  </dd>
-                  <dt>Reason</dt>
-                  <dd>{selectedIncident!.reason || "None"}</dd>
-                  <dt>Impact</dt>
-                  <dd>{selectedIncident!.impactSummary || "None"}</dd>
-                  <dt>Service</dt>
-                  <dd>
-                    <ResourceLink
-                      onClick={() => {
-                        setSelectedServiceId(selectedIncident!.serviceId);
-                        setSelectedIncidentId("");
-                        setActiveView("services");
-                      }}
-                    >
-                      {selectedIncident!.serviceId}
-                    </ResourceLink>
-                  </dd>
-                  <dt>Instance</dt>
-                  <dd>{selectedIncident!.instanceId}</dd>
-                  <dt>Opened</dt>
-                  <dd>{formatTimestamp(selectedIncident!.openedAt)}</dd>
-                  <dt>Resolved</dt>
-                  <dd>{formatTimestamp(selectedIncident!.resolvedAt)}</dd>
-                  <dt>Duration</dt>
-                  <dd>{formatDuration(selectedIncident!.durationSeconds)}</dd>
-                  <dt>Metadata</dt>
-                  <dd>{formatMap(selectedIncident!.metadata)}</dd>
-                </dl>
-              </div>
-            </div>
-          ) : null}
-        </section>
-      ) : activeView === "alerts" ? (
-        <OperationalWorkspace {...operationalProps} view="alerts" />
-      ) : false ? (
-        <section className="content-grid alerts-grid">
-          <PageHeader
-            title="Alerts"
-            context={`${alertPolicies.length} policies · ${notificationChannels.length} channels`}
-            description="Keep notification channels separate from policies so routing and triggers stay clear."
-          />
-          <nav className="subnav" aria-label="Alert views">
-            <button
-              className={alertsSection === "policies" ? "active" : ""}
-              type="button"
-              onClick={() => setAlertsSection("policies")}
-            >
-              Alert policies
-            </button>
-            <button
-              className={alertsSection === "channels" ? "active" : ""}
-              type="button"
-              onClick={() => setAlertsSection("channels")}
-            >
-              Notification channels
-            </button>
-          </nav>
-          {alertsSection === "policies" ? (
-            <div className="panel">
-              <div className="panel-heading">
-                <h2>Alert Policies</h2>
-                <span>{alertPolicies.length} total</span>
-              </div>
-              <div className="table">
-                {alertPolicies.length === 0 ? (
-                  <EmptyState
-                    title="No alert policies"
-                    description="Create a policy to route health transitions or incident changes to a notification channel."
-                  />
-                ) : (
-                  alertPolicies.map((policy) => (
-                    <div className="policy-row" key={policy.id}>
-                      <div>
-                        <StatusBadge
-                          status={policy.enabled ? "enabled" : "disabled"}
-                        />
-                        <span>{formatPolicyScope(policy)}</span>
-                      </div>
-                      <span>
-                        {policy.notifyOn?.join(", ") || "No triggers"}
-                      </span>
-                      <span>{policy.cooldownMinutes}m cooldown</span>
-                      <span>{policy.channelIds?.length ?? 0} channels</span>
-                      <button onClick={() => editPolicy(policy)} type="button">
-                        Edit
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+        ) : activeView === "environments" ? (
+          <OperationalWorkspace {...operationalProps} view="environments" />
+        ) : activeView === "health" ? (
+          healthResultsRoute ? (
+            <HealthResultsPage
+              services={services}
+              environments={environments}
+              instances={instances}
+              endpoints={endpoints}
+              checks={healthChecks}
+              deployments={deployments}
+              onService={(serviceId, environmentId) =>
+                void navigateServiceHealth(serviceId, environmentId)
+              }
+              onInstance={(instanceId, serviceId, environmentId) =>
+                navigateHealthResults(
+                  serviceId,
+                  undefined,
+                  instanceId,
+                  environmentId,
+                )
+              }
+              onBack={() => {
+                const serviceId = new URLSearchParams(
+                  window.location.search,
+                ).get("serviceId");
+                if (serviceId) {
+                  openService(serviceId);
+                  setServiceTab("health");
+                  setHealthRoute("overview");
+                  setActiveView("services");
+                  window.history.pushState(
+                    {},
+                    "",
+                    `/services/${encodeURIComponent(serviceId)}/health`,
+                  );
+                } else navigateTo("health");
+              }}
+            />
           ) : (
-            <div className="panel">
-              <div className="panel-heading">
-                <h2>Notification Channels</h2>
-                <span>{notificationChannels.length} total</span>
-              </div>
-              <div className="table">
-                {notificationChannels.length === 0 ? (
-                  <EmptyState
-                    title="No notification channels"
-                    description="Add a webhook or email destination before assigning policies."
-                  />
-                ) : (
-                  notificationChannels.map((channel) => (
-                    <div className="channel-row" key={channel.id}>
-                      <div>
-                        <strong>{channel.name}</strong>
-                        <span>{channel.type}</span>
-                      </div>
-                      <span>
-                        {channel.description || "Description unavailable"}
-                      </span>
-                      <StatusBadge
-                        status={channel.enabled ? "enabled" : "disabled"}
-                      />
-                      <button
-                        disabled={
-                          !channel.enabled || testingChannelId === channel.id
-                        }
-                        onClick={() => handleTestChannel(channel.id)}
-                        type="button"
-                      >
-                        {testingChannelId === channel.id ? "Testing" : "Test"}
-                      </button>
-                      <button
-                        onClick={() => editChannel(channel)}
-                        type="button"
-                      >
-                        Edit
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          <details className="workflow-disclosure">
-            <summary>
-              {editingPolicyId ? "Edit alert policy" : "Create alert policy"}
-            </summary>
-            <form className="panel form-panel" onSubmit={handleCreatePolicy}>
-              <div className="panel-heading">
-                <h2>
-                  {editingPolicyId
-                    ? "Edit Alert Policy"
-                    : "Create Alert Policy"}
-                </h2>
-                {editingPolicyId ? (
-                  <button onClick={cancelPolicyEdit} type="button">
-                    Cancel
-                  </button>
-                ) : null}
-              </div>
-              <label>
-                Environment
-                <select
-                  value={policyForm.environmentId || selectedEnvironmentId}
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      environmentId: event.target.value,
-                    }))
-                  }
-                >
-                  <option value="">Select environment</option>
-                  {environments.map((environment) => (
-                    <option key={environment.id} value={environment.id}>
-                      {environment.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Environment scope reference
-                <input
-                  value={policyForm.deploymentId}
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      deploymentId: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                Notify on
-                <input
-                  required
-                  value={policyForm.notifyOn}
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      notifyOn: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                Channel IDs
-                <input
-                  required
-                  value={policyForm.channelIds}
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      channelIds: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                Cooldown minutes
-                <input
-                  min="0"
-                  type="number"
-                  value={policyForm.cooldownMinutes}
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      cooldownMinutes: Number(event.target.value),
-                    }))
-                  }
-                />
-              </label>
-              <label className="checkbox-label">
-                <input
-                  checked={policyForm.sendRecoveryNotification}
-                  type="checkbox"
-                  onChange={(event) =>
-                    setPolicyForm((current) => ({
-                      ...current,
-                      sendRecoveryNotification: event.target.checked,
-                    }))
-                  }
-                />
-                Send recovery notification
-              </label>
-              <button disabled={savingPolicy} type="submit">
-                {savingPolicy
-                  ? "Saving"
-                  : editingPolicyId
-                    ? "Save policy"
-                    : "Create policy"}
-              </button>
-            </form>
-          </details>
-
-          <details className="workflow-disclosure">
-            <summary>
-              {editingChannelId
-                ? "Edit notification channel"
-                : "Create notification channel"}
-            </summary>
-            <form className="panel form-panel" onSubmit={handleCreateChannel}>
-              <div className="panel-heading">
-                <h2>
-                  {editingChannelId
-                    ? "Edit Notification Channel"
-                    : "Create Notification Channel"}
-                </h2>
-                {editingChannelId ? (
-                  <button onClick={cancelChannelEdit} type="button">
-                    Cancel
-                  </button>
-                ) : null}
-              </div>
-              <label>
-                Type
-                <select
-                  value={channelForm.type}
-                  onChange={(event) =>
-                    setChannelForm((current) => ({
-                      ...current,
-                      type: event.target.value,
-                    }))
-                  }
-                >
-                  <option value="webhook">Webhook</option>
-                  <option value="email">Email</option>
-                </select>
-              </label>
-              <label>
-                Name
-                <input
-                  required
-                  value={channelForm.name}
-                  onChange={(event) =>
-                    setChannelForm((current) => ({
-                      ...current,
-                      name: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                Description
-                <textarea
-                  value={channelForm.description}
-                  onChange={(event) =>
-                    setChannelForm((current) => ({
-                      ...current,
-                      description: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              {channelForm.type === "webhook" ? (
-                <label>
-                  Webhook URL
-                  <input
-                    required
-                    value={channelForm.url}
-                    onChange={(event) =>
-                      setChannelForm((current) => ({
-                        ...current,
-                        url: event.target.value,
-                      }))
-                    }
-                  />
-                </label>
-              ) : (
-                <div className="form-fields-grid">
-                  <label>
-                    SMTP host
-                    <input
-                      required
-                      value={channelForm.smtpHost}
-                      onChange={(event) =>
-                        setChannelForm((current) => ({
-                          ...current,
-                          smtpHost: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    SMTP port
-                    <input
-                      required
-                      value={channelForm.smtpPort}
-                      onChange={(event) =>
-                        setChannelForm((current) => ({
-                          ...current,
-                          smtpPort: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    From
-                    <input
-                      required
-                      value={channelForm.from}
-                      onChange={(event) =>
-                        setChannelForm((current) => ({
-                          ...current,
-                          from: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                  <label>
-                    To
-                    <input
-                      required
-                      value={channelForm.to}
-                      onChange={(event) =>
-                        setChannelForm((current) => ({
-                          ...current,
-                          to: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                </div>
-              )}
-              <button disabled={savingChannel} type="submit">
-                {savingChannel
-                  ? "Saving"
-                  : editingChannelId
-                    ? "Save channel"
-                    : "Create channel"}
-              </button>
-            </form>
-          </details>
-        </section>
-      ) : activeView === "security" ? (
-        <SecurityWorkspace environments={environments} />
-      ) : activeView === "events" ? (
-        <OperationalWorkspace {...operationalProps} view="events" />
-      ) : (
-        <section className="content-grid events-grid">
-          <PageHeader
-            title="Events"
-            context={`${filteredEvents.length} events · live stream enabled`}
-            description="Chronological registry activity with resource references for the selected environment scope."
-          />
-          <div className="panel">
-            <div className="panel-heading">
-              <h2>Events Timeline</h2>
-              <span>Live / {filteredEvents.length} shown</span>
-            </div>
-            <div className="filter-bar">
-              <label>
-                Type
-                <select
-                  value={eventTypeFilter}
-                  onChange={(event) => setEventTypeFilter(event.target.value)}
-                >
-                  <option value="">All event types</option>
-                  {eventTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Resource
-                <select
-                  value={eventResourceFilter}
-                  onChange={(event) =>
-                    setEventResourceFilter(event.target.value)
-                  }
-                >
-                  <option value="all">All resources</option>
-                  {eventResourceTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Search
-                <input
-                  value={eventSearch}
-                  onChange={(event) => setEventSearch(event.target.value)}
-                />
-              </label>
-            </div>
-            <div className="table">
-              {filteredEvents.length === 0 ? (
-                <EmptyState
-                  title="No events match"
-                  description="No registry events match the current type, resource, and search filters."
-                />
-              ) : (
-                filteredEvents.map((event) => (
-                  <div className="event-row timeline-row" key={event.id}>
-                    <time title={formatTimestamp(event.timestamp)}>
-                      {formatActivityTimestamp(event.timestamp)}
-                    </time>
-                    <strong>{formatEventType(event.type)}</strong>
-                    <span>{event.message}</span>
-                    <ResourceLink
-                      onClick={
-                        event.serviceId
-                          ? () => {
-                              setSelectedServiceId(event.serviceId ?? "");
-                              setActiveView("services");
-                            }
-                          : undefined
-                      }
-                    >
-                      {event.resourceType}:{event.resourceId}
-                    </ResourceLink>
-                    <span>{event.actor}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </section>
-      )}
+            <HealthWorkspace
+              view={healthRoute === "checks" ? "checks" : "overview"}
+              onViewChange={(view) => {
+                setHealthRoute(view);
+                const path = view === "checks" ? "/health/checks" : "/health";
+                if (window.location.pathname !== path)
+                  window.history.pushState({}, "", path);
+              }}
+              services={services}
+              environments={environments}
+              deployments={deployments}
+              endpoints={endpoints}
+              error={error}
+              instances={instances}
+              healthChecks={healthChecks}
+              healthStates={healthStates}
+              selectedEnvironmentId={selectedEnvironmentId}
+              healthStatusFilter={healthStatusFilter}
+              setHealthStatusFilter={setHealthStatusFilter}
+              onRun={handleRunHealthCheck}
+              onDelete={handleDeleteHealthCheck}
+              onSaved={() => loadCatalog(selectedEnvironmentId)}
+              loading={loading}
+              onServiceHealth={(serviceId, environmentId) =>
+                void navigateServiceHealth(serviceId, environmentId)
+              }
+              onInstanceResults={(instanceId, serviceId, environmentId) =>
+                navigateHealthResults(
+                  serviceId,
+                  undefined,
+                  instanceId,
+                  environmentId,
+                )
+              }
+              onResults={(checkId) => navigateHealthResults(undefined, checkId)}
+            />
+          )
+        ) : activeView === "incidents" ? (
+          <OperationalWorkspace {...operationalProps} view="incidents" />
+        ) : activeView === "alerts" ? (
+          <OperationalWorkspace {...operationalProps} view="alerts" />
+        ) : activeView === "security" ? (
+          <SecurityWorkspace environments={environments} />
+        ) : (
+          <OperationalWorkspace {...operationalProps} view="events" />
+        )}
+      </div>
     </AppShell>
   );
 }
@@ -2369,7 +2111,10 @@ function formatEndpointSummary(endpoint?: Endpoint) {
   return `${endpoint.primary ? "Primary " : ""}${kind} :${endpoint.port}${path}`;
 }
 
-function formatEndpointResolvedValue(endpoint: Endpoint, instance?: ServiceInstance) {
+function formatEndpointResolvedValue(
+  endpoint: Endpoint,
+  instance?: ServiceInstance,
+) {
   if (endpoint.address) return endpoint.address;
   const host = instance?.address || endpoint.instanceId;
   const port = endpoint.port || instance?.port || 0;
@@ -2410,16 +2155,6 @@ function compactMap(value: Record<string, string>) {
   );
 }
 
-function formatPolicyScope(policy: AlertPolicy) {
-  if (policy.deploymentId) {
-    return `Environment scope ${policy.deploymentId}`;
-  }
-  if (policy.environmentId) {
-    return `Environment ${policy.environmentId}`;
-  }
-  return "No scope";
-}
-
 const serviceTabs = [
   "overview",
   "instances",
@@ -2428,6 +2163,12 @@ const serviceTabs = [
   "events",
 ] as const;
 type ServiceTabPath = (typeof serviceTabs)[number];
+
+function healthRouteFor(pathname: string): "overview" | "checks" | "results" {
+  if (pathname === "/health/results") return "results";
+  if (pathname === "/health/checks") return "checks";
+  return "overview";
+}
 
 function parseApplicationPath(pathname: string): {
   view: ActiveView;
@@ -2632,6 +2373,8 @@ function PasswordChangePage({ onComplete }: { onComplete: () => void }) {
 
 function App() {
   const [canAdmin, setCanAdmin] = useState(false);
+  const [canWriteCatalog, setCanWriteCatalog] = useState(false);
+  const [canReadCatalog, setCanReadCatalog] = useState(false);
   const [authState, setAuthState] = useState<
     "loading" | "anonymous" | "authenticated" | "must-change"
   >("loading");
@@ -2644,6 +2387,26 @@ function App() {
       .then((response) => {
         if (!response.user) throw new Error("Session returned no user");
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
+        setCanReadCatalog(
+          Boolean(
+            response.scopes?.some(
+              (scope) =>
+                scope === "admin" ||
+                scope === "read" ||
+                scope === "registry.read",
+            ),
+          ),
+        );
+        setCanWriteCatalog(
+          Boolean(
+            response.scopes?.some(
+              (scope) =>
+                scope === "admin" ||
+                scope === "write" ||
+                scope === "registry.write",
+            ),
+          ),
+        );
         setAuthState(
           response.mustChangePassword ? "must-change" : "authenticated",
         );
@@ -2663,7 +2426,7 @@ function App() {
   if (authState === "loading")
     return (
       <main className="auth-boundary">
-        <div className="status">Loading authentication...</div>
+        <LoadingState label="Loading authentication" />
       </main>
     );
   if (authState === "anonymous")
@@ -2671,6 +2434,14 @@ function App() {
       <LoginPage
         onAuthenticated={(nextUser, mustChange) => {
           setCanAdmin(nextUser.role === "Administrator");
+          setCanReadCatalog(
+            ["Administrator", "Operator", "Automation", "Viewer"].includes(
+              nextUser.role,
+            ),
+          );
+          setCanWriteCatalog(
+            ["Administrator", "Operator", "Automation"].includes(nextUser.role),
+          );
           setAuthState(mustChange ? "must-change" : "authenticated");
         }}
       />
@@ -2683,7 +2454,14 @@ function App() {
         }}
       />
     );
-  return <AuthenticatedApp onLogout={handleLogout} canAdmin={canAdmin} />;
+  return (
+    <AuthenticatedApp
+      onLogout={handleLogout}
+      canAdmin={canAdmin}
+      canWriteCatalog={canWriteCatalog}
+      canReadCatalog={canReadCatalog}
+    />
+  );
 }
 
 export default App;

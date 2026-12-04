@@ -29,7 +29,9 @@ import {
   Skeleton,
   Stat,
   StatGroup,
-  StatusBadge,
+  StatusIndicator,
+  HealthStatus,
+  ExecutionStatus,
 } from "./ui";
 
 type Props = {
@@ -186,9 +188,7 @@ export function ServiceHealthView(props: Props) {
                 </>
               }
               status={
-                <StatusBadge
-                  status={result.success ? "healthy" : "unhealthy"}
-                />
+                <ExecutionStatus success={result.success} />
               }
             />
           );
@@ -198,11 +198,7 @@ export function ServiceHealthView(props: Props) {
   }
   return (
     <div className="service-section-new">
-      <Section
-        title="Current status"
-        divider={false}
-        action={<StatusBadge status={overall} />}
-      >
+      <Section title="Current status" divider={false}>
         <StatGroup label="Current health">
           <Stat label="Instances" value={props.instances.length} />
           <Stat label="Monitored" value={monitored} />
@@ -221,7 +217,8 @@ export function ServiceHealthView(props: Props) {
                 key={label}
                 label={label}
                 value={
-                  typeof summary?.availabilityPercent === "number"
+                  typeof summary?.availabilityPercent === "number" &&
+                  (overall !== "unknown" || results.length > 0 || summary.incidentCount > 0 || summary.downtimeSeconds > 0)
                     ? `${summary.availabilityPercent.toFixed(2)}%`
                     : "No data"
                 }
@@ -290,14 +287,14 @@ export function ServiceHealthView(props: Props) {
                       {latest ? (
                         <span>
                           Last result:{" "}
-                          {latest.success ? "Healthy" : "Unhealthy"} ·{" "}
+                          <ExecutionStatus success={latest.success} /> ·{" "}
                           {resultObservation(latest)}
                         </span>
                       ) : null}
                     </>
                   }
                   status={
-                    <StatusBadge
+                    <StatusIndicator domain="configuration"
                       status={check.enabled ? "enabled" : "disabled"}
                     />
                   }
@@ -324,6 +321,7 @@ export function ServiceHealthView(props: Props) {
           </ResourceList>
         ) : (
           <EmptyState
+            variant="section"
             title="No health checks configured"
             description="Configure monitoring to track this service's health and availability."
             action={
@@ -363,6 +361,7 @@ export function ServiceHealthView(props: Props) {
             historyContent(results.slice(0, 5))
           ) : (
             <EmptyState
+              variant="section"
               title="No health results yet"
               description="Run a check manually or wait for the next scheduled execution."
             />
@@ -377,7 +376,7 @@ export function ServiceHealthView(props: Props) {
           }
         }}
       >
-        <DrawerContent size="lg">
+        <DrawerContent size="lg" density="compact">
           <DialogHeader>
             <DialogTitle>{selected?.name || "Result history"}</DialogTitle>
             <DialogDescription>
@@ -389,14 +388,14 @@ export function ServiceHealthView(props: Props) {
           <DialogBody className="max-h-none">
             {props.error ? <Alert tone="danger" title={props.error} /> : null}
             {selected ? (
-              <div className="grid gap-4">
+              <div className="alauda-detail-stack">
                 <Section title="Configuration" divider={false}>
                   <DefinitionList>
                     <dt>Type</dt>
                     <dd>{checkType(selected)}</dd>
                     <dt>State</dt>
                     <dd>
-                      <StatusBadge
+                      <StatusIndicator domain="configuration"
                         status={selected.enabled ? "enabled" : "disabled"}
                       />
                     </dd>
@@ -420,7 +419,7 @@ export function ServiceHealthView(props: Props) {
                   <DefinitionList>
                     <dt>Status</dt>
                     <dd>
-                      <StatusBadge
+                      <HealthStatus
                         status={
                           props.states.find(
                             (state) => state.instanceId === selected.instanceId,
@@ -465,9 +464,7 @@ export function ServiceHealthView(props: Props) {
                         .slice(0, 3),
                     )
                   ) : (
-                    <p className="text-xs text-[var(--text-muted)]">
-                      No executions recorded.
-                    </p>
+                    <EmptyState variant="inline" text="No executions recorded." />
                   )}
                 </Section>
               </div>

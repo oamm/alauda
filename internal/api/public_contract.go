@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/company/service-registry/internal/address"
 	"github.com/company/service-registry/internal/contract"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/problem"
 	"io"
 	"net/http"
@@ -99,8 +100,8 @@ type publicResolveResponse struct {
 	ResolvedValue string                `json:"resolvedValue,omitempty"`
 }
 
-func RegisterPublicContractREST(mux *http.ServeMux, db *storage.Database) {
-	api := &publicContractAPI{db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db)}
+func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker) {
+	api := &publicContractAPI{db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker}
 	mux.HandleFunc("/api/v1/services", api.servicesList)
 	mux.HandleFunc("/api/v1/services/", api.serviceResource)
 	mux.HandleFunc("/api/v1/discovery/", api.discovery)
@@ -112,6 +113,8 @@ type publicContractAPI struct {
 	runtime      *storage.RuntimeRepository
 	services     *storage.ServiceRepository
 	environments *storage.EnvironmentRepository
+	insights     insightsOptions
+	tracker      *discovery.Tracker
 }
 
 func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request) {
@@ -124,10 +127,6 @@ func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	environment := r.URL.Query().Get("environment")
-	size, _, ok := publicPage(w, r)
-	if !ok {
-		return
-	}
 	environmentID := ""
 	if environment != "" {
 		env, err := a.environments.GetByKey(r.Context(), environment)
@@ -141,23 +140,7 @@ func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	items, next, err := a.services.List(r.Context(), environmentID, size, r.URL.Query().Get("pageToken"))
-	if err != nil {
-		publicError(w, http.StatusInternalServerError, "server_error", "Failed to list services.", nil)
-		return
-	}
-	result := make([]map[string]any, 0, len(items))
-	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), environmentID)
-	if err != nil {
-		publicStorageError(w, err)
-		return
-	}
-	for _, item := range items {
-		data := publicServiceData(item)
-		data["healthStatus"] = healthOrUnknown(snapshot.Services[item.Id])
-		result = append(result, data)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"services": result, "nextPageToken": next})
+	readServiceCatalog(w, r, a.db, a.insights, environmentID, false)
 }
 
 func (a *publicContractAPI) serviceResource(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +160,10 @@ func (a *publicContractAPI) serviceResource(w http.ResponseWriter, r *http.Reque
 	}
 	if len(parts) == 2 && parts[1] == "health-results" {
 		a.healthResults(w, r, parts[0])
+		return
+	}
+	if len(parts) == 2 && (parts[1] == "consumers" || parts[1] == "dependencies") {
+		a.relationships(w, r, serviceKey, parts[1] == "dependencies")
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
@@ -460,17 +447,18 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 409, "environment_disabled", "Environment is disabled.", nil)
 		return
 	}
-	if _, err = a.services.GetByName(r.Context(), serviceKey); err != nil {
+	service, err := a.services.GetByName(r.Context(), serviceKey)
+	if err != nil {
 		publicLookupError(w, err, "service_not_found", "Service does not exist.")
 		return
 	}
-	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),e.id,e.name,e.kind,e.port,COALESCE(e.path,''),e.primary_endpoint FROM services s JOIN service_deployments d ON d.service_id=s.id AND d.environment_id=? AND d.deleted_at IS NULL JOIN service_instances si ON si.deployment_id=d.id AND si.deleted_at IS NULL AND si.enabled=1 JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=1 WHERE s.name=? AND s.deleted_at IS NULL ORDER BY si.name,e.name"
+	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),e.id,e.name,e.kind,e.port,COALESCE(e.path,''),e.primary_endpoint FROM services s JOIN service_deployments d ON d.service_id=s.id AND d.environment_id=? AND d.deleted_at IS NULL JOIN service_instances si ON si.deployment_id=d.id AND si.deleted_at IS NULL AND si.enabled=1 JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=1 WHERE s.id=? AND s.deleted_at IS NULL ORDER BY si.name,e.name"
 	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
 	if err != nil {
 		publicStorageError(w, err)
 		return
 	}
-	rows, err := a.db.Query(r.Context(), query, env.Id, serviceKey)
+	rows, err := a.db.Query(r.Context(), query, env.Id, service.Id)
 	if err != nil {
 		publicStorageError(w, err)
 		return
@@ -528,15 +516,21 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	key := discovery.Key{ServiceID: service.Id, EnvironmentID: env.Id}
 	if len(parts) == 2 {
-		a.resolveDiscovery(w, r, response, endpointName)
+		a.resolveDiscovery(w, r, response, endpointName, key)
 		return
 	}
-	writeJSON(w, 200, response)
+	a.writeDiscovery(w, r, response, key)
 }
 
-func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Request, response publicDiscoveryResponse, endpointName string) {
-	_ = r
+func (a *publicContractAPI) writeDiscovery(w http.ResponseWriter, r *http.Request, response any, key discovery.Key) {
+	if err := writeJSON(w, http.StatusOK, response); err == nil && a.tracker != nil {
+		a.tracker.RecordConsumer(key, time.Now().UTC(), discovery.ConsumerFromHeaders(r.Header, a.insights.ConsumerTracking))
+	}
+}
+
+func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Request, response publicDiscoveryResponse, endpointName string, key discovery.Key) {
 	if len(response.Instances) == 0 {
 		publicError(w, http.StatusNotFound, "no_healthy_instance", "No usable instance was found.", nil)
 		return
@@ -564,7 +558,7 @@ func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Requ
 		publicError(w, http.StatusInternalServerError, "server_error", "Resolved endpoint could not be formatted.", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicResolveResponse{
+	a.writeDiscovery(w, r, publicResolveResponse{
 		Service:     response.Service,
 		Environment: response.Environment,
 		Instance: publicResolveInstance{
@@ -581,7 +575,7 @@ func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Requ
 			Enabled: selected.Enabled,
 		},
 		ResolvedValue: resolvedValue,
-	})
+	}, key)
 }
 
 func publicKind(value string) (registryv1.EndpointKind, bool) {

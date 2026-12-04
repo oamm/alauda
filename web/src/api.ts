@@ -28,6 +28,68 @@ export type Service = {
   tags?: Record<string, string>;
   metadata?: Record<string, string>;
   healthStatus?: "Healthy" | "Degraded" | "Unhealthy" | "Unknown" | "Disabled";
+  discoveryInsights?: DiscoveryInsights;
+};
+
+export type DiscoveryActivity = "RECENT" | "IDLE" | "INACTIVE" | "NEVER_DISCOVERED";
+
+export type DiscoveryInsights = {
+  trackingEnabled: boolean;
+  lastDiscoveredAt: string | null;
+  discoveryCount: string;
+  activityStatus: DiscoveryActivity | null;
+  consumerInsights?: ConsumerInsights;
+};
+
+export type ConsumerInsights = {
+  trackingEnabled: boolean;
+  knownConsumerCount: number;
+  identifiedDiscoveryCount: string;
+  unidentifiedDiscoveryCount: string;
+  unattributedDiscoveryCount: string;
+  historicalUnclassifiedDiscoveryCount: string;
+};
+
+export type ConsumerRelationship = {
+  consumerName?: string;
+  consumerNamespace?: string;
+  consumerType?: "REGISTERED" | "EXTERNAL";
+  registeredServiceId?: string;
+  serviceId?: string;
+  serviceName?: string;
+  displayName?: string;
+  identityTrust: "SELF_REPORTED";
+  firstDiscoveredAt: string;
+  lastDiscoveredAt: string;
+  discoveryCount: string;
+};
+
+export type ConsumerRelationshipPage = {
+  items: ConsumerRelationship[];
+  pagination: { page: number; pageSize: number; total: number };
+  discoveryInsights: DiscoveryInsights & { consumerInsights: ConsumerInsights };
+};
+
+export async function listConsumerRelationships(
+  service: string,
+  direction: "consumers" | "dependencies",
+  params: URLSearchParams,
+  signal: AbortSignal,
+) {
+  const result = await restRequest<ConsumerRelationshipPage>(
+    `/api/v1/services/${encodeURIComponent(service)}/${direction}?${params}`,
+    { signal },
+  );
+  if (!Array.isArray(result.items) || !result.pagination || !result.discoveryInsights?.consumerInsights) {
+    throw new Error("Consumer relationships are unavailable.");
+  }
+  return result;
+}
+
+export type ServiceCatalogPage = {
+  services: Service[];
+  totalSize: number;
+  nextPageToken: string;
 };
 
 export type ServiceDeployment = {
@@ -267,6 +329,7 @@ type CreateDeploymentResponse = {
 
 type ListDeploymentsResponse = {
   deployments?: ServiceDeployment[];
+  pagination?: { nextPageToken?: string };
 };
 
 type CreateInstanceResponse = {
@@ -291,6 +354,7 @@ type RegistrationResponse = {
 
 type ListInstancesResponse = {
   instances?: ServiceInstance[];
+  pagination?: { nextPageToken?: string };
 };
 
 type CreateEndpointResponse = {
@@ -660,6 +724,14 @@ export async function listServices(environment?: string): Promise<Service[]> {
   return listPublicPages<Service>("/api/v1/services", "services", query);
 }
 
+export function listServicesPage(
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<ServiceCatalogPage> {
+  const query = new URLSearchParams(params);
+  return restRequest(`/api/v1/services?${query}`, { signal });
+}
+
 export async function getHealthStatus(environment?: string): Promise<{
   services: Record<string, string>;
   instances: Record<string, string>;
@@ -713,14 +785,20 @@ export async function listDeployments(input: {
   serviceId?: string;
   environmentId?: string;
 }): Promise<ServiceDeployment[]> {
-  const response = await connectRequest<ListDeploymentsResponse>(
+  return (await listDeploymentsPage(input)).deployments ?? [];
+}
+
+export async function listDeploymentsPage(input: {
+  serviceId?: string;
+  environmentId?: string;
+}): Promise<ListDeploymentsResponse> {
+  return connectRequest<ListDeploymentsResponse>(
     "/registry.v1.DeploymentService/ListDeployments",
     {
       ...input,
       pagination: { pageSize: 100 },
     },
   );
-  return response.deployments ?? [];
 }
 
 export async function createDeployment(input: {
@@ -743,14 +821,19 @@ export async function createDeployment(input: {
 export async function listInstances(
   deploymentId?: string,
 ): Promise<ServiceInstance[]> {
-  const response = await connectRequest<ListInstancesResponse>(
+  return (await listInstancesPage(deploymentId)).instances ?? [];
+}
+
+export async function listInstancesPage(
+  deploymentId?: string,
+): Promise<ListInstancesResponse> {
+  return connectRequest<ListInstancesResponse>(
     "/registry.v1.InstanceService/ListInstances",
     {
       deploymentId: deploymentId || undefined,
       pagination: { pageSize: 100 },
     },
   );
-  return response.instances ?? [];
 }
 
 export async function createInstance(input: {

@@ -8,6 +8,52 @@ import (
 	"time"
 )
 
+func TestDiscoveryInsightsConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REGISTRY_CONFIG", path)
+	loaded, err := Load()
+	if err != nil || loaded.DiscoveryInsights != DefaultDiscoveryInsights() {
+		t.Fatalf("discovery defaults: %+v, %v", loaded, err)
+	}
+	if err := os.WriteFile(path, []byte("discoveryInsights:\n  enabled: false\n  flushInterval: 30s\n  recentlyDiscoveredThreshold: 2h\n  inactiveThreshold: 48h\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = Load()
+	if err != nil || loaded.DiscoveryInsights.Enabled ||
+		loaded.DiscoveryInsights.FlushInterval != 30*time.Second ||
+		loaded.DiscoveryInsights.RecentlyDiscoveredThreshold != 2*time.Hour ||
+		loaded.DiscoveryInsights.InactiveThreshold != 48*time.Hour {
+		t.Fatalf("discovery overrides: %+v, %v", loaded, err)
+	}
+	for _, change := range []func(*DiscoveryInsightsConfig){
+		func(c *DiscoveryInsightsConfig) { c.FlushInterval = 0 },
+		func(c *DiscoveryInsightsConfig) { c.RecentlyDiscoveredThreshold = 0 },
+		func(c *DiscoveryInsightsConfig) { c.InactiveThreshold = c.RecentlyDiscoveredThreshold },
+		func(c *DiscoveryInsightsConfig) { c.ConsumerTracking.MaxConsumersPerService = 0 },
+		func(c *DiscoveryInsightsConfig) { c.ConsumerTracking.MaxConsumerRelationships = -1 },
+		func(c *DiscoveryInsightsConfig) { c.ConsumerTracking.MaxConsumerNameLength = 129 },
+		func(c *DiscoveryInsightsConfig) { c.ConsumerTracking.MaxConsumerNamespaceLength = 0 },
+	} {
+		cfg := defaultConfig()
+		change(&cfg.DiscoveryInsights)
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("invalid discovery configuration was accepted")
+		}
+	}
+	if err := os.WriteFile(path, []byte("discoveryInsights:\n  consumerTracking:\n    enabled: false\n    maxConsumersPerService: 20\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := loaded.DiscoveryInsights.ConsumerTracking
+	if !loaded.DiscoveryInsights.Enabled || consumer.Enabled || consumer.MaxConsumersPerService != 20 ||
+		consumer.MaxConsumerRelationships != 100000 || consumer.MaxConsumerNameLength != 128 || consumer.MaxConsumerNamespaceLength != 128 {
+		t.Fatalf("consumer overrides: %+v", consumer)
+	}
+}
+
 func TestValidateRejectsInvalidPort(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.Server.Port = 70000

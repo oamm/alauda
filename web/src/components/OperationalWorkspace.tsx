@@ -1,4 +1,14 @@
+import { MetricCard } from "./Cards";
 import { FormEvent, useState } from "react";
+import {
+  Activity,
+  Bell,
+  Boxes,
+  Server,
+  TriangleAlert,
+  Plus,
+  ChevronRight,
+} from "lucide-react";
 import { EnvironmentsWorkspace } from "./EnvironmentsWorkspace";
 import {
   AlertPolicy,
@@ -19,30 +29,30 @@ import {
   formatEventType,
   formatTimestamp,
 } from "../utils/format";
-import { Badge, StatusBadge } from "./ui/badge";
+import { ActionMenu } from "./ui/action-menu";
+import { Badge } from "./ui/badge";
+import { HealthStatus, StatusIndicator } from "./ui/status-indicator";
 import { Button } from "./ui/button";
+import { ContextualAction } from "./ui/contextual-actions";
 import {
   Card,
   EmptyState,
   FilterBar,
-  PageHeader,
   SectionHeader,
-  Workspace,
-  Section,
-  Stat,
-  StatGroup,
   ActivityList,
 } from "./ui/layout";
 import {
   Dialog,
   DialogBody,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "./ui/dialog";
 import { FormField, Input, SearchInput, Textarea } from "./ui/form";
 import { Checkbox, Select } from "./ui/controls";
+import { DefinitionList } from "./ui/navigation";
 import {
   Table,
   TableBody,
@@ -94,7 +104,6 @@ type OperationalWorkspaceProps = {
   alertPolicies: AlertPolicy[];
   notificationChannels: NotificationChannel[];
   selectedEnvironmentId: string;
-  currentEnvironmentName: string;
   incidentStateFilter: string;
   incidentSearch: string;
   eventTypeFilter: string;
@@ -112,6 +121,7 @@ type OperationalWorkspaceProps = {
   testingChannelId: string;
   resolvingIncidentId: string;
   incidentActionMessage?: string;
+  error?: string;
   onIncidentStateFilter: (value: string) => void;
   onIncidentSearch: (value: string) => void;
   onEventTypeFilter: (value: string) => void;
@@ -125,15 +135,15 @@ type OperationalWorkspaceProps = {
   onViewEnvironmentServices: (environmentId: string) => void;
   onPolicyForm: (value: PolicyForm) => void;
   onChannelForm: (value: ChannelForm) => void;
-  onCreatePolicy: (event: FormEvent<HTMLFormElement>) => void;
-  onCreateChannel: (event: FormEvent<HTMLFormElement>) => void;
+  onCreatePolicy: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
+  onCreateChannel: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   onCancelPolicy: () => void;
   onCancelChannel: () => void;
   onEditPolicy: (policy: AlertPolicy) => void;
   onEditChannel: (channel: NotificationChannel) => void;
   onTestChannel: (id: string) => void;
   onVerifyIncident: (id: string) => void;
-  onResolveIncidentManually: (id: string, note: string) => void;
+  onResolveIncidentManually: (id: string, note: string) => Promise<boolean>;
   onSelectedIncident: (id: string) => void;
   onViewChange: (
     view: "environments" | "services" | "incidents" | "alerts" | "events",
@@ -163,191 +173,153 @@ export function OperationalWorkspace(props: OperationalWorkspaceProps) {
 
 function Dashboard({
   services,
-  environments,
+  instances,
   incidents,
   events,
   availability,
   alertPolicies,
-  notificationChannels,
-  healthChecksCount,
-  currentEnvironmentName,
   onViewChange,
   onSelectedIncident,
-  onSelectService,
 }: OperationalWorkspaceProps) {
   const open = incidents.filter(
     (incident) => incident.state === "INCIDENT_STATE_OPEN",
   );
-  const availability24h = availability.availability24h?.availabilityPercent;
-  return (
-    <div className="grid gap-5">
-      <PageHeader
-        title="Dashboard"
-        description={`Operational summary for ${currentEnvironmentName.toLowerCase()}.`}
-      />
-      <Workspace aria-label="Operational summary">
-        <StatGroup label="System summary">
-          <Summary
-            label="Availability"
-            value={formatAvailability(availability24h)}
-            detail="Last 24 hours"
-            status={
-              availability24h === undefined
-                ? "unknown"
-                : availability24h < 99
-                  ? "degraded"
-                  : "healthy"
-            }
-          />
-          <Summary
-            label="Services"
-            value={String(services.length)}
-            detail={`${environments.length} environments`}
-          />
-          <Summary
-            label="Open incidents"
-            value={String(open.length)}
-            detail="Needs triage"
-            status={open.length ? "open" : "healthy"}
-          />
-          <Summary
-            label="Alert policies"
-            value={String(alertPolicies.length)}
-            detail={`${notificationChannels.length} channels · ${healthChecksCount} checks`}
-          />
-        </StatGroup>
-        <div className="mt-4 grid gap-5 xl:grid-cols-2">
-          <Section
-            title="Exceptions"
-            description="Active incidents in the current scope"
-            action={
-              <Button
-                variant="link"
-                size="sm"
-                onClick={() => onViewChange("incidents")}
-              >
-                View incidents
-              </Button>
-            }
-          >
-            {open.length === 0 ? (
-              <EmptyState
-                title="No active incidents"
-                description="All monitored services are operating normally in this scope."
-              />
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Service</TableHead>
-                    <TableHead>Opened</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {open.slice(0, 6).map((incident) => (
-                    <TableRow
-                      key={incident.id}
-                      onClick={() => onSelectedIncident(incident.id)}
-                      className="cursor-pointer"
-                    >
-                      <TableCell>
-                        <StatusBadge status="open" />
-                      </TableCell>
-                      <TableCell>
-                        <strong className="font-medium">
-                          {incident.reason || "Open incident"}
-                        </strong>
-                        <div className={muted}>
-                          {incident.impactSummary || "Impact not recorded"}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Button
-                          variant="link"
-                          size="sm"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onSelectService(incident.serviceId);
-                            onViewChange("services");
-                          }}
-                        >
-                          {incident.serviceId || incident.instanceId}
-                        </Button>
-                      </TableCell>
-                      <TableCell className={muted}>
-                        {formatTimestamp(incident.openedAt)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </Section>
-          <Section
-            title="Recent events"
-            description="Latest activity for the current scope"
-            action={
-              <Button
-                variant="link"
-                size="sm"
-                onClick={() => onViewChange("events")}
-              >
-                View events
-              </Button>
-            }
-          >
-            {events.length === 0 ? (
-              <EmptyState
-                title="No recent activity"
-                description="No registry events have been recorded for the selected scope."
-              />
-            ) : (
-              <ActivityList
-                items={events.slice(0, 8).map((event) => ({
-                  id: event.id,
-                  time: formatActivityTimestamp(event.timestamp),
-                  event: formatEventType(event.type),
-                  context: event.message,
-                }))}
-              />
-            )}
-          </Section>
-        </div>
-      </Workspace>
-    </div>
-  );
-}
+  const states = { healthy: 0, degraded: 0, unhealthy: 0, unknown: 0 };
+  for (const service of services) {
+    const status = service.healthStatus?.toLowerCase();
+    if (status === "healthy" || status === "degraded" || status === "unhealthy")
+      states[status]++;
+    else states.unknown++;
+  }
 
-function Summary({
-  label,
-  value,
-  detail,
-  status,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  status?: string;
-}) {
   return (
-    <Stat
-      label={label}
-      detail={detail}
-      value={
-        <span className="inline-flex flex-wrap items-center gap-2">
-          {value}
-          {status ? <StatusBadge status={status} /> : null}
-        </span>
-      }
-    />
+    <div className="grid min-w-0 gap-4">
+      <div className="alauda-metrics" role="group" aria-label="Global metrics">
+        <MetricCard label="Services" value={services.length} icon={Boxes} />
+        <MetricCard label="Instances" value={instances.length} icon={Server} />
+        <MetricCard
+          label="Open incidents"
+          value={open.length}
+          icon={TriangleAlert}
+        />
+        <MetricCard
+          label="Alert policies"
+          value={alertPolicies.length}
+          icon={Bell}
+        />
+      </div>
+      <Card aria-label="Health summary">
+        <SectionHeader
+          title="Health summary"
+          description={
+            services.length > states.unknown || incidents.length
+              ? `24-hour availability · ${formatAvailability(availability.availability24h?.availabilityPercent)}`
+              : "Service states in the selected environment scope."
+          }
+        />
+        <div className="alauda-health-summary">
+          {Object.entries(states).map(([state, count]) => (
+            <div key={state}>
+              <HealthStatus variant="badge" status={state} />
+              <strong>{count}</strong>
+            </div>
+          ))}
+        </div>
+      </Card>
+      <Card>
+        <SectionHeader
+          title="Active incidents"
+          action={
+            <Button variant="link" onClick={() => onViewChange("incidents")}>
+              View incidents
+            </Button>
+          }
+        />
+        {!open.length ? (
+          <EmptyState
+            title="No active incidents"
+            description="No open incidents have been recorded in this scope."
+          />
+        ) : (
+          <Table aria-label="Active incidents">
+            <TableHeader>
+              <TableRow>
+                <TableHead>State</TableHead>
+                <TableHead>Reason</TableHead>
+                <TableHead>Service</TableHead>
+                <TableHead>Opened</TableHead>
+                <TableHead>Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {open.slice(0, 6).map((incident) => {
+                const service = services.find(
+                  (item) => item.id === incident.serviceId,
+                );
+                return (
+                  <TableRow key={incident.id}>
+                    <TableCell>
+                      <StatusIndicator domain="incident" status="open" />
+                    </TableCell>
+                    <TableCell>{incident.reason || "Open incident"}</TableCell>
+                    <TableCell>
+                      {service?.displayName ||
+                        service?.name ||
+                        incident.serviceId ||
+                        incident.instanceId}
+                    </TableCell>
+                    <TableCell className="alauda-timestamp">
+                      {formatTimestamp(incident.openedAt)}
+                    </TableCell>
+                    <TableCell>
+                      <Button
+                        variant="link"
+                        onClick={() => {
+                          onSelectedIncident(incident.id);
+                          onViewChange("incidents");
+                        }}
+                      >
+                        Details
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </Card>
+      <Card>
+        <SectionHeader
+          title="Recent events"
+          action={
+            <Button variant="link" onClick={() => onViewChange("events")}>
+              View events
+            </Button>
+          }
+        />
+        {!events.length ? (
+          <EmptyState
+            title="No recent activity"
+            description="No registry events have been recorded for this scope."
+          />
+        ) : (
+          <ActivityList
+            items={events.slice(0, 8).map((event) => ({
+              id: event.id,
+              time: formatActivityTimestamp(event.timestamp),
+              event: formatEventType(event.type),
+              context: event.message,
+            }))}
+          />
+        )}
+      </Card>
+    </div>
   );
 }
 
 function Incidents({
   filteredIncidents,
-  incidents,
   selectedIncident,
   incidentStateFilter,
   incidentSearch,
@@ -358,24 +330,18 @@ function Incidents({
   onResolveIncidentManually,
   resolvingIncidentId,
   incidentActionMessage,
+  error,
   services,
   environments,
   instances,
   healthChecks,
   onSelectService,
-  onViewChange,
 }: OperationalWorkspaceProps) {
   const [manualIncident, setManualIncident] = useState<Incident>();
   const [manualNote, setManualNote] = useState("");
-  const open = incidents.filter(
-    (incident) => incident.state === "INCIDENT_STATE_OPEN",
-  ).length;
+
   return (
-    <div className="grid gap-5">
-      <PageHeader
-        title="Incidents"
-        description={`${open} open incidents require attention in the current environment scope.`}
-      />
+    <div className="grid min-w-0 gap-4">
       {incidentActionMessage ? (
         <div className="text-sm text-[var(--text-muted)]" role="status">
           {incidentActionMessage}
@@ -416,6 +382,7 @@ function Incidents({
             <TableHeader>
               <TableRow>
                 <TableHead>Status</TableHead>
+                <TableHead>Severity</TableHead>
                 <TableHead>Reason</TableHead>
                 <TableHead>Service</TableHead>
                 <TableHead>Environment</TableHead>
@@ -437,11 +404,16 @@ function Incidents({
                 return (
                   <TableRow key={incident.id}>
                     <TableCell>
-                      <StatusBadge
-                        status={incident.state
-                          .replace("INCIDENT_STATE_", "")
-                          .toLowerCase()}
+                      <StatusIndicator domain="incident"
+                        status={incident.state}
                       />
+                    </TableCell>
+                    <TableCell>
+                      {incident.metadata?.severity ? (
+                        <StatusIndicator domain="severity" status={incident.metadata.severity} />
+                      ) : (
+                        <span className={muted}>—</span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <strong className="font-medium">
@@ -457,7 +429,6 @@ function Incidents({
                         size="sm"
                         onClick={() => {
                           onSelectService(incident.serviceId);
-                          onViewChange("services");
                         }}
                       >
                         {services.find(
@@ -535,19 +506,20 @@ function Incidents({
           if (!open) onSelectedIncident("");
         }}
       >
-        <DialogContent size="md">
+        <DialogContent size="md" density="compact">
           <DialogHeader>
             <DialogTitle>Incident Detail</DialogTitle>
+            <DialogDescription>
+              Review impact, recovery, and associated resources.
+            </DialogDescription>
           </DialogHeader>
           {selectedIncident ? (
             <DialogBody>
-              <dl className="grid grid-cols-[minmax(100px,auto)_1fr] gap-x-5 gap-y-3 text-sm">
+              <DefinitionList>
                 <dt className={muted}>Status</dt>
                 <dd>
-                  <StatusBadge
-                    status={selectedIncident.state
-                      .replace("INCIDENT_STATE_", "")
-                      .toLowerCase()}
+                  <StatusIndicator domain="incident" variant="badge"
+                    status={selectedIncident.state}
                   />
                 </dd>
                 <dt className={muted}>Reason</dt>
@@ -559,10 +531,10 @@ function Incidents({
                   <Button
                     variant="link"
                     size="sm"
+                    className="alauda-detail-text-link"
                     onClick={() => {
                       onSelectService(selectedIncident.serviceId);
                       onSelectedIncident("");
-                      onViewChange("services");
                     }}
                   >
                     {services.find(
@@ -617,7 +589,7 @@ function Incidents({
                     </dd>
                   </>
                 ) : null}
-              </dl>
+              </DefinitionList>
             </DialogBody>
           ) : null}
           {selectedIncident?.state === "INCIDENT_STATE_OPEN" ? (
@@ -657,14 +629,24 @@ function Incidents({
       <Dialog
         open={Boolean(manualIncident)}
         onOpenChange={(open) => {
-          if (!open) setManualIncident(undefined);
+          if (!open && resolvingIncidentId !== manualIncident?.id)
+            setManualIncident(undefined);
         }}
       >
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>Resolve incident manually</DialogTitle>
+            <DialogDescription>
+              {manualIncident?.reason ||
+                "Record a resolution for the selected incident."}
+            </DialogDescription>
           </DialogHeader>
-          <DialogBody>
+          <DialogBody className="grid gap-4">
+            {error ? (
+              <p role="alert" className="text-[var(--danger-text)]">
+                {error}
+              </p>
+            ) : null}
             <p className="m-0 text-sm text-[var(--text-muted)]">
               The original condition has not been verified as recovered.
             </p>
@@ -689,10 +671,15 @@ function Incidents({
               disabled={
                 !manualNote.trim() || resolvingIncidentId === manualIncident?.id
               }
-              onClick={() => {
+              onClick={async () => {
                 if (!manualIncident) return;
-                onResolveIncidentManually(manualIncident.id, manualNote.trim());
-                setManualIncident(undefined);
+                if (
+                  await onResolveIncidentManually(
+                    manualIncident.id,
+                    manualNote.trim(),
+                  )
+                )
+                  setManualIncident(undefined);
               }}
             >
               {manualIncident && resolvingIncidentId === manualIncident.id
@@ -729,12 +716,29 @@ function Alerts({
   onTestChannel,
   environments,
   selectedEnvironmentId,
+  error,
 }: OperationalWorkspaceProps) {
+  const [createForm, setCreateForm] = useState<"policy" | "channel">();
+  const editor = editingPolicyId
+    ? "policy"
+    : editingChannelId
+      ? "channel"
+      : createForm;
+  function closeEditor() {
+    setCreateForm(undefined);
+    if (editor === "policy") onCancelPolicy();
+    if (editor === "channel") onCancelChannel();
+  }
   return (
-    <div className="grid gap-5">
-      <PageHeader
-        title="Alerts"
-        description="Configure health notification policies and the channels that deliver them."
+    <div className="grid min-w-0 gap-4">
+      <ContextualAction
+        label={alertsSection === "policies" ? "Create policy" : "Create channel"}
+        icon={Plus}
+        onClick={() => {
+          if (alertsSection === "policies") onCancelPolicy();
+          else onCancelChannel();
+          setCreateForm(alertsSection === "policies" ? "policy" : "channel");
+        }}
       />
       <Tabs
         value={alertsSection}
@@ -742,7 +746,7 @@ function Alerts({
           onAlertsSection(value as "policies" | "channels")
         }
       >
-        <TabsList className="border-b border-[var(--border)]">
+        <TabsList aria-label="Alert sections">
           <TabsTrigger value="policies">
             Policies ({alertPolicies.length})
           </TabsTrigger>
@@ -767,10 +771,10 @@ function Alerts({
                   <TableRow>
                     <TableHead>Scope</TableHead>
                     <TableHead>Triggers</TableHead>
-                    <TableHead>Cooldown</TableHead>
-                    <TableHead>Channels</TableHead>
+                    <TableHead numeric>Cooldown</TableHead>
+                    <TableHead numeric>Channels</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead />
+                    <TableHead>Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -784,10 +788,12 @@ function Alerts({
                       <TableCell className={muted}>
                         {policy.notifyOn?.join(", ") || "No triggers"}
                       </TableCell>
-                      <TableCell>{policy.cooldownMinutes}m</TableCell>
-                      <TableCell>{policy.channelIds?.length ?? 0}</TableCell>
+                      <TableCell numeric>{policy.cooldownMinutes}m</TableCell>
+                      <TableCell numeric>
+                        {policy.channelIds?.length ?? 0}
+                      </TableCell>
                       <TableCell>
-                        <StatusBadge
+                        <StatusIndicator domain="configuration"
                           status={policy.enabled ? "enabled" : "disabled"}
                         />
                       </TableCell>
@@ -806,18 +812,6 @@ function Alerts({
               </Table>
             )}
           </Card>
-          <PolicyForm
-            {...{
-              policyForm,
-              onPolicyForm,
-              editingPolicyId,
-              savingPolicy,
-              onCreatePolicy,
-              onCancelPolicy,
-              environments,
-              selectedEnvironmentId,
-            }}
-          />
         </TabsContent>
         <TabsContent value="channels" className="mt-4">
           <Card>
@@ -851,33 +845,32 @@ function Alerts({
                       </TableCell>
                       <TableCell>{channel.type}</TableCell>
                       <TableCell>
-                        <StatusBadge
+                        <StatusIndicator domain="configuration"
                           status={channel.enabled ? "enabled" : "disabled"}
                         />
                       </TableCell>
                       <TableCell>
-                        <div className="flex gap-2">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={
-                              !channel.enabled ||
-                              testingChannelId === channel.id
-                            }
-                            onClick={() => onTestChannel(channel.id)}
-                          >
-                            {testingChannelId === channel.id
-                              ? "Testing"
-                              : "Test"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => onEditChannel(channel)}
-                          >
-                            Edit
-                          </Button>
-                        </div>
+                        <ActionMenu
+                          label={`Actions for ${channel.name}`}
+                          items={[
+                            {
+                              label: "Edit",
+                              onSelect: () => onEditChannel(channel),
+                            },
+                            {
+                              label:
+                                testingChannelId === channel.id
+                                  ? "Testing"
+                                  : channel.enabled
+                                    ? "Test"
+                                    : "Test (channel disabled)",
+                              disabled:
+                                !channel.enabled ||
+                                testingChannelId === channel.id,
+                              onSelect: () => onTestChannel(channel.id),
+                            },
+                          ]}
+                        />
                       </TableCell>
                     </TableRow>
                   ))}
@@ -885,18 +878,70 @@ function Alerts({
               </Table>
             )}
           </Card>
-          <ChannelForm
-            {...{
-              channelForm,
-              onChannelForm,
-              editingChannelId,
-              savingChannel,
-              onCreateChannel,
-              onCancelChannel,
-            }}
-          />
         </TabsContent>
       </Tabs>
+      {editor ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !savingPolicy && !savingChannel) closeEditor();
+          }}
+        >
+          <DialogContent size="md">
+            <DialogHeader>
+              <DialogTitle>
+                {editor === "policy"
+                  ? editingPolicyId
+                    ? "Edit alert policy"
+                    : "Create alert policy"
+                  : editingChannelId
+                    ? "Edit notification channel"
+                    : "Create notification channel"}
+              </DialogTitle>
+              <DialogDescription>
+                {editor === "policy"
+                  ? "Set the scope, triggers, and delivery channels."
+                  : "Configure a destination for health notifications."}
+              </DialogDescription>
+            </DialogHeader>
+            {editor === "policy" ? (
+              <PolicyForm
+                {...{
+                  policyForm,
+                  onPolicyForm,
+                  editingPolicyId,
+                  savingPolicy,
+                  onCreatePolicy: async (event) => {
+                    const saved = await onCreatePolicy(event);
+                    if (saved) setCreateForm(undefined);
+                    return saved;
+                  },
+                  onCancelPolicy: closeEditor,
+                  error,
+                  environments,
+                  selectedEnvironmentId,
+                }}
+              />
+            ) : (
+              <ChannelForm
+                {...{
+                  channelForm,
+                  onChannelForm,
+                  editingChannelId,
+                  savingChannel,
+                  onCreateChannel: async (event) => {
+                    const saved = await onCreateChannel(event);
+                    if (saved) setCreateForm(undefined);
+                    return saved;
+                  },
+                  onCancelChannel: closeEditor,
+                  error,
+                }}
+              />
+            )}
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </div>
   );
 }
@@ -908,9 +953,10 @@ function PolicyForm({
   savingPolicy,
   onCreatePolicy,
   onCancelPolicy,
+  error,
   environments,
   selectedEnvironmentId,
-}: Pick<
+}: { error?: string } & Pick<
   OperationalWorkspaceProps,
   | "policyForm"
   | "onPolicyForm"
@@ -922,21 +968,17 @@ function PolicyForm({
   | "selectedEnvironmentId"
 >) {
   return (
-    <Card className="mt-4">
-      <SectionHeader
-        title={editingPolicyId ? "Edit alert policy" : "Create alert policy"}
-        action={
-          editingPolicyId ? (
-            <Button variant="ghost" size="sm" onClick={onCancelPolicy}>
-              Cancel
-            </Button>
-          ) : null
-        }
-      />
-      <form
-        className="alauda-settings-form sm:grid-cols-2"
-        onSubmit={onCreatePolicy}
-      >
+    <form
+      className="alauda-settings-form sm:grid-cols-2"
+      onSubmit={(event) => void onCreatePolicy(event)}
+    >
+      <DialogBody className="grid gap-4 sm:grid-cols-2">
+        {error ? (
+          <p role="alert" className="text-[var(--danger-text)] sm:col-span-2">
+            {error}
+          </p>
+        ) : null}
+
         <FormField label="Environment">
           <Select
             value={policyForm.environmentId || selectedEnvironmentId}
@@ -1003,17 +1045,20 @@ function PolicyForm({
           />
           Send recovery notification
         </label>
-        <div className="flex justify-end gap-2 sm:col-span-2">
-          <Button type="submit" loading={savingPolicy}>
-            {savingPolicy
-              ? "Saving"
-              : editingPolicyId
-                ? "Save policy"
-                : "Create policy"}
-          </Button>
-        </div>
-      </form>
-    </Card>
+      </DialogBody>
+      <DialogFooter>
+        <Button onClick={onCancelPolicy} disabled={savingPolicy}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" loading={savingPolicy}>
+          {savingPolicy
+            ? "Saving"
+            : editingPolicyId
+              ? "Save policy"
+              : "Create policy"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -1024,7 +1069,8 @@ function ChannelForm({
   savingChannel,
   onCreateChannel,
   onCancelChannel,
-}: Pick<
+  error,
+}: { error?: string } & Pick<
   OperationalWorkspaceProps,
   | "channelForm"
   | "onChannelForm"
@@ -1034,25 +1080,17 @@ function ChannelForm({
   | "onCancelChannel"
 >) {
   return (
-    <Card className="mt-4">
-      <SectionHeader
-        title={
-          editingChannelId
-            ? "Edit notification channel"
-            : "Create notification channel"
-        }
-        action={
-          editingChannelId ? (
-            <Button variant="ghost" size="sm" onClick={onCancelChannel}>
-              Cancel
-            </Button>
-          ) : null
-        }
-      />
-      <form
-        className="alauda-settings-form sm:grid-cols-2"
-        onSubmit={onCreateChannel}
-      >
+    <form
+      className="alauda-settings-form sm:grid-cols-2"
+      onSubmit={(event) => void onCreateChannel(event)}
+    >
+      <DialogBody className="grid gap-4 sm:grid-cols-2">
+        {error ? (
+          <p role="alert" className="text-[var(--danger-text)] sm:col-span-2">
+            {error}
+          </p>
+        ) : null}
+
         <FormField label="Type">
           <Select
             value={channelForm.type}
@@ -1137,21 +1175,25 @@ function ChannelForm({
             </FormField>
           </>
         )}
-        <div className="flex justify-end gap-2 sm:col-span-2">
-          <Button type="submit" loading={savingChannel}>
-            {savingChannel
-              ? "Saving"
-              : editingChannelId
-                ? "Save channel"
-                : "Create channel"}
-          </Button>
-        </div>
-      </form>
-    </Card>
+      </DialogBody>
+      <DialogFooter>
+        <Button onClick={onCancelChannel} disabled={savingChannel}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" loading={savingChannel}>
+          {savingChannel
+            ? "Saving"
+            : editingChannelId
+              ? "Save channel"
+              : "Create channel"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
 function Events({
+  events,
   filteredEvents,
   eventTypeFilter,
   eventResourceFilter,
@@ -1163,11 +1205,7 @@ function Events({
   onEventSearch,
 }: OperationalWorkspaceProps) {
   return (
-    <div className="grid gap-5">
-      <PageHeader
-        title="Events"
-        description="Chronological registry activity for the selected environment scope."
-      />
+    <div className="grid min-w-0 gap-4">
       <Card>
         <FilterBar>
           <label className={fieldClass}>
@@ -1212,8 +1250,12 @@ function Events({
         </FilterBar>
         {filteredEvents.length === 0 ? (
           <EmptyState
-            title="No events match"
-            description="No registry events match the current type, resource, and search filters."
+            title={events.length ? "No events match" : "No events recorded"}
+            description={
+              events.length
+                ? "No registry events match the current filters."
+                : "Registry activity will appear here as it is recorded."
+            }
           />
         ) : (
           <Table>
@@ -1230,22 +1272,42 @@ function Events({
               {filteredEvents.map((event) => (
                 <TableRow key={event.id}>
                   <TableCell
-                    className={muted}
+                    className="alauda-timestamp"
                     title={formatTimestamp(event.timestamp)}
                   >
                     {formatActivityTimestamp(event.timestamp)}
                   </TableCell>
                   <TableCell>
                     <Badge>
+                      <Activity size={14} aria-hidden="true" />
                       {formatEventType(event.type)}
                       <span className="sr-only">{event.type}</span>
                     </Badge>
                   </TableCell>
                   <TableCell>
-                    {event.resourceType}:{event.resourceId}
+                    <span>{event.resourceType}</span>
+                    <br />
+                    <code>{event.resourceId}</code>
                   </TableCell>
                   <TableCell className={muted}>{event.actor}</TableCell>
-                  <TableCell>{event.message}</TableCell>
+                  <TableCell>
+                    {event.message.length > 120 ? (
+                      <details className="alauda-event-details">
+                        <summary>
+                          <ChevronRight size={16} aria-hidden="true" />
+                          <span
+                            className="alauda-truncate"
+                            title={event.message}
+                          >
+                            {event.message || "Event details"}
+                          </span>
+                        </summary>
+                        <p>{event.message}</p>
+                      </details>
+                    ) : (
+                      event.message
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

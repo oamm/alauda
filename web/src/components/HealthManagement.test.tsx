@@ -1,3 +1,4 @@
+import { WorkspaceShell } from "../test/WorkspaceShell";
 import {
   act,
   fireEvent,
@@ -207,7 +208,9 @@ describe("Health result history", () => {
   });
   it("provides structured result details and an accessible compact filter/table surface", async () => {
     const { container } = render(
-      <HealthResultsPage {...context} onBack={vi.fn()} />,
+      <WorkspaceShell view="health" context="Results">
+        <HealthResultsPage {...context} onBack={vi.fn()} />
+      </WorkspaceShell>,
     );
     const table = await screen.findByRole("table", {
       name: "Health result history",

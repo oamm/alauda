@@ -158,7 +158,7 @@ func (r *ServiceRepository) Delete(ctx context.Context, id string) error {
 	return err
 }
 
-func scanService(row scanner) (*registryv1.Service, error) {
+func scanService(row scanner, extra ...any) (*registryv1.Service, error) {
 	var (
 		id          string
 		name        string
@@ -170,7 +170,7 @@ func scanService(row scanner) (*registryv1.Service, error) {
 		updatedRaw  string
 	)
 
-	if err := row.Scan(&id, &name, &displayName, &description, &tagsRaw, &metadataRaw, &createdRaw, &updatedRaw); err != nil {
+	if err := row.Scan(append([]any{&id, &name, &displayName, &description, &tagsRaw, &metadataRaw, &createdRaw, &updatedRaw}, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

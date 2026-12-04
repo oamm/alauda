@@ -1,4 +1,4 @@
-import { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -8,166 +8,253 @@ import {
   Clock3,
   LayoutDashboard,
   LogOut,
-  Moon,
-  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
   Shield,
-  Sun,
 } from "lucide-react";
 
 import { Environment } from "../api";
 import { ActiveView } from "../types";
-import { Button, Select } from "./ui";
+import { ContextualActionsContext } from "./ui";
+import { UnifiedContextualHeader } from "./UnifiedContextualHeader";
 
 type AppShellProps = {
   canAdmin: boolean;
   activeView: ActiveView;
+  context?: string;
+  contextualActionsEnabled?: boolean;
   children: ReactNode;
-  currentEnvironmentName: string;
   darkMode: boolean;
   environments: Environment[];
-  openIncidentCount: number;
+  refreshing: boolean;
   selectedEnvironmentId: string;
   onEnvironmentChange: (environmentId: string) => void;
   onRefresh: () => void;
   onLogout: () => void;
-  onSecurityOpen: () => void;
   onToggleDarkMode: () => void;
   onViewChange: (view: ActiveView) => void;
 };
 
-const navItems: Array<{
-  icon: typeof LayoutDashboard;
+const groups: Array<{
   label: string;
-  view: ActiveView;
+  items: Array<{
+    icon: typeof LayoutDashboard;
+    label: string;
+    view: ActiveView;
+    admin?: boolean;
+  }>;
 }> = [
-  { icon: LayoutDashboard, label: "Dashboard", view: "dashboard" },
-  { icon: Boxes, label: "Services", view: "services" },
-  { icon: Building2, label: "Environments", view: "environments" },
-  { icon: Activity, label: "Health", view: "health" },
-  { icon: AlertTriangle, label: "Incidents", view: "incidents" },
-  { icon: Bell, label: "Alerts", view: "alerts" },
-  { icon: Clock3, label: "Events", view: "events" },
-  { icon: Shield, label: "Security", view: "security" },
+  {
+    label: "Workspace",
+    items: [
+      { icon: LayoutDashboard, label: "Dashboard", view: "dashboard" },
+      { icon: Boxes, label: "Services", view: "services" },
+      { icon: Building2, label: "Environments", view: "environments" },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
+      { icon: Activity, label: "Health", view: "health" },
+      { icon: AlertTriangle, label: "Incidents", view: "incidents" },
+      { icon: Bell, label: "Alerts", view: "alerts", admin: true },
+      { icon: Clock3, label: "Events", view: "events" },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [{ icon: Shield, label: "Security", view: "security", admin: true }],
+  },
 ];
+
+const sidebarPreference = "alauda.sidebar";
 
 export function AppShell({
   activeView,
   canAdmin,
   children,
-  currentEnvironmentName,
+  context,
+  contextualActionsEnabled = true,
   darkMode,
   environments,
-  openIncidentCount,
+  refreshing,
   selectedEnvironmentId,
   onEnvironmentChange,
   onRefresh,
   onLogout,
-  onSecurityOpen,
   onToggleDarkMode,
   onViewChange,
 }: AppShellProps) {
+  const [expanded, setExpanded] = useState<boolean | undefined>(() => {
+    const saved = localStorage.getItem(sidebarPreference);
+    return saved === null ? undefined : saved === "expanded";
+  });
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const viewLabel =
+    groups
+      .flatMap((group) => group.items)
+      .find((item) => item.view === activeView)?.label ?? activeView;
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? "dark" : "light";
+  }, [darkMode]);
+
+  function toggleSidebar() {
+    const next = !(expanded ?? true);
+    localStorage.setItem(sidebarPreference, next ? "expanded" : "collapsed");
+    setExpanded(next);
+  }
+
+  function navigate(view: ActiveView) {
+    setMobileOpen(false);
+    onViewChange(view);
+    if (mobileOpen)
+      requestAnimationFrame(() =>
+        document.getElementById("workspace")?.focus(),
+      );
+  }
+
+  function toggleMobileNavigation() {
+    setMobileOpen(!mobileOpen);
+    if (!mobileOpen) {
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLButtonElement>(
+            ".alauda-nav-item[aria-current='page']",
+          )
+          ?.focus(),
+      );
+    }
+  }
+
   return (
-    <div className={darkMode ? "alauda-shell dark" : "alauda-shell"}>
-      <aside className="alauda-sidebar">
+    <div
+      className={darkMode ? "alauda-shell dark" : "alauda-shell"}
+      data-sidebar={
+        expanded === undefined ? undefined : expanded ? "expanded" : "collapsed"
+      }
+      data-mobile-open={mobileOpen}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && mobileOpen) {
+          setMobileOpen(false);
+          document.getElementById("mobile-nav-toggle")?.focus();
+        }
+      }}
+    >
+      <a href="#workspace" className="alauda-skip">
+        Skip to content
+      </a>
+      <aside id="alauda-sidebar" className="alauda-sidebar">
         <div className="alauda-brand">
           <div className="alauda-brand-mark" aria-hidden="true">
             A
           </div>
-          <div>
-            <strong>Alauda</strong>
-            <span>Service Registry</span>
-          </div>
+          <strong>Alauda</strong>
         </div>
         <nav aria-label="Primary navigation" className="alauda-nav">
-          <span className="alauda-nav-label">Workspace</span>
-          {navItems
-            .filter(
-              ({ view }) =>
-                canAdmin || (view !== "alerts" && view !== "security"),
-            )
-            .map(({ icon: Icon, label, view }) => (
-              <button
-                aria-current={activeView === view ? "page" : undefined}
-                className={
-                  activeView === view
-                    ? "alauda-nav-item active"
-                    : "alauda-nav-item"
-                }
-                key={view}
-                onClick={() =>
-                  view === "security" ? onSecurityOpen() : onViewChange(view)
-                }
-                type="button"
+          {groups.map(({ label, items }) => {
+            const visible = items.filter((item) => !item.admin || canAdmin);
+            if (!visible.length) return null;
+            return (
+              <div
+                className="alauda-nav-group"
+                key={label}
+                role="group"
+                aria-label={label}
               >
-                <Icon aria-hidden="true" size={16} />
-                <span>{label}</span>
-                {view === "incidents" && openIncidentCount > 0 ? (
-                  <strong aria-hidden="true">{openIncidentCount}</strong>
-                ) : null}
-              </button>
-            ))}
-        </nav>
-        <div className="alauda-system-status">
-          <div className="alauda-status-heading">
-            <span>Incidents</span>
-          </div>
-          <p>{openIncidentCount} open incident{openIncidentCount === 1 ? "" : "s"}</p>
-        </div>
-        <Button
-          className="alauda-logout"
-          onClick={onLogout}
-          type="button"
-          variant="ghost"
-        >
-          <LogOut size={16} />
-          Log out
-        </Button>
-      </aside>
-      <main className="alauda-workspace">
-        <header className="alauda-topbar">
-          <div>
-            <p className="alauda-context-label">{currentEnvironmentName}</p>
-          </div>
-          <div className="alauda-topbar-actions">
-            <div className="alauda-environment-field">
-              <span>Environment</span>
-              <Select
-                aria-label="Environment selector"
-                value={selectedEnvironmentId}
-                onChange={(event) => onEnvironmentChange(event.target.value)}
-              >
-                <option value="">All environments</option>
-                {environments.map((environment) => (
-                  <option key={environment.id} value={environment.id}>
-                    {environment.name}
-                  </option>
+                <span className="alauda-nav-label" aria-hidden="true">
+                  {label}
+                </span>
+                {visible.map(({ icon: Icon, label: name, view }) => (
+                  <button
+                    aria-current={activeView === view ? "page" : undefined}
+                    title={name}
+                    className="alauda-nav-item"
+                    key={view}
+                    type="button"
+                    onClick={() => navigate(view)}
+                  >
+                    <Icon size={18} aria-hidden="true" />
+                    <span>{name}</span>
+                  </button>
                 ))}
-              </Select>
-            </div>
-            <Button
-              aria-label="Refresh data"
-              onClick={onRefresh}
-              size="sm"
-              title="Refresh data"
-              type="button"
-              variant="ghost"
-            >
-              <RefreshCw size={16} />
-            </Button>
-            <Button
-              aria-label={darkMode ? "Light mode" : "Dark mode"}
-              onClick={onToggleDarkMode}
-              size="sm"
-              title={darkMode ? "Switch to light mode" : "Switch to dark mode"}
-              type="button"
-              variant="ghost"
-            >
-              {darkMode ? <Sun size={16} /> : <Moon size={16} />}
-            </Button>
-          </div>
-        </header>
-        <div className="alauda-content">{children}</div>
-      </main>
+              </div>
+            );
+          })}
+        </nav>
+        <div className="alauda-sidebar-footer">
+          <button
+            className="alauda-nav-item"
+            onClick={onLogout}
+            type="button"
+            aria-label="Log out"
+            title="Log out"
+          >
+            <LogOut size={18} aria-hidden="true" />
+            <span>Log out</span>
+          </button>
+          <button
+            className="alauda-nav-item alauda-sidebar-toggle"
+            type="button"
+            aria-label={
+              expanded === false ? "Expand sidebar" : "Collapse sidebar"
+            }
+            aria-expanded={expanded !== false}
+            onClick={toggleSidebar}
+            title={expanded === false ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {expanded === false ? (
+              <PanelLeftOpen size={18} />
+            ) : (
+              <PanelLeftClose size={18} />
+            )}
+            <span>
+              {expanded === false ? "Expand sidebar" : "Collapse sidebar"}
+            </span>
+          </button>
+        </div>
+      </aside>
+      <div className="alauda-workspace">
+        <UnifiedContextualHeader
+          breadcrumb={
+            context
+              ? [
+                  {
+                    label: viewLabel,
+                    href: `/${activeView}`,
+                    onNavigate: () => navigate(activeView),
+                  },
+                  { label: context },
+                ]
+              : [{ label: viewLabel }]
+          }
+          actionsRef={setActionsTarget}
+          environments={environments}
+          selectedEnvironmentId={selectedEnvironmentId}
+          onEnvironmentChange={onEnvironmentChange}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          darkMode={darkMode}
+          onToggleDarkMode={onToggleDarkMode}
+          mobileOpen={mobileOpen}
+          onToggleMobileNavigation={toggleMobileNavigation}
+        />
+        <main
+          className="alauda-content"
+          id="workspace"
+          tabIndex={-1}
+          aria-labelledby="alauda-current-location"
+        >
+          <ContextualActionsContext.Provider
+            value={contextualActionsEnabled ? actionsTarget : null}
+          >
+            {children}
+          </ContextualActionsContext.Provider>
+        </main>
+      </div>
     </div>
   );
 }

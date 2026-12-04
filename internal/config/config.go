@@ -10,18 +10,36 @@ import (
 	"time"
 
 	"github.com/company/service-registry/internal/buildinfo"
+	"github.com/company/service-registry/internal/discovery"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the registry configuration
 type Config struct {
-	Server    ServerConfig    `yaml:"server"`
-	Storage   StorageConfig   `yaml:"storage"`
-	Health    HealthConfig    `yaml:"health"`
-	Telemetry TelemetryConfig `yaml:"telemetry"`
-	Alerts    AlertsConfig    `yaml:"alerts"`
-	Auth      AuthConfig      `yaml:"auth"`
-	RateLimit RateLimitConfig `yaml:"rateLimit"`
+	Server            ServerConfig            `yaml:"server"`
+	Storage           StorageConfig           `yaml:"storage"`
+	Health            HealthConfig            `yaml:"health"`
+	Telemetry         TelemetryConfig         `yaml:"telemetry"`
+	Alerts            AlertsConfig            `yaml:"alerts"`
+	Auth              AuthConfig              `yaml:"auth"`
+	RateLimit         RateLimitConfig         `yaml:"rateLimit"`
+	DiscoveryInsights DiscoveryInsightsConfig `yaml:"discoveryInsights"`
+}
+
+type DiscoveryInsightsConfig struct {
+	Enabled                     bool                      `yaml:"enabled"`
+	FlushInterval               time.Duration             `yaml:"flushInterval"`
+	RecentlyDiscoveredThreshold time.Duration             `yaml:"recentlyDiscoveredThreshold"`
+	InactiveThreshold           time.Duration             `yaml:"inactiveThreshold"`
+	ConsumerTracking            discovery.ConsumerOptions `yaml:"consumerTracking"`
+}
+
+func DefaultDiscoveryInsights() DiscoveryInsightsConfig {
+	return DiscoveryInsightsConfig{
+		Enabled: true, FlushInterval: 15 * time.Second,
+		RecentlyDiscoveredThreshold: time.Hour, InactiveThreshold: 24 * time.Hour,
+		ConsumerTracking: discovery.DefaultConsumerOptions(),
+	}
 }
 
 // ServerConfig represents server configuration
@@ -301,6 +319,18 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	if c.DiscoveryInsights.FlushInterval <= 0 || c.DiscoveryInsights.RecentlyDiscoveredThreshold <= 0 || c.DiscoveryInsights.InactiveThreshold <= 0 {
+		return fmt.Errorf("discoveryInsights durations must be positive")
+	}
+	if c.DiscoveryInsights.InactiveThreshold <= c.DiscoveryInsights.RecentlyDiscoveredThreshold {
+		return fmt.Errorf("discoveryInsights.inactiveThreshold must exceed recentlyDiscoveredThreshold")
+	}
+	consumer := c.DiscoveryInsights.ConsumerTracking
+	if consumer.MaxConsumersPerService <= 0 || consumer.MaxConsumerRelationships <= 0 ||
+		consumer.MaxConsumerNameLength <= 0 || consumer.MaxConsumerNameLength > 128 ||
+		consumer.MaxConsumerNamespaceLength <= 0 || consumer.MaxConsumerNamespaceLength > 128 {
+		return fmt.Errorf("discoveryInsights.consumerTracking requires positive limits and identity lengths no greater than 128")
+	}
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port must be between 1 and 65535")
 	}
@@ -367,6 +397,7 @@ func (c *Config) Validate() error {
 // defaultConfig returns the default configuration
 func defaultConfig() *Config {
 	return &Config{
+		DiscoveryInsights: DefaultDiscoveryInsights(),
 		Server: ServerConfig{
 			Address:      "0.0.0.0",
 			Port:         9700,

@@ -101,3 +101,21 @@ HTTP checks inherit HTTP/HTTPS transport from their Endpoint. Use tcp for a TCP-
 Public REST failures use `application/problem+json` with type/title/status/code/detail and optional field-level `errors`. Stable codes include `validation_failed`, `service_not_found`, `environment_not_found`, `instance_not_found`, `endpoint_not_found`, `no_healthy_instance`, `environment_disabled`, `authentication_required`, `permission_denied`, `resource_conflict`, `rate_limited`, `temporarily_unavailable`, and `server_error`. Internal exception/SQL text is not a public response. Unsupported JSON fields and trailing documents are rejected. Keys use 1..128 ASCII letters/digits/dot/underscore/hyphen and are case-sensitive. Environment display names are not aliases. Paths are decoded once by the HTTP server; slash/percent are not supported key characters. Request body limit is1MiB; audit logging does not truncate handler input.
 
 The obsolete `/api/v1/catalog/*`, `/api/v1/discovery/services/*` and RegistryService discovery RPCs have been removed, including their unused implementations and generated discovery contract. They return 404; no compatibility promise remains. Connect RPCs still used for UI editing, topology and operations are internal contracts, not the public integration API. The UI uses public key-addressed registration and public paginated catalog reads. New integrations should use this document and `/openapi.json`.
+### Administrative discovery insights
+
+Service list and detail responses, including environment-scoped reads, expose `discoveryInsights` with `trackingEnabled`, a nullable UTC `lastDiscoveredAt`, a decimal-string `discoveryCount`, and nullable `activityStatus`. The discovery response schemas are unchanged.
+
+Service lists accept `discoveryActivity` (`RECENT`, `IDLE`, `INACTIVE`, or `NEVER_DISCOVERED`), `sort` (`discovered-desc`, `discovered-asc`, `discovery-count-desc`, or `discovery-count-asc`, plus the catalog's name, health, and instance orders), and optional `health`, `search`, `tag`, and `ids` filters. Pass up to 200 comma-separated service IDs in `ids`. `totalSize` describes the filtered scope. Read the exact parameters and schemas from `/openapi.json` and the activity guarantees in [Service Discovery](SERVICE_DISCOVERY.md#service-discovery-insights).
+
+## Consumer Insights
+
+Discovery clients may send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on list or resolve requests. Discovery payloads, authorization, and resolution remain compatible with clients that omit both. A browser installation with a cross-origin allowlist on its proxy can allow these two additional header names on existing permitted origins.
+
+Service detail responses add `discoveryInsights.consumerInsights` with `trackingEnabled`, numeric `knownConsumerCount`, and four decimal-string counters: `identifiedDiscoveryCount`, `unidentifiedDiscoveryCount`, `unattributedDiscoveryCount`, and `historicalUnclassifiedDiscoveryCount`. A known consumer is a distinct identity in the requested scope. Counters describe discovery events.
+
+| GET route | Records |
+| --- | --- |
+| `/api/v1/services/{serviceKey}/consumers` | Incoming relationships with `consumerName`, `consumerNamespace`, `consumerType` and an optional authorized `registeredServiceId` |
+| `/api/v1/services/{serviceKey}/dependencies` | Outgoing observations with `serviceId`, `serviceName` and `displayName` |
+
+Both routes require `registry.read` and apply existing environment visibility before filtering and paging. Both accept optional `environment`, `page` (1–100000), `pageSize` (1–100, default 10), `sort` (`recent`, default, `count`, or `name`), and literal substring `search` (incoming name/namespace or outgoing service name). Incoming queries also accept `consumerType` (`REGISTERED` or `EXTERNAL`). Responses contain `items`, `pagination` (`page`, `pageSize`, `total`) and the selected service's `discoveryInsights`. Each row includes `identityTrust: SELF_REPORTED`, UTC timestamps `firstDiscoveredAt` and `lastDiscoveredAt`, and a decimal-string `discoveryCount`. Pagination reflects current data and can change as a collector flushes. [Accounting and identity rules](SERVICE_DISCOVERY.md#consumer-insights).

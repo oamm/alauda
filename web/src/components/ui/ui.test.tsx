@@ -12,7 +12,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  StatusBadge,
+  HealthStatus,
   Tabs,
   TabsContent,
   TabsList,
@@ -187,11 +187,12 @@ describe("Alauda UI primitives", () => {
     render(
       <>
         <Button variant="primary">Create service</Button>
-        <StatusBadge status="HEALTH_STATE_HEALTHY" />
+        <HealthStatus status="HEALTH_STATE_HEALTHY" variant="badge" />
       </>,
     );
-    expect(screen.getByRole("button", { name: "Create service" })).toHaveClass(
-      "bg-[var(--accent)]",
+    expect(screen.getByRole("button", { name: "Create service" })).toHaveAttribute(
+      "data-variant",
+      "primary",
     );
     expect(screen.getByText("Healthy")).toBeInTheDocument();
   });

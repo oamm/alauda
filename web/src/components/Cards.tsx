@@ -1,3 +1,5 @@
+import type { LucideIcon } from "lucide-react";
+import { Card } from "./ui/layout";
 import { AvailabilitySummary } from "../api";
 import {
   availabilitySeverity,
@@ -9,18 +11,20 @@ import {
 export function MetricCard({
   label,
   value,
-  detail,
+  icon: Icon,
 }: {
   label: string;
   value: number;
-  detail: string;
+  icon: LucideIcon;
 }) {
   return (
-    <div className="metric-card">
-      <span>{label}</span>
-      <strong>{value}</strong>
-      <small>{detail}</small>
-    </div>
+    <Card className="alauda-metric-card">
+      <dl>
+        <dt>{label}</dt>
+        <dd>{value}</dd>
+      </dl>
+      <Icon size={18} aria-hidden="true" />
+    </Card>
   );
 }
 

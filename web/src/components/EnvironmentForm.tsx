@@ -6,7 +6,7 @@ import {
   type EnvironmentValue,
 } from "../lib/environment-form";
 import {
-  ActionGroup,
+  DialogForm,
   Alert,
   Button,
   FormField,
@@ -19,11 +19,13 @@ export function EnvironmentForm({
   environment,
   environments,
   onSaved,
+  inDialog,
   onCancel,
 }: {
   environment?: Environment;
   environments: Environment[];
   onSaved: (environment: Environment) => void | Promise<void>;
+  inDialog?: boolean;
   onCancel: () => void;
 }) {
   const [value, setValue] = useState(() => environmentDefaults(environment));
@@ -94,7 +96,26 @@ export function EnvironmentForm({
     }
   }
   return (
-    <form className="grid min-w-0 gap-3" onSubmit={submit} noValidate>
+    <DialogForm
+      inDialog={inDialog}
+      onSubmit={submit}
+      noValidate
+      actions={
+        <>
+          <Button variant="ghost" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={saving || saved}
+            loading={saving}
+          >
+            {environment ? "Save changes" : "Create environment"}
+          </Button>
+        </>
+      }
+    >
       {error ? (
         <Alert
           tone="danger"
@@ -103,7 +124,7 @@ export function EnvironmentForm({
           {error}
         </Alert>
       ) : null}
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
         <FormField label="Name" error={errors.name}>
           <Input
             value={value.name}
@@ -159,19 +180,6 @@ export function EnvironmentForm({
           />
         </FormField>
       </div>
-      <ActionGroup>
-        <Button variant="ghost" disabled={saving} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button
-          variant="primary"
-          type="submit"
-          disabled={saving || saved}
-          loading={saving}
-        >
-          {environment ? "Save changes" : "Create environment"}
-        </Button>
-      </ActionGroup>
-    </form>
+    </DialogForm>
   );
 }

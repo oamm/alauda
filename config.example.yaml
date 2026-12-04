@@ -18,6 +18,18 @@ health:
   defaultSuccessThreshold: 2
   resultRetentionHours: 24
 
+discoveryInsights:
+  enabled: true
+  flushInterval: 15s
+  recentlyDiscoveredThreshold: 1h
+  inactiveThreshold: 24h
+  consumerTracking:
+    enabled: true
+    maxConsumersPerService: 1000
+    maxConsumerRelationships: 100000
+    maxConsumerNameLength: 128
+    maxConsumerNamespaceLength: 128
+
 telemetry:
   enabled: true
   otlpEndpoint: "http://localhost:4317"
