@@ -615,7 +615,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 		notificationTime time.Time
 	}
 	notifications := make([]alertNotification, 0)
-	if next.GetCurrentState() != previousState {
+	if next.GetCurrentState() != previousState && result.GetMetadata()["status"] != "Unknown" {
 		switch next.GetCurrentState() {
 		case registryv1.HealthState_HEALTH_STATE_UNHEALTHY, registryv1.HealthState_HEALTH_STATE_DEGRADED:
 			incidentID, err := openIncidentForInstanceTx(ctx, tx, check, result, timestamp)
@@ -914,7 +914,10 @@ func transitionState(current *registryv1.HealthStateView, check *registryv1.Heal
 	}
 
 	nextState := previousState
-	if result.GetSuccess() {
+	if result.GetMetadata()["status"] == "Unknown" {
+		successes, failures = 0, 0
+		nextState = registryv1.HealthState_HEALTH_STATE_UNKNOWN
+	} else if result.GetSuccess() {
 		successes++
 		failures = 0
 		nextState = registryv1.HealthState_HEALTH_STATE_HEALTHY

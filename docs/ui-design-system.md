@@ -13,6 +13,8 @@ Alauda uses a self-hosted, English-language operations console. The React and Vi
 | [ServicesWorkspace.tsx](../web/src/components/ServicesWorkspace.tsx) and [services.css](../web/src/components/services.css) | Master-detail layout, runtime groups, and contextual dialogs |
 | [entity-detail.tsx](../web/src/components/ui/entity-detail.tsx) and [compact-detail.css](../web/src/components/ui/compact-detail.css) | Compact entity headers, summaries, tabs, dialogs, and empty states |
 | [status-indicator.tsx](../web/src/components/ui/status-indicator.tsx), [status-indicator.css](../web/src/components/ui/status-indicator.css), and [select-list.tsx](../web/src/components/ui/select-list.tsx) | Status roles, domain mappings, presentation, and the accessible selection pattern |
+| [scroll-area.tsx](../web/src/components/ui/scroll-area.tsx) and [scroll-area.css](../web/src/components/ui/scroll-area.css) | Native scroll regions, themed overlay handles, and fallback |
+| [date-time.tsx](../web/src/components/ui/date-time.tsx), [time-range-picker.tsx](../web/src/components/ui/time-range-picker.tsx), and [time-range.ts](../web/src/lib/time-range.ts) | Calendar and segmented controls, range selection, URL state, and timezone conversions |
 | [ServiceExplorer.tsx](../web/src/components/ServiceExplorer.tsx), [CatalogRow](../web/src/components/ui/catalog-row.tsx), and [service-explorer.css](../web/src/components/service-explorer.css) | Compact catalog, toolbar, filters, batch selection, and keyboard navigation |
 | [OperationalWorkspace.tsx](../web/src/components/OperationalWorkspace.tsx) and [Cards.tsx](../web/src/components/Cards.tsx) | Dashboard metrics and summaries, Incidents, Alerts, and Events |
 | [EnvironmentsWorkspace.tsx](../web/src/components/EnvironmentsWorkspace.tsx) and [EnvironmentForm.tsx](../web/src/components/EnvironmentForm.tsx) | Environment table and editing |
@@ -102,11 +104,11 @@ Use Compact Density for entity details. Mark a workspace panel with `alauda-enti
 | Entity header | 48 px minimum, 16 px horizontal and 12 px vertical padding, 18 px icon, 28 px action targets |
 | Tabs | 36 px high, 12 px horizontal padding, 13 px text, 500 inactive and 600 active weight, 2 px active indicator |
 
-`EntityDetailHeader` places the icon directly on the panel surface and shows the entity name, health, and actions. Render a description only when the entity provides one. In Services, `EntitySummary` shows Environments, Instances, and Endpoints once in Overview. The summary uses three equal columns, a 36 px minimum height, a secondary surface, and tabular figures. Labels and values stack within each column in narrow panels. On the other service tabs the same counts appear only as compact header metadata.
+`EntityDetailHeader` places the icon directly on the panel surface and shows the entity name, health, and actions. In Services, the category, environment count, instance count, and endpoint count appear once as compact metadata in the shared header. The service description is available from the name tooltip and to assistive technology.
 
-Overview uses a 16 px gap between the summary, the Availability and Monitoring region, and Recent activity. Availability and Monitoring share equally sized columns when the detail panel's content box reaches 640 px. The container query follows the actual panel width as the explorer is resized. The tab strip retains local horizontal scrolling when its titles exceed the available width.
+Overview arranges the operational cards based on the actual detail panel width as the explorer is resized. The tab strip scrolls horizontally when its titles exceed the available width.
 
-Availability uses the API's 24-hour, 7-day, and 30-day summaries. Overview displays a percentage when the window has incident or downtime evidence, or when an enabled check and a known current health state provide monitoring evidence. The API does not expose sample coverage per window. Without evidence the UI displays **No data** in muted, normal-weight text.
+Availability uses the API's observed availability and monitoring coverage for 24 hours, 7 days, and 30 days. When available, a 24-hour timeline shows observed states and gaps. Without observations the UI displays **No data** in muted, normal-weight text.
 
 | `EmptyState` variant | Use | Presentation |
 | --- | --- | --- |
@@ -118,7 +120,7 @@ The service, instance, endpoint listing, health configuration and result drawers
 
 ### Discovery Insights
 
-Place the compact Discovery Insights section immediately after the existing service summary. Use a neutral foreground, tabular counters, and a tooltip for the full localized timestamp. The information grid has one column in narrow panels, two at 420 px, and three at 640 px. Discovery activity uses text labels. Health keeps its distinct status indicator.
+Overview starts with Total discoveries, Known consumers, and Last discovered. Use tabular counters, a tooltip for the full localized timestamp, and text labels for discovery activity. Health keeps its distinct status indicator. The absence of an interval-based discovery history has an explicit unavailable state.
 
 ## Semantic Status System
 
@@ -204,16 +206,42 @@ The production build, 138 frontend tests, and `go test ./...` passed. Regression
 The supplied palette met all measured thresholds without token adjustments. At 1440 × 900, the Service Explorer rows measured 36 px, the entity header 53 px, and the Unified Contextual Header 56 px in both versions. The fixtures were injected at test time. Browser checks passed in Edge, Firefox, and Playwright WebKit, including a mobile-width popover and a grayscale capture. Axe reported zero violations in the scoped Explorer, entity detail, and filter UI in Edge and WebKit for both themes. The Firefox run covered functional checks. Native Safari and manual screen-reader verification remain pending. The comparative captures, runner, contrast measurements, and reports are in `.artifacts/semantic-status/alauda-semantic-status-evidence.zip`.
 ## Consumer Insights
 
-In Service Overview, the Discovery Insights summary uses a responsive one- to three-column grid for last discovery, total discoveries, and known consumers. Discovery activity sits below the timestamp as muted metadata. Consumer classifications, coverage, and discovery activity use neutral or informational colors independently of service health.
+Overview uses a responsive one- to three-column grid for its discovery indicators, short ranked lists, and a consumer identification donut. Consumer classifications, coverage, and discovery activity use neutral or informational colors independently of service health.
 
-Incoming and outgoing relationships share a three-column table with an identity, last discovery, and a right-aligned, tabular count. Dates expose first and last observation on hover and focus. The incoming view shows a 6px progress bar only when coverage can be calculated, with counts below it. Disabled tracking, absent activity, and an empty filtered result have distinct messages. Warnings appear only when stored counts report unattributed discoveries.
+Incoming and outgoing relationships share a four-column table with identity, classification, last discovery, and a right-aligned, tabular count. Dates expose first and last observation on hover and focus. Temporal bounds filter the last observation, while relationship counts remain cumulative. Disabled tracking, absent activity, and an empty filtered result have distinct messages. Warnings appear only when stored counts report unattributed discoveries.
 
 ## Health Monitoring
 
-The Configure health check dialog uses the complex dialog width and an 85dvh height limit. The header and footer stay visible while the form body scrolls. Select the provider in General, then configure the registered target and the fields defined by that provider. Form fields use two columns on wide layouts and one column on mobile. The Test check action shows a sanitized result with the execution source and verification level.
+Health check creation and editing share a 960×680px dialog constrained by the viewport. On screens at least 900px wide, the form takes 60% and the diagnostics panel takes 40%. Each column owns its scroll area and the header and action footer remain visible. Below 900px the panels appear as keyboard-accessible Configuration and Test diagnostics tabs. A completed test updates the diagnostic tab label and leaves the active tab in place. Below 600px the dialog nearly fills the viewport and the fields stack vertically.
+
+Shared dialogs ignore backdrop clicks. With unsaved changes, Escape keeps the editor open and Cancel or Close asks for confirmation. Saving blocks dismissal until the operation finishes. Manual test results leave the form's dirty state unchanged. Switching the tested configuration marks its prior result as stale. Execution stage badges distinguish denial, timeout, failure and skipped operations. Use the network latency field only when the executor measured an actual TCP connection.
 
 The service Health view presents a compact checks table. Discovery, reachability, functional health, and reported observations have separate meanings. Use the shared status indicators for observations, Pending when a check has yet to run, and Unknown after expiration. The availability summary includes coverage so gaps in monitoring remain visible. See [Health Monitoring Engine](HEALTH_MONITORING.md).
 
 ## Service category identity
 
 Use the category's icon and palette token in service references, grouped explorer rows, entity headers and topology nodes. Use the category name as visible text whenever it identifies a group or document section. Category colors affect icons only. Selection and health keep their existing roles and tokens. The Categories editor uses the server's icon and color catalogues. See [Service Categories](SERVICE_CATEGORIES.md).
+
+## Workspace scroll
+
+The authenticated shell occupies one viewport with a `100vh` fallback for `100dvh`. The header stays above the workspace and the sidebar navigation scrolls between the brand and footer only if it needs more space. Dashboard, Environments, Health, Health Results, Incidents, Alerts, Events, Categories, and Security use one vertical workspace. In Services, the workspace grid gives the catalog results and the detail tab body separate vertical viewports. The filters, catalog pagination, entity header, and tabs remain outside those scrollports. Compact layouts show the active panel in the same viewport. Tables use horizontal overflow when necessary and keep their height in normal page flow. Dialog and drawer header and footer remain outside the body viewport. The Topology canvas retains its original pan, zoom, and fullscreen behavior.
+
+`ScrollArea` owns an explicit viewport and forwards its ref and scroll events. OverlayScrollbars 2 and the official React integration enhance only these regions. Handles use the scrollbar palette, grow from 6px to 8px on interaction, and can fade after 850ms. Native scrolling remains available in forced-colors mode and when the integration cannot initialize. Browser keyboard and touch scrolling continue to operate on the same viewport.
+
+## Service cockpit
+
+Show service structure in the entity header. Use three operational indicators and two independently sized card columns on wide detail panels. Use a 65/35 split from 1200px and a 60/40 split from 900px. Stack the cards below 900px. Gate these layouts on the service detail panel's width. Overview uses the detail scrollport for all cards. Use Relationships for filterable tables and the Topology tab for the full-height graph. [Service cockpit data and routes](SERVICE_COCKPIT.md)
+
+## Date, time, and range controls
+
+React Aria supplies the calendars, segments, validation hooks, focus handling, and popovers. Alauda wraps those primitives as `DatePicker`, `TimePicker`, `DateTimePicker`, `DateRangePicker`, `TimeRangePicker`, and `TimeZoneSelector`. Use English `en-GB` formatting with abbreviated months and a 24-hour clock. Preserve seconds when the value has them. Calendar popovers render above scrollports and can stay within an existing modal's focus scope.
+
+Health Results retains **All time** as its default. Absolute ranges retain legacy `from` and `to` URL parameters and preserve their instants on refresh and when switching the display zone. The picker also accepts the existing open-ended queries. Relative ranges use `timeRange` and `timeZone` in the console URL. The console sends the existing UTC `from` and `to` parameters to the results API. The relative anchor stays stable while paging and is recomputed on refresh. Applying a new range clears the page token and keeps the other filters. Calendar edits stay local until **Apply range** and obsolete requests are canceled.
+
+Elapsed presets use fixed durations. Today, This week, and This month start at local or UTC midnight according to the selected zone and end at the query time. Weeks start Monday. Yesterday runs from the preceding midnight through the last millisecond before today's midnight, including 23- and 25-hour days. `@internationalized/date` resolves calendar boundaries and checks wall-clock times. A newly entered ambiguous or skipped local time requires a correction or UTC. An absolute timestamp restored from a link keeps its exact instant even during a repeated hour. The local/UTC preference is browser-local. The `local` value in a shared relative URL uses the viewer's local timezone.
+
+The compact Topology filter reuses the relative labels for the three periods the existing endpoint supports. The other operational screens retain their current temporal behavior. Availability summaries still use their existing server windows, and discovery activity sorts, filters, and timestamps retain their existing meanings.
+
+### Validation
+
+The frontend suite covers UTC conversion, daylight-saving transitions, leap days, legacy URLs, Apply and Cancel, paging, and relative refresh. Browser checks used a disposable registry with 211 services and persisted health results. Edge, Firefox, and Playwright WebKit covered independent service scrollports and the Health Results range picker. Edge also covered forced-colors native scrolling and a narrow result drawer. The desktop checks used 1280×720, 1366×768, 1920×1080, and 2560×1440. Equivalent CSS viewport sizes exercised the responsive layout at 125% and 150%; native browser zoom and Safari were outside this run.

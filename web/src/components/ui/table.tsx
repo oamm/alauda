@@ -1,13 +1,14 @@
 import { cn } from "../../lib/utils";
+import { ScrollArea } from "./scroll-area";
 
 export function Table({
   className,
   ...props
 }: React.TableHTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="alauda-table-scroll" tabIndex={0}>
+    <ScrollArea axis="horizontal" viewportClassName="alauda-table-scroll" tabIndex={0}>
       <table className={cn("alauda-table", className)} {...props} />
-    </div>
+    </ScrollArea>
   );
 }
 

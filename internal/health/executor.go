@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type Target struct {
 	Port      int32
 	Path      string
 	ServiceID string
+	Source    string
 }
 
 type TargetPolicy struct {
@@ -36,11 +38,13 @@ type TargetPolicy struct {
 }
 
 type Executor struct {
-	prefixes []netip.Prefix
-	ports    map[int]bool
-	resolver interface {
+	prefixes      []netip.Prefix
+	ports         map[int]bool
+	invalidPolicy bool
+	resolver      interface {
 		LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 	}
+	dialContext    func(context.Context, string, string) (net.Conn, error)
 	global         chan struct{}
 	perDestination int
 	mu             sync.Mutex
@@ -50,10 +54,12 @@ type Executor struct {
 
 type execution struct {
 	Target
-	ip netip.Addr
+	ip          netip.Addr
+	diag        *diagnosticRun
+	ctx         context.Context
+	dialContext func(context.Context, string, string) (net.Conn, error)
 }
 
-var errDenied = errors.New("destination denied by health policy")
 var forbiddenIPs = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fe80::/10"),
 	netip.MustParsePrefix("168.63.129.16/32"), netip.MustParsePrefix("100.100.100.200/32"),
@@ -61,6 +67,7 @@ var forbiddenIPs = []netip.Prefix{
 	netip.MustParsePrefix("::ffff:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("240.0.0.0/4"),
 }
 var carrierRange = netip.MustParsePrefix("100.64.0.0/10")
 
@@ -71,7 +78,8 @@ func NewExecutor(_ *http.Client) *Executor {
 
 func NewPolicyExecutor(policy TargetPolicy) *Executor {
 	e := &Executor{resolver: net.DefaultResolver, active: make(map[string]int), ports: make(map[int]bool), available: make(chan struct{}),
-		global: make(chan struct{}, max(policy.Concurrency, 16)), perDestination: policy.PerDestination}
+		dialContext: (&net.Dialer{}).DialContext,
+		global:      make(chan struct{}, max(policy.Concurrency, 16)), perDestination: policy.PerDestination}
 	if policy.Concurrency > 0 {
 		e.global = make(chan struct{}, policy.Concurrency)
 	}
@@ -81,33 +89,33 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 	for _, raw := range policy.Networks {
 		if prefix, err := netip.ParsePrefix(raw); err == nil {
 			e.prefixes = append(e.prefixes, prefix)
+		} else {
+			e.invalidPolicy = true
 		}
 	}
 	for _, port := range policy.Ports {
+		if port < 1 || port > 65535 {
+			e.invalidPolicy = true
+		}
 		e.ports[port] = true
 	}
 	return e
 }
 
-func (e *Executor) allowed(ip netip.Addr) bool {
+func (e *Executor) addressDenial(ip netip.Addr) string {
 	ip = ip.Unmap()
 	for _, blocked := range forbiddenIPs {
 		if blocked.Contains(ip) {
-			return false
+			return "ExplicitDenyRule"
 		}
 	}
-	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-		return false
+	if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+		return "AddressRangeDenied"
 	}
-	if ip.IsPrivate() || ip.IsLoopback() || !ip.IsGlobalUnicast() || carrierRange.Contains(ip) {
-		for _, prefix := range e.prefixes {
-			if prefix.Contains(ip) {
-				return true
-			}
-		}
-		return false
+	if (len(e.prefixes) > 0 || ip.IsPrivate() || ip.IsLoopback() || !ip.IsGlobalUnicast() || carrierRange.Contains(ip)) && !e.inAllowedRange(ip) {
+		return "NoMatchingAllowRule"
 	}
-	return len(e.prefixes) == 0 || e.inAllowedRange(ip)
+	return ""
 }
 
 func (e *Executor) inAllowedRange(ip netip.Addr) bool {
@@ -117,28 +125,6 @@ func (e *Executor) inAllowedRange(ip netip.Addr) bool {
 		}
 	}
 	return false
-}
-
-func (e *Executor) resolve(ctx context.Context, host string) (netip.Addr, error) {
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if e.allowed(ip) {
-			return ip.Unmap(), nil
-		}
-		return netip.Addr{}, errDenied
-	}
-	ips, err := e.resolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	if len(ips) == 0 {
-		return netip.Addr{}, &net.DNSError{Err: "no addresses"}
-	}
-	for _, ip := range ips {
-		if !e.allowed(ip) {
-			return netip.Addr{}, errDenied
-		}
-	}
-	return ips[0].Unmap(), nil
 }
 
 func (e *Executor) acquire(ctx context.Context, target string) (func(), bool) {
@@ -180,15 +166,42 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 	start := time.Now().UTC()
 	check := target.Check
 	result := &v1.HealthResult{Id: uuid.NewString(), Timestamp: timestamppb.New(start), Metadata: map[string]string{"executionSource": "Core", "observer": "core"}}
-	if check == nil {
-		fail(result, "invalid_target", "PolicyDenied", "Health check is required.", "Unknown")
+	d := newDiagnostic(result)
+	defer func() {
+		result.LatencyMs = int32(time.Since(start).Milliseconds())
+		result.Metadata["receivedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
+		if check != nil {
+			result.Metadata["expiresAt"] = start.Add(max(5*time.Minute, 3*time.Duration(check.IntervalSeconds)*time.Second)).Format(time.RFC3339Nano)
+		}
+		if result.Success && result.Metadata["status"] == "" {
+			result.Metadata["status"], result.Metadata["reasonCode"] = "Healthy", "Success"
+			if warn := settingInt(check.Metadata, "latencyWarningMs", 0); warn > 0 && result.LatencyMs >= int32(warn) {
+				fail(result, "latency_warning", "LatencyWarning", "Response exceeded the latency warning threshold.", "Degraded")
+			}
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.finish(result)
+	}()
+	invalid := func(legacy, reason, message string) *v1.HealthResult {
+		d.stage(stageConfig, "Failed", reason, start)
+		fail(result, legacy, reason, message, "Unknown")
 		return result
+	}
+	if check == nil {
+		return invalid("invalid_target", "InvalidConfiguration", "Health check is required.")
 	}
 	result.HealthCheckId, result.InstanceId = check.Id, check.InstanceId
 	p, ok := providerFor(check.Type)
 	if !ok {
-		fail(result, "unsupported_type", "UnsupportedHealthProtocol", "This provider is unavailable.", "Unknown")
-		return result
+		return invalid("unsupported_type", "UnsupportedHealthProtocol", "This provider is unavailable.")
+	}
+	config := effectiveConfiguration(p, check.Metadata)
+	if err := ValidateConfiguration(check.Type, config); err != nil {
+		return invalid("invalid_target", "InvalidConfiguration", err.Error())
+	}
+	if check.TimeoutSeconds < 0 || check.TimeoutSeconds > 300 || check.IntervalSeconds < 0 {
+		return invalid("invalid_target", "InvalidConfiguration", "Execution settings are outside their valid range.")
 	}
 	result.Metadata["provider"], result.Metadata["verificationLevel"], result.Metadata["serviceId"] = p.ID, p.VerificationLevel, target.ServiceID
 	timeout := time.Duration(check.TimeoutSeconds) * time.Second
@@ -197,59 +210,129 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if port := settingInt(check.Metadata, "portOverride", 0); p.ID != "dns" && port > 0 && port <= 65535 {
+	if port := settingInt(config, "portOverride", 0); p.ID != "dns" && port > 0 {
 		target.Port = int32(port)
 	}
-	if p.ID != "dns" && (address.ValidateHost(target.Address) != nil || target.Port < 1 || target.Port > 65535) {
-		fail(result, "invalid_target", "PolicyDenied", "A registered host and valid port are required.", "Unknown")
+	if p.ID == "dns" {
+		target.Address, target.Port = setting(config, "recordName", target.Address), 0
+	}
+	if address.ValidateHost(target.Address) != nil || p.ID == "dns" && net.ParseIP(target.Address) != nil || p.ID != "dns" && (target.Port < 1 || target.Port > 65535) {
+		return invalid("invalid_target", "InvalidConfiguration", "A valid registered target is required.")
+	}
+	if (p.ID == "http" || p.ID == "https") && config["path"] == "" && (address.ValidatePath(target.Path) != nil || strings.Contains(target.Path, "@")) {
+		return invalid("invalid_target", "InvalidConfiguration", "The registered HTTP path is invalid.")
+	}
+	d.Target = DiagnosticTarget{Host: target.Address, Port: target.Port, Protocol: p.ID}
+	if p.ID == "http" && config["scheme"] == "https" {
+		d.Target.Protocol = "https"
+	}
+	d.identify(target, config)
+	d.stage(stageConfig, "Passed", "", start)
+	if target.Source != "" && target.Source != "Core" {
+		d.ExecutionSource = DiagnosticSource{Type: "Agent", Name: "Alauda Agent"}
+		result.Metadata["executionSource"], result.Metadata["observer"] = "Agent", ""
+		d.stage(stageSource, "Failed", "AgentUnavailable", time.Now())
+		fail(result, "agent_unavailable", "AgentUnavailable", "No agent executor is available.", "Unknown")
 		return result
 	}
-	defer func() {
-		result.LatencyMs = int32(time.Since(start).Milliseconds())
-		result.Metadata["receivedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
-		result.Metadata["expiresAt"] = start.Add(max(5*time.Minute, 3*time.Duration(check.IntervalSeconds)*time.Second)).Format(time.RFC3339Nano)
-		if result.Success && result.Metadata["status"] == "" {
-			result.Metadata["status"], result.Metadata["reasonCode"] = "Healthy", "Success"
-			if warn := settingInt(check.Metadata, "latencyWarningMs", 0); warn > 0 && result.LatencyMs >= int32(warn) {
-				fail(result, "latency_warning", "LatencyWarning", "Response exceeded the latency warning threshold.", "Degraded")
-			}
+	d.stage(stageSource, "Passed", "", time.Now())
+	policyStart := time.Now()
+	ip, ipErr := netip.ParseAddr(target.Address)
+	if ipErr == nil {
+		d.stage(stageDNS, "NotApplicable", "", time.Time{})
+		d.stage(stageAddress, "NotApplicable", "", time.Time{})
+	}
+	deny := func(stage int, code, key string, started time.Time) *v1.HealthResult {
+		d.Policy = &DiagnosticPolicy{Decision: "Denied", ReasonCode: code, Setting: key}
+		d.stage(stage, "Denied", code, started)
+		fail(result, "policy_denied", "PolicyDenied", "Connection blocked by security policy.", "Unknown")
+		return result
+	}
+	if e.invalidPolicy {
+		return deny(stageDestination, "PolicyConfigurationError", "health outbound policy", policyStart)
+	}
+	if p.ID != "dns" && len(e.ports) > 0 && !e.ports[int(target.Port)] {
+		return deny(stageDestination, "PortNotAllowed", "health.allowedPorts", policyStart)
+	}
+	host := strings.ToLower(strings.TrimSuffix(target.Address, "."))
+	if host == "metadata.google.internal" || host == "instance-data.ec2.internal" || host == "metadata.azure.internal" {
+		return deny(stageDestination, "ExplicitDenyRule", "built-in destination restrictions", policyStart)
+	}
+	if ipErr == nil {
+		if reason := e.addressDenial(ip); reason != "" {
+			return deny(stageDestination, reason, policySetting(reason), policyStart)
 		}
-	}()
-	// Bound DNS work as well as the connection attempts.
-	slot, acquired := e.acquire(ctx, "lookup:"+strings.ToLower(target.Address))
-	if !acquired {
-		fail(result, "busy", "PolicyDenied", "The check is waiting for execution capacity.", "Unknown")
+	}
+	d.stage(stageDestination, "Passed", "", policyStart)
+	capacityFailure := func() *v1.HealthResult {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			networkFailure(result, ctx.Err())
+		} else {
+			fail(result, "busy", "ExecutionCapacity", "The check could not start within the execution limit.", "Unknown")
+		}
 		return result
 	}
 	if p.ID == "dns" {
+		d.stage(stageAddress, "NotApplicable", "", time.Time{})
+		d.stage(stageTCP, "NotApplicable", "", time.Time{})
+		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
+		d.Policy = &DiagnosticPolicy{Decision: "Passed", ReasonCode: "ResolverOnly"}
+		slot, acquired := e.acquire(ctx, "lookup:"+host)
+		if !acquired {
+			return capacityFailure()
+		}
 		defer slot()
+		started := time.Now()
 		p.run(ctx, execution{Target: target}, result)
+		d.recordDNS(started, result)
 		return result
 	}
-	if len(e.ports) > 0 && !e.ports[int(target.Port)] {
+	if ipErr != nil {
+		slot, acquired := e.acquire(ctx, "lookup:"+host)
+		if !acquired {
+			return capacityFailure()
+		}
+		started := time.Now()
+		ips, err := e.resolver.LookupNetIP(ctx, "ip", target.Address)
 		slot()
-		networkFailure(result, errDenied)
-		return result
+		if err != nil || len(ips) == 0 {
+			dnsFailure(result, err)
+			d.recordDNS(started, result)
+			return result
+		}
+		d.stage(stageDNS, "Passed", "", started)
+		started = time.Now()
+		for _, resolved := range ips {
+			if reason := e.addressDenial(resolved); reason != "" {
+				return deny(stageAddress, reason, policySetting(reason), started)
+			}
+		}
+		ip = ips[0]
+		d.stage(stageAddress, "Passed", "", started)
 	}
-	ip, err := e.resolve(ctx, target.Address)
-	slot()
-	if err != nil {
-		networkFailure(result, err)
-		return result
-	}
-	slot, acquired = e.acquire(ctx, ip.String())
+	d.Policy = &DiagnosticPolicy{Decision: "Passed", ReasonCode: "DestinationAllowed"}
+	ip = ip.Unmap()
+	slot, acquired := e.acquire(ctx, ip.String())
 	if !acquired {
-		fail(result, "busy", "PolicyDenied", "The destination execution limit has been reached.", "Unknown")
-		return result
+		return capacityFailure()
 	}
 	defer slot()
-	p.run(ctx, execution{Target: target, ip: ip}, result)
+	started := time.Now()
+	p.run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext}, result)
+	d.protocolResult(p, result, started)
 	return result
 }
 
 func (x execution) dial(ctx context.Context) (net.Conn, error) {
-	dialer := net.Dialer{}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(x.ip.String(), strconv.Itoa(int(x.Port))))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	started := time.Now()
+	if !x.diag.beginTCP(started) {
+		return nil, context.Canceled
+	}
+	conn, err := x.dialContext(ctx, "tcp", net.JoinHostPort(x.ip.String(), strconv.Itoa(int(x.Port))))
+	x.diag.attemptedTCP(started, err)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +349,7 @@ func (x execution) tlsConfig() *tls.Config {
 func (x execution) client(h2clear bool) *http.Client {
 	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
 		TLSClientConfig: x.tlsConfig(), ForceAttemptHTTP2: true,
-		DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) { return x.dial(ctx) }}
+		DialContext: func(_ context.Context, _ string, _ string) (net.Conn, error) { return x.dial(x.ctx) }}
 	if h2clear {
 		transport.Protocols = new(http.Protocols)
 		transport.Protocols.SetUnencryptedHTTP2(true)
@@ -281,27 +364,53 @@ func fail(result *v1.HealthResult, legacy, reason, message, state string) {
 }
 
 func networkFailure(result *v1.HealthResult, err error) {
+	legacy, reason, message, state := networkError(err, false)
+	fail(result, legacy, reason, message, state)
+}
+
+func dnsFailure(result *v1.HealthResult, err error) {
+	legacy, reason, message, state := networkError(err, true)
+	fail(result, legacy, reason, message, state)
+}
+
+func networkError(err error, dns bool) (legacy, reason, message, state string) {
 	var ne net.Error
 	var de *net.DNSError
 	var invalid x509.CertificateInvalidError
 	var unknown x509.UnknownAuthorityError
 	var wrongName x509.HostnameError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
 	switch {
-	case errors.Is(err, errDenied):
-		fail(result, "policy_denied", "PolicyDenied", "The destination is blocked by the health policy.", "Unknown")
 	case errors.Is(err, context.Canceled):
-		fail(result, "canceled", "Canceled", "The check was canceled.", "Unknown")
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
-		fail(result, "timeout", "ConnectionTimeout", "The check did not complete before its deadline.", "Unhealthy")
-	case errors.As(err, &de):
-		fail(result, "dns_error", "DnsResolutionFailed", "The hostname could not be resolved.", "Unhealthy")
+		return "canceled", "ExecutionCancelled", "The check was canceled.", "Unknown"
+	case errors.Is(err, context.DeadlineExceeded) || socketErrorIs(err, syscall.ETIMEDOUT, 10060) || errors.As(err, &ne) && ne.Timeout():
+		if dns {
+			return "timeout", "DnsTimeout", "DNS resolution did not complete before the deadline.", "Unhealthy"
+		}
+		return "timeout", "ConnectionTimeout", "The check did not complete before its deadline.", "Unhealthy"
+	case dns || errors.As(err, &de):
+		return "dns_error", "DnsResolutionFailed", "The hostname could not be resolved.", "Unhealthy"
 	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
-		fail(result, "tls_error", "CertificateExpired", "The TLS certificate is outside its validity period.", "Unhealthy")
+		return "tls_error", "CertificateExpired", "The TLS certificate is outside its validity period.", "Unhealthy"
 	case errors.As(err, &unknown) || errors.As(err, &wrongName) || errors.As(err, &invalid):
-		fail(result, "tls_error", "TlsValidationFailed", "The TLS certificate could not be validated.", "Unhealthy")
-	case errors.Is(err, syscall.ECONNREFUSED):
-		fail(result, "connection_error", "ConnectionRefused", "The connection was refused.", "Unhealthy")
+		return "tls_error", "TlsValidationFailed", "The TLS certificate could not be validated.", "Unhealthy"
+	case errors.As(err, &record) || errors.As(err, &alert):
+		return "tls_error", "TlsHandshakeFailed", "The TLS handshake could not be completed.", "Unhealthy"
+	case socketErrorIs(err, syscall.ECONNREFUSED, 10061):
+		return "connection_error", "ConnectionRefused", "The connection was refused.", "Unhealthy"
+	case socketErrorIs(err, syscall.ENETUNREACH, 10051):
+		return "connection_error", "NetworkUnreachable", "The network is unreachable from the executor.", "Unhealthy"
+	case socketErrorIs(err, syscall.EHOSTUNREACH, 10065):
+		return "connection_error", "HostUnreachable", "The host is unreachable from the executor.", "Unhealthy"
+	case socketErrorIs(err, syscall.ECONNRESET, 10054):
+		return "connection_error", "ConnectionReset", "The connection was reset.", "Unhealthy"
 	default:
-		fail(result, "connection_error", "ProtocolError", "The network or protocol exchange could not be completed.", "Unhealthy")
+		return "connection_error", "SocketError", "The network or protocol exchange could not be completed.", "Unhealthy"
 	}
+}
+
+// net.OpError can wrap a Winsock errno rather than the portable syscall alias.
+func socketErrorIs(err error, portable, winsock syscall.Errno) bool {
+	return errors.Is(err, portable) || runtime.GOOS == "windows" && errors.Is(err, winsock)
 }

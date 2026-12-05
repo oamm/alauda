@@ -10,7 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import axe from "axe-core";
 import { HealthResultsPage } from "./HealthResultsPage";
-import { HealthCheckForm } from "./HealthCheckForm";
+import { HealthCheckDialog, HealthCheckForm } from "./HealthCheckForm";
 import type {
   HealthCheck,
   HealthResultRecord,
@@ -91,6 +91,162 @@ const response = (value: unknown, status = 200) =>
 const mutations = () =>
   vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
 
+function diagnosticPreview(
+  reasonCode: string,
+  executionStatus: string,
+  target = "192.168.0.109",
+) {
+  return {
+    status: executionStatus === "Passed" ? "Healthy" : "Unknown",
+    reasonCode,
+    executionSource: "Core",
+    verificationLevel: "None",
+    durationMs: 1,
+    diagnostics: {
+      healthStatus: executionStatus === "Passed" ? "Healthy" : "Unknown",
+      executionStatus,
+      reasonCode,
+      message: "Bounded detail.",
+      target: { host: target, port: 5432 },
+      executionSource: { type: "Core", name: "Alauda Core" },
+      networkReachability: "NotVerified",
+      verificationLevel: "None",
+      durationMs: 1,
+      networkLatencyMs: null,
+      stages: [
+        { name: "SecurityPolicy", status: "Denied" },
+        { name: "TcpConnectivity", status: "NotExecuted" },
+      ],
+      policy: {
+        decision: "Denied",
+        reasonCode: "NoMatchingAllowRule",
+        setting: "health.allowedNetworks",
+      },
+      checkedAt: "2026-12-04T20:00:00Z",
+      recommendedActionCode: "ReviewEffectivePolicy",
+      executionId: "test-result-1",
+    },
+  };
+}
+
+describe("Health check dialog", () => {
+  it("protects edits from backdrop and Escape and confirms Cancel and X", async () => {
+    const close = vi.fn();
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={close}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit health check" });
+    fireEvent.pointerDown(document.querySelector(".alauda-dialog-overlay")!);
+    expect(close).not.toHaveBeenCalled();
+    const interval = within(dialog).getByLabelText("Interval (seconds)");
+    fireEvent.change(interval, { target: { value: "31" } });
+    fireEvent.keyDown(interval, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Discard unsaved changes?" }),
+    ).not.toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Discard unsaved changes?",
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Continue editing" }),
+    );
+    expect(interval).toHaveValue(31);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Close dialog" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard changes" }),
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a policy result separate from edits and marks it stale only when effective settings change", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      input.toString().endsWith("/health/providers")
+        ? response({ providers: [] })
+        : response(diagnosticPreview("PolicyDenied", "Blocked")),
+    );
+    const close = vi.fn();
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={close}
+      />,
+    );
+    expect(screen.getByText("No test executed")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    expect(
+      await screen.findByText("Connection blocked by security policy"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Network reachability could not be determined/),
+    ).toBeVisible();
+    expect(screen.getByText("Not measured")).toBeVisible();
+    expect(
+      screen.getByText("Technical details").parentElement,
+    ).not.toHaveAttribute("open");
+    expect(mutations()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(close).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText("Timeout (seconds)"), {
+      target: { value: "5" },
+    });
+    expect(screen.getByText("Stale")).toBeVisible();
+    expect(screen.getByText(/Configuration changed/)).toBeVisible();
+  });
+
+  it("ignores a canceled response even if it resolves after a later test", async () => {
+    const replies: ((value: Response) => void)[] = [];
+    vi.mocked(fetch).mockImplementation((input) =>
+      input.toString().endsWith("/health/providers")
+        ? Promise.resolve(response({ providers: [] }))
+        : new Promise((resolve) => replies.push(resolve)),
+    );
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    expect(screen.getByText("Running")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel test" }));
+    expect(mutations()[0][1]?.signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    await act(async () =>
+      replies[1](
+        response(
+          diagnosticPreview("ConnectionTimeout", "Failed", "new.example"),
+        ),
+      ),
+    );
+    expect(screen.getByText("Connection timed out")).toBeVisible();
+    await act(async () =>
+      replies[0](
+        response(diagnosticPreview("PolicyDenied", "Blocked", "old.example")),
+      ),
+    );
+    expect(
+      screen.queryByText("Connection blocked by security policy"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("new.example:5432", { selector: "dd" }),
+    ).toBeVisible();
+  });
+});
+
 beforeEach(() => {
   window.history.replaceState({}, "", "/health/results");
   vi.stubGlobal(
@@ -116,6 +272,8 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.removeItem("alauda.time-zone");
   vi.unstubAllGlobals();
   window.history.replaceState({}, "", "/dashboard");
 });
@@ -133,6 +291,11 @@ describe("Health result history", () => {
     ).toHaveAttribute("data-expanded", "true");
   });
   it("queries every filter on the server and keeps dates/shareable state in the URL", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?from=2026-10-01T10:00:00Z&to=2026-10-08T10:00:00Z",
+    );
     render(<HealthResultsPage {...context} onBack={vi.fn()} />);
     await screen.findByRole("table", { name: "Health result history" });
     for (const [label, value] of [
@@ -148,12 +311,6 @@ describe("Health result history", () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.change(screen.getByLabelText("Port"), {
       target: { value: "8080" },
-    });
-    fireEvent.change(screen.getByLabelText("From"), {
-      target: { value: "2026-10-01T10:00" },
-    });
-    fireEvent.change(screen.getByLabelText("To"), {
-      target: { value: "2026-10-08T10:00" },
     });
     await waitFor(() => {
       const url = new URL(
@@ -172,8 +329,8 @@ describe("Health result history", () => {
         status: "unhealthy",
         type: "HEALTH_CHECK_TYPE_HTTP",
         sort: "oldest",
-        from: new Date("2026-10-01T10:00").toISOString(),
-        to: new Date("2026-10-08T10:00").toISOString(),
+        from: "2026-10-01T10:00:00.000Z",
+        to: "2026-10-08T10:00:00.000Z",
       });
     });
     expect(new URLSearchParams(window.location.search).get("from")).toMatch(
@@ -182,6 +339,83 @@ describe("Health result history", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
     expect(window.location.search).toBe("");
     await screen.findByRole("table", { name: "Health result history" });
+  });
+  it("applies one relative query, preserves the environment, and reanchors on refresh", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?status=healthy&pageToken=25",
+    );
+    const props = { ...context, onBack: vi.fn(), environmentId: "env1" };
+    const { rerender } = render(<HealthResultsPage {...props} />);
+    await screen.findByRole("table", { name: "Health result history" });
+    const calls = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(
+          ([url]) => new URL(String(url), location.origin).searchParams,
+        );
+    const before = calls().length;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Time range: All time" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Last 24 hours" }),
+    );
+    await screen.findByRole("table", { name: "Health result history" });
+    expect(calls()).toHaveLength(before + 1);
+    expect(new URLSearchParams(location.search).get("timeRange")).toBe("24h");
+    const [last] = calls().slice(-1);
+    expect(last.get("timeRange")).toBeNull();
+    expect(last.get("pageToken")).toBeNull();
+    expect(last.get("environmentId")).toBe("env1");
+    expect(last.get("status")).toBe("healthy");
+    expect(Date.parse(last.get("to")!) - Date.parse(last.get("from")!)).toBe(
+      86400000,
+    );
+    const next = new Date(Date.parse(last.get("to")!) + 3600000);
+    vi.setSystemTime(next);
+    try {
+      rerender(<HealthResultsPage {...props} refreshRevision={1} />);
+      await waitFor(() =>
+        expect(calls().slice(-1)[0]?.get("to")).toBe(next.toISOString()),
+      );
+    } finally {
+      vi.setSystemTime(vi.getRealSystemTime());
+    }
+  });
+
+  it("keeps absolute edits local until apply and cancels without querying", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?from=2026-10-01T10:00:45Z&to=2026-10-08T10:00:00Z&timeZone=utc",
+    );
+    render(<HealthResultsPage {...context} onBack={vi.fn()} />);
+    await screen.findByRole("table", { name: "Health result history" });
+    const trigger = screen.getByRole("button", {
+      name: /Time range:.*10:00:45/,
+    });
+    const before = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText("Time zone"), {
+      target: { value: "local" },
+    });
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(new URLSearchParams(location.search).get("timeZone")).toBe("utc");
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText("Time zone"), {
+      target: { value: "local" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(before + 1),
+    );
+    const params = new URLSearchParams(location.search);
+    expect(params.get("from")).toBe("2026-10-01T10:00:45.000Z");
+    expect(params.get("to")).toBe("2026-10-08T10:00:00.000Z");
+    expect(localStorage.getItem("alauda.time-zone")).toBe("local");
   });
   it("restores filters on entry and browser navigation, uses bounded server pages", async () => {
     window.history.replaceState(

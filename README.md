@@ -2,15 +2,15 @@
 
 Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
 
-[Release notes for v0.4.1](docs/releases/v0.4.1.md) · [Changelog](CHANGELOG.md)
+[Release notes for v0.5.0](docs/releases/v0.5.0.md) · [Changelog](CHANGELOG.md)
 
 Run Alauda with the public container image:
 
 ```sh
-docker pull oamm/alauda:latest
+docker pull oamm/alauda:0.5.0
 ```
 
-To build v0.4.1 from its source tag, run `docker build -t alauda:0.4.1 .`.
+To build v0.5.0 from its source tag, run `docker build -t alauda:0.5.0 .`.
 
 ## Features
 
@@ -23,28 +23,35 @@ To build v0.4.1 from its source tag, run `docker build -t alauda:0.4.1 .`.
 - Runtime registration and service discovery workflows
 - Discovery Insights with persisted lookup counts, last discovery timestamps, and activity filters
 - Consumer Insights with optional caller identity, incoming and outgoing discovery relationships, and attribution coverage
-- Interactive service topology for observed discovery relationships
+- Service Cockpit with ranked discovery relationships, monitoring coverage, and recent activity
+- Interactive service topology with fullscreen and optional direction animations
 - System and custom service categories with grouping, filtering, and bulk assignment
 
 ## Web Console
 
-These screenshots show Alauda v0.4.0 running against an isolated demo registry.
+These screenshots show the v0.5.0 console against isolated demo registries.
+
+**Service Cockpit** combines discovery totals, ranked relationships, consumer identification, and observed monitoring data. [Metrics and data sources](docs/SERVICE_COCKPIT.md)
+
+![Service Cockpit showing discovery metrics, ranked relationships, availability, and monitoring](docs/assets/screenshots/alauda-service-cockpit.png)
+
+[Service Cockpit in dark mode](docs/assets/screenshots/alauda-consumer-insights.png)
 
 **Dashboard** with service and instance counts, health, active incidents, and recent events.
 
-![Dashboard with health summary, active incidents, and recent events](docs/assets/screenshots/alauda-dashboard.png)
+![Dashboard with health summary, incident status, and recent events](docs/assets/screenshots/alauda-dashboard.png)
 
 **Service Explorer** grouped by category, with compact health indicators, last discovery times, and instances grouped by environment.
 
-![Service Explorer beside the API Gateway instance list, grouped by environment](docs/assets/screenshots/alauda-service-inventory.png)
+![Service Explorer beside the Workflow.Grpc instance list, grouped by environment](docs/assets/screenshots/alauda-service-inventory.png)
 
 **Category administration** with protected system categories, custom categories, and service counts. [Service Categories](docs/SERVICE_CATEGORIES.md)
 
-![Category administration showing system and custom categories](docs/assets/screenshots/alauda-service-categories.png)
+![Category administration showing protected system categories and service counts](docs/assets/screenshots/alauda-service-categories.png)
 
-**Health check configuration** with protocol-specific fields and execution policy. [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
+**Health check configuration** with protocol-specific fields and a diagnostics panel showing execution stages and policy decisions. [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
 
-![Health check dialog showing HTTP configuration and execution policy](docs/assets/screenshots/alauda-health-check-editor.png)
+![Health check dialog showing PostgreSQL configuration beside a blocked connectivity test](docs/assets/screenshots/alauda-health-check-editor.png)
 
 **Health execution history** with filters and results from real check executions.
 
@@ -52,17 +59,17 @@ These screenshots show Alauda v0.4.0 running against an isolated demo registry.
 
 ## Discovery and Consumer Insights
 
-In Services, open a service's Overview to see its last recorded discovery, total discoveries, known consumers, and observed relationships. The service explorer can sort and filter by discovery activity independently of health.
+In Services, open a service's Overview to see its last recorded discovery, total discoveries, and known consumers. The Relationships tab provides searchable, paginated incoming and outgoing relationships. The Service Explorer can sort and filter by discovery activity independently of health.
 
 Clients can send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on discovery requests. Use the calling application's stable name across replicas. .NET applications using the companion Lynx SDK can set `ConsumerName` and `ConsumerNamespace` in `AddAlaudaClient`, or use `ALAUDA_CONSUMER_NAME` and `ALAUDA_CONSUMER_NAMESPACE`.
 
 Consumer identities are self-reported. A relationship records successful resolution through Alauda. It does not establish subsequent application traffic. See [Service Discovery](docs/SERVICE_DISCOVERY.md#consumer-insights) and [configuration](docs/CONFIGURATION.md#discovery-insights).
 
-![Dark-mode Service Overview showing discovery totals, registered and external consumers, and identification coverage](docs/assets/screenshots/alauda-consumer-insights.png)
+![Relationships tab with consumer classification, time filter, and discovery counts](docs/assets/screenshots/alauda-service-relationships.png)
 
-Select **View topology** in Discovery relationships to explore the same observations as a directed graph. Follow arrows from consumers to discovered services, adjust the traversal scope, and inspect individual relationships. [Service Topology](docs/SERVICE_TOPOLOGY.md)
+Open the **Topology** tab to explore observed discovery as a directed graph. Follow arrows from consumers to discovered services, adjust the traversal scope, and inspect individual relationships. [Service Topology](docs/SERVICE_TOPOLOGY.md)
 
-![Service topology showing API Gateway, its consumers, and services it discovered](docs/assets/screenshots/alauda-service-topology.png)
+![Topology tab showing a focused service, discovered services, and directed relationships](docs/assets/screenshots/alauda-service-topology.png)
 
 ## Choose a Storage Provider
 
@@ -79,7 +86,7 @@ docker run --name alauda \
   -v alauda-data:/data \
   -e ALAUDA_STORAGE_PROVIDER=sqlite \
   -e ALAUDA_DATABASE_URL=/data/alauda.db \
-  oamm/alauda:latest
+  oamm/alauda:0.5.0
 ```
 
 The database is stored in the `alauda-data` volume. Back up that volume or the database file before upgrading or moving the installation.
@@ -100,7 +107,7 @@ docker run --name alauda-postgres --network alauda -d \
 docker run --name alauda --network alauda -p 9700:9700 -d \
   -e ALAUDA_STORAGE_PROVIDER=postgres \
   -e ALAUDA_DATABASE_URL='postgres://alauda:change-me@alauda-postgres:5432/alauda?sslmode=disable' \
-  oamm/alauda:latest
+  oamm/alauda:0.5.0
 ```
 
 Use a managed PostgreSQL service or a secret manager for real deployments. Do not keep the example password in production configuration.

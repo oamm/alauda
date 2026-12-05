@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { DiagnosticStages, HealthDiagnosticDetails, HealthExecutionStatus, diagnosticFromMetadata, diagnosticTarget } from "./HealthDiagnostics";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
   queryHealthResults,
@@ -10,8 +11,19 @@ import {
   type HealthCheck,
   type ServiceDeployment,
 } from "../api";
-import { formatTimestamp } from "../utils/format";
+import { formatDateTime } from "../lib/date-format";
 import { allHealthTypes } from "../lib/health-check-form";
+import {
+  absoluteFields,
+  readTimeRange,
+  readTimeZone,
+  resolveTimeRange,
+  timeZoneName,
+  timeZonePreference,
+  type TimeRange,
+  type TimeZone,
+} from "../lib/time-range";
+import { TimeRangePicker } from "./ui/time-range-picker";
 import {
   ContextualAction,
   FilterBar,
@@ -48,14 +60,6 @@ import {
   Pagination,
 } from "./ui";
 
-function localDateTime(value: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
-}
 function kindName(kind: number) {
   return ["", "HTTP", "HTTPS", "gRPC", "TCP", "UDP"][kind] || "";
 }
@@ -77,6 +81,8 @@ type Props = {
   endpoints: Endpoint[];
   checks: HealthCheck[];
   deployments: ServiceDeployment[];
+  environmentId?: string;
+  refreshRevision?: number;
   onBack: () => void;
   onService?: (id: string, environmentId: string) => void;
   onInstance?: (id: string, serviceId: string, environmentId: string) => void;
@@ -93,14 +99,27 @@ export function HealthResultsPage(props: Props) {
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState<HealthResultRecord>();
   const [retry, setRetry] = useState(0);
+  const anchor = useRef<{
+    key: string;
+    refresh: number;
+    retry: number;
+    now: Date;
+  }>();
+  const refresh = props.refreshRevision ?? 0;
+  const environmentId = props.environmentId ?? "";
   const params = new URLSearchParams(search);
-  const get = (key: string) => params.get(key) || "";
+  const range = readTimeRange(params);
+  const zone = readTimeZone(params.get("timeZone"));
+  const displayZone = timeZoneName(zone);
+  const get = (key: string) =>
+    params.get(key) ?? (key === "environmentId" ? environmentId : "");
   useEffect(() => {
     const pop = () => setSearch(window.location.search);
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, []);
   function go(next: URLSearchParams) {
+    if (next.toString() === params.toString()) return;
     window.history.pushState(
       {},
       "",
@@ -109,13 +128,9 @@ export function HealthResultsPage(props: Props) {
     setSearch(window.location.search);
   }
   function update(key: string, value: string) {
-    if ((key === "from" || key === "to") && value) {
-      const date = new Date(value);
-      if (Number.isNaN(date.getTime())) return;
-      value = date.toISOString();
-    }
     const next = new URLSearchParams(search);
-    if (value) next.set(key, value);
+    if (value || (key === "environmentId" && environmentId))
+      next.set(key, value);
     else next.delete(key);
     next.delete("pageToken");
     if (key === "serviceId" || key === "environmentId") {
@@ -133,32 +148,61 @@ export function HealthResultsPage(props: Props) {
   function clearAll() {
     go(new URLSearchParams());
   }
+  function updateRange(value: TimeRange, timeZone: TimeZone) {
+    localStorage.setItem(timeZonePreference, timeZone);
+    const next = new URLSearchParams(search);
+    for (const field of [...absoluteFields, "timeRange", "pageToken"])
+      next.delete(field);
+    if (value.type === "relative") next.set("timeRange", value.preset);
+    if (value.type === "absolute") {
+      for (const field of absoluteFields)
+        if (value[field]) next.set(field, value[field]);
+    }
+    next.set("timeZone", timeZone);
+    go(next);
+  }
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setError("");
     const query = new URLSearchParams(search);
-    for (const key of ["from", "to"]) {
-      const value = query.get(key);
-      if (value) {
-        const date = new Date(value);
-        if (Number.isNaN(date.getTime())) {
-          setError("Enter valid dates.");
-          setLoading(false);
-          return;
-        }
-        query.set(key, date.toISOString());
-      }
-    }
+    if (!query.has("environmentId") && environmentId)
+      query.set("environmentId", environmentId);
+    const activeRange = readTimeRange(query);
+    const activeZone = timeZoneName(readTimeZone(query.get("timeZone")));
+    const pageScope = new URLSearchParams(query);
+    pageScope.delete("pageToken");
+    pageScope.delete("pageSize");
+    pageScope.sort();
+    const key = pageScope.toString();
     if (
-      query.get("from") &&
-      query.get("to") &&
-      query.get("from")! > query.get("to")!
+      !anchor.current ||
+      anchor.current.key !== key ||
+      anchor.current.refresh !== refresh ||
+      anchor.current.retry !== retry
     ) {
-      setError("From must not be after To.");
+      anchor.current = { key, refresh, retry, now: new Date() };
+    }
+    try {
+      const bounds = resolveTimeRange(
+        activeRange,
+        activeZone,
+        anchor.current.now,
+      );
+      for (const field of absoluteFields) {
+        const value = bounds[field];
+        if (value) query.set(field, value);
+        else query.delete(field);
+      }
+    } catch (failure) {
+      setError(
+        failure instanceof Error ? failure.message : "Enter valid dates.",
+      );
       setLoading(false);
       return;
     }
+    query.delete("timeRange");
+    query.delete("timeZone");
     queryHealthResults(query, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setData(value);
@@ -171,7 +215,7 @@ export function HealthResultsPage(props: Props) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [search, retry]);
+  }, [search, retry, refresh, environmentId]);
   const scopedInstances = props.instances.filter((instance) => {
     const deployment = props.deployments.find(
       (value) => value.id === instance.deploymentId,
@@ -201,7 +245,7 @@ export function HealthResultsPage(props: Props) {
     "type",
     "checkId",
     "sort",
-  ].filter((key) => get(key));
+  ].filter((key) => params.get(key));
   const token = Number(get("pageToken") || 0);
   const size = Number(get("pageSize") || 25);
   const first = data.results.length ? token + 1 : 0;
@@ -215,7 +259,13 @@ export function HealthResultsPage(props: Props) {
     return (
       <FormField label={label}>
         <Select value={get(key)} onChange={(e) => update(key, e.target.value)}>
-          <option value="">All</option>
+          <option value="">
+            {key === "serviceId"
+              ? "All services"
+              : key === "status"
+                ? "All results"
+                : "All"}
+          </option>
           {items.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
@@ -236,12 +286,10 @@ export function HealthResultsPage(props: Props) {
       props.services.find((item) => item.id === get("serviceId"))?.name ||
       get("serviceId"),
   );
-  chip(
-    "environmentId",
-    "Environment",
-    props.environments.find((item) => item.id === get("environmentId"))?.name ||
-      get("environmentId"),
-  );
+  const explicitEnvironment = params.get("environmentId");
+  if (explicitEnvironment) {
+    chip("environmentId", "Environment", props.environments.find((item) => item.id === explicitEnvironment)?.name || explicitEnvironment);
+  }
   chip(
     "instanceId",
     "Instance",
@@ -264,45 +312,28 @@ export function HealthResultsPage(props: Props) {
   );
   chip("status", "Result", get("status"));
   chip("search", "Search", get("search"));
-  for (const [key, label] of [
-    ["from", "From"],
-    ["to", "To"],
-  ]) {
-    const value = get(key);
-    if (!value) continue;
-    const date = new Date(value);
-    chip(
-      key,
-      label,
-      Number.isNaN(date.getTime())
-        ? value
-        : date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }),
-    );
-  }
   return (
     <div className="grid min-w-0 gap-4">
-      <ContextualAction label="Back to Health" icon={ArrowLeft} variant="ghost" onClick={props.onBack} />
+      <ContextualAction
+        label="Back to Health"
+        icon={ArrowLeft}
+        variant="ghost"
+        onClick={props.onBack}
+      />
       <div className="health-results-surface">
         <FilterBar
-          collapseAfter={5}
+          collapseAfter={4}
           persistentDisclosure
           compact
           activeAdvanced={advancedKeys.length}
         >
-          <FormField label="From">
-            <Input
-              type="datetime-local"
-              value={localDateTime(get("from"))}
-              onChange={(e) => update("from", e.target.value)}
-            />
-          </FormField>
-          <FormField label="To">
-            <Input
-              type="datetime-local"
-              value={localDateTime(get("to"))}
-              onChange={(e) => update("to", e.target.value)}
-            />
-          </FormField>
+          <TimeRangePicker
+            value={range}
+            zone={zone}
+            onChange={updateRange}
+            allowAllTime
+            allowOpenEnded
+          />
           {select(
             "serviceId",
             "Service",
@@ -312,8 +343,16 @@ export function HealthResultsPage(props: Props) {
             })),
           )}
           {select("status", "Result", [
-            { id: "healthy", name: resolveStatus("execution", "healthy").label },
-            { id: "unhealthy", name: resolveStatus("execution", "unhealthy").label },
+            {
+              id: "healthy",
+              name: resolveStatus("execution", "healthy").label,
+            },
+            {
+              id: "unhealthy",
+              name: resolveStatus("execution", "unhealthy").label,
+            },
+            { id: "degraded", name: "Degraded" },
+            { id: "unknown", name: "Unknown" },
           ])}
           <FormField label="Search">
             <SearchInput
@@ -353,7 +392,7 @@ export function HealthResultsPage(props: Props) {
             </Select>
           </FormField>
         </FilterBar>
-        {chips.length ? (
+        {chips.length || range.type !== "all" ? (
           <div
             className="flex flex-wrap items-center gap-2 text-xs"
             aria-label="Active filters"
@@ -410,7 +449,7 @@ export function HealthResultsPage(props: Props) {
                 </colgroup>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Timestamp</TableHead>
+                    <TableHead>{zone === "utc" ? "Timestamp (UTC)" : "Timestamp"}</TableHead>
                     <TableHead>Target</TableHead>
                     <TableHead>Check</TableHead>
                     <TableHead>Result</TableHead>
@@ -425,7 +464,7 @@ export function HealthResultsPage(props: Props) {
                     <TableRow key={result.id}>
                       <TableCell>
                         <div className="font-medium">
-                          {formatTimestamp(result.timestamp)}
+                          {formatDateTime(result.timestamp, displayZone, true)}
                         </div>
                         {relativeTime(result.timestamp) ? (
                           <div className="text-xs text-[var(--text-muted)]">
@@ -443,7 +482,7 @@ export function HealthResultsPage(props: Props) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
+                        <HealthExecutionStatus result={result} />
                       </TableCell>
                       <TableCell numeric>
                         <span
@@ -495,7 +534,7 @@ export function HealthResultsPage(props: Props) {
                     description={
                       <>
                         <span className="font-medium">
-                          {formatTimestamp(result.timestamp)}
+                          {formatDateTime(result.timestamp, displayZone, true)}
                         </span>
                         {relativeTime(result.timestamp) ? (
                           <span className="text-[var(--text-muted)]">
@@ -505,9 +544,6 @@ export function HealthResultsPage(props: Props) {
                         <TargetSummary result={result} />
                         <span>
                           {result.check} · {typeName(result.type)}
-                        </span>
-                        <span>
-                          <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
                         </span>
                         <span
                           className={
@@ -529,7 +565,7 @@ export function HealthResultsPage(props: Props) {
                       </>
                     }
                     status={
-                      <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
+                      <HealthExecutionStatus result={result} />
                     }
                     action={
                       <IconButton
@@ -585,6 +621,7 @@ export function HealthResultsPage(props: Props) {
       </div>
       <ResultDetail
         result={selection}
+        displayZone={displayZone}
         onClose={() => setSelection(undefined)}
         onService={props.onService}
         onInstance={props.onInstance}
@@ -638,6 +675,7 @@ function TableSkeleton() {
 }
 
 function ResultDetail(props: {
+  displayZone: string;
   result?: HealthResultRecord;
   onClose: () => void;
   onService?: (id: string, environmentId: string) => void;
@@ -646,6 +684,7 @@ function ResultDetail(props: {
 }) {
   const result = props.result;
   if (!result) return null;
+  const diagnostic = diagnosticFromMetadata(result.metadata);
   return (
     <Drawer open onOpenChange={(open) => !open && props.onClose()}>
       <DrawerContent size="lg" density="compact">
@@ -653,12 +692,18 @@ function ResultDetail(props: {
           <div className="alauda-detail-dialog-heading">
             <div>
               <DialogTitle>{result.check}</DialogTitle>
-              <DialogDescription>Execution result and target information.</DialogDescription>
+              <DialogDescription>
+                Execution result and target information.
+              </DialogDescription>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 {result.service} · {result.environment} · {result.instance}
               </p>
             </div>
-            <ExecutionStatus variant="badge" success={result.success} normalizedStatus={result.metadata?.status} />
+            <ExecutionStatus
+              variant="badge"
+              success={result.success}
+              normalizedStatus={result.metadata?.status}
+            />
           </div>
         </DialogHeader>
         <DialogBody>
@@ -666,10 +711,10 @@ function ResultDetail(props: {
             <Section title="Execution" divider={false}>
               <DefinitionList>
                 <dt>Timestamp</dt>
-                <dd>{formatTimestamp(result.timestamp)}</dd>
+                <dd>{formatDateTime(result.timestamp, props.displayZone, true)} · {props.displayZone}</dd>
                 <dt>Result</dt>
                 <dd>
-                  <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
+                  <HealthExecutionStatus result={result} />
                 </dd>
                 <dt>Duration</dt>
                 <dd
@@ -679,8 +724,15 @@ function ResultDetail(props: {
                       : undefined
                   }
                 >
-                  {duration(result.latencyMs)}
+                  {duration(diagnostic?.durationMs ?? result.latencyMs)}
                 </dd>
+                {diagnostic && (
+                  <>
+                    <dt>Executed from</dt><dd>{diagnostic.executionSource.name}</dd>
+                    <dt>Verification level</dt><dd>{diagnostic.verificationLevel}</dd>
+                    <dt>Network latency</dt><dd>{diagnostic.networkLatencyMs == null ? "Not measured" : `${diagnostic.networkLatencyMs} ms`}</dd>
+                  </>
+                )}
               </DefinitionList>
             </Section>
             <Section title="Target">
@@ -694,7 +746,7 @@ function ResultDetail(props: {
                 <dt>Endpoint</dt>
                 <dd>{result.endpoint || "Instance-level check"}</dd>
                 <dt>Address</dt>
-                <dd>{result.address}</dd>
+                <dd>{diagnosticTarget(diagnostic?.target.host, diagnostic?.target.port) || result.address}</dd>
                 <dt>kind / port</dt>
                 <dd>
                   {result.endpointId && result.endpoint
@@ -715,7 +767,12 @@ function ResultDetail(props: {
                 <dd>{result.expectedStatus || "Not specified"}</dd>
               </DefinitionList>
             </Section>
-            {!result.success ? (
+            {diagnostic ? (
+              <Section title="Execution stages">
+                <DiagnosticStages stages={diagnostic.stages} />
+                <HealthDiagnosticDetails diagnostic={diagnostic} />
+              </Section>
+            ) : !result.success ? (
               <Section title="Failure">
                 <DefinitionList>
                   <dt>Reason</dt>
@@ -725,8 +782,9 @@ function ResultDetail(props: {
                     {result.errorMessage || "No diagnostic message recorded."}
                   </dd>
                 </DefinitionList>
+                <HealthDiagnosticDetails />
               </Section>
-            ) : null}
+            ) : <HealthDiagnosticDetails />}
           </div>
         </DialogBody>
         <DialogFooter>

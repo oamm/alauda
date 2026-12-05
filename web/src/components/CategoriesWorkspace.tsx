@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Lock, Plus } from "lucide-react";
 import {
   deleteServiceCategory,
@@ -16,6 +16,7 @@ import {
   Button,
   ContextualAction,
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogForm,
@@ -321,6 +322,7 @@ function CategoryEditor({
         colorKey: catalogue.colorKeys[0] ?? "",
       },
   );
+  const initialDraft = useRef(JSON.stringify(draft));
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -362,7 +364,7 @@ function CategoryEditor({
         if (!open && !saving) onClose();
       }}
     >
-      <DialogContent>
+      <DialogContent dismissDirty={initialDraft.current !== JSON.stringify(draft)} dismissLocked={saving}>
         <DialogHeader>
           <DialogTitle>
             {initial ? "Edit category" : "Create category"}
@@ -376,9 +378,9 @@ function CategoryEditor({
           onSubmit={save}
           actions={
             <>
-              <Button disabled={saving} variant="ghost" onClick={onClose}>
+              <DialogCancel disabled={saving} variant="ghost" onClick={onClose}>
                 Cancel
-              </Button>
+              </DialogCancel>
               <Button
                 type="submit"
                 variant="primary"

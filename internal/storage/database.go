@@ -329,6 +329,8 @@ func dialectQuery(query, provider string) string {
 	}
 	query = strings.ReplaceAll(query, "COALESCE(json_extract(hc.metadata, '$.path'), '')", "COALESCE(hc.metadata::jsonb ->> 'path', '')")
 	query = strings.ReplaceAll(query, "COALESCE(json_extract(hc.metadata, '$.expectedStatus'), '')", "COALESCE(hc.metadata::jsonb ->> 'expectedStatus', '')")
+	query = strings.ReplaceAll(query, "json_extract(hr.metadata, '$.status')", "(hr.metadata::jsonb ->> 'status')")
+	query = strings.ReplaceAll(query, "json_extract(hr.metadata, '$.reasonCode')", "(hr.metadata::jsonb ->> 'reasonCode')")
 	query = strings.ReplaceAll(query, "metadata = json_set(metadata, '$.resolution_reason', ?)", "metadata = jsonb_set(metadata::jsonb, '{resolution_reason}', to_jsonb(?::text))::text")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*1\b`).ReplaceAllString(query, "$1 = TRUE")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*0\b`).ReplaceAllString(query, "$1 = FALSE")

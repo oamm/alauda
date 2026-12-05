@@ -7,6 +7,7 @@ import {
 } from "../lib/environment-form";
 import {
   DialogForm,
+  DialogCancel,
   Alert,
   Button,
   FormField,
@@ -102,9 +103,9 @@ export function EnvironmentForm({
       noValidate
       actions={
         <>
-          <Button variant="ghost" disabled={saving} onClick={onCancel}>
+          <DialogCancel variant="ghost" disabled={saving} onClick={onCancel}>
             Cancel
-          </Button>
+          </DialogCancel>
           <Button
             variant="primary"
             type="submit"

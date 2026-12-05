@@ -10,6 +10,7 @@ export function EntityDetailHeader({
   headingRef,
   status,
   description,
+  compactDescription,
   metadata,
   actions,
 }: {
@@ -19,6 +20,7 @@ export function EntityDetailHeader({
   headingRef?: Ref<HTMLHeadingElement>;
   status?: ReactNode;
   description?: string;
+  compactDescription?: boolean;
   metadata?: ReactNode;
   actions?: ReactNode;
 }) {
@@ -27,7 +29,7 @@ export function EntityDetailHeader({
       {iconElement ?? <Icon className="alauda-entity-icon" aria-hidden="true" />}
       <div className="alauda-entity-heading">
         <div className="alauda-entity-title">
-          <Tooltip label={title}>
+          <Tooltip label={compactDescription && description ? `${title} · ${description}` : title}>
             <h2 className="alauda-truncate" ref={headingRef} tabIndex={-1}>
               {title}
             </h2>
@@ -35,32 +37,11 @@ export function EntityDetailHeader({
           {status}
         </div>
         {description ? (
-          <p className="alauda-entity-description">{description}</p>
+          <p className={compactDescription ? "sr-only" : "alauda-entity-description"}>{description}</p>
         ) : null}
         {metadata ? <p className="alauda-entity-meta">{metadata}</p> : null}
       </div>
       {actions ? <div className="alauda-entity-actions">{actions}</div> : null}
     </header>
-  );
-}
-
-export function EntitySummary({
-  label,
-  items,
-}: {
-  label: string;
-  items: ReadonlyArray<{ label: string; value: number }>;
-}) {
-  return (
-    <div role="group" aria-label={label}>
-      <dl className="alauda-entity-summary">
-        {items.map((item) => (
-          <div key={item.label}>
-            <dt>{item.label}</dt>
-            <dd>{item.value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
   );
 }

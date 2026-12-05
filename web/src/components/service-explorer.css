@@ -1,18 +1,14 @@
 .service-explorer {
   display: flex;
   flex-direction: column;
-  position: sticky;
-  top: 0;
   min-width: 0;
   min-height: 0;
-  max-height: calc(
-    100dvh - var(--topbar-height) - var(--space-4) - var(--space-5)
-  );
 }
 
-.service-explorer > :not(.service-catalog-results) {
+.service-explorer > :not(.service-explorer-scroll) {
   flex-shrink: 0;
 }
+.service-explorer-scroll { flex: 1; }
 .service-explorer-header,
 .service-explorer-controls,
 .service-explorer-search,
@@ -205,14 +201,6 @@
 }
 .service-explorer-columns [aria-label="Instances"] {
   justify-content: flex-end;
-}
-
-.service-catalog-results {
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
 }
 
 .alauda-catalog-row {

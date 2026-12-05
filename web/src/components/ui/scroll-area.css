@@ -1,0 +1,52 @@
+.alauda-scroll-area {
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+.alauda-scroll-viewport {
+  min-inline-size: 0;
+  min-block-size: 0;
+  overscroll-behavior-y: contain;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+[data-scroll-axis="vertical"] > .alauda-scroll-viewport {
+  overflow: hidden auto;
+}
+[data-scroll-axis="horizontal"] > .alauda-scroll-viewport {
+  overflow: auto hidden;
+  overscroll-behavior-y: auto;
+}
+[data-scroll-axis="both"] > .alauda-scroll-viewport {
+  overflow: auto;
+}
+.alauda-scroll-viewport:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+.os-theme-alauda {
+  --os-size: var(--scrollbar-target);
+  --os-padding-perpendicular: var(--scrollbar-inset);
+  --os-padding-axis: var(--scrollbar-inset);
+  --os-track-bg: transparent;
+  --os-track-bg-hover: transparent;
+  --os-track-bg-active: transparent;
+  --os-handle-perpendicular-size: var(--scrollbar-width);
+  --os-handle-perpendicular-size-hover: var(--scrollbar-hover-width);
+  --os-handle-perpendicular-size-active: var(--scrollbar-hover-width);
+  --os-handle-interactive-area-offset: 4px;
+  --os-handle-border-radius: var(--radius-pill);
+  --os-handle-bg: var(--scrollbar-thumb);
+  --os-handle-bg-hover: var(--scrollbar-thumb-hover);
+  --os-handle-bg-active: var(--scrollbar-thumb-active);
+}
+.os-theme-alauda,
+.os-theme-alauda .os-scrollbar-handle {
+  transition-duration: 150ms;
+}
+@media (forced-colors: active) {
+  .alauda-scroll-viewport {
+    scrollbar-color: auto;
+  }
+}

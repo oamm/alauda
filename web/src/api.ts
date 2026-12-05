@@ -94,6 +94,7 @@ export type ConsumerRelationship = {
   serviceId?: string;
   serviceName?: string;
   displayName?: string;
+  category?: ServiceCategoryIdentity;
   identityTrust: "SELF_REPORTED";
   firstDiscoveredAt: string;
   lastDiscoveredAt: string;
@@ -104,7 +105,22 @@ export type ConsumerRelationshipPage = {
   items: ConsumerRelationship[];
   pagination: { page: number; pageSize: number; total: number };
   discoveryInsights: DiscoveryInsights & { consumerInsights: ConsumerInsights };
+  totals?: { registered: number; external: number; discoveries: string };
 };
+
+export type ServiceMonitoringOverview = {
+  checks: Record<string, number>;
+  lastCheckedAt?: string;
+  durationCheck?: string;
+  durations?: { timestamp: string; durationMs: number }[];
+  timeline?: { from: string; to: string; healthySeconds: number; degradedSeconds: number; unhealthySeconds: number }[];
+};
+
+export function getServiceMonitoringOverview(serviceId: string, environmentId: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ serviceId });
+  if (environmentId) query.set("environmentId", environmentId);
+  return restRequest<ServiceMonitoringOverview>(`/api/v1/health/service-overview?${query}`, { signal });
+}
 
 export async function listConsumerRelationships(
   service: string,
@@ -122,11 +138,15 @@ export async function listConsumerRelationships(
   return result;
 }
 
-export function getServiceTopology(service: string, params: URLSearchParams, signal: AbortSignal) {
-  return restRequest<ServiceTopology>(
+export async function getServiceTopology(service: string, params: URLSearchParams, signal: AbortSignal) {
+  const graph = await restRequest<ServiceTopology>(
     `/api/v1/services/${encodeURIComponent(service)}/topology?${params}`,
     { signal },
   );
+  if (!graph?.rootNodeId || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges) || !graph.metadata) {
+    throw new Error("The service topology response is incomplete.");
+  }
+  return graph;
 }
 
 export type ServiceCatalogPage = {
@@ -205,7 +225,8 @@ export type HealthCheckRecord = HealthCheck & {
   endpoint: string;
   kind: string;
   port: number;
-  latestStatus: "healthy" | "unhealthy" | "unknown";
+  latestStatus: "healthy" | "unhealthy" | "unknown" | "degraded";
+  latestReasonCode?: string;
   latestResultAt?: string;
   latestDurationMs?: number | null;
   latestStatusCode?: number | null;
@@ -375,11 +396,6 @@ type CreateDeploymentResponse = {
   deployment?: ServiceDeployment;
 };
 
-type ListDeploymentsResponse = {
-  deployments?: ServiceDeployment[];
-  pagination?: { nextPageToken?: string };
-};
-
 type CreateInstanceResponse = {
   instance?: ServiceInstance;
 };
@@ -400,11 +416,6 @@ type RegistrationResponse = {
   endpoints: Endpoint[];
 };
 
-type ListInstancesResponse = {
-  instances?: ServiceInstance[];
-  pagination?: { nextPageToken?: string };
-};
-
 type CreateEndpointResponse = {
   endpoint?: Endpoint;
 };
@@ -414,10 +425,6 @@ type UpdateEndpointResponse = {
 };
 
 type DeleteEndpointResponse = Record<string, never>;
-
-type ListEndpointsResponse = {
-  endpoints?: Endpoint[];
-};
 
 type ListHealthChecksResponse = {
   healthChecks?: HealthCheck[];
@@ -663,6 +670,7 @@ async function listPublicPages<T>(
 async function connectRequest<TResponse>(
   path: string,
   body: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<TResponse> {
   const response = await authenticatedFetch(`${apiBaseUrl}${path}`, {
     method: "POST",
@@ -671,6 +679,7 @@ async function connectRequest<TResponse>(
       ...authHeaders(),
     },
     body: JSON.stringify(body),
+    signal,
   });
 
   if (!response.ok) {
@@ -761,14 +770,8 @@ async function listTopologyPages<T>(
 
 export async function listEnvironmentTopology() {
   const [deployments, instances] = await Promise.all([
-    listTopologyPages<ServiceDeployment>(
-      "/registry.v1.DeploymentService/ListDeployments",
-      "deployments",
-    ),
-    listTopologyPages<ServiceInstance>(
-      "/registry.v1.InstanceService/ListInstances",
-      "instances",
-    ),
+    listDeployments(),
+    listInstances(),
   ]);
   return { deployments, instances };
 }
@@ -880,23 +883,14 @@ export async function deleteService(id: string): Promise<void> {
   );
 }
 
-export async function listDeployments(input: {
+export function listDeployments(input: {
   serviceId?: string;
   environmentId?: string;
-}): Promise<ServiceDeployment[]> {
-  return (await listDeploymentsPage(input)).deployments ?? [];
-}
-
-export async function listDeploymentsPage(input: {
-  serviceId?: string;
-  environmentId?: string;
-}): Promise<ListDeploymentsResponse> {
-  return connectRequest<ListDeploymentsResponse>(
+} = {}): Promise<ServiceDeployment[]> {
+  return listTopologyPages<ServiceDeployment>(
     "/registry.v1.DeploymentService/ListDeployments",
-    {
-      ...input,
-      pagination: { pageSize: 100 },
-    },
+    "deployments",
+    input,
   );
 }
 
@@ -917,21 +911,13 @@ export async function createDeployment(input: {
   return response.deployment;
 }
 
-export async function listInstances(
+export function listInstances(
   deploymentId?: string,
 ): Promise<ServiceInstance[]> {
-  return (await listInstancesPage(deploymentId)).instances ?? [];
-}
-
-export async function listInstancesPage(
-  deploymentId?: string,
-): Promise<ListInstancesResponse> {
-  return connectRequest<ListInstancesResponse>(
+  return listTopologyPages<ServiceInstance>(
     "/registry.v1.InstanceService/ListInstances",
-    {
-      deploymentId: deploymentId || undefined,
-      pagination: { pageSize: 100 },
-    },
+    "instances",
+    { deploymentId },
   );
 }
 
@@ -1045,14 +1031,12 @@ function normalizeEndpoint(endpoint: Endpoint): Endpoint {
 }
 
 export async function listEndpoints(instanceId?: string): Promise<Endpoint[]> {
-  const response = await connectRequest<ListEndpointsResponse>(
+  const endpoints = await listTopologyPages<Endpoint>(
     "/registry.v1.EndpointService/ListEndpoints",
-    {
-      instanceId: instanceId || undefined,
-      pagination: { pageSize: 100 },
-    },
+    "endpoints",
+    { instanceId },
   );
-  return (response.endpoints ?? []).map(normalizeEndpoint);
+  return endpoints.map(normalizeEndpoint);
 }
 
 export async function createEndpoint(input: {
@@ -1150,15 +1134,35 @@ export function listHealthProviders(signal: AbortSignal) {
   return restRequest<{providers: HealthProvider[]}>("/api/v1/health/providers", {signal});
 }
 
+export type HealthDiagnostic = {
+  healthStatus: string;
+  executionStatus: string;
+  reasonCode: string;
+  message: string;
+  networkReachability: string;
+  verificationLevel: string;
+  durationMs: number;
+  networkLatencyMs: number | null;
+  target: { host?: string; port?: number; protocol?: string };
+  executionSource: { type: string; name: string; agentId?: string };
+  policy?: { decision: string; reasonCode: string; setting?: string };
+  stages: { name: string; status: string; reasonCode?: string; durationMs?: number }[];
+  recommendedActionCode?: string;
+  executionId: string;
+  configurationId?: string;
+  checkedAt: string;
+};
+
 export type HealthPreview = {
   status: string; reasonCode: string; message: string; executionSource: string;
-  verificationLevel: string; durationMs: number;
+  verificationLevel: string; durationMs: number; checkedAt?: string;
+  diagnostics?: HealthDiagnostic;
 };
 
 export function testHealthCheck(input: {
-  instanceId: string; endpointId: string; type: string; timeoutSeconds: number; metadata: Record<string, string>;
-}) {
-  return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input)});
+  instanceId: string; endpointId: string; type: string; timeoutSeconds: number; intervalSeconds?: number; metadata: Record<string, string>;
+}, signal?: AbortSignal) {
+  return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input), signal});
 }
 
 export type HealthObservation = {
@@ -1374,10 +1378,11 @@ export async function getAvailability(input: {
   serviceId?: string;
   deploymentId?: string;
   instanceId?: string;
-}): Promise<GetAvailabilityResponse> {
+}, signal?: AbortSignal): Promise<GetAvailabilityResponse> {
   return connectRequest<GetAvailabilityResponse>(
     "/registry.v1.HealthService/GetAvailability",
     input,
+    signal,
   );
 }
 
@@ -1387,13 +1392,14 @@ export async function listEvents(input: {
   deploymentId?: string;
   instanceId?: string;
   type?: string;
-}): Promise<EventRecord[]> {
+}, pageSize = 100, signal?: AbortSignal): Promise<EventRecord[]> {
   const response = await connectRequest<ListEventsResponse>(
     "/registry.v1.EventService/ListEvents",
     {
       ...input,
-      pagination: { pageSize: 100 },
+      pagination: { pageSize },
     },
+    signal,
   );
   return response.events ?? [];
 }

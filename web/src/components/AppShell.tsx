@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -16,7 +16,7 @@ import {
 
 import { Environment } from "../api";
 import { ActiveView } from "../types";
-import { ContextualActionsContext } from "./ui";
+import { ContextualActionsContext, ScrollArea } from "./ui";
 import { UnifiedContextualHeader } from "./UnifiedContextualHeader";
 
 type AppShellProps = {
@@ -96,6 +96,7 @@ export function AppShell({
     return saved === null ? undefined : saved === "expanded";
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pageViewport = useRef<HTMLDivElement>(null);
   const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(
     null,
   );
@@ -107,6 +108,10 @@ export function AppShell({
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
   }, [darkMode]);
+
+  useEffect(() => {
+    if (pageViewport.current) pageViewport.current.scrollTop = 0;
+  }, [activeView]);
 
   function toggleSidebar() {
     const next = !(expanded ?? true);
@@ -160,6 +165,7 @@ export function AppShell({
           </div>
           <strong>Alauda</strong>
         </div>
+        <ScrollArea className="alauda-sidebar-scroll">
         <nav aria-label="Primary navigation" className="alauda-nav">
           {groups.map(({ label, items }) => {
             const visible = items.filter((item) =>
@@ -192,6 +198,7 @@ export function AppShell({
             );
           })}
         </nav>
+        </ScrollArea>
         <div className="alauda-sidebar-footer">
           <button
             className="alauda-nav-item"
@@ -251,15 +258,21 @@ export function AppShell({
         />
         <main
           className="alauda-content"
+          data-layout={activeView === "services" ? "split" : "page"}
           id="workspace"
           tabIndex={-1}
           aria-labelledby="alauda-current-location"
         >
-          <ContextualActionsContext.Provider
-            value={contextualActionsEnabled ? actionsTarget : null}
+          <ScrollArea className="alauda-page" viewportClassName="alauda-page-viewport" ref={pageViewport}
+            axis={activeView === "services" ? "none" : "vertical"}
+            tabIndex={activeView === "services" ? undefined : 0}
           >
-            {children}
-          </ContextualActionsContext.Provider>
+            <div className="alauda-page-content">
+              <ContextualActionsContext.Provider value={contextualActionsEnabled ? actionsTarget : null}>
+                {children}
+              </ContextualActionsContext.Provider>
+            </div>
+          </ScrollArea>
         </main>
       </div>
     </div>

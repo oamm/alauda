@@ -2,14 +2,16 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"reflect"
+	"strings"
+	"time"
+
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/problem"
 	"github.com/company/service-registry/internal/storage"
-	"net/http"
-	"reflect"
-	"strings"
 )
 
 func RegisterOpenAPI(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
@@ -44,6 +46,9 @@ func objectSchema(properties schemaMap, required ...string) schemaMap {
 }
 func arraySchema(items schemaMap) schemaMap { return schemaMap{"type": "array", "items": items} }
 func dtoSchema(t reflect.Type) schemaMap {
+	if t == reflect.TypeOf(time.Time{}) {
+		return schemaMap{"type": "string", "format": "date-time"}
+	}
 	if t.Kind() == reflect.Pointer {
 		s := dtoSchema(t.Elem())
 		s["nullable"] = true
@@ -56,6 +61,8 @@ func dtoSchema(t reflect.Type) schemaMap {
 		return schemaMap{"type": "boolean"}
 	case reflect.Int, reflect.Int32, reflect.Int64:
 		return schemaMap{"type": "integer"}
+	case reflect.Float32, reflect.Float64:
+		return schemaMap{"type": "number"}
 	case reflect.Slice:
 		s := arraySchema(dtoSchema(t.Elem()))
 		s["nullable"] = true
@@ -151,15 +158,16 @@ func buildPublicOpenAPI() schemaMap {
 	classification := schemaMap{"type": "string", "enum": []string{"REGISTERED", "EXTERNAL"}}
 	schemas["IncomingConsumerRelationship"] = objectSchema(schemaMap{
 		"consumerName": key, "consumerNamespace": stringSchema(), "consumerType": classification,
-		"registeredServiceId": stringSchema(), "firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime,
+		"registeredServiceId": stringSchema(), "displayName": stringSchema(), "category": schemaRef("ServiceCategoryIdentity"), "firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime,
 		"discoveryCount": counter, "identityTrust": trust,
 	}, "consumerName", "consumerNamespace", "consumerType", "firstDiscoveredAt", "lastDiscoveredAt", "discoveryCount", "identityTrust")
 	schemas["OutgoingConsumerRelationship"] = objectSchema(schemaMap{
-		"serviceId": stringSchema(), "serviceName": key, "displayName": stringSchema(),
+		"serviceId": stringSchema(), "serviceName": key, "displayName": stringSchema(), "category": schemaRef("ServiceCategoryIdentity"),
 		"firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime, "discoveryCount": counter, "identityTrust": trust,
 	}, "serviceId", "serviceName", "displayName", "firstDiscoveredAt", "lastDiscoveredAt", "discoveryCount", "identityTrust")
 	for page, item := range map[string]string{"IncomingConsumerPage": "IncomingConsumerRelationship", "OutgoingConsumerPage": "OutgoingConsumerRelationship"} {
 		schemas[page] = objectSchema(schemaMap{"items": arraySchema(schemaRef(item)), "discoveryInsights": schemaRef("DiscoveryInsights"),
+			"totals":     objectSchema(schemaMap{"registered": schemaMap{"type": "integer"}, "external": schemaMap{"type": "integer"}, "discoveries": counter}, "registered", "external", "discoveries"),
 			"pagination": objectSchema(schemaMap{"page": schemaMap{"type": "integer"}, "pageSize": schemaMap{"type": "integer"}, "total": schemaMap{"type": "integer"}}, "page", "pageSize", "total"),
 		}, "items", "pagination", "discoveryInsights")
 	}
@@ -254,9 +262,14 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/services", "get", "List Services", "registry.read", "Services", "200", "", false, true)
 	add("/api/v1/health/status", "get", "Read current Service and Instance health snapshot", "health.read", "HealthStatusSnapshot", "200", "", false, false)
 	paths["/api/v1/health/status"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{queryParameter("environment", false, key)}
+	schemas["ServiceMonitoringOverview"] = dtoSchema(reflect.TypeOf(storage.ServiceMonitoringOverview{}))
+	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
+	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
+	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
 	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{})))}, "providers")
+	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
 	schemas["HealthPreview"] = objectSchema(schemaMap{"status": healthStatus, "reasonCode": stringSchema(), "message": stringSchema(),
-		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime},
+		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime, "diagnostics": schemaRef("HealthDiagnostic")},
 		"status", "reasonCode", "message", "durationMs", "executionSource", "verificationLevel", "checkedAt")
 	schemas["HealthPreviewInput"] = dtoSchema(reflect.TypeOf(healthPreviewInput{}))
 	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key}, "applicationKeyId", "instanceId")
@@ -358,8 +371,11 @@ func buildPublicOpenAPI() schemaMap {
 		path := base + "/" + suffix
 		add(path, "get", "List observed discovery relationships", "registry.read", model, "200", "", false, false)
 		op := paths[path].(schemaMap)["get"].(schemaMap)
+		op["description"] = "Observation bounds filter the latest observation of a relationship in the selected scope. Counts and totals for matching relationships remain cumulative. Discovery insights still describe the full service scope."
 		op["parameters"] = append(op["parameters"].([]any),
 			queryParameter("environment", false, key),
+			queryParameter("observedFrom", false, dateTime),
+			queryParameter("observedTo", false, dateTime),
 			queryParameter("page", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100000, "default": 1}),
 			queryParameter("pageSize", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}),
 			queryParameter("search", false, schemaMap{"type": "string", "maxLength": 256}),

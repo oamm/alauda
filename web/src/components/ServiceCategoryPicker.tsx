@@ -40,6 +40,7 @@ export function ServiceCategoryPicker({
     <fieldset disabled={disabled} className="service-category-picker">
       {categories.length > 16 && (
         <SearchInput
+          data-dialog-transient=""
           aria-label="Search categories"
           placeholder="Search categories…"
           value={query}

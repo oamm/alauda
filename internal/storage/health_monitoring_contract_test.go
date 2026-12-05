@@ -50,12 +50,32 @@ func runMonitoringStorageContract(t *testing.T, ctx context.Context, db *Databas
 		{"Unknown", "HEALTH_STATE_UNKNOWN"},
 	} {
 		observed := now.Add(time.Duration(i) * time.Second)
+		metadata := map[string]string{"status": sample.result}
+		if sample.result == "Unknown" {
+			metadata["reasonCode"] = "PolicyDenied"
+		}
 		view, err := repo.RecordHealthResult(ctx, check, &v1.HealthResult{
-			Timestamp: timestamppb.New(observed), Success: sample.result == "Healthy", Metadata: map[string]string{"status": sample.result},
+			Timestamp: timestamppb.New(observed), Success: sample.result == "Healthy", Metadata: metadata,
 		})
 		if err != nil || view.CurrentState.String() != sample.state {
 			t.Fatalf("sample %d: %v %v, want %s", i, view, err, sample.state)
 		}
+	}
+	items, _, err := repo.QueryHealthResults(ctx, HealthResultsQuery{CheckID: check.Id, Status: "unknown"})
+	if err != nil || len(items) != 1 || items[0].Metadata["reasonCode"] != "PolicyDenied" {
+		t.Fatalf("blocked history filter: %v %v", items, err)
+	}
+	catalog, err := repo.QueryHealthChecks(ctx, HealthChecksQuery{InstanceID: check.InstanceId, LatestStatus: "unknown"})
+	if err != nil || len(catalog.Items) != 1 || catalog.Items[0].LatestReasonCode != "PolicyDenied" {
+		t.Fatalf("blocked catalogue filter: %v %v", catalog, err)
+	}
+	overview, err := repo.ServiceMonitoringOverview(ctx, target.ServiceID, "")
+	if err != nil || overview.Checks["unknown"] != 1 || overview.LastCheckedAt == "" || len(overview.Timeline) != 48 || len(overview.Durations) != 0 {
+		t.Fatalf("compact monitoring observations: %+v, %v", overview, err)
+	}
+	lastBucket := overview.Timeline[len(overview.Timeline)-1]
+	if lastBucket.HealthySeconds != 2 || lastBucket.UnhealthySeconds != 2 || lastBucket.DegradedSeconds != 0 {
+		t.Fatalf("timeline lost known or unknown periods: %+v", lastBucket)
 	}
 	if _, claimed, err := repo.ClaimHealthCheck(ctx, check, true); err != nil || !claimed {
 		t.Fatalf("scheduled lease with last observation older than interval: %v %v", claimed, err)

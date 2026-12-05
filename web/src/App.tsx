@@ -5,7 +5,7 @@ import {
   sortServices,
   type ServiceSort,
 } from "./lib/service-explorer";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import "./App.css";
 import {
@@ -37,8 +37,8 @@ import { ActiveView } from "./types";
 import { pluralize } from "./utils/format";
 import { RuntimeTopology } from "./components/RuntimeTopology";
 import { HealthWorkspace } from "./views/HealthWorkspace";
-import { HealthResultsPage } from "./components/HealthResultsPage";
 import { ServicesWorkspace } from "./components/ServicesWorkspace";
+import type { RelationshipDirection } from "./components/RelationshipIdentity";
 import { CategoriesWorkspace, type CategoryPermissions } from "./components/CategoriesWorkspace";
 import { OperationalWorkspace } from "./components/OperationalWorkspace";
 import {
@@ -72,13 +72,13 @@ import {
   getAvailability,
   getCurrentSession,
   listAlertPolicies,
-  listDeploymentsPage,
+  listDeployments,
   listEndpoints,
   listHealthChecks,
   listEnvironments,
   listEvents,
   listIncidents,
-  listInstancesPage,
+  listInstances,
   listNotificationChannels,
   listServices,
   listServicesPage,
@@ -102,6 +102,7 @@ import {
 } from "./api";
 
 const emptyServicePage: Service[] = [];
+const HealthResultsPage = lazy(async () => ({ default: (await import("./components/HealthResultsPage")).HealthResultsPage }));
 
 function mergeDiscoveryInsights(services: Service[], updates: Service[]) {
   const byId = new Map(updates.map((service) => [service.id, service]));
@@ -163,12 +164,14 @@ function AuthenticatedApp({
   onLogout,
   canAdmin,
   canWriteCatalog,
+  canWriteHealth,
   canReadCatalog,
   categoryPermissions,
 }: {
   onLogout: () => Promise<void>;
   canAdmin: boolean;
   canWriteCatalog: boolean;
+  canWriteHealth: boolean;
   canReadCatalog: boolean;
   categoryPermissions: CategoryPermissions;
 }) {
@@ -207,6 +210,8 @@ function AuthenticatedApp({
     availability7d?: AvailabilitySummary;
     availability30d?: AvailabilitySummary;
   }>({});
+  const [serviceAvailabilityState, setServiceAvailabilityState] = useState<"loading" | "ready" | "error">("loading");
+  const [serviceAvailabilityRetry, setServiceAvailabilityRetry] = useState(0);
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState("");
   const [selectedServiceId, setSelectedServiceId] = useState(
     initialPath.serviceId,
@@ -257,14 +262,8 @@ function AuthenticatedApp({
     ReadonlyMap<string, number>
   >(() => new Map());
   const initialServiceSelection = useRef(false);
-  const [serviceTab, setServiceTab] = useState<
-    | "overview"
-    | "instances"
-    | "availability"
-    | "health"
-    | "incidents"
-    | "events"
-  >(initialPath.serviceTab);
+  const [serviceTab, setServiceTab] = useState<ServiceTabPath>(initialPath.serviceTab);
+  const [relationshipDirection, setRelationshipDirection] = useState(readRelationshipDirection);
   const [showCreateService, setShowCreateService] = useState(false);
   const [showAddRuntime, setShowAddRuntime] = useState(false);
   const [healthStatusFilter, setHealthStatusFilter] = useState("all");
@@ -294,6 +293,7 @@ function AuthenticatedApp({
     Boolean(initialPath.serviceId),
   );
   const [refreshing, setRefreshing] = useState(false);
+  const [healthResultsRefresh, setHealthResultsRefresh] = useState(0);
   const loadSequence = useRef(0);
   const catalogScope = useRef("");
   const [confirmation, setConfirmation] = useState<{
@@ -631,7 +631,10 @@ function AuthenticatedApp({
 
   async function loadCatalog(environmentId = selectedEnvironmentId) {
     const sequence = ++loadSequence.current;
+    const isCurrentLoad = () => sequence === loadSequence.current &&
+      environmentId === catalogScope.current;
     const nextEnvironments = await listEnvironments();
+    if (!isCurrentLoad()) return;
     const environmentKey = nextEnvironments.find(
       (environment) => environment.id === environmentId,
     )?.key;
@@ -646,6 +649,9 @@ function AuthenticatedApp({
       nextAvailability,
       nextChannels,
       nextPolicies,
+      nextDeployments,
+      visibleInstances,
+      visibleEndpoints,
     ] = await Promise.all([
       listServices(environmentKey),
       getHealthStatus(environmentKey),
@@ -657,41 +663,28 @@ function AuthenticatedApp({
       canAdmin
         ? listAlertPolicies({ environmentId: environmentId || undefined })
         : Promise.resolve([]),
+      listDeployments({ environmentId: environmentId || undefined }),
+      listInstances(),
+      listEndpoints(),
     ]);
-    const deploymentPage = await listDeploymentsPage({
-      environmentId: environmentId || undefined,
-    });
-    const visibleServiceIDs = new Set(nextServices.map(({ id }) => id));
-    const scopedDeployments = (deploymentPage.deployments ?? []).filter(
-      ({ serviceId }) => visibleServiceIDs.has(serviceId),
+    if (!isCurrentLoad()) return;
+    const counts = new Map(nextServices.map(({ id }) => [id, 0]));
+    const scopedDeployments = nextDeployments.filter(
+      (deployment) => counts.has(deployment.serviceId) &&
+        (!environmentId || deployment.environmentId === environmentId),
     );
-    const instancePages = await Promise.all(
-      scopedDeployments.map(({ id }) => listInstancesPage(id)),
+    const serviceByDeployment = new Map(
+      scopedDeployments.map(({ id, serviceId }) => [id, serviceId]),
     );
-    const nextInstances = instancePages.flatMap(
-      ({ instances }) => instances ?? [],
-    );
-    const counts = new Map<string, number>();
-    if (!deploymentPage.pagination?.nextPageToken) {
-      for (const id of visibleServiceIDs) counts.set(id, 0);
-      for (const [index, page] of instancePages.entries()) {
-        const { serviceId } = scopedDeployments[index];
-        const current = counts.get(serviceId);
-        if (page.pagination?.nextPageToken) counts.delete(serviceId);
-        else if (current !== undefined)
-          counts.set(serviceId, current + (page.instances?.length ?? 0));
-      }
+    const nextInstances = [];
+    for (const instance of visibleInstances) {
+      const serviceId = serviceByDeployment.get(instance.deploymentId);
+      if (serviceId === undefined) continue;
+      nextInstances.push(instance);
+      counts.set(serviceId, (counts.get(serviceId) ?? 0) + 1);
     }
-    const nextEndpoints = (
-      await Promise.all(
-        nextInstances.map((instance) => listEndpoints(instance.id)),
-      )
-    ).flat();
-    if (
-      sequence !== loadSequence.current ||
-      environmentId !== catalogScope.current
-    )
-      return;
+    const instanceIds = new Set(nextInstances.map(({ id }) => id));
+    const nextEndpoints = visibleEndpoints.filter(({ instanceId }) => instanceIds.has(instanceId));
     setEnvironments(nextEnvironments);
     setServices(
       nextServices.map((service) => ({
@@ -795,16 +788,24 @@ function AuthenticatedApp({
     const source = new EventSource(
       eventStreamUrl({ environmentId: selectedEnvironmentId || undefined }),
     );
+    let refreshTimer: number | undefined;
     source.addEventListener("registry-event", (message) => {
       const event = JSON.parse((message as MessageEvent).data) as EventRecord;
       setEvents((current) => [event, ...current].slice(0, 100));
-      if (selectedEnvironmentId === catalogScope.current)
-        void loadCatalog().catch(() => undefined);
+      if (refreshTimer !== undefined || selectedEnvironmentId !== catalogScope.current) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        if (selectedEnvironmentId === catalogScope.current)
+          void loadCatalog().catch(() => undefined);
+      }, 250);
     });
     source.onerror = () => {
       source.close();
     };
-    return () => source.close();
+    return () => {
+      window.clearTimeout(refreshTimer);
+      source.close();
+    };
   }, [selectedEnvironmentId]);
 
   useEffect(() => {
@@ -863,6 +864,7 @@ function AuthenticatedApp({
       setServiceDetailOpen(Boolean(path.serviceId));
       if (path.serviceId) setSelectedServiceId(path.serviceId);
       setServiceTab(path.serviceTab);
+      setRelationshipDirection(readRelationshipDirection());
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -881,6 +883,8 @@ function AuthenticatedApp({
       const query=new URLSearchParams(window.location.search);
       if (categoryIds.length) query.set("categoryIds",categoryIds.join(","));
       else query.delete("categoryIds");
+      if (serviceTab === "relationships" && serviceDetailOpen && relationshipDirection === "dependencies") query.set("direction", "outgoing");
+      else query.delete("direction");
       const href=nextPath+(query.size ? "?" + query.toString() : "");
       if (window.location.pathname+window.location.search!==href) window.history.replaceState({},"",href);
     } else if (window.location.pathname !== nextPath) {
@@ -891,6 +895,7 @@ function AuthenticatedApp({
     selectedServiceId,
     serviceDetailOpen,
     serviceTab,
+    relationshipDirection,
     healthRoute,
     categoryIds,
   ]);
@@ -926,13 +931,29 @@ function AuthenticatedApp({
     }
   }
 
-  function openService(id: string) {
+  function openService(id: string, tab = serviceTab) {
     setSelectedServiceId(id);
     setServiceDetailOpen(true);
-    const path = applicationPath("services", id, serviceTab);
+    setServiceTab(tab);
+    const path = applicationPath("services", id, tab);
     if (activeView === "services" && window.location.pathname !== path) {
       window.history.pushState({}, "", path);
     }
+  }
+
+  function selectServiceTab(value: string, direction?: RelationshipDirection) {
+    const tab = value as ServiceTabPath;
+    const id = selectedServiceId;
+    if (!id || !serviceTabs.includes(tab)) return;
+    const nextDirection = direction ?? relationshipDirection;
+    if (direction) setRelationshipDirection(direction);
+    setServiceDetailOpen(true);
+    setServiceTab(tab);
+    const query = new URLSearchParams(window.location.search);
+    if (tab === "relationships" && nextDirection === "dependencies") query.set("direction", "outgoing");
+    else query.delete("direction");
+    const href = applicationPath("services", id, tab) + (query.size ? `?${query}` : "");
+    if (href !== window.location.pathname + window.location.search) window.history.pushState({}, "", href);
   }
 
   useEffect(() => {
@@ -982,22 +1003,27 @@ function AuthenticatedApp({
     }));
   }, [environments, selectedEnvironmentId, selectedServiceId]);
 
+  const showsServiceAvailability = serviceTab === "overview" || serviceTab === "health";
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setServiceAvailability({});
-    if (!selectedServiceId || activeView !== "services") return;
+    if (!selectedServiceId || activeView !== "services" || !showsServiceAvailability) return;
+    setServiceAvailabilityState("loading");
     void getAvailability({
       environmentId: selectedEnvironmentId || undefined,
       serviceId: selectedServiceId,
-    })
+    }, controller.signal)
       .then((value) => {
-        if (active) setServiceAvailability(value);
+        if (!controller.signal.aborted) {
+          setServiceAvailability(value);
+          setServiceAvailabilityState("ready");
+        }
       })
-      .catch(() => undefined);
+      .catch(() => { if (!controller.signal.aborted) setServiceAvailabilityState("error"); });
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [activeView, selectedEnvironmentId, selectedServiceId]);
+  }, [activeView, selectedEnvironmentId, selectedServiceId, showsServiceAvailability, serviceAvailabilityRetry]);
 
   async function refreshCatalog(environmentId = selectedEnvironmentId) {
     setError("");
@@ -1436,6 +1462,14 @@ function AuthenticatedApp({
     setShowAddRuntime(false);
     setRegisteredRuntime(null);
     setRegistrationSuccess("");
+    setRegistrationStep(0);
+    setRegistrationForm((current) => ({
+      ...current,
+      instanceName: "",
+      address: "",
+      description: "",
+      endpoints: [newRegistrationEndpoint()],
+    }));
   }
 
   async function handleDeleteSelectedServices() {
@@ -1874,8 +1908,18 @@ function AuthenticatedApp({
       environments={environments}
       refreshing={refreshing}
       selectedEnvironmentId={selectedEnvironmentId}
-      onEnvironmentChange={handleEnvironmentChange}
+      onEnvironmentChange={(environmentId) => {
+        if (healthResultsRoute) {
+          const params = new URLSearchParams(window.location.search);
+          for (const field of ["environmentId", "instanceId", "endpointId", "checkId", "pageToken"]) params.delete(field);
+          if (environmentId) params.set("environmentId", environmentId);
+          window.history.pushState({}, "", `/health/results${params.size ? `?${params}` : ""}`);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }
+        return handleEnvironmentChange(environmentId);
+      }}
       onRefresh={() => {
+        if (healthResultsRoute) setHealthResultsRefresh((current) => current + 1);
         if (activeView==="categories") setCategoryReload((value)=>value+1);
         else void refreshCatalog();
       }}
@@ -1942,9 +1986,14 @@ function AuthenticatedApp({
             incidents={incidents}
             events={events}
             availability={serviceAvailability}
+            availabilityState={serviceAvailabilityState}
+            onRetryAvailability={() => setServiceAvailabilityRetry((value) => value + 1)}
             selectedEnvironmentId={selectedEnvironmentId}
             selectedServiceId={selectedServiceId}
             onSelectService={openService}
+            onNavigateToService={(id) => openService(id, "overview")}
+            canConfigureHealth={canWriteHealth}
+            refreshVersion={catalogRevision}
             detailOpen={serviceDetailOpen}
             onBackToServices={() => navigateTo("services")}
             categories={categoryCatalogue?.categories ?? []}
@@ -2032,10 +2081,8 @@ function AuthenticatedApp({
               },
             }}
             serviceTab={serviceTab}
-            setServiceTab={(value) => {
-              setServiceDetailOpen(true);
-              setServiceTab(value as typeof serviceTab);
-            }}
+            setServiceTab={selectServiceTab}
+            relationshipDirection={relationshipDirection}
             serviceForm={serviceForm}
             setServiceForm={setServiceForm}
             showCreateService={showCreateService}
@@ -2091,7 +2138,10 @@ function AuthenticatedApp({
           <OperationalWorkspace {...operationalProps} view="environments" />
         ) : activeView === "health" ? (
           healthResultsRoute ? (
+            <Suspense fallback={<LoadingState label="Loading health results" />}>
             <HealthResultsPage
+              environmentId={selectedEnvironmentId}
+              refreshRevision={healthResultsRefresh}
               services={services}
               environments={environments}
               instances={instances}
@@ -2126,6 +2176,7 @@ function AuthenticatedApp({
                 } else navigateTo("health");
               }}
             />
+            </Suspense>
           ) : (
             <HealthWorkspace
               view={healthRoute === "checks" ? "checks" : "overview"}
@@ -2271,11 +2322,17 @@ function compactMap(value: Record<string, string>) {
 const serviceTabs = [
   "overview",
   "instances",
+  "relationships",
+  "topology",
   "health",
   "incidents",
   "events",
 ] as const;
 type ServiceTabPath = (typeof serviceTabs)[number];
+
+function readRelationshipDirection(): RelationshipDirection {
+  return new URLSearchParams(window.location.search).get("direction") === "outgoing" ? "dependencies" : "consumers";
+}
 
 function healthRouteFor(pathname: string): "overview" | "checks" | "results" {
   if (pathname === "/health/results") return "results";
@@ -2493,6 +2550,7 @@ function PasswordChangePage({ onComplete }: { onComplete: () => void }) {
 function App() {
   const [canAdmin, setCanAdmin] = useState(false);
   const [canWriteCatalog, setCanWriteCatalog] = useState(false);
+  const [canWriteHealth, setCanWriteHealth] = useState(false);
   const [canReadCatalog, setCanReadCatalog] = useState(false);
   const [categoryPermissions,setCategoryPermissions]=useState(()=>categoryCapabilities([]));
   const [authState, setAuthState] = useState<
@@ -2507,6 +2565,7 @@ function App() {
       .then((response) => {
         if (!response.user) throw new Error("Session returned no user");
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
+        setCanWriteHealth(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "health.write")));
         setCategoryPermissions(categoryCapabilities(response.scopes ?? []));
         setCanReadCatalog(
           Boolean(
@@ -2565,6 +2624,7 @@ function App() {
           setCanWriteCatalog(
             ["Administrator", "Operator", "Automation"].includes(nextUser.role),
           );
+          setCanWriteHealth(["Administrator", "Operator", "Automation"].includes(nextUser.role));
           setAuthState(mustChange ? "must-change" : "authenticated");
         }}
       />
@@ -2582,6 +2642,7 @@ function App() {
       onLogout={handleLogout}
       canAdmin={canAdmin}
       canWriteCatalog={canWriteCatalog}
+      canWriteHealth={canWriteHealth}
       canReadCatalog={canReadCatalog}
       categoryPermissions={categoryPermissions}
     />

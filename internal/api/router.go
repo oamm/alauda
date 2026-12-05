@@ -60,6 +60,7 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerConnectHandlers(mux, db, secure, insights, executor)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
 	registerHealthResultsREST(apiMux, storage.NewHealthRepository(db))
+	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
 	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), nil))
 	registerAuthREST(apiMux, authHandler{service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})

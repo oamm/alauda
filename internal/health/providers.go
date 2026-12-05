@@ -120,10 +120,15 @@ func ValidateAnnotations(description string, tags map[string]string) error {
 	return nil
 }
 
+// ConfigurationError identifies a known form field without echoing entered values.
+type ConfigurationError struct{ Field, Message string }
+
+func (e *ConfigurationError) Error() string { return e.Message }
+
 func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error {
 	p, ok := providerFor(typ)
 	if !ok {
-		return errors.New("unsupported health check provider")
+		return &ConfigurationError{"type", "unsupported health check provider"}
 	}
 	allowed := map[string]Field{"impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}, "policyVersion": {Options: []string{"1"}}}
 	if p.ID != "dns" {
@@ -149,33 +154,33 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 				valid = valid || value == opt
 			}
 			if !valid {
-				return errors.New("provider configuration contains an invalid option")
+				return &ConfigurationError{key, "provider configuration contains an invalid option"}
 			}
 		}
 		switch key {
 		case "path":
 			if err := address.ValidatePath(value); err != nil || strings.Contains(value, "@") {
-				return errors.New("HTTP path must omit query, fragment and credentials")
+				return &ConfigurationError{key, "HTTP path must omit query, fragment and credentials"}
 			}
 		case "expectedStatus":
 			if !validStatuses(value) {
-				return errors.New("HTTP status must contain codes or ranges from 100 to 599")
+				return &ConfigurationError{key, "HTTP status must contain codes or ranges from 100 to 599"}
 			}
 		case "expectedBody":
 			if !shortMarker.MatchString(value) || data["httpMethod"] == http.MethodHead {
-				return errors.New("body matching requires GET and a short plain-text marker")
+				return &ConfigurationError{key, "body matching requires GET and a short plain-text marker"}
 			}
 		case "serviceName":
 			if !grpcName.MatchString(value) {
-				return errors.New("invalid gRPC health service name")
+				return &ConfigurationError{key, "invalid gRPC health service name"}
 			}
 		case "recordName":
 			if address.ValidateHost(value) != nil || net.ParseIP(value) != nil {
-				return errors.New("invalid DNS record name")
+				return &ConfigurationError{key, "invalid DNS record name"}
 			}
 		case "expectedValue":
 			if address.ValidateHost(value) != nil {
-				return errors.New("expected DNS value must be a hostname or IP address")
+				return &ConfigurationError{key, "expected DNS value must be a hostname or IP address"}
 			}
 		case "warningDays", "criticalDays", "latencyWarningMs", "jitterSeconds":
 			n, err := strconv.Atoi(value)
@@ -187,23 +192,45 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 				max = 3600
 			}
 			if n < 0 || n > max || err != nil {
-				return errors.New("provider threshold is outside its valid range")
+				return &ConfigurationError{key, "provider threshold is outside its valid range"}
 			}
 		case "impact":
 			if value != "critical" && value != "warning" && value != "informational" {
-				return errors.New("invalid check impact")
+				return &ConfigurationError{key, "invalid check impact"}
 			}
 		case "portOverride":
 			port, err := strconv.Atoi(value)
 			if err != nil || port < 1 || port > 65535 {
-				return errors.New("port override must be from 1 to 65535")
+				return &ConfigurationError{key, "port override must be from 1 to 65535"}
 			}
 		}
 	}
 	if p.ID == "tls" && settingInt(data, "criticalDays", 7) > settingInt(data, "warningDays", 30) {
-		return errors.New("critical expiration must not exceed the warning threshold")
+		return &ConfigurationError{"criticalDays", "critical expiration must not exceed the warning threshold"}
 	}
 	return nil
+}
+
+// Stored legacy checks can contain fields from other providers and internal
+// inheritance metadata. Validate the settings used by the current provider.
+func effectiveConfiguration(p provider, data map[string]string) map[string]string {
+	keys := []string{"impact", "latencyWarningMs", "jitterSeconds", "policyVersion"}
+	if p.ID != "dns" {
+		keys = append(keys, "portOverride")
+	}
+	if p.ID == "http" || p.ID == "https" {
+		keys = append(keys, "scheme")
+	}
+	for _, field := range p.Fields {
+		keys = append(keys, field.Key)
+	}
+	config := make(map[string]string)
+	for _, key := range keys {
+		if value := data[key]; value != "" {
+			config[key] = value
+		}
+	}
+	return config
 }
 
 func validStatuses(value string) bool {

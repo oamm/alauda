@@ -3,7 +3,12 @@ import {
   CircleHelp,
   CircleMinus,
   CircleX,
+  ClockAlert,
+  History,
   Info,
+  LoaderCircle,
+  Network,
+  ShieldAlert,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
@@ -75,7 +80,68 @@ const statuses = {
     // The check catalog exposes the last execution using these API values.
     healthy: succeeded,
     unhealthy: failed,
+    degraded: { role: "warning", label: "Degraded" },
     unknown: noResult,
+  },
+  diagnostic: {
+    passed: { role: "success", label: "Passed" },
+    failed,
+    blocked: { role: "warning", label: "Blocked" },
+    denied: { role: "warning", label: "Denied", icon: ShieldAlert },
+    policydenied: {
+      role: "warning",
+      label: "Policy denied",
+      icon: ShieldAlert,
+    },
+    invalidconfiguration: { role: "warning", label: "Invalid configuration" },
+    connectionrefused: { role: "danger", label: "Connection refused" },
+    connectiontimeout: {
+      role: "danger",
+      label: "Connection timed out",
+      icon: ClockAlert,
+    },
+    protocoltimeout: {
+      role: "danger",
+      label: "Protocol timed out",
+      icon: ClockAlert,
+    },
+    dnstimeout: { role: "danger", label: "DNS timed out", icon: ClockAlert },
+    timeout: { role: "danger", label: "Timeout", icon: ClockAlert },
+    networkunreachable: {
+      role: "danger",
+      label: "Network unreachable",
+      icon: Network,
+    },
+    hostunreachable: {
+      role: "danger",
+      label: "Host unreachable",
+      icon: Network,
+    },
+    dnsresolutionfailed: { role: "danger", label: "DNS resolution failed" },
+    protocolmismatch: { role: "danger", label: "Protocol mismatch" },
+    invalidprotocolresponse: {
+      role: "danger",
+      label: "Invalid protocol response",
+    },
+    authenticationrequired: {
+      role: "warning",
+      label: "Authentication required",
+    },
+    agentunavailable: { role: "warning", label: "Agent unavailable" },
+    executioncapacity: {
+      role: "warning",
+      label: "Execution capacity unavailable",
+    },
+    notexecuted: { role: "neutral", label: "Not executed", icon: CircleMinus },
+    notapplicable: {
+      role: "neutral",
+      label: "Not applicable",
+      icon: CircleMinus,
+    },
+    cancelled: { role: "neutral", label: "Cancelled", icon: CircleMinus },
+    stale: { role: "warning", label: "Stale", icon: History },
+    running: { role: "information", label: "Running", icon: LoaderCircle },
+    unknown,
   },
   security: {
     active: { role: "information", label: "Active" },
@@ -166,7 +232,8 @@ export function ExecutionStatus({
   normalizedStatus?: string;
   variant?: StatusVariant;
 }) {
-  if (normalizedStatus) return <HealthStatus status={normalizedStatus} variant={variant} />;
+  if (normalizedStatus)
+    return <HealthStatus status={normalizedStatus} variant={variant} />;
   return (
     <StatusIndicator
       domain="execution"

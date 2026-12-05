@@ -26,7 +26,7 @@ Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and
 - Configure a check for an instance, or save a named policy at service or environment scope. An instance override wins over an environment policy of the same name, and the environment policy wins over the service policy.
 - Policies use the registered endpoint name to match endpoints on current and future instances. A policy requiring an endpoint waits in a disabled state on instances without that endpoint. Reconciliation also runs before every scheduler scan.
 - Editing an inherited check via the instance editor creates a local override. Deleting a materialized check suppresses that inherited check on the instance and preserves its history. Save a scoped policy with its original name and scope to update it.
-- `POST /api/v1/health/test/run` executes a configured provider with a temporary check. It returns the status, reason, sanitized diagnostic, source, verification level, duration and check time. It leaves the persisted results and incident history intact. Existing `Run` actions persist the result.
+- `POST /api/v1/health/test/run` executes a configured provider with a temporary check. The existing response fields keep their meanings. `diagnostics` adds the effective target, executor, health and execution states, reachability, achieved verification level, policy decision, stage outcomes and timings, check time and execution/configuration identifiers. TCP latency is measured on the actual provider connection and can be null. Existing `Run` actions persist the same diagnostic in result metadata. A preview leaves persisted results and incident history intact.
 - Running checks share global and per-destination concurrency limits. A database lease per check coordinates scheduled and explicit persisted runs across Core replicas, with expiration after the execution deadline plus a short grace period. The configured jitter is stable per check. The worker queue is bounded.
 
 ### Destination policy
@@ -34,6 +34,22 @@ Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and
 Configuration is in `health`. With `allowedNetworks: []`, the Core allows public addresses and denies private, loopback and reserved targets unless explicitly permitted. When a CIDR list is configured, it is an allowlist for both public and private destinations. Known cloud metadata addresses, link-local addresses and several transition address ranges are always denied. `allowedPorts: []` permits valid registered ports. Configure a finite port list for deployments that monitor a fixed set of protocols. `perDestination` defaults to 2 per Core. Keep the existing HTTP API rate limit enabled.
 
 The engine validates every address returned by DNS and dials the validated address while retaining the original hostname for TLS validation. HTTP proxies and redirects are disabled. HTTP header and optional body inspection are bounded. HTTPS, TLS, and TLS-enabled gRPC and Redis checks validate the system trust chain and hostname. The form only accepts registered targets. Destination CIDRs and ports are Core-wide. Environment authorization applies to configuration, manual checks and observation reads.
+
+The preview and scheduler share the same validation and connection pipeline. Invalid configuration is detected before DNS or TCP. Known metadata hostnames are denied before resolution. A DNS provider check uses the configured Core resolver and does not connect to the returned addresses. For other providers, DNS answers must all pass outbound policy before one authorized address is pinned for the connection. A missing allowlist match, a port restricted by `health.allowedPorts`, and a built-in denial have separate reason codes. Responses describe the decision and configuration setting without returning allowlist entries or resolved address lists.
+
+#### Authorize the PostgreSQL example
+
+In the configuration file actually mounted by Alauda Core, add `192.168.0.109/32` to `health.allowedNetworks`. Preserve the entries needed by other registered destinations. If `health.allowedPorts` is already restricted, add `5432` to that list. For a dedicated Core that should check only this PostgreSQL destination over TCP port 5432, the minimal configuration is:
+
+```yaml
+health:
+  allowedNetworks:
+    - 192.168.0.109/32
+  allowedPorts:
+    - 5432
+```
+
+Restart Core with the updated file and run **Test check** again on the registered development instance. Review the TCP and PostgreSQL stages separately. The `/32` matches only that IPv4 address. The configured port allowlist applies to every allowed destination, so another CIDR in the same Core can also use port 5432. A policy denial means reachability was never tested. A passing PostgreSQL check verifies the server's response before authentication.
 
 Administrative health changes and tests retain audit events with actor, operation and outcome. Request bodies are omitted. Report submissions store only accepted structured observations.
 
@@ -48,6 +64,10 @@ A successful network, protocol or certificate check appears as a successful chec
 A single failed instance does not make a service with healthy peers Unhealthy. The effective service signal comes from direct checks. Consumer observations remain separate and show their reporter, latency, validity, and diagnostic reason. A consumer's failure cannot overwrite the target or create an incident for it.
 
 Service Availability uses normalized direct observations and exposes monitoring coverage alongside observed availability. A result covers at most one configured interval or until its next observation. Unknown, Pending, Disabled and informational results contribute no coverage. Failed or degraded results within covered periods reduce observed availability. The newest 10,000 samples bound this calculation. Windows that may be incomplete due to that query limit omit the estimate. Existing incident-based API values are retained for older clients.
+
+New scheduled and explicitly persisted results retain the structured diagnostic in the existing `health_results.metadata` column. No schema migration or historical backfill is required. Older results display their original summary and indicate when detailed diagnostics are unavailable. Health Results and the health-check catalogue treat blocked observations as Unknown, independently of unsuccessful TCP and protocol checks.
+
+The structured verification level describes what the execution proved. For example, a PostgreSQL response that fails protocol validation can still have `networkReachability: Reachable` and `verificationLevel: TCP`. A denied check has `healthStatus: Unknown`, `executionStatus: Blocked`, `networkReachability: NotVerified`, `verificationLevel: None` and no network latency. Configuration and policy errors use sanitized messages, and legacy clients can continue reading the original preview fields.
 
 ## Reported Health setup
 

@@ -13,15 +13,14 @@ import type {
 import { listHealthResults, queryHealthChecks } from "../api";
 import { healthOverviewRows } from "../lib/health-overview";
 import { formatTimestamp, pluralize } from "../utils/format";
-import { HealthCheckForm } from "../components/HealthCheckForm";
+import { HealthCheckDialog } from "../components/HealthCheckForm";
+import { DiagnosticStatus, HealthExecutionStatus } from "../components/HealthDiagnostics";
 import { ServiceIdentity } from "../components/ServiceCategoryIcon";
 import { ServiceIdentityPicker } from "../components/ServiceCategoryPicker";
 import {
   ActionMenu,
   Alert,
   Button,
-  Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
@@ -41,7 +40,6 @@ import {
   ResourceRow,
   StatusIndicator,
   HealthStatus,
-  ExecutionStatus,
   resolveStatus,
   EmptyState,
   Pagination,
@@ -556,24 +554,8 @@ export function HealthWorkspace(props: Props) {
           />
         </TabsContent>
       </Tabs>
-      <Dialog
-        open={!!editor}
-        onOpenChange={(open) => {
-          if (!open) setEditor(undefined);
-        }}
-      >
-        <DialogContent size="lg" className="health-check-dialog">
-          <DialogHeader>
-            <DialogTitle>
-              {editor === "new" ? "Create health check" : "Edit health check"}
-            </DialogTitle>
-            <DialogDescription>
-              Set the monitored endpoint and execution settings.
-            </DialogDescription>
-          </DialogHeader>
-          {editor ? (
-            <HealthCheckForm
-              inDialog
+      {editor ? (
+            <HealthCheckDialog
               key={
                 editor === "new"
                   ? `new-${editorInstance || "global"}`
@@ -604,11 +586,16 @@ export function HealthWorkspace(props: Props) {
               }}
               onCancel={() => setEditor(undefined)}
             />
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      ) : null}
     </div>
   );
+}
+
+function LatestCheckStatus({ item }: { item: HealthCheckRecord }) {
+  if (item.latestReasonCode && item.latestStatus !== "healthy" && item.latestStatus !== "degraded") {
+    return <DiagnosticStatus diagnostic={{ reasonCode: item.latestReasonCode, executionStatus: item.latestStatus === "unknown" ? "Unknown" : "Failed", message: item.latestError }} />;
+  }
+  return <StatusIndicator domain="execution" status={item.latestStatus} />;
 }
 
 function CheckCatalog(props: {
@@ -711,7 +698,7 @@ function CheckCatalog(props: {
             onChange={(e) => props.onResult(e.target.value)}
           >
             <option value="">All results</option>
-            {["healthy", "unhealthy", "unknown"].map((value) => (
+            {["healthy", "unhealthy", "degraded", "unknown"].map((value) => (
               <option key={value} value={value}>
                 {resolveStatus("execution", value).label}
               </option>
@@ -796,9 +783,7 @@ function CheckCatalog(props: {
                     <TableCell>{targetLabel(item)}</TableCell>
                     <TableCell>{item.intervalSeconds}s</TableCell>
                     <TableCell>
-                      <StatusIndicator domain="execution"
-                        status={item.latestStatus}
-                      />
+                      <LatestCheckStatus item={item} />
                     </TableCell>
                     <TableCell>
                       {item.latestResultAt
@@ -835,7 +820,7 @@ function CheckCatalog(props: {
                           ? formatTimestamp(item.latestResultAt)
                           : "Not run"}
                       </span>
-                      <span>Last result: <StatusIndicator domain="execution" status={item.latestStatus} /></span>
+                      <span>Last result: <LatestCheckStatus item={item} /></span>
                     </>
                   }
                   status={
@@ -946,9 +931,7 @@ function CheckDetail(props: {
           <div className="alauda-detail-stack">
             <Section title="Latest result" divider={false}>
               <Inline>
-                <StatusIndicator domain="execution"
-                  status={item.latestStatus}
-                />
+                <LatestCheckStatus item={item} />
                 {item.latestResultAt ? (
                   <span className="text-xs text-[var(--text-muted)]">
                     {formatTimestamp(item.latestResultAt)}
@@ -1025,7 +1008,7 @@ function CheckDetail(props: {
                           : `${result.latencyMs} ms`)
                       }
                       status={
-                        <ExecutionStatus success={result.success} />
+                        <HealthExecutionStatus result={result} />
                       }
                     />
                   ))}

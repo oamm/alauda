@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/auth"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -81,6 +83,79 @@ func TestMonitoringPreviewAndInheritance(t *testing.T) {
 		if id == first.Instance.ID && check.Id != original.Id {
 			t.Fatal("policy override changed execution history identity")
 		}
+	}
+}
+
+func TestBlockedPostgresPreviewAndHistory(t *testing.T) {
+	f := newPublicFixture(t)
+	registration := requireRegistration(t, f.request("POST", registerRoute, `{"environment":"stg","instance":{"name":"db-01","address":"192.168.0.109"},"endpoints":[{"name":"db","kind":"postgres","port":5432}]}`))
+	preview := f.request("POST", "/api/v1/health/test/run", fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":5,"intervalSeconds":30}`, registration.Instance.ID, registration.Endpoints[0].ID))
+	var response struct {
+		Status      string            `json:"status"`
+		Diagnostics health.Diagnostic `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil || preview.Code != http.StatusOK || response.Status != "Unknown" || response.Diagnostics.ExecutionStatus != "Blocked" || response.Diagnostics.Target.Port != 5432 || response.Diagnostics.Policy == nil || response.Diagnostics.Policy.Setting != "health.allowedNetworks" || response.Diagnostics.NetworkLatencyMS != nil {
+		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+	}
+	ctx := context.Background()
+	repo := storage.NewHealthRepository(f.db)
+	check, err := repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: registration.Instance.ID, EndpointId: registration.Endpoints[0].ID, Name: "postgres-readiness", Type: health.ParseProviderType("postgres"), Enabled: true, IntervalSeconds: 30, TimeoutSeconds: 5, FailuresBeforeUnhealthy: 1, SuccessesBeforeHealthy: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := health.NewPolicyExecutor(health.TargetPolicy{}).Execute(ctx, health.Target{Check: check, Address: "192.168.0.109", Port: 5432})
+	if _, err := repo.RecordHealthResult(ctx, check, result); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		status string
+		count  int
+	}{{"unknown", 1}, {"unhealthy", 0}} {
+		rows, _, err := repo.QueryHealthResults(ctx, storage.HealthResultsQuery{Status: test.status})
+		if err != nil || len(rows) != test.count {
+			t.Fatalf("history status %s: %v (%v)", test.status, rows, err)
+		}
+		if test.count > 0 && rows[0].Metadata["diagnostics"] == "" {
+			t.Fatal("stored diagnostics missing")
+		}
+	}
+	var incidents int
+	if err := f.db.QueryRow(ctx, "SELECT COUNT(*) FROM incidents").Scan(&incidents); err != nil || incidents != 0 {
+		t.Fatalf("blocked attempt created incidents: %d %v", incidents, err)
+	}
+}
+
+func TestHealthDiagnosticDoesNotDiscloseAnUnauthorizedTarget(t *testing.T) {
+	f := newPublicFixture(t)
+	ctx := context.Background()
+	different, err := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "other", Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := requireRegistration(t, f.request("POST", registerRoute, `{"environment":"stg","instance":{"name":"db-01","address":"192.168.0.109"},"endpoints":[{"name":"db","kind":"postgres","port":5432}]}`))
+	for _, test := range []struct {
+		name         string
+		scopes       []auth.Scope
+		environments []string
+	}{
+		{"read-only key", []auth.Scope{auth.ScopeHealthRead}, nil},
+		{"different environment", []auth.Scope{auth.ScopeHealthExecute}, []string{different.Id}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key, err := auth.NewRepository(f.db).CreateApplicationKey(ctx, auth.CreateApplicationKeyInput{Name: test.name, Scopes: test.scopes, EnvironmentIDs: test.environments, CreatedBy: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":5}`, registered.Instance.ID, registered.Endpoints[0].ID)
+			request := httptest.NewRequest("POST", "/api/v1/health/test/run", bytes.NewBufferString(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Authorization", "Bearer "+key.Secret)
+			response := httptest.NewRecorder()
+			f.mux.ServeHTTP(response, request)
+			if response.Code != 403 && response.Code != 404 || bytes.Contains(response.Body.Bytes(), []byte("192.168.0.109")) || bytes.Contains(response.Body.Bytes(), []byte("diagnostics")) {
+				t.Fatalf("unexpected diagnostic disclosure: %d %s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

@@ -12,14 +12,31 @@
   height: 14px;
 }
 
-.alauda-dialog.topology-dialog[data-size] {
+.topology-dialog {
   --topology-edge: var(--text-muted);
   --topology-grid: color-mix(in srgb, var(--text-muted) 25%, transparent);
+}
+.alauda-dialog.topology-dialog[data-size] {
   width: 94vw;
   max-width: 1600px;
   height: 88dvh;
   max-height: 88dvh;
   padding: 0;
+}
+.topology-inline {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+  background: var(--surface);
+}
+.topology-inline > .topology-header { padding: var(--space-2) var(--space-3); }
+.topology-inline[data-full="true"] {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100%;
+  height: 100dvh;
 }
 .alauda-dialog.topology-dialog[data-full="true"] {
   width: 100vw;
@@ -252,12 +269,11 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 4px;
 }
-.discovery-topology-node button > svg {
-  flex: none;
+.discovery-topology-node button > svg:not(.service-category-icon) {
   color: var(--text-muted);
 }
-.discovery-topology-node[data-root="true"] button > svg {
-  color: var(--accent);
+.discovery-topology-node button > svg {
+  flex: none;
 }
 .discovery-topology-node-text {
   min-width: 0;
@@ -301,13 +317,62 @@
   opacity: 0;
   pointer-events: none;
 }
-.topology-canvas .react-flow__edge-path {
+.topology-relationship {
+  transition: opacity var(--transition-menu);
+}
+.topology-relationship .react-flow__edge-path {
   stroke: var(--topology-edge);
   stroke-width: 1.5;
+  transition: stroke var(--transition-menu), stroke-width var(--transition-menu);
 }
-.topology-canvas .topology-edge-highlight .react-flow__edge-path {
+.topology-relationship[data-external="true"] .react-flow__edge-path {
+  stroke-dasharray: 5 4;
+}
+.topology-relationship:is([data-appearance="adjacent"], [data-appearance="hover"], [data-appearance="selected"]) .react-flow__edge-path {
   stroke: var(--accent);
-  stroke-width: 2;
+}
+.topology-relationship[data-appearance="selected"] .react-flow__edge-path {
+  stroke-width: 2.5;
+}
+.topology-relationship[data-appearance="dimmed"] {
+  opacity: 0.2;
+}
+.topology-relationship-motion {
+  display: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1 27;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity var(--transition-menu);
+}
+.topology-relationship:is([data-appearance="adjacent"], [data-appearance="hover"]) .topology-relationship-motion {
+  opacity: 0.85;
+}
+.topology-relationship[data-appearance="selected"] .topology-relationship-motion {
+  opacity: 1;
+}
+.topology-dialog[data-state="open"] .topology-canvas[data-animations="true"]
+  .topology-relationship:not([data-in-view="false"], [data-appearance="dimmed"]):is([data-focused="true"], [data-animation-limit="false"] *)
+  .topology-relationship-motion {
+  display: inline;
+  animation: topology-relationship-motion 760ms linear infinite;
+}
+@keyframes topology-relationship-motion {
+  to { stroke-dashoffset: -28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topology-dialog .topology-relationship-motion {
+    animation: none !important;
+    display: none !important;
+  }
+  .topology-relationship,
+  .topology-relationship .react-flow__edge-path {
+    transition: none;
+  }
 }
 .topology-inspector {
   overflow: auto;
@@ -406,6 +471,23 @@
 }
 .topology-external-swatch {
   border: var(--border-size) dashed var(--text-muted);
+}
+.topology-legend .topology-relationship-swatch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 16px;
+}
+.topology-relationship-swatch::after {
+  position: absolute;
+  inset-inline-start: 4px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transform: translateY(-50%);
+  content: "";
 }
 
 @media (max-width: 767px) {

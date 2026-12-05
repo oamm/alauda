@@ -61,6 +61,15 @@ type ConsumerRelationshipQuery struct {
 	Kind          string
 	PageSize      int
 	Offset        int
+	ObservedFrom  time.Time
+	ObservedTo    time.Time
+	Totals        *ConsumerRelationshipTotals
+}
+
+type ConsumerRelationshipTotals struct {
+	Registered  int   `json:"registered"`
+	External    int   `json:"external"`
+	Discoveries int64 `json:"discoveries,string"`
 }
 
 type ConsumerRelationship struct {
@@ -71,6 +80,7 @@ type ConsumerRelationship struct {
 	First       time.Time
 	Last        time.Time
 	Count       int64
+	Category    *CategoryIdentity
 }
 
 func relationshipScope(ctx context.Context, environmentID string) (string, []any) {
@@ -111,7 +121,7 @@ func (r *ServiceRepository) ConsumerRelationships(ctx context.Context, q Consume
 		params = append(args, q.ServiceID)
 		params = append(params, scopeArgs...)
 	} else {
-		from = "SELECT rel.consumer_name,rel.consumer_namespace,COALESCE(MAX(consumer.id),''),''," + firstLast + count + observed +
+		from = "SELECT rel.consumer_name,rel.consumer_namespace,COALESCE(MAX(consumer.id),''),COALESCE(MAX(consumer.display_name),'')," + firstLast + count + observed +
 			" LEFT JOIN services consumer ON consumer.name=rel.consumer_name AND consumer.deleted_at IS NULL AND " + association +
 			" WHERE rel.service_id=? GROUP BY rel.consumer_name,rel.consumer_namespace"
 		params = append(args, scopeArgs...)
@@ -120,6 +130,14 @@ func (r *ServiceRepository) ConsumerRelationships(ctx context.Context, q Consume
 	query := "WITH grouped(name,namespace,service_id,display_name,first_us,last_us,discoveries) AS (" + from + ")"
 	where := " FROM grouped WHERE 1=1"
 	var filters []any
+	if !q.ObservedFrom.IsZero() {
+		where += " AND last_us>=?"
+		filters = append(filters, q.ObservedFrom.UnixMicro())
+	}
+	if !q.ObservedTo.IsZero() {
+		where += " AND last_us<=?"
+		filters = append(filters, q.ObservedTo.UnixMicro())
+	}
 	if q.Search != "" {
 		where += " AND (LOWER(name) LIKE ? ESCAPE '!' OR LOWER(namespace) LIKE ? ESCAPE '!' OR LOWER(display_name) LIKE ? ESCAPE '!')"
 		value := catalogPattern(q.Search)
@@ -131,19 +149,22 @@ func (r *ServiceRepository) ConsumerRelationships(ctx context.Context, q Consume
 	case "EXTERNAL":
 		where += " AND service_id=''"
 	}
-	order := "last_us DESC, LOWER(name), name, namespace, service_id"
+	order := "page.last_us DESC, LOWER(page.name), page.name, page.namespace, page.service_id"
 	switch q.Sort {
 	case "count":
-		order = "discoveries DESC, last_us DESC, LOWER(name), name, namespace, service_id"
+		order = "page.discoveries DESC, " + order
 	case "name":
-		order = "LOWER(COALESCE(NULLIF(display_name,''),name)), name, namespace, service_id"
+		order = "LOWER(COALESCE(NULLIF(page.display_name,''),page.name)), page.name, page.namespace, page.service_id"
 	}
 
 	// One statement returns both the requested page and its unsliced size, even
 	// when a previously valid page becomes empty.
-	sqlQuery := query + ", result_count AS (SELECT COUNT(*) AS total" + where + "), page AS (SELECT *" + where +
-		" ORDER BY " + order + " LIMIT ? OFFSET ?) SELECT page.*,result_count.total FROM result_count LEFT JOIN page ON 1=1 ORDER BY " + order
-	readArgs := append(append(params, filters...), filters...)
+	sqlQuery := query + ", matched AS (SELECT *" + where + "), result_count AS (SELECT COUNT(*) AS total," +
+		" COUNT(CASE WHEN service_id<>'' THEN 1 END) AS registered,COALESCE(" + sumDiscoveryColumn("discoveries") + ",0) AS cumulative FROM matched)," +
+		" page AS (SELECT * FROM matched page ORDER BY " + order + " LIMIT ? OFFSET ?)" +
+		" SELECT page.*,result_count.*,c.id,c.key,c.name,c.icon_key,c.color_key FROM result_count LEFT JOIN page ON 1=1" +
+		" LEFT JOIN services s ON s.id=page.service_id AND s.deleted_at IS NULL LEFT JOIN service_categories c ON c.id=s.category_id ORDER BY " + order
+	readArgs := append(params, filters...)
 	rows, err := r.db.Query(ctx, sqlQuery, append(readArgs, q.PageSize, q.Offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -153,13 +174,24 @@ func (r *ServiceRepository) ConsumerRelationships(ctx context.Context, q Consume
 	var total int
 	for rows.Next() {
 		var name, namespace, id, display sql.NullString
+		var categoryID, categoryKey, categoryName, categoryIcon, categoryColor sql.NullString
 		var first, last, number sql.NullInt64
-		if err := rows.Scan(&name, &namespace, &id, &display, &first, &last, &number, &total); err != nil {
+		var stats ConsumerRelationshipTotals
+		if err := rows.Scan(&name, &namespace, &id, &display, &first, &last, &number, &total, &stats.Registered, &stats.Discoveries,
+			&categoryID, &categoryKey, &categoryName, &categoryIcon, &categoryColor); err != nil {
 			return nil, 0, err
 		}
+		if q.Totals != nil {
+			stats.External = total - stats.Registered
+			*q.Totals = stats
+		}
 		if name.Valid {
-			items = append(items, ConsumerRelationship{Name: name.String, Namespace: namespace.String, ServiceID: id.String, DisplayName: display.String,
-				First: time.UnixMicro(first.Int64).UTC(), Last: time.UnixMicro(last.Int64).UTC(), Count: number.Int64})
+			item := ConsumerRelationship{Name: name.String, Namespace: namespace.String, ServiceID: id.String, DisplayName: display.String,
+				First: time.UnixMicro(first.Int64).UTC(), Last: time.UnixMicro(last.Int64).UTC(), Count: number.Int64}
+			if categoryID.Valid {
+				item.Category = &CategoryIdentity{ID: categoryID.String, CategoryAppearance: CategoryAppearance{Key: categoryKey.String, Name: categoryName.String, IconKey: categoryIcon.String, ColorKey: categoryColor.String}}
+			}
+			items = append(items, item)
 		}
 	}
 	return items, total, rows.Err()

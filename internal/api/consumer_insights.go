@@ -76,9 +76,26 @@ func (a *publicContractAPI) relationships(w http.ResponseWriter, r *http.Request
 		publicError(w, 400, "validation_failed", "Use a positive page up to 100000 and pageSize from 1 through 100.", nil)
 		return
 	}
+	var totals storage.ConsumerRelationshipTotals
 	q := storage.ConsumerRelationshipQuery{ServiceID: service.Id, EnvironmentID: environmentID,
 		Outgoing: outgoing, Search: strings.TrimSpace(params.Get("search")), Sort: params.Get("sort"),
-		Kind: params.Get("consumerType"), PageSize: size, Offset: (page - 1) * size}
+		Kind: params.Get("consumerType"), PageSize: size, Offset: (page - 1) * size, Totals: &totals}
+	for _, bound := range []struct {
+		key string
+		dst *time.Time
+	}{{"observedFrom", &q.ObservedFrom}, {"observedTo", &q.ObservedTo}} {
+		if value := params.Get(bound.key); value != "" {
+			*bound.dst, err = time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				publicError(w, 400, "validation_failed", "Observation bounds must use RFC3339.", nil)
+				return
+			}
+		}
+	}
+	if !q.ObservedFrom.IsZero() && !q.ObservedTo.IsZero() && q.ObservedFrom.After(q.ObservedTo) {
+		publicError(w, 400, "validation_failed", "observedFrom must not be after observedTo.", nil)
+		return
+	}
 	if err := storage.ValidateConsumerRelationshipQuery(q); err != nil {
 		publicError(w, 400, "validation_failed", err.Error(), nil)
 		return
@@ -110,7 +127,11 @@ func (a *publicContractAPI) relationships(w http.ResponseWriter, r *http.Request
 			if item.ServiceID != "" {
 				relationship["consumerType"] = "REGISTERED"
 				relationship["registeredServiceId"] = item.ServiceID
+				relationship["displayName"] = item.DisplayName
 			}
+		}
+		if item.Category != nil {
+			relationship["category"] = item.Category
 		}
 		res = append(res, relationship)
 	}
@@ -119,6 +140,7 @@ func (a *publicContractAPI) relationships(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{
 		"items": res, "pagination": map[string]int{"page": page, "pageSize": size, "total": total},
 		"discoveryInsights": insight,
+		"totals":            totals,
 	})
 }
 

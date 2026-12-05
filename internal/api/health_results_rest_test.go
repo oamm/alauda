@@ -14,7 +14,7 @@ func TestHealthResultsRESTValidation(t *testing.T) {
 	db := newAPITestDB(t, context.Background())
 	mux := http.NewServeMux()
 	registerHealthResultsREST(mux, storage.NewHealthRepository(db))
-	for _, query := range []string{"from=bad", "from=2026-10-08T00:00:00Z&to=2026-10-07T00:00:00Z", "port=0", "port=65536", "port=1.2", "pageSize=101", "pageToken=-1", "sort=wrong", "status=unknown", "type=unsupported"} {
+	for _, query := range []string{"from=bad", "from=2026-10-08T00:00:00Z&to=2026-10-07T00:00:00Z", "port=0", "port=65536", "port=1.2", "pageSize=101", "pageToken=-1", "sort=wrong", "status=invalid", "type=unsupported"} {
 		t.Run(query, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/health/results?"+query, nil))

@@ -28,6 +28,7 @@ import {
   IconButton,
   Checkbox,
   Dialog,
+  DialogCancel,
   DialogBody,
   DialogContent,
   DialogDescription,
@@ -432,6 +433,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         <DialogContent
           size={dialog === "key" ? "lg" : "md"}
           density={secret ? "compact" : undefined}
+          dismissLocked={busy}
         >
           <DialogHeader>
             <DialogTitle>{secret ? `${dialog === "token" ? "API token" : "Application key"} created` :
@@ -456,7 +458,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
             <>
               <DialogBody>{error ? <Alert tone="danger" title="Revoke failed">{error}</Alert> : null}
                 The selected {revokeTarget?.kind} will no longer grant access.</DialogBody>
-              <DialogFooter><Button disabled={busy} onClick={closeDialog}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void confirmRevoke()}>Revoke</Button></DialogFooter>
+              <DialogFooter><DialogCancel disabled={busy} onClick={closeDialog}>Cancel</DialogCancel><Button variant="danger" disabled={busy} onClick={() => void confirmRevoke()}>Revoke</Button></DialogFooter>
             </>
           ) : (
             <form onSubmit={(event) => void submit(event)}>
@@ -509,7 +511,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
                 </div>
               </DialogBody>
               <DialogFooter>
-                <Button type="button" disabled={busy} onClick={closeDialog}>Cancel</Button>
+                <DialogCancel type="button" disabled={busy} onClick={closeDialog}>Cancel</DialogCancel>
                 <Button variant="primary" type="submit" disabled={busy}>{dialog === "user" ? "Create user" : dialog === "token" ? "Create API token" : "Create application key"}</Button>
               </DialogFooter>
             </form>

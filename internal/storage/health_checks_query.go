@@ -48,6 +48,7 @@ type HealthCheckRecord struct {
 	LatestDurationMs        *int32 `json:"latestDurationMs"`
 	LatestStatusCode        *int32 `json:"latestStatusCode"`
 	LatestError             string `json:"latestError"`
+	LatestReasonCode        string `json:"latestReasonCode,omitempty"`
 }
 
 type HealthChecksQueryResult struct {
@@ -87,7 +88,7 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 		if err := rows.Scan(&item.ID, &item.Name, &enabled, &item.Type, &item.IntervalSeconds, &item.TimeoutSeconds,
 			&item.FailuresBeforeUnhealthy, &item.SuccessesBeforeHealthy, &item.Description, &item.Path, &item.ExpectedStatus,
 			&item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.Address,
-			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError); err != nil {
+			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode); err != nil {
 			return HealthChecksQueryResult{}, err
 		}
 		item.Enabled = enabled
@@ -117,27 +118,24 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 	return HealthChecksQueryResult{Items: items, Total: total, Page: q.Page, PageSize: q.PageSize}, nil
 }
 
+const healthResultStatusSQL = `COALESCE(NULLIF(LOWER(json_extract(hr.metadata, '$.status')), ''), CASE WHEN hr.success = 1 THEN 'healthy' WHEN hr.success = 0 THEN 'unhealthy' ELSE 'unknown' END)`
+
 func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
-	latest := `(
-		SELECT CASE WHEN hr.success = 1 THEN 'healthy' ELSE 'unhealthy' END
-		FROM health_results hr WHERE hr.health_check_id = hc.id ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1
-	)`
-	latestAt := `(SELECT hr.timestamp FROM health_results hr WHERE hr.health_check_id = hc.id ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1)`
-	latestDuration := `(SELECT hr.latency_ms FROM health_results hr WHERE hr.health_check_id = hc.id ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1)`
-	latestCode := `(SELECT hr.status_code FROM health_results hr WHERE hr.health_check_id = hc.id ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1)`
-	latestError := `(SELECT COALESCE(NULLIF(hr.error_message, ''), hr.error_type) FROM health_results hr WHERE hr.health_check_id = hc.id ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1)`
 	query := `SELECT hc.id, hc.name, hc.enabled, hc.type, hc.interval_seconds, hc.timeout_seconds,
 		hc.failures_before_unhealthy, hc.successes_before_healthy, COALESCE(hc.description, ''),
 		COALESCE(json_extract(hc.metadata, '$.path'), ''), COALESCE(json_extract(hc.metadata, '$.expectedStatus'), ''),
 		s.id, COALESCE(NULLIF(s.display_name, ''), s.name), e.id, e.name, i.id, i.name, i.address,
-		COALESCE(ep.id, ''), COALESCE(ep.name, 'Instance address'), COALESCE(ep.kind, ''), COALESCE(ep.port, i.port, 0),
-		` + latest + `, ` + latestAt + `, ` + latestDuration + `, ` + latestCode + `, ` + latestError + `
+		COALESCE(ep.id, ''), COALESCE(ep.name, 'Instance address'), COALESCE(CAST(ep.kind AS TEXT), ''), COALESCE(ep.port, i.port, 0),
+		` + healthResultStatusSQL + `, hr.timestamp, hr.latency_ms, hr.status_code,
+		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), '')
 		FROM health_checks hc
 		JOIN service_instances i ON i.id = hc.instance_id AND i.deleted_at IS NULL
 		JOIN service_deployments d ON d.id = i.deployment_id AND d.deleted_at IS NULL
 		JOIN services s ON s.id = d.service_id AND s.deleted_at IS NULL
 		JOIN environments e ON e.id = d.environment_id AND e.deleted_at IS NULL
 		LEFT JOIN endpoints ep ON ep.id = hc.endpoint_id AND ep.deleted_at IS NULL
+		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
+			WHERE latest.health_check_id = hc.id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 		WHERE hc.deleted_at IS NULL`
 	args := make([]any, 0, 8)
 	if q.Search != "" {
@@ -168,15 +166,11 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		args = append(args, *q.Enabled)
 	}
 	if q.LatestStatus != "" {
-		if q.LatestStatus != "healthy" && q.LatestStatus != "unhealthy" && q.LatestStatus != "unknown" {
+		if q.LatestStatus != "healthy" && q.LatestStatus != "unhealthy" && q.LatestStatus != "unknown" && q.LatestStatus != "degraded" {
 			return "", nil, fmt.Errorf("invalid latest status")
 		}
-		if q.LatestStatus == "unknown" {
-			query += " AND " + latest + " IS NULL"
-		} else {
-			query += " AND " + latest + " = ?"
-			args = append(args, q.LatestStatus)
-		}
+		query += " AND " + healthResultStatusSQL + " = ?"
+		args = append(args, q.LatestStatus)
 	}
 	if len(q.AllowedEnvironmentIDs) > 0 {
 		placeholders := make([]string, len(q.AllowedEnvironmentIDs))

@@ -94,6 +94,17 @@ func runConsumerStorageContract(t *testing.T, ctx context.Context, db *Database)
 	if err != nil || got.Known != 1 || got.Unattributed != 1 {
 		t.Fatalf("global cap summary=%+v, %v", got, err)
 	}
+	var totals ConsumerRelationshipTotals
+	observed := ConsumerRelationshipQuery{ServiceID: target.Id, EnvironmentID: stage.Id, PageSize: 1, Sort: "count", ObservedFrom: now, Totals: &totals}
+	page, all, err := repo.ConsumerRelationships(ctx, observed)
+	if err != nil || all != 2 || len(page) != 1 || page[0].Count != 6 || page[0].Category == nil || totals.Registered != 1 || totals.External != 1 || totals.Discoveries != 7 {
+		t.Fatalf("bounded ranking with totals=%+v, %+v, %d, %v", page, totals, all, err)
+	}
+	observed.ObservedTo, observed.ObservedFrom = now.Add(-time.Microsecond), time.Time{}
+	_, all, err = repo.ConsumerRelationships(ctx, observed)
+	if err != nil || all != 0 || totals.Discoveries != 0 {
+		t.Fatalf("last observation bound should exclude relationships with older first observations: %+v, %d, %v", totals, all, err)
+	}
 	query := ConsumerRelationshipQuery{ServiceID: target.Id, PageSize: 1, Sort: "count", Search: "order"}
 	rows, total, err := repo.ConsumerRelationships(ctx, query)
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ServiceID != order.Id || rows[0].Count != 6 ||

@@ -51,7 +51,7 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 				*field.target = value
 			}
 		}
-		if q.Status != "" && q.Status != "healthy" && q.Status != "unhealthy" {
+		if q.Status != "" && q.Status != "healthy" && q.Status != "unhealthy" && q.Status != "unknown" && q.Status != "degraded" {
 			writeAPIError(w, 400, "Invalid result status")
 			return
 		}
@@ -77,5 +77,34 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 			Results       []storage.HealthResultRecord `json:"results"`
 			NextPageToken string                       `json:"nextPageToken"`
 		}{items, next})
+	})
+}
+
+func registerServiceMonitoringOverview(mux *http.ServeMux, services *storage.ServiceRepository, repo *storage.HealthRepository) {
+	mux.HandleFunc("GET /api/v1/health/service-overview", func(w http.ResponseWriter, r *http.Request) {
+		serviceID, environmentID := r.URL.Query().Get("serviceId"), r.URL.Query().Get("environmentId")
+		if serviceID == "" {
+			publicError(w, 400, "validation_failed", "A service ID is required.", nil)
+			return
+		}
+		if _, err := services.Get(r.Context(), serviceID); err != nil {
+			publicLookupError(w, err, "service_not_found", "Service does not exist in the visible scope.")
+			return
+		}
+		visible, err := services.ServiceVisible(r.Context(), serviceID, environmentID)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		if !visible {
+			publicError(w, 404, "service_not_found", "Service does not exist in the visible scope.", nil)
+			return
+		}
+		result, err := repo.ServiceMonitoringOverview(r.Context(), serviceID, environmentID)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	})
 }

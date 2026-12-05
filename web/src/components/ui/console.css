@@ -2,8 +2,9 @@
   --sidebar-width: var(--sidebar-expanded);
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
   height: 100dvh;
-  overflow: hidden;
   background: var(--page-bg);
   color: var(--text);
   transition: grid-template-columns var(--transition-sidebar);
@@ -19,8 +20,7 @@
   flex-direction: column;
   gap: var(--space-5);
   min-width: 0;
-  overflow: auto;
-  height: 100dvh;
+  min-height: 0;
   padding: 0 var(--space-3) var(--space-3);
   border-right: var(--border-size) solid var(--border);
   background: var(--surface);
@@ -57,6 +57,7 @@
 }
 .alauda-sidebar-footer {
   margin-top: auto;
+  flex-shrink: 0;
 }
 
 .alauda-nav-label {
@@ -260,16 +261,33 @@
 .alauda-content {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.alauda-page-content {
   padding: var(--space-4) var(--space-5) var(--space-5);
 }
-.alauda-content > * {
+.alauda-page-content > * {
   min-width: 0;
   max-width: 100%;
 }
-.alauda-content > .alauda-alert {
+.alauda-page-content > .alauda-alert {
   margin-bottom: var(--space-4);
+}
+.alauda-content[data-layout="split"] .alauda-page-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.alauda-content[data-layout="split"] .alauda-page-viewport {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.alauda-content[data-layout="split"] .alauda-view:not([hidden]) {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
 }
 
 @media (768px <= width < 1200px) {
@@ -304,8 +322,8 @@
   .alauda-topbar {
     padding-inline: var(--space-3);
   }
-  .alauda-content {
-    scrollbar-gutter: auto;
+  .alauda-page-content {
+    padding: var(--space-4);
   }
 }
 
@@ -563,12 +581,6 @@
 .alauda-table-scroll {
   width: 100%;
   max-width: 100%;
-  overflow: auto;
-}
-@media (width >= 768px) {
-  .alauda-table-scroll {
-    max-block-size: var(--table-viewport-max);
-  }
 }
 .alauda-table-scroll:focus-visible {
   outline-offset: calc(-1 * var(--focus-width));
@@ -587,9 +599,6 @@
   vertical-align: middle;
 }
 .alauda-table th {
-  position: sticky;
-  z-index: 1;
-  top: 0;
   height: var(--control-md);
   background: var(--surface-muted);
   color: var(--text-secondary);
@@ -634,6 +643,7 @@
 .alauda-dialog {
   display: flex;
   flex-direction: column;
+  max-height: calc(100vh - var(--space-8));
   max-height: calc(100dvh - var(--space-8));
   width: calc(100% - var(--space-6));
   max-width: var(--dialog-standard);
@@ -646,10 +656,9 @@
 .alauda-dialog[data-size="lg"] {
   max-width: var(--dialog-complex);
 }
-.alauda-dialog.health-check-dialog {
-  max-height: 85dvh;
-}
 .alauda-dialog[data-placement="right"] {
+  height: 100vh;
+  max-height: 100vh;
   height: 100dvh;
   max-height: 100dvh;
   border-radius: 0;
@@ -674,8 +683,12 @@
   max-height: none;
   overscroll-behavior: contain;
 }
+.alauda-dialog-scroll {
+  flex: 1 1 auto;
+}
 .alauda-dialog > form {
   min-height: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
 }

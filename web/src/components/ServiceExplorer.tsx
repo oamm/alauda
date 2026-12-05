@@ -25,6 +25,7 @@ import {
 } from "react";
 import type { DiscoveryActivity, Service, ServiceCategory } from "../api";
 import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
+import { ScrollArea } from "./ui/scroll-area";
 import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import { discoveryActivityLabels } from "../lib/discovery-insights";
 import {
@@ -39,6 +40,7 @@ import {
   CatalogRow,
   Checkbox,
   Dialog,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogForm,
@@ -803,7 +805,7 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
         </Tooltip>
       </div>
 
-      <div className="service-catalog-results" ref={scroll}>
+      <ScrollArea className="service-explorer-scroll" viewportClassName="service-catalog-results" ref={scroll} tabIndex={0}>
         {props.error && props.total === undefined ? (
           <EmptyState
             title="Unable to load services"
@@ -885,7 +887,7 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
             )}
           </ul>
         )}
-      </div>
+      </ScrollArea>
 
       {props.pageCount > 1 && props.total !== undefined ? (
         <nav className="service-explorer-pagination" aria-label="Pagination">
@@ -1049,9 +1051,9 @@ function BulkCategoryDialog({
           onSubmit={save}
           actions={
             <>
-              <Button variant="ghost" disabled={saving} onClick={onCancel}>
+              <DialogCancel variant="ghost" disabled={saving} onClick={onCancel}>
                 Cancel
-              </Button>
+              </DialogCancel>
               <Button
                 type="submit"
                 variant="primary"

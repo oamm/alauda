@@ -90,7 +90,11 @@
   --environment-width-mobile-min: 96px;
   --context-action-gap: 6px;
   --row-height: 44px;
-  --table-viewport-max: 68dvh;
+  --scrollbar-target: 14px;
+  --scrollbar-width: 6px;
+  --scrollbar-hover-width: 8px;
+  --scrollbar-inset: 2px;
+  --calendar-cell: 32px;
   --catalog-row-height: 36px;
   --explorer-icon-control: 28px;
   --explorer-popover-width: 260px;
@@ -104,6 +108,8 @@
   --dialog-standard: 560px;
   --dialog-complex: 720px;
   --dialog-confirm: 440px;
+  --dialog-health-width: 960px;
+  --dialog-health-height: 680px;
   --toast-width: 360px;
   --page-bg: #f8fafc;
   --surface: #ffffff;
@@ -115,6 +121,9 @@
   --text: #0f172a;
   --text-secondary: #475569;
   --text-muted: #617188;
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-thumb-hover: #64748b;
+  --scrollbar-thumb-active: #475569;
   --accent: #2563eb;
   --accent-strong: #1d4ed8;
   --accent-active: #1e40af;
@@ -169,6 +178,9 @@
   --text: #f1f5f9;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
+  --scrollbar-thumb: #475569;
+  --scrollbar-thumb-hover: #64748b;
+  --scrollbar-thumb-active: #94a3b8;
   --accent: #60a5fa;
   --accent-strong: #93c5fd;
   --accent-active: #3b82f6;

@@ -1,0 +1,261 @@
+package health
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sync"
+	"time"
+
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+)
+
+// Diagnostic records which operations actually ran, independently of health.
+// Only sanitized fields are written to result metadata.
+type Diagnostic struct {
+	HealthStatus          string            `json:"healthStatus"`
+	ExecutionStatus       string            `json:"executionStatus"`
+	ReasonCode            string            `json:"reasonCode"`
+	Message               string            `json:"message"`
+	NetworkReachability   string            `json:"networkReachability"`
+	VerificationLevel     string            `json:"verificationLevel"`
+	DurationMS            int32             `json:"durationMs"`
+	NetworkLatencyMS      *int64            `json:"networkLatencyMs"`
+	Target                DiagnosticTarget  `json:"target"`
+	ExecutionSource       DiagnosticSource  `json:"executionSource"`
+	Policy                *DiagnosticPolicy `json:"policy,omitempty"`
+	Stages                []DiagnosticStage `json:"stages"`
+	RecommendedActionCode string            `json:"recommendedActionCode,omitempty"`
+	ExecutionID           string            `json:"executionId"`
+	CorrelationID         string            `json:"correlationId"`
+	ConfigurationID       string            `json:"configurationId,omitempty"`
+	CheckedAt             time.Time         `json:"checkedAt"`
+}
+
+type DiagnosticTarget struct {
+	Host     string `json:"host,omitempty"`
+	Port     int32  `json:"port,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+}
+
+type DiagnosticSource struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	AgentID string `json:"agentId,omitempty"`
+}
+
+type DiagnosticPolicy struct {
+	Decision   string `json:"decision"`
+	ReasonCode string `json:"reasonCode"`
+	Setting    string `json:"setting,omitempty"`
+}
+
+type DiagnosticStage struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	ReasonCode string `json:"reasonCode,omitempty"`
+	DurationMS *int64 `json:"durationMs,omitempty"`
+}
+
+const (
+	stageConfig = iota
+	stageSource
+	stageDestination
+	stageDNS
+	stageAddress
+	stageTCP
+	stageProtocol
+	stageHealth
+)
+
+type diagnosticRun struct {
+	Diagnostic
+	mu              sync.Mutex
+	finished        bool
+	tcpStarted      time.Time
+	protocolStarted time.Time
+}
+
+func newDiagnostic(result *v1.HealthResult) *diagnosticRun {
+	d := &diagnosticRun{Diagnostic: Diagnostic{
+		ExecutionID: result.Id, CorrelationID: result.Id, CheckedAt: result.Timestamp.AsTime(),
+		ExecutionSource:     DiagnosticSource{Type: "Core", Name: "Alauda Core"},
+		NetworkReachability: "NotVerified", VerificationLevel: "None",
+	}}
+	for _, name := range []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "ProtocolValidation", "FinalHealthEvaluation"} {
+		d.Stages = append(d.Stages, DiagnosticStage{Name: name, Status: "NotExecuted"})
+	}
+	return d
+}
+
+func (d *diagnosticRun) stage(index int, status, reason string, start time.Time) {
+	s := &d.Stages[index]
+	s.Status, s.ReasonCode = status, reason
+	if !start.IsZero() {
+		ms := time.Since(start).Milliseconds()
+		s.DurationMS = &ms
+	}
+}
+
+func (d *diagnosticRun) identify(target Target, configuration map[string]string) {
+	source := target.Source
+	if source == "" {
+		source = "Core"
+	}
+	data, _ := json.Marshal(struct {
+		Target                           DiagnosticTarget
+		Instance, Endpoint, Path, Source string
+		Timeout, Interval                int32
+		Metadata                         map[string]string
+	}{d.Target, target.Check.InstanceId, target.Check.EndpointId, target.Path, source, target.Check.TimeoutSeconds, target.Check.IntervalSeconds, configuration})
+	key := sha256.Sum256(data)
+	d.ConfigurationID = hex.EncodeToString(key[:])
+}
+
+func (d *diagnosticRun) beginTCP(start time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.finished {
+		return false
+	}
+	if d.Stages[stageTCP].Status == "NotExecuted" {
+		d.tcpStarted = start
+		d.stage(stageTCP, "Running", "", time.Time{})
+	}
+	return true
+}
+
+func (d *diagnosticRun) attemptedTCP(start time.Time, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.finished || d.Stages[stageTCP].Status == "Passed" {
+		return
+	}
+	if err == nil {
+		d.stage(stageTCP, "Passed", "", start)
+		d.NetworkReachability, d.VerificationLevel = "Reachable", "TCP"
+		d.NetworkLatencyMS = d.Stages[stageTCP].DurationMS
+		d.protocolStarted = time.Now()
+		return
+	}
+	_, reason, _, state := networkError(err, false)
+	d.stage(stageTCP, failureStage(reason), reason, start)
+	if state == "Unhealthy" {
+		d.NetworkReachability = "ConnectionFailed"
+	}
+}
+
+func policySetting(reason string) string {
+	if reason == "NoMatchingAllowRule" {
+		return "health.allowedNetworks"
+	}
+	return "built-in destination restrictions"
+}
+
+func (d *diagnosticRun) recordDNS(start time.Time, result *v1.HealthResult) {
+	if result.Success {
+		d.stage(stageDNS, "Passed", "", start)
+		d.VerificationLevel = "Protocol"
+		return
+	}
+	reason := result.Metadata["reasonCode"]
+	d.stage(stageDNS, failureStage(reason), reason, start)
+}
+
+func (d *diagnosticRun) protocolResult(p provider, result *v1.HealthResult, start time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if p.VerificationLevel == "Network" {
+		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
+		return
+	}
+	if d.Stages[stageTCP].Status != "Passed" {
+		return
+	}
+	if !d.protocolStarted.IsZero() {
+		start = d.protocolStarted
+	}
+	if result.Success {
+		d.VerificationLevel = p.VerificationLevel
+		d.stage(stageProtocol, "Passed", "", start)
+		return
+	}
+	reason := result.Metadata["reasonCode"]
+	switch reason {
+	case "ConnectionTimeout":
+		reason = "ProtocolTimeout"
+	case "ProtocolError":
+		reason = "ProtocolMismatch"
+	case "SocketError":
+		reason = "InvalidProtocolResponse"
+	case "AuthenticationRequired":
+		d.stage(stageProtocol, "Blocked", reason, start)
+		return
+	case "CertificateExpiring":
+		d.VerificationLevel = p.VerificationLevel
+	}
+	d.stage(stageProtocol, failureStage(reason), reason, start)
+}
+
+func failureStage(reason string) string {
+	switch reason {
+	case "ConnectionTimeout", "DnsTimeout", "ProtocolTimeout":
+		return "Timeout"
+	case "ExecutionCancelled":
+		return "Cancelled"
+	default:
+		return "Failed"
+	}
+}
+
+func (d *diagnosticRun) finish(result *v1.HealthResult) {
+	d.finished = true
+	d.DurationMS, d.Message = result.LatencyMs, result.ErrorMessage
+	d.HealthStatus, d.ReasonCode = result.Metadata["status"], result.Metadata["reasonCode"]
+	if d.Stages[stageTCP].Status == "Running" {
+		d.stage(stageTCP, failureStage(d.ReasonCode), d.ReasonCode, d.tcpStarted)
+		if d.HealthStatus == "Unhealthy" {
+			d.NetworkReachability = "ConnectionFailed"
+		}
+	}
+	if reason := d.Stages[stageProtocol].ReasonCode; reason != "" {
+		d.ReasonCode = reason
+	}
+	switch {
+	case result.Success || d.ReasonCode == "LatencyWarning":
+		d.ExecutionStatus = "Passed"
+	case d.ReasonCode == "PolicyDenied" || d.ReasonCode == "AgentUnavailable" || d.ReasonCode == "ExecutionCapacity" || d.ReasonCode == "AuthenticationRequired":
+		d.ExecutionStatus = "Blocked"
+	case d.ReasonCode == "ExecutionCancelled":
+		d.ExecutionStatus = "Cancelled"
+	default:
+		d.ExecutionStatus = "Failed"
+	}
+	switch d.ReasonCode {
+	case "PolicyDenied":
+		d.RecommendedActionCode = "ReviewEffectivePolicy"
+	case "ConnectionTimeout", "ConnectionRefused", "HostUnreachable", "NetworkUnreachable", "SocketError", "ConnectionReset":
+		d.RecommendedActionCode = "ReviewConnectivity"
+	case "DnsResolutionFailed", "DnsTimeout":
+		d.RecommendedActionCode = "ReviewDns"
+	case "AuthenticationRequired":
+		d.RecommendedActionCode = "ReviewAuthenticationRequirements"
+	case "ProtocolMismatch", "ProtocolTimeout", "InvalidProtocolResponse", "UnsupportedHealthProtocol", "UnexpectedHttpStatus", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "CertificateExpiring":
+		d.RecommendedActionCode = "ReviewProtocol"
+	case "InvalidConfiguration":
+		d.RecommendedActionCode = "ReviewConfiguration"
+	case "AgentUnavailable", "ExecutionCapacity":
+		d.RecommendedActionCode = "ReviewExecutor"
+	}
+	d.stage(stageHealth, "Passed", d.HealthStatus, time.Now())
+	encoded, _ := json.Marshal(d.Diagnostic)
+	result.Metadata["diagnostics"] = string(encoded)
+}
+
+func ResultDiagnostic(result *v1.HealthResult) *Diagnostic {
+	var diagnostic Diagnostic
+	if json.Unmarshal([]byte(result.GetMetadata()["diagnostics"]), &diagnostic) != nil || diagnostic.ExecutionID == "" {
+		return nil
+	}
+	return &diagnostic
+}

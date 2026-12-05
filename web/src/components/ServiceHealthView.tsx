@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DiagnosticStatus, HealthDiagnosticDetails, HealthExecutionStatus, diagnosticFromMetadata } from "./HealthDiagnostics";
 import {
   HealthCheck,
   HealthResult,
@@ -36,7 +37,6 @@ import {
   StatGroup,
   StatusIndicator,
   HealthStatus,
-  ExecutionStatus,
   Table,
   TableHeader,
   TableHead,
@@ -75,11 +75,12 @@ function checkType(check: HealthCheck) {
   return check.type.replace("HEALTH_CHECK_TYPE_", "");
 }
 function resultObservation(result: HealthResult) {
+  const diagnostics = diagnosticFromMetadata(result.metadata);
   return (
     result.errorMessage ||
     result.errorType ||
-    (typeof result.latencyMs === "number"
-      ? `${result.latencyMs} ms`
+    (typeof (diagnostics?.durationMs ?? result.latencyMs) === "number"
+      ? `${diagnostics?.durationMs ?? result.latencyMs} ms`
       : "Duration not recorded")
   );
 }
@@ -293,6 +294,8 @@ export function ServiceHealthView(props: Props) {
     props.instances.length - healthy - unhealthy - degraded - disabled;
   const overall = props.status;
   const latest = results[0];
+  const latestDiagnostic = diagnosticFromMetadata(latest?.metadata);
+  const lastLatency = latestDiagnostic ? latestDiagnostic.networkLatencyMs : undefined;
   const lastSuccess = results.find((result) => result.success);
   const monitored = props.instances.filter((instance) =>
     props.states.some(
@@ -347,10 +350,7 @@ export function ServiceHealthView(props: Props) {
                 </>
               }
               status={
-                <ExecutionStatus
-                  success={result.success}
-                  normalizedStatus={result.metadata?.status}
-                />
+                <HealthExecutionStatus result={result} />
               }
             />
           );
@@ -388,7 +388,7 @@ export function ServiceHealthView(props: Props) {
           />
           <Stat
             label="Last latency"
-            value={latest?.latencyMs == null ? "—" : latest.latencyMs + " ms"}
+            value={lastLatency == null ? "—" : lastLatency + " ms"}
           />
           <Stat label="Instances" value={props.instances.length} />
           <Stat label="Monitored" value={monitored} />
@@ -470,6 +470,7 @@ export function ServiceHealthView(props: Props) {
                   const latest = results.find(
                     (result) => result.healthCheckId === check.id,
                   );
+                  const diagnostic = diagnosticFromMetadata(latest?.metadata);
                   const expired = latest?.metadata?.expiresAt
                     ? Date.parse(latest.metadata.expiresAt) < Date.now()
                     : false;
@@ -503,7 +504,7 @@ export function ServiceHealthView(props: Props) {
                       </TableCell>
                       <TableCell>{checkType(check)}</TableCell>
                       <TableCell>
-                        {latest?.metadata?.verificationLevel ?? "—"}
+                        {diagnostic?.verificationLevel ?? latest?.metadata?.verificationLevel ?? "—"}
                       </TableCell>
                       <TableCell>
                         {check.metadata?.policyScope
@@ -515,12 +516,14 @@ export function ServiceHealthView(props: Props) {
                         {latest?.metadata?.executionSource ?? "Core"}
                       </TableCell>
                       <TableCell>
-                        <HealthStatus status={status} />
+                        {check.enabled && !expired && diagnostic && diagnostic.executionStatus !== "Passed"
+                          ? <DiagnosticStatus diagnostic={diagnostic} />
+                          : <HealthStatus status={status} />}
                       </TableCell>
                       <TableCell numeric>
-                        {latest?.latencyMs == null
+                        {diagnostic?.networkLatencyMs == null
                           ? "—"
-                          : latest.latencyMs + " ms"}
+                          : diagnostic.networkLatencyMs + " ms"}
                       </TableCell>
                       <TableCell>
                         {latest?.timestamp
@@ -623,9 +626,10 @@ export function ServiceHealthView(props: Props) {
             {drawerError ? <Alert tone="danger" title={drawerError} /> : null}
             {preview && (
               <Alert tone="info" title="Test result">
-                <HealthStatus status={preview.status} /> · {preview.reasonCode}{" "}
-                · {preview.verificationLevel} · {preview.durationMs} ms
+                <HealthStatus status={preview.status} />{" "}
+                {preview.diagnostics && <DiagnosticStatus diagnostic={preview.diagnostics} />}
                 {preview.message && <p>{preview.message}</p>}
+                <HealthDiagnosticDetails diagnostic={preview.diagnostics} />
               </Alert>
             )}
             {selected ? (

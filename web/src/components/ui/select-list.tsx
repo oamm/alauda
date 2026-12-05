@@ -46,6 +46,7 @@ export function SelectList({
         {...field}
         type="button"
         role="combobox"
+        data-dialog-value={value}
         aria-haspopup="listbox"
         aria-activedescendant={activeId}
         className="alauda-control alauda-select-list-trigger"

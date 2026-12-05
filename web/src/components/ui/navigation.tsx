@@ -1,7 +1,7 @@
 import { Fragment } from "react";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import { Tooltip } from "./tooltip";
 
 export type BreadcrumbItem = {
@@ -82,6 +82,7 @@ type PaginationProps =
       onPrevious: () => void;
       onNext: () => void;
       pageSizeControl?: React.ReactNode;
+      compact?: boolean;
       pageCount?: never;
     };
 
@@ -119,6 +120,10 @@ export function Pagination(props: PaginationProps) {
       <div className="flex flex-wrap items-center justify-end gap-3">
         {pagination.pageSizeControl}
         <div className="flex gap-2">
+          {props.mode === "cursor" && props.compact ? <>
+            <IconButton label="Previous page" disabled={pagination.previousDisabled} onClick={pagination.previous}><ChevronLeft size={16} aria-hidden="true" /></IconButton>
+            <IconButton label="Next page" disabled={pagination.nextDisabled} onClick={pagination.next}><ChevronRight size={16} aria-hidden="true" /></IconButton>
+          </> : <>
           <Button
             size="sm"
             disabled={pagination.previousDisabled}
@@ -133,6 +138,7 @@ export function Pagination(props: PaginationProps) {
           >
             Next
           </Button>
+          </>}
         </div>
       </div>
     </nav>

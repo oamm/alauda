@@ -8,6 +8,7 @@ export * from "./entity-detail";
 export * from "./feedback";
 export * from "./form";
 export * from "./layout";
+export * from "./scroll-area";
 export * from "./navigation";
 export * from "./sonner";
 export * from "./table";

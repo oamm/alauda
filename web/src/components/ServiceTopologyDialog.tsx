@@ -1,7 +1,6 @@
 import {
   Background,
   BackgroundVariant,
-  BaseEdge,
   Handle,
   MarkerType,
   Position,
@@ -9,8 +8,6 @@ import {
   ReactFlowProvider,
   getViewportForBounds,
   useReactFlow,
-  type Edge,
-  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -22,13 +19,21 @@ import {
   Minimize,
   Minus,
   Network,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   SquareArrowOutUpRight,
   X,
 } from "lucide-react";
 import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  AnimatedTopologyEdge,
+  ObserveTopologyEdge,
+  useTopologyEdgeVisibility,
+  type TopologyFlowEdge,
+} from "./AnimatedTopologyEdge";
 import { getServiceTopology } from "../api";
 import {
   layoutTopology,
@@ -52,12 +57,26 @@ import {
   Switch,
 } from "./ui";
 import "./service-topology.css";
+import { RelativeTimeRangeSelect } from "./ui/relative-time-range-select";
 
 const minZoom = 0.25;
 const maxZoom = 2.5;
 const scopeExplanation =
   "Topology based on observed service discovery, not actual network traffic.";
 const noEdges: TopologyEdge[] = [];
+const animationPreference = "alauda.topology.animations-paused";
+const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+
+function subscribeToReducedMotion(onChange: () => void) {
+  const media = window.matchMedia?.(reducedMotionQuery);
+  media?.addEventListener("change", onChange);
+  return () => media?.removeEventListener("change", onChange);
+}
+
+function subscribeToVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
 const directions = [
   ["both", "Both directions"],
   ["incoming", "Consumers"],
@@ -71,7 +90,6 @@ type FlowNode = Node<{
   emphasized: boolean;
   inspect: (id: string) => void;
 }>;
-type FlowEdge = Edge<{ lane: number; route: "across" | "side" | "loop" }>;
 
 function ResourceNode({ data, selected }: NodeProps<FlowNode>) {
   const { resource, root, emphasized } = data;
@@ -133,39 +151,14 @@ function ResourceNode({ data, selected }: NodeProps<FlowNode>) {
   );
 }
 
-function RelationshipPath({
-  id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  data,
-  markerEnd,
-}: EdgeProps<FlowEdge>) {
-  const lane = data?.lane ?? 0;
-  let path: string;
-  if (data?.route === "loop") {
-    const turn = 36 + Math.abs(lane);
-    path = `M ${sourceX} ${sourceY} C ${sourceX + turn} ${sourceY}, ${sourceX + turn} ${targetY - turn}, ${targetX + turn / 2} ${targetY - turn} Q ${targetX} ${targetY - turn}, ${targetX} ${targetY}`;
-  } else if (data?.route === "side") {
-    const elbow = sourceX - 38 - Math.abs(lane);
-    path = `M ${sourceX} ${sourceY} C ${elbow} ${sourceY}, ${elbow} ${targetY}, ${targetX} ${targetY}`;
-  } else {
-    const offset = (targetX - sourceX) * 0.45;
-    path = `M ${sourceX} ${sourceY} C ${sourceX + offset} ${sourceY + lane}, ${targetX - offset} ${targetY + lane}, ${targetX} ${targetY}`;
-  }
-  return (
-    <BaseEdge id={id} path={path} markerEnd={markerEnd} interactionWidth={16} />
-  );
-}
-
 const nodeTypes = { resource: ResourceNode };
-const edgeTypes = { observation: RelationshipPath };
+const edgeTypes = { observation: AnimatedTopologyEdge };
 
 type Props = {
   service: string;
   environment?: string;
   onNavigate: (id: string) => void;
+  inline?: boolean;
 };
 
 export default function ServiceTopologyDialog(props: Props) {
@@ -176,8 +169,12 @@ export default function ServiceTopologyDialog(props: Props) {
   );
 }
 
-function TopologyContent({ service, environment, onNavigate }: Props) {
-  const flow = useReactFlow<FlowNode, FlowEdge>();
+export function ServiceTopologyView(props: Props) {
+  return <ServiceTopologyDialog {...props} inline />;
+}
+
+function TopologyContent({ service, environment, onNavigate, inline }: Props) {
+  const flow = useReactFlow<FlowNode, TopologyFlowEdge>();
   const [root, setRoot] = useState(service);
   const [depth, setDepth] = useState<number>();
   const [direction, setDirection] = useState<TopologyDirection>("both");
@@ -188,13 +185,53 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
   const [hovered, setHovered] = useState<string>();
   const [search, setSearch] = useState("");
   const [full, setFull] = useState(false);
+  const surface = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!inline) return;
+    const onFullscreenChange = () => setFull(document.fullscreenElement === surface.current);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, [inline]);
+  useEffect(() => {
+    if (!inline || !full) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !document.fullscreenElement) setFull(false);
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [inline, full]);
+
+  async function toggleFullscreen() {
+    if (inline && document.fullscreenElement === surface.current && full) {
+      await document.exitFullscreen();
+    } else if (inline && !full && surface.current?.requestFullscreen) {
+      try {
+        await surface.current.requestFullscreen();
+      } catch {
+        setFull(true);
+      }
+    } else setFull(!full);
+  }
   const [requestEpoch, setRequestEpoch] = useState(0);
   const [cameraEpoch, setCameraEpoch] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [initialized, setInitialized] = useState(false);
+  const [animationsPaused, setAnimationsPaused] = useState(
+    () => localStorage.getItem(animationPreference) === "true",
+  );
+  const reducedMotion = useSyncExternalStore(
+    subscribeToReducedMotion,
+    () => window.matchMedia?.(reducedMotionQuery)?.matches ?? false,
+  );
+  const pageVisible = useSyncExternalStore(
+    subscribeToVisibility,
+    () => document.visibilityState !== "hidden",
+  );
+  const motionDescription = useId();
+  const animationsEnabled = !animationsPaused && !reducedMotion && pageVisible;
   const fitting = useRef("");
   const searchCenter = useRef("");
-  const graphRegion = useRef<HTMLDivElement>(null);
+  const [graphRegion, setGraphRegion] = useState<HTMLDivElement | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const [response, setResponse] = useState<{
     key: string;
@@ -260,10 +297,11 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
     selection?.kind === "node" ? byID.get(selection.id) : undefined;
   const visibleEdges = graph?.edges ?? noEdges;
   const hasPanel = Boolean(selectedNode || inspectedEdge);
+  const { observe, limited: animationsLimited } = useTopologyEdgeVisibility(graphRegion, visibleEdges.length);
 
   const fit = useCallback(
     (centerRoot: boolean) => {
-      const canvas = graphRegion.current;
+      const canvas = graphRegion;
       const points = [...positions.values()];
       if (!canvas || !points.length) return;
       let left = Math.min(...points.map((point) => point.x));
@@ -286,7 +324,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
       );
       void flow.setViewport(viewport);
     },
-    [flow, positions],
+    [flow, positions, graphRegion],
   );
 
   useEffect(() => {
@@ -306,7 +344,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
     const position = positions.get(selection.id);
     if (!position) return;
     const frame = requestAnimationFrame(() => {
-      const canvas = graphRegion.current;
+      const canvas = graphRegion;
       if (!canvas) return;
       searchCenter.current = "";
       const level = Math.max(flow.getZoom(), 0.7);
@@ -318,7 +356,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
       canvas.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [selection, flow, positions]);
+  }, [selection, flow, positions, graphRegion]);
 
   const selectNode = useCallback(
     (id: string) => setSelection({ kind: "node", id }),
@@ -345,7 +383,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
     [graph, positions, selectedNode, activeEdge, selectNode],
   );
 
-  const edges = useMemo<FlowEdge[]>(() => {
+  const edges = useMemo<TopologyFlowEdge[]>(() => {
     const pairs = new Map<string, TopologyEdge[]>();
     for (const edge of visibleEdges) {
       const pair = JSON.stringify([edge.source, edge.target].sort());
@@ -353,7 +391,8 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
       values.push(edge);
       pairs.set(pair, values);
     }
-    const edges: FlowEdge[] = [];
+    const edges: TopologyFlowEdge[] = [];
+    const focusId = selectedNode?.id ?? graph?.rootNodeId;
     for (const group of pairs.values()) {
       group.forEach((edge, index) => {
         const forward =
@@ -361,8 +400,14 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
         const same =
           positions.get(edge.source)!.x === positions.get(edge.target)!.x;
         const loop = edge.source === edge.target;
-        const highlighted = activeEdge?.id === edge.id;
-        const color = highlighted ? "var(--accent)" : "var(--topology-edge)";
+        const focused = edge.source === focusId || edge.target === focusId;
+        let appearance: NonNullable<TopologyFlowEdge["data"]>["appearance"] = "default";
+        if (inspectedEdge?.id === edge.id) appearance = "selected";
+        else if (selectedNode && !focused) appearance = "dimmed";
+        else if (hovered === edge.id) appearance = "hover";
+        else if (selectedNode && focused) appearance = "adjacent";
+        const color = appearance === "hover" || appearance === "selected" || appearance === "adjacent"
+          ? "var(--accent)" : "var(--topology-edge)";
         edges.push({
           id: edge.id,
           source: edge.source,
@@ -370,7 +415,6 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
           type: "observation",
           sourceHandle: forward || loop ? "right" : "left",
           targetHandle: loop ? "top" : forward || same ? "left" : "right",
-          className: highlighted ? "topology-edge-highlight" : undefined,
           ariaLabel: `${byID.get(edge.source)?.name} to ${byID.get(edge.target)?.name}, ${edge.environment}`,
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -381,12 +425,15 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
           data: {
             route: loop ? "loop" : same ? "side" : "across",
             lane: same ? index * 16 : (index - (group.length - 1) / 2) * 30,
+            appearance,
+            external: byID.get(edge.source)?.type === "EXTERNAL",
+            focused,
           },
         });
       });
     }
     return edges;
-  }, [visibleEdges, positions, activeEdge, byID]);
+  }, [visibleEdges, positions, inspectedEdge, hovered, selectedNode, graph?.rootNodeId, byID]);
 
   const reset = () => {
     setRoot(service);
@@ -434,29 +481,17 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
   const showMissingSide = Boolean(
     visibleEdges.length && !graph?.metadata.truncated,
   );
-  return (
-    <DialogContent
-      size="lg"
-      className="topology-dialog"
-      data-full={full}
-      onOpenAutoFocus={(event) => {
-        event.preventDefault();
-        title.current?.focus();
-      }}
-    >
+  const contents = (
+    <>
       <header className="topology-header">
         <Network size={20} aria-hidden="true" />
         <div>
-          <DialogTitle tabIndex={-1} ref={title}>
-            Service topology
-          </DialogTitle>
+          {inline ? <h2 ref={title}>Service topology</h2> : <DialogTitle tabIndex={-1} ref={title}>Service topology</DialogTitle>}
           <p title={rootNode?.name ?? root}>
             {rootNode?.displayName || root} ·{" "}
             {graph?.metadata.scopeLabel ?? (environment || "All environments")}
           </p>
-          <DialogDescription className="sr-only">
-            {scopeExplanation}
-          </DialogDescription>
+          {!inline && <DialogDescription className="sr-only">{scopeExplanation}</DialogDescription>}
         </div>
         {canResetRoot && (
           <Button
@@ -467,14 +502,14 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
             Return to original service
           </Button>
         )}
-        <IconButton
+        {!inline && <IconButton
           className="topology-maximize"
           label={full ? "Restore modal size" : "Maximize topology"}
-          onClick={() => setFull(!full)}
+          onClick={() => void toggleFullscreen()}
           variant="ghost"
         >
           {full ? <Minimize /> : <Maximize />}
-        </IconButton>
+        </IconButton>}
       </header>
       <div className="topology-toolbar">
         <Select
@@ -509,19 +544,15 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
             </option>
           ))}
         </Select>
-        <Select
-          aria-label="Last observed"
+        <RelativeTimeRangeSelect
+          label="Last observed"
           value={recency}
-          onChange={(event) => {
-            setRecency(event.target.value);
+          presets={["24h", "7d", "30d"]}
+          onChange={(value) => {
+            setRecency(value);
             setExpanded([]);
           }}
-        >
-          <option value="">All time</option>
-          <option value="24h">Last 24 hours</option>
-          <option value="7d">Last 7 days</option>
-          <option value="30d">Last 30 days</option>
-        </Select>
+        />
         <label className="topology-external">
           <Switch
             aria-label="External consumers"
@@ -610,51 +641,71 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
           >
             <Focus />
           </IconButton>
+          <IconButton
+            label={animationsPaused || reducedMotion ? "Resume animations" : "Pause animations"}
+            variant="ghost"
+            aria-disabled={reducedMotion}
+            aria-describedby={reducedMotion ? motionDescription : undefined}
+            onClick={() => {
+              if (reducedMotion) return;
+              const next = !animationsPaused;
+              localStorage.setItem(animationPreference, String(next));
+              setAnimationsPaused(next);
+            }}
+          >
+            {animationsPaused || reducedMotion ? <Play /> : <Pause />}
+          </IconButton>
+          {reducedMotion && <span id={motionDescription} className="sr-only">Animations are disabled by your reduced motion preference.</span>}
           <IconButton label="Reset topology" variant="ghost" onClick={reset}>
             <RotateCcw />
           </IconButton>
+          {inline && <IconButton label={full ? "Exit fullscreen" : "Fullscreen"} variant="ghost" onClick={() => void toggleFullscreen()}>{full ? <Minimize /> : <Maximize />}</IconButton>}
         </div>
       </div>
       <div className="topology-workspace" data-inspect={hasPanel}>
         <div
           className="topology-canvas"
-          ref={graphRegion}
+          ref={setGraphRegion}
           tabIndex={-1}
           aria-label="Service discovery graph"
           role="region"
           aria-busy={loading}
+          data-animations={animationsEnabled}
+          data-animation-limit={animationsLimited}
         >
-          <ReactFlow<FlowNode, FlowEdge>
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            minZoom={minZoom}
-            maxZoom={maxZoom}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            nodesFocusable={false}
-            edgesFocusable={false}
-            edgesReconnectable={false}
-            elementsSelectable={false}
-            deleteKeyCode={null}
-            onInit={() => setInitialized(true)}
-            onMove={(_, viewport) => setZoom(viewport.zoom)}
-            onEdgeMouseEnter={(_, edge) => setHovered(edge.id)}
-            onEdgeMouseLeave={() => setHovered(undefined)}
-            onEdgeClick={(_, edge) =>
-              setSelection({ kind: "edge", id: edge.id })
-            }
-            onPaneClick={() => setSelection(undefined)}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={18}
-              size={1.3}
-              color="var(--topology-grid)"
-            />
-          </ReactFlow>
+          <ObserveTopologyEdge.Provider value={observe}>
+            <ReactFlow<FlowNode, TopologyFlowEdge>
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              minZoom={minZoom}
+              maxZoom={maxZoom}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              nodesFocusable={false}
+              edgesFocusable={false}
+              edgesReconnectable={false}
+              elementsSelectable={false}
+              deleteKeyCode={null}
+              onInit={() => setInitialized(true)}
+              onMove={(_, viewport) => setZoom(viewport.zoom)}
+              onEdgeMouseEnter={(_, edge) => setHovered(edge.id)}
+              onEdgeMouseLeave={() => setHovered(undefined)}
+              onEdgeClick={(_, edge) =>
+                setSelection({ kind: "edge", id: edge.id })
+              }
+              onPaneClick={() => setSelection(undefined)}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={18}
+                size={1.3}
+                color="var(--topology-grid)"
+              />
+            </ReactFlow>
+          </ObserveTopologyEdge.Provider>
           {!loading && !error && graph && (
             <div className="topology-directions">
               {direction !== "outgoing" ? (
@@ -733,7 +784,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
                 variant="ghost"
                 onClick={() => {
                   setSelection(undefined);
-                  graphRegion.current?.focus();
+                  graphRegion?.focus();
                 }}
               >
                 <X />
@@ -889,7 +940,7 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
             External consumer
           </span>
           <span>
-            <ArrowRight size={14} aria-hidden="true" />
+            <i className="topology-relationship-swatch" aria-hidden="true"><ArrowRight size={16} /></i>
             Discovery relationship
           </span>
         </div>
@@ -916,6 +967,12 @@ function TopologyContent({ service, environment, onNavigate }: Props) {
           </p>
         )}
       </footer>
+    </>
+  );
+  if (inline) return <section ref={surface} className="topology-inline topology-dialog" aria-label="Service topology" data-state="open" data-full={full}>{contents}</section>;
+  return (
+    <DialogContent size="lg" className="topology-dialog" data-full={full} onOpenAutoFocus={(event) => { event.preventDefault(); title.current?.focus(); }}>
+      {contents}
     </DialogContent>
   );
 }

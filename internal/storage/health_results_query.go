@@ -74,8 +74,8 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		args = append(args, q.Port)
 	}
 	if q.Status != "" {
-		where = append(where, "hr.success = ?")
-		args = append(args, q.Status == "healthy")
+		where = append(where, healthResultStatusSQL+" = ?")
+		args = append(args, q.Status)
 	}
 	if len(q.AllowedEnvironmentIDs) > 0 {
 		marks := make([]string, len(q.AllowedEnvironmentIDs))

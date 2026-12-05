@@ -1,5 +1,19 @@
 # Alauda changelog
 
+## [0.5.0](docs/releases/v0.5.0.md) — 2026-12-05
+
+### Added
+
+- Service Cockpit puts discovery totals, top consumers, discovered services, availability, monitoring, and recent activity in a compact Overview.
+- Dedicated Relationships and Topology tabs support direct links. Relationships adds server-side search, sorting, pagination, and last-observed filters. Topology keeps the current graph in fullscreen and adds pausable direction animations.
+- Health check tests show execution stages, the effective target, policy decisions, network reachability, and protocol results in a fixed diagnostics panel.
+
+### Changed
+
+- Standardize workspace scroll areas, date and time controls, and relative and absolute time ranges in Health Results.
+- Keep modal actions visible and protect unsaved changes from accidental dismissal.
+- Report observed availability separately from monitoring coverage. A blocked or unexecuted check leaves reachability unverified.
+
 ## [0.4.1](docs/releases/v0.4.1.md) — 2026-12-04
 
 ### Fixed

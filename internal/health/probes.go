@@ -292,7 +292,7 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		return
 	}
 	if err != nil {
-		networkFailure(result, err)
+		dnsFailure(result, err)
 		return
 	}
 	for _, value := range values {

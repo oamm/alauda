@@ -1,4 +1,5 @@
 export function mockResponse(path: string, init?: RequestInit) {
+  if (path.includes("/api/v1/health/service-overview")) return { checks: { unknown: 1 } };
   if (path.includes("/api/v1/health/results"))
     return { results: [], nextPageToken: "" };
   if (

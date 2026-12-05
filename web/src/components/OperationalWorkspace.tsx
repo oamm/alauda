@@ -45,6 +45,7 @@ import {
 } from "./ui/layout";
 import {
   Dialog,
+  DialogCancel,
   DialogBody,
   DialogContent,
   DialogDescription,
@@ -633,7 +634,7 @@ function Incidents({
             setManualIncident(undefined);
         }}
       >
-        <DialogContent size="sm">
+        <DialogContent size="sm" dismissDirty={Boolean(manualNote)} dismissLocked={resolvingIncidentId === manualIncident?.id}>
           <DialogHeader>
             <DialogTitle>Resolve incident manually</DialogTitle>
             <DialogDescription>
@@ -660,12 +661,12 @@ function Incidents({
             </FormField>
           </DialogBody>
           <DialogFooter>
-            <Button
+            <DialogCancel
               variant="ghost"
               onClick={() => setManualIncident(undefined)}
             >
               Cancel
-            </Button>
+            </DialogCancel>
             <Button
               variant="danger"
               disabled={
@@ -1048,9 +1049,9 @@ function PolicyForm({
         </label>
       </DialogBody>
       <DialogFooter>
-        <Button onClick={onCancelPolicy} disabled={savingPolicy}>
+        <DialogCancel onClick={onCancelPolicy} disabled={savingPolicy}>
           Cancel
-        </Button>
+        </DialogCancel>
         <Button type="submit" variant="primary" loading={savingPolicy}>
           {savingPolicy
             ? "Saving"
@@ -1178,9 +1179,9 @@ function ChannelForm({
         )}
       </DialogBody>
       <DialogFooter>
-        <Button onClick={onCancelChannel} disabled={savingChannel}>
+        <DialogCancel onClick={onCancelChannel} disabled={savingChannel}>
           Cancel
-        </Button>
+        </DialogCancel>
         <Button type="submit" variant="primary" loading={savingChannel}>
           {savingChannel
             ? "Saving"

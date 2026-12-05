@@ -10,6 +10,32 @@ import (
 )
 
 func (r *AvailabilityRepository) addObservationCoverage(ctx context.Context, req *v1.GetAvailabilityRequest, end time.Time, summaries ...*v1.AvailabilitySummary) error {
+	spans, err := r.observationSpans(ctx, req, end.Add(-31*24*time.Hour), end)
+	if err != nil {
+		return err
+	}
+	for _, summary := range summaries {
+		start := summary.WindowStart.AsTime()
+		if !spans.cutoff.IsZero() && !start.After(spans.cutoff.Add(24*time.Hour)) {
+			continue
+		}
+		total := unionCoverage(spans.covered, start, end)
+		coverage := float64(total) / float64(end.Sub(start)) * 100
+		summary.MonitoringCoveragePercent = &coverage
+		if total > 0 {
+			available := float64(total-unionCoverage(spans.disrupted, start, end)) / float64(total) * 100
+			summary.ObservedAvailabilityPercent = &available
+		}
+	}
+	return nil
+}
+
+type observationIntervals struct {
+	covered, disrupted, failed []availabilityInterval
+	cutoff                     time.Time
+}
+
+func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.GetAvailabilityRequest, from, end time.Time) (observationIntervals, error) {
 	const maxSamples = 10000
 	query := `SELECT hr.health_check_id,hr.timestamp,hr.success,hr.metadata,hc.metadata,hc.interval_seconds
 		FROM health_results hr
@@ -17,7 +43,7 @@ func (r *AvailabilityRepository) addObservationCoverage(ctx context.Context, req
 		JOIN service_instances i ON i.id=hr.instance_id
 		JOIN service_deployments d ON d.id=i.deployment_id
 		WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?)`
-	args := []any{end.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
+	args := []any{from.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
 	for _, filter := range []struct{ column, value string }{
 		{"d.environment_id", req.GetEnvironmentId()}, {"d.service_id", req.GetServiceId()},
 		{"d.id", req.GetDeploymentId()}, {"i.id", req.GetInstanceId()},
@@ -29,20 +55,19 @@ func (r *AvailabilityRepository) addObservationCoverage(ctx context.Context, req
 	}
 	query, args = appendEnvironmentAccess(ctx, query, "d.environment_id", args)
 	rows, err := r.db.Query(ctx, query+" ORDER BY julianday(hr.timestamp) DESC,hr.id DESC LIMIT ?", append(args, maxSamples+1)...)
+	var spans observationIntervals
 	if err != nil {
-		return err
+		return spans, err
 	}
 	defer rows.Close()
-	var covered, disrupted []availabilityInterval
 	next := map[string]time.Time{}
 	var read int
-	var cutoff time.Time
 	for rows.Next() {
 		var check, raw, resultMeta, checkMeta string
 		var intervalSeconds int
 		var succeeded bool
 		if err := rows.Scan(&check, &raw, &succeeded, &resultMeta, &checkMeta, &intervalSeconds); err != nil {
-			return err
+			return spans, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, raw)
 		if err != nil {
@@ -50,7 +75,7 @@ func (r *AvailabilityRepository) addObservationCoverage(ctx context.Context, req
 		}
 		read++
 		if read > maxSamples {
-			cutoff = at
+			spans.cutoff = at
 			break
 		}
 		limit := at.Add(time.Duration(intervalSeconds) * time.Second)
@@ -69,33 +94,19 @@ func (r *AvailabilityRepository) addObservationCoverage(ctx context.Context, req
 			continue
 		}
 		span := availabilityInterval{start: at, end: limit}
-		covered = append(covered, span)
+		spans.covered = append(spans.covered, span)
 		if !succeeded || status == "Unhealthy" || status == "Degraded" {
-			disrupted = append(disrupted, span)
+			spans.disrupted = append(spans.disrupted, span)
+			if status != "Degraded" {
+				spans.failed = append(spans.failed, span)
+			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, summary := range summaries {
-		start := summary.WindowStart.AsTime()
-		if !cutoff.IsZero() && !start.After(cutoff.Add(24*time.Hour)) {
-			// Too many samples to reconstruct this window, including preceding intervals.
-			continue
-		}
-		total := unionCoverage(covered, start, end)
-		coverage := float64(total) / float64(end.Sub(start)) * 100
-		summary.MonitoringCoveragePercent = &coverage
-		if total > 0 {
-			available := float64(total-unionCoverage(disrupted, start, end)) / float64(total) * 100
-			summary.ObservedAvailabilityPercent = &available
-		}
-	}
-	return nil
+	return spans, rows.Err()
 }
 
 func unionCoverage(spans []availabilityInterval, start, end time.Time) time.Duration {
-	intervals := make([]availabilityInterval, 0, len(spans))
+	intervals := make([]availabilityInterval, 0, min(64, len(spans)))
 	for _, span := range spans {
 		if span.start.Before(start) {
 			span.start = start

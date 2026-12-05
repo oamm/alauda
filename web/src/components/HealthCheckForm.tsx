@@ -1,5 +1,8 @@
 import { notify } from "./ui/sonner";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ShieldCheck } from "lucide-react";
+import { diagnosticTarget, TestDiagnostics } from "./HealthDiagnostics";
+import "./health-check-dialog.css";
 import { ServiceIdentityPicker } from "./ServiceCategoryPicker";
 import {
   APIError,
@@ -24,7 +27,19 @@ import {
   type HealthCheckValue,
 } from "../lib/health-check-form";
 import {
-  DialogForm,
+  Dialog,
+  DialogCancel,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  ScrollArea,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  useDialogFormState,
   Alert,
   Button,
   FormField,
@@ -50,6 +65,51 @@ export type HealthCheckFormProps = {
   onSaved: (check: HealthCheck) => void | Promise<void>;
   onCancel: () => void;
 };
+
+export function HealthCheckDialog(props: HealthCheckFormProps) {
+  const instance = props.instances.find(
+    (item) =>
+      item.id ===
+      (props.check?.instanceId || props.instanceId || props.initialInstanceId),
+  );
+  const deployment = props.deployments?.find(
+    (item) => item.id === instance?.deploymentId,
+  );
+  const service = props.services?.find(
+    (item) => item.id === (deployment?.serviceId || props.serviceId),
+  );
+  const context = [
+    service?.displayName || service?.name || instance?.name,
+    props.check?.name,
+  ]
+    .filter(Boolean)
+    .join(" / ");
+  return (
+    <Dialog open onOpenChange={(open) => !open && props.onCancel()}>
+      <DialogContent size="lg" className="health-check-dialog">
+        <DialogHeader>
+          <DialogTitle>
+            {props.check ? "Edit health check" : "Create health check"}
+          </DialogTitle>
+          <DialogDescription title={context}>
+            {context || "Define how Alauda monitors this service."}
+          </DialogDescription>
+        </DialogHeader>
+        <HealthCheckForm {...props} inDialog />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const compactQuery = "(width < 900px)";
+function subscribeCompact(change: () => void) {
+  const query = window.matchMedia?.(compactQuery);
+  query?.addEventListener("change", change);
+  return () => query?.removeEventListener("change", change);
+}
+const compactSnapshot = () =>
+  window.matchMedia?.(compactQuery)?.matches ?? false;
+
 export function HealthCheckForm(props: HealthCheckFormProps) {
   const [value, setValue] = useState(() =>
     healthCheckDefaults(
@@ -68,20 +128,47 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const [service, setService] = useState(props.serviceId || "");
   const [environment, setEnvironment] = useState(props.environmentId || "");
   const [scope, setScope] = useState("Instance");
-  const [errors, setErrors] = useState<
-    Partial<Record<keyof HealthCheckValue, string>>
-  >({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [preview, setPreview] = useState<HealthPreview>();
+  const [preview, setPreview] = useState<{
+    result: HealthPreview;
+    key: string;
+    timeout: number;
+  }>();
+  const [testError, setTestError] = useState("");
+  const testRequest = useRef<AbortController>();
+  const savePending = useRef(false);
+  const [activeTab, setActiveTab] = useState("configuration");
+  const compact = useSyncExternalStore(subscribeCompact, compactSnapshot);
   const [providers, setProviders] = useState<HealthProvider[]>([]);
   const [providerError, setProviderError] = useState(false);
   const [options, setOptions] = useState<Record<string, string>>(
     props.check?.metadata ?? {},
   );
   const [changedOptions, setChangedOptions] = useState(false);
+  const currentForm = JSON.stringify([
+    value,
+    options,
+    service,
+    environment,
+    scope,
+  ]);
+  const initialForm = useRef(currentForm);
+  useDialogFormState({
+    dirty: !saved && currentForm !== initialForm.current,
+    saving,
+  });
+  useEffect(
+    () => () => {
+      const pending = testRequest.current;
+      testRequest.current = undefined;
+      pending?.abort();
+    },
+    [],
+  );
   useEffect(() => {
     const controller = new AbortController();
     listHealthProviders(controller.signal)
@@ -124,16 +211,37 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const supportsPort = value.type !== "HEALTH_CHECK_TYPE_DNS";
   const effectivePort =
     options.portOverride || selectedEndpoint?.port || selectedInstance?.port;
+  const effectiveHost = supportsPort
+    ? selectedInstance?.address
+    : options.recordName || selectedInstance?.address;
+  const effectiveTarget = diagnosticTarget(
+    effectiveHost,
+    supportsPort ? effectivePort : undefined,
+  );
+  const testInput = {
+    instanceId: value.instanceId,
+    endpointId: value.endpointId,
+    type: value.type,
+    timeoutSeconds: value.timeoutSeconds,
+    intervalSeconds: value.intervalSeconds,
+    metadata: configuration(),
+  };
+  const testKey = JSON.stringify([
+    testInput,
+    effectiveTarget,
+    selectedEndpoint?.path,
+  ]);
   function change(patch: Partial<HealthCheckValue>) {
     setValue((current) => ({ ...current, ...patch }));
     setErrors({});
     setError("");
-    setPreview(undefined);
+    setTestError("");
   }
   function setConfiguration(key: string, val: string) {
     setOptions((current) => ({ ...current, [key]: val }));
     setChangedOptions(true);
-    setPreview(undefined);
+    setErrors({});
+    setTestError("");
   }
   function configuration(): Record<string, string> {
     const fields =
@@ -160,37 +268,80 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     return data;
   }
   async function test() {
-    if (busy || !value.instanceId) return;
+    if (testRequest.current || savePending.current || !value.instanceId) return;
+    const invalid = executionErrors();
+    if (Object.keys(invalid).length) {
+      setErrors(invalid);
+      setActiveTab("configuration");
+      return;
+    }
+    const controller = new AbortController();
+    testRequest.current = controller;
     setTesting(true);
-    setError("");
+    setTestError("");
     setPreview(undefined);
     try {
-      setPreview(
-        await testHealthCheck({
-          instanceId: value.instanceId,
-          endpointId: value.endpointId,
-          type: value.type,
-          timeoutSeconds: value.timeoutSeconds,
-          metadata: configuration(),
-        }),
-      );
+      const result = await testHealthCheck(testInput, controller.signal);
+      if (testRequest.current === controller)
+        setPreview({ result, key: testKey, timeout: testInput.timeoutSeconds });
     } catch (failure) {
-      setError(
+      if (testRequest.current !== controller) return;
+      if (failure instanceof APIError) applyFieldErrors(failure);
+      setTestError(
         failure instanceof Error
           ? failure.message
           : "Unable to test this check.",
       );
     } finally {
-      setTesting(false);
+      if (testRequest.current === controller) {
+        testRequest.current = undefined;
+        setTesting(false);
+      }
     }
+  }
+  function cancelTest() {
+    testRequest.current?.abort();
+    testRequest.current = undefined;
+    setTesting(false);
+  }
+  function executionErrors() {
+    const next: Record<string, string> = {};
+    if (
+      !Number.isInteger(value.timeoutSeconds) ||
+      value.timeoutSeconds < 1 ||
+      value.timeoutSeconds > 300
+    )
+      next.timeoutSeconds = "Use 1 to 300 seconds.";
+    if (!Number.isInteger(value.intervalSeconds) || value.intervalSeconds < 1)
+      next.intervalSeconds = "Use a positive interval.";
+    const override = options.portOverride;
+    if (
+      supportsPort &&
+      override &&
+      (!/^[0-9]+$/.test(override) ||
+        Number(override) < 1 ||
+        Number(override) > 65535)
+    )
+      next.portOverride = "Use a port from 1 to 65535.";
+    return next;
+  }
+  function applyFieldErrors(failure: APIError) {
+    setErrors(
+      Object.fromEntries(
+        Object.entries(failure.fields).map(([field, messages]) => [
+          field,
+          messages.join(" "),
+        ]),
+      ),
+    );
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (busy || saved) return;
+    if (savePending.current || testRequest.current || saved) return;
     const validation = (
       editing ? healthCheckEditSchema : healthCheckSchema
     ).safeParse(value);
-    const next: typeof errors = {};
+    const next = executionErrors();
     if (!validation.success)
       for (const issue of validation.error.issues)
         next[issue.path[0] as keyof HealthCheckValue] = issue.message;
@@ -207,8 +358,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       next.endpointId = "Select an endpoint belonging to this instance.";
     if (Object.keys(next).length) {
       setErrors(next);
+      setActiveTab("configuration");
       return;
     }
+    savePending.current = true;
     setSaving(true);
     setError("");
     try {
@@ -258,61 +411,43 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         );
       }
     } catch (e) {
+      setActiveTab("configuration");
       let message =
         e instanceof Error ? e.message : "Could not save health monitoring.";
       if (e instanceof APIError && e.code === "already_exists") {
         message = "A check with this name already exists on this instance.";
       }
+      if (e instanceof APIError) applyFieldErrors(e);
       setError(message);
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   }
-  return (
-    <DialogForm
-      inDialog={props.inDialog}
-      onSubmit={submit}
-      actions={
-        <>
-          <Button variant="ghost" disabled={busy} onClick={props.onCancel}>
-            Cancel
-          </Button>
-          <Button
-            disabled={busy || !value.instanceId}
-            loading={testing}
-            onClick={() => void test()}
-          >
-            Test check
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={busy || saved}
-            loading={saving}
-          >
-            {editing ? "Save changes" : "Create health check"}
-          </Button>
-        </>
-      }
-    >
-      {preview && (
-        <Alert
-          tone={
-            preview.status === "Healthy"
-              ? "success"
-              : preview.status === "Unhealthy"
-                ? "danger"
-                : "warning"
-          }
-          title={`${preview.status} · ${preview.reasonCode}`}
-        >
-          <p>
-            {preview.executionSource} · {preview.verificationLevel} ·{" "}
-            {preview.durationMs} ms
-          </p>
-          {preview.message && <p>{preview.message}</p>}
-        </Alert>
-      )}
+  const actions = (
+    <>
+      <DialogCancel variant="ghost" disabled={saving} onClick={props.onCancel}>
+        Cancel
+      </DialogCancel>
+      <Button
+        disabled={busy || !value.instanceId}
+        loading={testing}
+        onClick={() => void test()}
+      >
+        {testing ? "Testing…" : "Test check"}
+      </Button>
+      <Button
+        type="submit"
+        variant="primary"
+        disabled={busy || saved}
+        loading={saving}
+      >
+        {editing ? "Save changes" : "Create health check"}
+      </Button>
+    </>
+  );
+  const configurationPanel = (
+    <div className="health-configuration">
       {providerError && (
         <p className="text-xs text-[var(--text-muted)]">
           The provider catalogue could not be loaded. Basic checks remain
@@ -329,7 +464,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           }
         >
           {error}
-          <p>The instance and its endpoints already exist.</p>
           {!saved ? (
             <Button size="sm" type="submit" disabled={busy}>
               Retry
@@ -337,8 +471,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           ) : null}
         </Alert>
       ) : null}
-      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-        <h3 className="text-sm font-semibold sm:col-span-2">General</h3>
+      <section
+        className="health-form-section"
+        aria-label="General configuration"
+      >
+        <h3>General configuration</h3>
         <FormField label="Type" error={errors.type}>
           <Select
             disabled={immutable || busy}
@@ -407,14 +544,56 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           />
         </FormField>
         {provider && (
-          <p className="sm:col-span-2 text-xs text-[var(--text-muted)]">
-            {provider.verificationLevel} · {provider.description}
+          <p className="health-form-description">{provider.description}</p>
+        )}
+      </section>
+      <section className="health-form-section" aria-label="Target">
+        <h3>Target</h3>
+        <FormField
+          label="Endpoint"
+          error={errors.endpointId}
+          className="health-form-wide"
+        >
+          <Select
+            disabled={immutable || busy}
+            value={value.endpointId}
+            onChange={(e) => change({ endpointId: e.target.value })}
+          >
+            <option value="">Instance address</option>
+            {endpoints.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name} · :{e.port}
+              </option>
+            ))}
+          </Select>
+        </FormField>
+        {supportsPort && (
+          <FormField label="Port override" error={errors.portOverride}>
+            <Input
+              type="number"
+              min={1}
+              max={65535}
+              value={options.portOverride ?? ""}
+              disabled={busy}
+              onChange={(event) =>
+                setConfiguration("portOverride", event.target.value)
+              }
+            />
+          </FormField>
+        )}
+        <FormField label="Execution source" error={errors.executionSource}>
+          <Input value="Alauda Core" readOnly />
+        </FormField>
+        {effectiveTarget && (
+          <p className="health-form-description">
+            Target:{" "}
+            <span className="font-mono break-all">{effectiveTarget}</span>
           </p>
         )}
-        <h3 className="text-sm font-semibold sm:col-span-2">Target</h3>
         {!editing && props.services && !props.serviceId ? (
           <FormField label="Service">
-            <ServiceIdentityPicker services={props.services}
+            <ServiceIdentityPicker
+              services={props.services}
               value={service}
               disabled={busy || saved}
               onChange={(id) => {
@@ -462,12 +641,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               ))}
             </Select>
           </FormField>
-        ) : (
-          <p className="text-xs text-[var(--text-muted)] sm:col-span-2">
-            {props.instances.find((i) => i.id === value.instanceId)?.name ||
-              "Instance"}
-          </p>
-        )}
+        ) : null}
         {!editing && !props.instanceId && selectedService && deployment && (
           <FormField label="Apply to">
             <Select
@@ -481,48 +655,27 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             </Select>
           </FormField>
         )}
-        <FormField label="Endpoint" error={errors.endpointId}>
-          <Select
-            disabled={immutable || busy}
-            value={value.endpointId}
-            onChange={(e) => change({ endpointId: e.target.value })}
-          >
-            <option value="">Instance address</option>
-            {endpoints.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name} · :{e.port}
-              </option>
-            ))}
-          </Select>
-        </FormField>
-        {supportsPort && (
-          <FormField label="Port override">
+      </section>
+      <section className="health-form-section" aria-label="Execution settings">
+        <h3>Execution settings</h3>
+        {(
+          [
+            ["intervalSeconds", "Interval (seconds)"],
+            ["timeoutSeconds", "Timeout (seconds)"],
+          ] as const
+        ).map(([key, label]) => (
+          <FormField key={key} label={label} error={errors[key]}>
             <Input
+              disabled={busy}
               type="number"
               min={1}
-              max={65535}
-              value={options.portOverride ?? ""}
-              disabled={busy}
-              onChange={(event) =>
-                setConfiguration("portOverride", event.target.value)
-              }
+              max={key === "timeoutSeconds" ? 300 : undefined}
+              step={1}
+              value={value[key]}
+              onChange={(e) => change({ [key]: Number(e.target.value) })}
             />
           </FormField>
-        )}
-        {selectedInstance && (
-          <p className="sm:col-span-2 text-xs text-[var(--text-muted)]">
-            Test target{" "}
-            <span className="font-mono break-all">
-              {selectedEndpoint?.address || selectedInstance.address}
-              {supportsPort && effectivePort ? `:${effectivePort}` : ""}
-            </span>
-          </p>
-        )}
-        {(usesHttp || Boolean(provider?.fields.length)) && (
-          <h3 className="text-sm font-semibold sm:col-span-2">
-            Check configuration
-          </h3>
-        )}
+        ))}
         {usesHttp && (
           <>
             <FormField label="Path" error={errors.path}>
@@ -550,7 +703,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         {provider?.fields
           .filter(({ key }) => key !== "path" && key !== "expectedStatus")
           .map((field) => (
-            <FormField key={field.key} label={field.label}>
+            <FormField
+              key={field.key}
+              label={field.label}
+              error={errors[field.key]}
+            >
               {field.options ? (
                 <Select
                   disabled={busy}
@@ -581,29 +738,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               )}
             </FormField>
           ))}
-        <div className="sm:col-span-2">
-          <h3 className="text-sm font-semibold">Execution policy</h3>
-          <p className="text-xs text-[var(--text-muted)]">
-            Execution source: Core
-          </p>
-        </div>
-        {(
-          [
-            ["intervalSeconds", "Interval (seconds)"],
-            ["timeoutSeconds", "Timeout (seconds)"],
-          ] as const
-        ).map(([key, label]) => (
-          <FormField key={key} label={label} error={errors[key]}>
-            <Input
-              disabled={busy}
-              type="number"
-              min={1}
-              step={1}
-              value={value[key]}
-              onChange={(e) => change({ [key]: Number(e.target.value) })}
-            />
-          </FormField>
-        ))}
         <FormField label="Enabled">
           <Switch
             disabled={busy}
@@ -611,7 +745,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             onCheckedChange={(enabled) => change({ enabled })}
           />
         </FormField>
-        <FormField label="Impact">
+        <FormField label="Impact" error={errors.impact}>
           <Select
             value={options.impact ?? "critical"}
             disabled={busy}
@@ -622,16 +756,16 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             <option value="informational">Informational</option>
           </Select>
         </FormField>
-        <details className="sm:col-span-2">
+        <details className="health-form-wide">
           <summary>Advanced settings</summary>
-          <div className="mt-2 grid gap-4 sm:grid-cols-2">
+          <div className="health-advanced-fields">
             {(
               [
                 ["failuresBeforeUnhealthy", "Failure threshold"],
                 ["successesBeforeHealthy", "Recovery threshold"],
               ] as const
             ).map(([key, label]) => (
-              <FormField key={key} label={label}>
+              <FormField key={key} label={label} error={errors[key]}>
                 <Input
                   type="number"
                   min={1}
@@ -649,7 +783,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 ["jitterSeconds", "Schedule jitter (seconds)"],
               ] as const
             ).map(([key, label]) => (
-              <FormField key={key} label={label}>
+              <FormField key={key} label={label} error={errors[key]}>
                 <Input
                   type="number"
                   min={0}
@@ -661,7 +795,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 />
               </FormField>
             ))}
-            <FormField label="Description" className="sm:col-span-2">
+            <FormField
+              label="Description"
+              className="health-form-wide"
+              error={errors.description}
+            >
               <Textarea
                 disabled={busy}
                 value={value.description}
@@ -670,7 +808,72 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             </FormField>
           </div>
         </details>
-      </div>
-    </DialogForm>
+      </section>
+    </div>
+  );
+  const stale = !!preview && preview.key !== testKey;
+  const diagnostics = (
+    <TestDiagnostics
+      preview={preview?.result}
+      target={effectiveTarget}
+      timeout={preview?.timeout ?? value.timeoutSeconds}
+      running={testing}
+      stale={stale}
+      error={testError}
+      onCancel={cancelTest}
+    />
+  );
+  return (
+    <form className="health-check-editor" onSubmit={submit} noValidate>
+      {props.inDialog && compact ? (
+        <Tabs
+          className="health-editor-tabs"
+          value={activeTab}
+          onValueChange={setActiveTab}
+        >
+          <TabsList aria-label="Health check editor">
+            <TabsTrigger value="configuration">Configuration</TabsTrigger>
+            <TabsTrigger value="diagnostics">
+              Test diagnostics
+              {testing
+                ? " · Running"
+                : stale
+                  ? " · Stale"
+                  : testError
+                    ? " · Error"
+                    : preview
+                      ? ` · ${preview.result.diagnostics?.executionStatus ?? preview.result.status}`
+                      : ""}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="configuration">
+            <ScrollArea className="health-form-scroll">
+              {configurationPanel}
+            </ScrollArea>
+          </TabsContent>
+          <TabsContent value="diagnostics">
+            <ScrollArea className="health-diagnostic-scroll">
+              {diagnostics}
+            </ScrollArea>
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <div className="health-editor-panels">
+          <ScrollArea className="health-form-scroll">
+            {configurationPanel}
+          </ScrollArea>
+          <ScrollArea className="health-diagnostic-scroll">
+            {diagnostics}
+          </ScrollArea>
+        </div>
+      )}
+      <DialogFooter className="health-editor-footer">
+        <span className="health-editor-security">
+          <ShieldCheck size={16} aria-hidden="true" />
+          Security enforced
+        </span>
+        <div className="health-editor-actions">{actions}</div>
+      </DialogFooter>
+    </form>
   );
 }
