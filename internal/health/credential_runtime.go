@@ -1,0 +1,355 @@
+package health
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/secrets"
+)
+
+type CredentialRuntime struct {
+	Store    secrets.Store
+	Profiles map[string]secrets.Profile
+	Adapters map[string]secrets.Adapter
+}
+
+func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) { e.credentials = r }
+func (e *Executor) SupportsCredentials() bool {
+	return e.credentials != nil && len(e.credentials.Adapters) > 0
+}
+
+// Provider traffic has its own HTTPS policy scope. Every request obtains a fresh
+// snapshot and pins the dial, including token renewals. Never use ambient proxies.
+func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http.Client {
+	u, _ := url.Parse(p.Endpoint)
+	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, TLSClientConfig: &tls.Config{ServerName: u.Hostname(), RootCAs: e.tlsRoots, MinVersion: tls.VersionTLS12}}
+	transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, secrets.Code("InsecureTransportDenied")
+	}
+	transport.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+		host, portText, err := net.SplitHostPort(addr)
+		port, _ := strconv.Atoi(portText)
+		if err != nil || host != u.Hostname() || portText != u.Port() && !(u.Port() == "" && port == 443) || e.provider == nil {
+			return nil, secrets.Code("SecretBindingDenied")
+		}
+		scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(host), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.Environment, ServiceID: "secret-provider:" + p.ID, Source: "Core"}
+		ip, _ := netip.ParseAddr(host)
+		snapshot, err := e.snapshot(ctx)
+		if err != nil || e.evaluate(scope, ip, snapshot, time.Now()).Decision == "Denied" {
+			return nil, secrets.Code("SecretBindingDenied")
+		}
+		ips := []netip.Addr{ip}
+		if !ip.IsValid() {
+			ips, err = e.resolver.LookupNetIP(ctx, "ip", host+".")
+			if err != nil || len(ips) == 0 {
+				return nil, secrets.Code("SecretProviderUnavailable")
+			}
+		}
+		authorize := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			snap, err := e.snapshot(ctx)
+			if err != nil {
+				return secrets.Code("SecretBindingDenied")
+			}
+			for _, a := range ips {
+				if e.evaluate(scope, a, snap, time.Now()).Decision != "Allowed" {
+					return secrets.Code("SecretBindingDenied")
+				}
+			}
+			return secrets.Revalidate(ctx)
+		}
+		if err := authorize(); err != nil {
+			return nil, err
+		}
+		raw, err := address.DialPinned(ctx, e.dialContext, net.JoinHostPort(ips[0].Unmap().String(), portText))
+		if err != nil {
+			return nil, err
+		}
+		conn := tls.Client(raw, transport.TLSClientConfig)
+		if err := conn.HandshakeContext(ctx); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		if err := authorize(); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+func CredentialFingerprint(t Target) string {
+	return secrets.Digest([]any{t.Check.GetId(), t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), t.Check.GetMetadata(), t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
+}
+
+// Verify the full scope derived from the registered target and fixed operation.
+func CredentialDestination(t Target, ref secrets.Reference) (secrets.Destination, error) {
+	d := ref.Destination
+	p, ok := providerFor(t.Check.GetType())
+	if !ok || t.Check.Metadata[ObjectiveKey] != OperationalObjective || t.Check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
+		return d, secrets.Code("SecretBindingDenied")
+	}
+	source := t.Source
+	if source == "" {
+		source = "Core"
+	}
+	port := settingInt(t.Check.Metadata, "portOverride", int(t.Port))
+	if source != "Core" || source != d.Source || t.ServiceID != d.Service || t.EnvironmentID != d.Environment || strings.ToLower(t.Address) != d.Host || port != d.Port || !d.Valid() {
+		return d, secrets.Code("SecretBindingDenied")
+	}
+	switch p.ID {
+	case "redis":
+		if !tlsEnabled(p, t.Check.Metadata) || d.Protocol != "redis" {
+			return d, secrets.Code("InsecureTransportDenied")
+		}
+	case "postgres":
+		if d.Protocol != "postgres" {
+			return d, secrets.Code("SecretBindingDenied")
+		}
+	case "http", "https":
+		if !tlsEnabled(p, t.Check.Metadata) || d.Protocol != "https" {
+			return d, secrets.Code("InsecureTransportDenied")
+		}
+		endpointPath := t.Path
+		if endpointPath == "" {
+			endpointPath = "/"
+		}
+		if setting(t.Check.Metadata, "httpMethod", "GET") != "GET" || setting(t.Check.Metadata, "path", endpointPath) != d.Path || t.Check.Metadata["expectedBody"] != "" {
+			return d, secrets.Code("SecretBindingDenied")
+		}
+	default:
+		return d, secrets.Code("SecretBindingDenied")
+	}
+	return d, nil
+}
+
+type authorizedReferences struct {
+	binding              secrets.Binding
+	credential, username secrets.Entry
+}
+
+func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Binding) (authorizedReferences, error) {
+	out := authorizedReferences{binding: b}
+	var err error
+	if b.CheckID == "" || b.CheckID != t.Check.GetId() || b.Configuration != CredentialFingerprint(t) {
+		return out, secrets.Code("SecretBindingRevisionMismatch")
+	}
+	load := func(id, stamp, role string) (secrets.Entry, error) {
+		entry, err := r.Store.SecretEntry(ctx, id)
+		if err != nil {
+			return entry, secrets.Code("SecretAccessDenied")
+		}
+		dest, err := CredentialDestination(t, entry.Reference)
+		if err != nil {
+			return entry, err
+		}
+		if entry.Reference.Role != role || entry.Reference.Approval != stamp {
+			return entry, secrets.Code("SecretBindingRevisionMismatch")
+		}
+		return entry, entry.Authorize(r.Profiles[entry.Provider.Profile], dest)
+	}
+	out.credential, err = load(b.CredentialID, b.CredentialStamp, "credential")
+	if err != nil {
+		return out, err
+	}
+	d := out.credential.Reference.Destination
+	if b.UsernameID != "" {
+		out.username, err = load(b.UsernameID, b.UsernameStamp, "username")
+		if err != nil {
+			return out, err
+		}
+		if out.username.Reference.Destination != d {
+			return out, secrets.Code("SecretBindingDenied")
+		}
+	}
+	if b.UsernameID == "" && (d.Operation == "PostgresSelectOne" || d.Operation == "HttpsBasic") {
+		return out, secrets.Code("SecretBindingDenied")
+	}
+	return out, nil
+}
+func (r *CredentialRuntime) ValidateMapping(ctx context.Context, t Target, b secrets.Binding) error {
+	_, err := r.entries(ctx, t, b)
+	return err
+}
+func (r *CredentialRuntime) audit(ctx context.Context, t Target, b secrets.Binding, exec, ref, provider, action, outcome string) error {
+	return r.Store.SecretEvent(ctx, secrets.Event{Actor: secrets.ExecutionAuthority(ctx).Actor, ExecutionID: exec, CheckID: t.Check.Id, Binding: b.Revision, Provider: provider, Reference: ref, Service: t.ServiceID, Environment: t.EnvironmentID, Source: "Core", Action: action, Outcome: outcome})
+}
+func credentialFail(result *v1.HealthResult, err error) {
+	code := secrets.Diagnostic(err)
+	if code == "SecretBindingDenied" || code == "SecretAccessDenied" || code == "SecretBindingRevisionMismatch" {
+		secrets.Metrics.AccessDenied.Add(1)
+	}
+	fail(result, "credential_check", string(code), credentialMessage(code), "Unknown")
+}
+func credentialMessage(c secrets.Code) string {
+	switch c {
+	case "SecretProviderUnavailable", "SecretProviderTimeout":
+		return "The external secret provider could not complete the request."
+	case "CredentialRejected":
+		return "The service rejected the monitoring credentials."
+	case "SecretBindingRevisionMismatch":
+		return "The approved configuration has changed. Review the credential binding."
+	case "InsecureTransportDenied":
+		return "The operation requires verified TLS."
+	case "SecretNotFound":
+		return "The registered secret was not found at the approved location."
+	case "AuthenticationProfileUnavailable", "SecretProviderAuthenticationFailed":
+		return "Check the deployment authentication profile and machine identity."
+	case "SecretProviderDisabled", "SecretReferenceDisabled":
+		return "The provider or reference is disabled."
+	case "SecretBindingDenied", "SecretAccessDenied":
+		return "The current authorization does not permit this credential operation."
+	}
+	return "The authenticated operation could not be verified."
+}
+func (e *Executor) authenticated(ctx context.Context, x execution, original Target, scope ConnectionScope, candidates []netip.Addr, b secrets.Binding, result *v1.HealthResult) {
+	r := e.credentials
+	stage := func(name, status, code string, at time.Time) {
+		ms := time.Since(at).Milliseconds()
+		x.diag.Stages = append(x.diag.Stages, DiagnosticStage{Name: name, Status: status, ReasonCode: code, DurationMS: &ms})
+		if name == "SecretResolution" {
+			result.Metadata["secretResolutionStatus"] = status
+		}
+		if name == "ServiceAuthentication" {
+			result.Metadata["authenticationStatus"] = status
+		}
+	}
+	verify := func() (authorizedReferences, error) {
+		live := secrets.RegisteredTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId, Service: original.ServiceID, Environment: original.EnvironmentID, Host: original.Address, Port: original.Port, Path: original.Path, Stamp: b.Configuration, Draft: original.DraftBinding != nil}
+		if err := r.Store.ValidateCredentialTarget(ctx, live); err != nil {
+			return authorizedReferences{}, err
+		}
+		if original.DraftBinding == nil {
+			current, err := r.Store.SecretBinding(ctx, b.CheckID)
+			if err != nil || current != b {
+				return authorizedReferences{}, secrets.Code("SecretBindingRevisionMismatch")
+			}
+		}
+		snap, err := e.snapshot(ctx)
+		if err != nil {
+			return authorizedReferences{}, secrets.Code("SecretBindingDenied")
+		}
+		for _, ip := range candidates {
+			if e.evaluate(scope, ip, snap, time.Now()).Decision != "Allowed" {
+				return authorizedReferences{}, secrets.Code("SecretBindingDenied")
+			}
+		}
+		return r.entries(ctx, original, b)
+	}
+	event := func(entry secrets.Entry, action, outcome string) error {
+		return r.audit(ctx, original, b, result.Id, entry.Reference.ID, entry.Provider.ID, action, outcome)
+	}
+	started := time.Now()
+	entries, err := verify()
+	if !secrets.ExecutionAuthority(ctx).Execute {
+		err = secrets.Code("SecretAccessDenied")
+	}
+	if err != nil {
+		stage("DestinationAuthorization", "Denied", string(secrets.Diagnostic(err)), started)
+		credentialFail(result, err)
+		_ = r.audit(ctx, original, b, result.Id, b.CredentialID, "", "secret.access", result.Metadata["reasonCode"])
+		return
+	}
+	result.Metadata["secretProviderId"] = entries.credential.Provider.ID
+	stage("DestinationAuthorization", "Passed", "", started)
+	resolve := func(entry secrets.Entry) ([]byte, error) {
+		if _, err := verify(); err != nil {
+			return nil, err
+		}
+		if err := event(entry, "secret.access", "Attempted"); err != nil {
+			return nil, secrets.Code("SecretAccessDenied")
+		}
+		adapter := r.Adapters[entry.Provider.Profile]
+		if adapter == nil {
+			return nil, secrets.Code("AuthenticationProfileUnavailable")
+		}
+		resolveCtx := secrets.WithGuard(ctx, func() error { _, err := verify(); return err })
+		v, err := adapter.Resolve(resolveCtx, entry, r.Profiles[entry.Provider.Profile])
+		status := "Passed"
+		if err != nil {
+			status = string(secrets.Diagnostic(err))
+		}
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if r.audit(auditCtx, original, b, result.Id, entry.Reference.ID, entry.Provider.ID, "secret.resolve", status) != nil {
+			clear(v)
+			if err != nil {
+				return nil, err
+			}
+			return nil, secrets.Code("SecretAccessDenied")
+		}
+		return v, err
+	}
+	d := entries.credential.Reference.Destination
+	conn, err := x.dial(ctx)
+	if err != nil {
+		networkFailure(result, err)
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if d.Protocol == "postgres" {
+		if err = postgresTLSRequest(conn); err != nil {
+			credentialFail(result, secrets.Code("InsecureTransportDenied"))
+			return
+		}
+	}
+	stream, err := x.secure(ctx, conn)
+	if err != nil {
+		networkFailure(result, err)
+		return
+	}
+	started = time.Now()
+	key, err := resolve(entries.credential)
+	defer clear(key)
+	var user []byte
+	if err == nil && b.UsernameID != "" {
+		user, err = resolve(entries.username)
+		defer clear(user)
+	}
+	if err == nil {
+		_, err = verify()
+	}
+	if err != nil {
+		stage("SecretResolution", "Failed", string(secrets.Diagnostic(err)), started)
+		credentialFail(result, err)
+		return
+	}
+	stage("SecretResolution", "Passed", "", started)
+	started = time.Now()
+	authCode := "AuthenticationSucceeded"
+	if d.Protocol == "https" {
+		authCode = "CredentialedRequestAccepted"
+	} else if d.Protocol == "postgres" {
+		authCode = "DatabaseSessionAccepted"
+	}
+	authenticated := func() {
+		stage("ServiceAuthentication", "Passed", authCode, started)
+		x.diag.detected()
+	}
+	err = runCredentialOperation(ctx, x, stream, d, user, key, authenticated)
+	if err != nil {
+		if errors.Is(err, secrets.Code("CredentialRejected")) {
+			stage("ServiceAuthentication", "Failed", "CredentialRejected", started)
+		}
+		credentialFail(result, err)
+	} else {
+		result.Success = true
+		result.Metadata["reasonCode"] = authCode
+		result.Metadata["status"] = "Healthy"
+		x.diag.operational("Healthy")
+	}
+}

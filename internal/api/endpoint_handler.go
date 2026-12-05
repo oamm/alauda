@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -24,14 +25,16 @@ func (h *endpointHandler) CreateEndpoint(ctx context.Context, req *connect.Reque
 }
 
 func (h *endpointHandler) GetEndpoint(ctx context.Context, req *connect.Request[registryv1.GetEndpointRequest]) (*connect.Response[registryv1.GetEndpointResponse], error) {
-	item, err := h.repo.Get(ctx, req.Msg.GetId())
+	item, revision, err := h.repo.GetWithRevision(ctx, req.Msg.GetId())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, safeConnectError(connect.CodeNotFound, err)
 		}
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
-	return connect.NewResponse(&registryv1.GetEndpointResponse{Endpoint: item}), nil
+	response := connect.NewResponse(&registryv1.GetEndpointResponse{Endpoint: item})
+	response.Header().Set("ETag", strconv.Quote(revision))
+	return response, nil
 }
 
 func (h *endpointHandler) ListEndpoints(ctx context.Context, req *connect.Request[registryv1.ListEndpointsRequest]) (*connect.Response[registryv1.ListEndpointsResponse], error) {
@@ -62,7 +65,7 @@ func (h *endpointHandler) UpdateEndpoint(ctx context.Context, req *connect.Reque
 	if req.Msg.GetId() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
 	}
-	item, err := h.repo.Update(ctx, req.Msg)
+	item, err := h.repo.UpdateIfMatch(ctx, req.Msg, req.Header().Get("If-Match"))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, safeConnectError(connect.CodeNotFound, err)

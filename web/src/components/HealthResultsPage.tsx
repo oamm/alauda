@@ -44,13 +44,13 @@ import {
   TableCell,
   Drawer,
   DrawerContent,
+  StatusIndicator,
   DialogHeader,
   DialogTitle,
   DialogDescription,
   DialogBody,
   DialogFooter,
   DefinitionList,
-  ExecutionStatus,
   resolveStatus,
   FilterChip,
   ResourceList,
@@ -245,6 +245,7 @@ export function HealthResultsPage(props: Props) {
     "type",
     "checkId",
     "sort",
+    "outcome",
   ].filter((key) => params.get(key));
   const token = Number(get("pageToken") || 0);
   const size = Number(get("pageSize") || 25);
@@ -391,6 +392,13 @@ export function HealthResultsPage(props: Props) {
               <option value="oldest">Oldest first</option>
             </Select>
           </FormField>
+          <FormField label="Check outcome">
+            <Select value={get("outcome")} onChange={event=>update("outcome",event.target.value)}>
+              <option value="">Any outcome</option>
+              {["Passed","Failed","Unknown","Blocked","NotExecuted"].map(value=>
+                <option value={value} key={value}>{resolveStatus("evidence",value).label}</option>)}
+            </Select>
+          </FormField>
         </FilterBar>
         {chips.length || range.type !== "all" ? (
           <div
@@ -434,6 +442,7 @@ export function HealthResultsPage(props: Props) {
           />
         ) : (
           <>
+            <CheckOutcomeSummary results={data.results} />
             <div className="hidden min-w-0 md:block">
               <Table
                 aria-label="Health result history"
@@ -699,11 +708,7 @@ function ResultDetail(props: {
                 {result.service} · {result.environment} · {result.instance}
               </p>
             </div>
-            <ExecutionStatus
-              variant="badge"
-              success={result.success}
-              normalizedStatus={result.metadata?.status}
-            />
+            <HealthExecutionStatus result={result} />
           </div>
         </DialogHeader>
         <DialogBody>
@@ -729,7 +734,9 @@ function ResultDetail(props: {
                 {diagnostic && (
                   <>
                     <dt>Executed from</dt><dd>{diagnostic.executionSource.name}</dd>
-                    <dt>Verification level</dt><dd>{diagnostic.verificationLevel}</dd>
+                    <dt>Verification level</dt><dd>{diagnostic.evidence?.verificationLevel ?? diagnostic.verificationLevel}</dd>
+                    {diagnostic.evidence && <><dt>Operational health</dt><dd><StatusIndicator domain="evidence" status={diagnostic.evidence.operationalHealth}/></dd>
+                      <dt>Protocol availability</dt><dd><StatusIndicator domain="evidence" status={diagnostic.evidence.protocolAvailability}/></dd></>}
                     <dt>Network latency</dt><dd>{diagnostic.networkLatencyMs == null ? "Not measured" : `${diagnostic.networkLatencyMs} ms`}</dd>
                   </>
                 )}
@@ -832,4 +839,27 @@ function ResultDetail(props: {
       </DrawerContent>
     </Drawer>
   );
+}
+
+function CheckOutcomeSummary({results}:{results:HealthResultRecord[]}){
+  const counts=new Map<string,number>();
+  for(const result of results){
+    const evidence=diagnosticFromMetadata(result.metadata)?.evidence;
+    if(evidence)counts.set(evidence.checkOutcome,1+(counts.get(evidence.checkOutcome)??0));
+  }
+  if(!counts.size)return null;
+  const options=[
+    ["Passed","var(--success-indicator)"],["Failed","var(--danger-indicator)"],
+    ["Unknown","var(--text-muted)"],["Blocked","var(--warning-indicator)"],["NotExecuted","var(--border)"],
+  ];
+  const measured=[...counts.values()].reduce((sum,count)=>sum+count,0);
+  return <section aria-label="Check outcomes on this page" className="health-outcomes">
+    <span>Check outcomes on this page</span>
+    <div aria-hidden="true" className="health-outcomes-bar">
+      {options.filter(([status])=>counts.has(status)).map(([status,color])=>
+        <span key={status} style={{backgroundColor:color,flex:counts.get(status)}}/>)}
+    </div>
+    <ul>{options.map(([status])=><li key={status}><StatusIndicator domain="evidence" status={status}/> {counts.get(status)??0}</li>)}
+      {measured<results.length&&<li>Evidence unavailable {"\u00b7"} {results.length-measured}</li>}</ul>
+  </section>;
 }

@@ -92,10 +92,16 @@ function ReportedHealth({
   const [items, setItems] = useState<HealthObservation[]>();
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [allReports,setAllReports] = useState(false);
+  const [reportPage,setReportPage]=useState(0);
+  const [now,setNow] = useState(Date.now);
+  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),5000);return()=>clearInterval(timer);},[]);
   useEffect(() => {
     if (!serviceKey) return;
     const request = new AbortController();
     setItems(undefined);
+    setAllReports(false);
+    setReportPage(0);
     setError(false);
     listHealthObservations(serviceKey, environmentKey, request.signal)
       .then((response) => {
@@ -107,9 +113,8 @@ function ReportedHealth({
     return () => request.abort();
   }, [serviceKey, environmentKey, retry]);
   if (!serviceKey) return null;
-  const now = Date.now();
   const groupKey = (item: HealthObservation) =>
-    JSON.stringify([item.environment, item.name]);
+    JSON.stringify([item.environment, item.name,item.targetInstanceId,item.targetEndpointId]);
   const statuses = new Map<string, Set<string>>();
   for (const item of items ?? []) {
     if (item.status === "Unknown" || Date.parse(item.expiresAt) <= now)
@@ -119,6 +124,12 @@ function ReportedHealth({
     group.add(item.status);
     statuses.set(key, group);
   }
+  const unique = new Set<string>();
+  const recent = (items ?? []).filter(item => {
+    if (unique.has(item.reporterService)) return false;
+    unique.add(item.reporterService);
+    return true;
+  }).slice(0,5);
   return (
     <Section title="Reported by consumers">
       {error ? (
@@ -131,7 +142,7 @@ function ReportedHealth({
         <Skeleton className="h-12" />
       ) : items.length ? (
         <ResourceList label="Reported observations">
-          {items.map((item, index) => (
+          {(allReports ? items.slice(reportPage*10,reportPage*10+10) : recent).map((item, index) => (
             <ResourceRow
               key={`${item.environment}/${item.reporterService}/${item.reporterInstance}/${item.name}/${item.observedAt}/${index}`}
               title={item.name}
@@ -145,21 +156,26 @@ function ReportedHealth({
                     {item.reasonCode} · {item.durationMs} ms ·{" "}
                     {formatTimestamp(item.observedAt)}
                   </span>
-                  <span>Expires {formatTimestamp(item.expiresAt)}</span>
+                  {item.diagnosticMessage && <span>{item.diagnosticMessage}</span>}
+                  <span>{item.evidenceSource || "Application"} {"\u00b7"} {item.verificationLevel || "Verification level unavailable"} {"\u00b7"} Expires {formatTimestamp(item.expiresAt)}</span>
+                  {item.targetInstanceId&&<span>Instance {item.targetInstanceId}{item.targetEndpointId ? " / endpoint "+item.targetEndpointId : ""}</span>}
                   {(statuses.get(groupKey(item))?.size ?? 0) > 1 && (
                     <span>Conflicting reports in this environment.</span>
                   )}
                 </>
               }
               status={
-                <HealthStatus
-                  status={
-                    Date.parse(item.expiresAt) <= now ? "Unknown" : item.status
-                  }
-                />
+                Date.parse(item.expiresAt)<=now
+                  ? <StatusIndicator domain="evidence" status="Stale" />
+                  : <HealthStatus status={item.operationalHealth || item.status} />
               }
             />
           ))}
+          {items.length>recent.length&&<Button size="sm" onClick={()=>{setAllReports(value=>!value);setReportPage(0);}}>{allReports?"Show recent consumers":"View all reports"}</Button>}
+          {allReports && items.length>10 && <div className="flex gap-2">
+            <Button size="sm" disabled={reportPage===0} onClick={()=>setReportPage(p=>p-1)}>Previous reports</Button>
+            <Button size="sm" disabled={(reportPage+1)*10>=items.length} onClick={()=>setReportPage(p=>p+1)}>Next reports</Button>
+          </div>}
         </ResourceList>
       ) : (
         <EmptyState
@@ -504,7 +520,7 @@ export function ServiceHealthView(props: Props) {
                       </TableCell>
                       <TableCell>{checkType(check)}</TableCell>
                       <TableCell>
-                        {diagnostic?.verificationLevel ?? latest?.metadata?.verificationLevel ?? "—"}
+                        {diagnostic?.evidence?.verificationLevel ?? diagnostic?.verificationLevel ?? latest?.metadata?.verificationLevel ?? "—"}
                       </TableCell>
                       <TableCell>
                         {check.metadata?.policyScope
@@ -516,7 +532,10 @@ export function ServiceHealthView(props: Props) {
                         {latest?.metadata?.executionSource ?? "Core"}
                       </TableCell>
                       <TableCell>
-                        {check.enabled && !expired && diagnostic && diagnostic.executionStatus !== "Passed"
+                        {check.enabled && !expired && diagnostic?.evidence && diagnostic.evidence.verificationObjective !== "Legacy" ? <>
+                          <StatusIndicator domain="evidence" status={diagnostic.evidence.checkOutcome}/>
+                          <small className="block text-[var(--text-muted)]">Operational health {"\u00b7"} {diagnostic.evidence.operationalHealth}</small>
+                        </> : check.enabled && !expired && diagnostic && diagnostic.executionStatus !== "Passed"
                           ? <DiagnosticStatus diagnostic={diagnostic} />
                           : <HealthStatus status={status} />}
                       </TableCell>

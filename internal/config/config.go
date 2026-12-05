@@ -10,13 +10,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/agentwire"
 	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/secrets"
+	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the registry configuration
 type Config struct {
+	Agents struct {
+		Enabled bool   `yaml:"enabled"`
+		CoreURL string `yaml:"coreUrl"`
+	} `yaml:"agents"`
+	SecretProviders struct {
+		EnableDevelopmentResolution bool              `yaml:"enableDevelopmentResolution"`
+		AuthenticationProfiles      []secrets.Profile `yaml:"authenticationProfiles"`
+	} `yaml:"secretProviders"`
 	Server            ServerConfig            `yaml:"server"`
 	Storage           StorageConfig           `yaml:"storage"`
 	Health            HealthConfig            `yaml:"health"`
@@ -78,17 +90,20 @@ type StorageConfig struct {
 
 // HealthConfig represents health check configuration
 type HealthConfig struct {
-	AllowedNetworks         []string      `yaml:"allowedNetworks"`
-	AllowedPorts            []int         `yaml:"allowedPorts"`
-	PerDestination          int           `yaml:"perDestination"`
-	WorkerCount             int           `yaml:"workerCount"`
-	CheckInterval           time.Duration `yaml:"checkInterval"`
-	DefaultTimeout          time.Duration `yaml:"defaultTimeout"`
-	DefaultFailureThreshold int           `yaml:"defaultFailureThreshold"`
-	DefaultSuccessThreshold int           `yaml:"defaultSuccessThreshold"`
-	ResultRetentionHours    int           `yaml:"resultRetentionHours"`
-	CheckQueueCapacity      int           `yaml:"checkQueueCapacity"`
-	ResultQueueCapacity     int           `yaml:"resultQueueCapacity"`
+	AllowedDNSNames           []string      `yaml:"allowedDnsNames"`
+	AllowedNetworksAsBoundary bool          `yaml:"allowedNetworksAsBoundary"`
+	AllowedNetworks           []string      `yaml:"allowedNetworks"`
+	AllowedPorts              []int         `yaml:"allowedPorts"`
+	PerDestination            int           `yaml:"perDestination"`
+	WorkerCount               int           `yaml:"workerCount"`
+	CheckInterval             time.Duration `yaml:"checkInterval"`
+	DefaultTimeout            time.Duration `yaml:"defaultTimeout"`
+	DefaultFailureThreshold   int           `yaml:"defaultFailureThreshold"`
+	DefaultSuccessThreshold   int           `yaml:"defaultSuccessThreshold"`
+	ResultRetentionExplicit   bool          `yaml:"-"`
+	ResultRetentionHours      int           `yaml:"resultRetentionHours"`
+	CheckQueueCapacity        int           `yaml:"checkQueueCapacity"`
+	ResultQueueCapacity       int           `yaml:"resultQueueCapacity"`
 }
 
 // TelemetryConfig represents telemetry configuration
@@ -101,19 +116,26 @@ type TelemetryConfig struct {
 
 // AlertsConfig represents alerts configuration
 type AlertsConfig struct {
-	Enabled    bool          `yaml:"enabled"`
-	Cooldown   time.Duration `yaml:"cooldown"`
-	MaxRetries int           `yaml:"maxRetries"`
+	WebhookTargets map[string]string `yaml:"webhookTargets"`
+	Enabled        bool              `yaml:"enabled"`
+	Cooldown       time.Duration     `yaml:"cooldown"`
+	MaxRetries     int               `yaml:"maxRetries"`
 }
 
 // AuthConfig controls local authentication and API token authorization.
+type RegistryWriter struct {
+	ApplicationKeyID string `yaml:"applicationKeyId"`
+	ServiceID        string `yaml:"serviceId"`
+	EnvironmentID    string `yaml:"environmentId"`
+}
 type AuthConfig struct {
-	Enabled                 bool          `yaml:"enabled"`
-	BootstrapAdminUsername  string        `yaml:"bootstrapAdminUsername"`
-	BootstrapAdminEmail     string        `yaml:"bootstrapAdminEmail"`
-	BootstrapCredentialPath string        `yaml:"bootstrapCredentialPath"`
-	TokenTTL                time.Duration `yaml:"tokenTTL"`
-	SessionCookieName       string        `yaml:"sessionCookieName"`
+	RegistryWriters         []RegistryWriter `yaml:"registryWriters"`
+	Enabled                 bool             `yaml:"enabled"`
+	BootstrapAdminUsername  string           `yaml:"bootstrapAdminUsername"`
+	BootstrapAdminEmail     string           `yaml:"bootstrapAdminEmail"`
+	BootstrapCredentialPath string           `yaml:"bootstrapCredentialPath"`
+	TokenTTL                time.Duration    `yaml:"tokenTTL"`
+	SessionCookieName       string           `yaml:"sessionCookieName"`
 }
 
 // RateLimitConfig controls API request throttling.
@@ -142,19 +164,14 @@ func Load() (*Config, error) {
 			return nil, err
 		}
 		var legacyStorage struct {
-			Storage struct {
-				Provider   string `yaml:"provider"`
-				Connection string `yaml:"connectionString"`
-				Path       string `yaml:"path"`
-			} `yaml:"storage"`
+			Health struct {
+				RetentionHours *int `yaml:"resultRetentionHours"`
+			} `yaml:"health"`
 		}
 		if err := yaml.Unmarshal(data, &legacyStorage); err != nil {
 			return nil, err
 		}
-		if legacyStorage.Storage.Provider == "" && legacyStorage.Storage.Connection == "" && legacyStorage.Storage.Path != "" {
-			cfg.Storage.Provider = "sqlite"
-			cfg.Storage.Connection = legacyStorage.Storage.Path
-		}
+		cfg.Health.ResultRetentionExplicit = legacyStorage.Health.RetentionHours != nil
 	}
 
 	// Override with environment variables
@@ -176,17 +193,13 @@ func Load() (*Config, error) {
 	}
 	if dbPath := os.Getenv("REGISTRY_STORAGE_PATH"); dbPath != "" {
 		cfg.Storage.Path = dbPath
-		if os.Getenv("ALAUDA_STORAGE_PROVIDER") == "" && os.Getenv("ALAUDA_DATABASE_URL") == "" {
-			cfg.Storage.Provider = "sqlite"
-			cfg.Storage.Connection = dbPath
-		}
 	}
 	if provider := os.Getenv("ALAUDA_STORAGE_PROVIDER"); provider != "" {
 		cfg.Storage.Provider = provider
 	}
 	if connection := os.Getenv("ALAUDA_DATABASE_URL"); connection != "" {
 		cfg.Storage.Connection = unwrapEnvValue(connection)
-	} else if postgresEnvironmentPresent() {
+	} else if (cfg.Storage.Provider == "" || cfg.Storage.Provider == "postgres") && postgresEnvironmentPresent() {
 		cfg.Storage.Provider = "postgres"
 		cfg.Storage.Connection = postgresConnectionFromEnvironment(cfg.Storage.Connection)
 	}
@@ -247,6 +260,10 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+func isPostgresURL(connection string) bool {
+	return strings.HasPrefix(connection, "postgres://") || strings.HasPrefix(connection, "postgresql://")
+}
+
 func postgresEnvironmentPresent() bool {
 	for _, name := range []string{
 		"ALAUDA_POSTGRES_HOST",
@@ -265,14 +282,16 @@ func postgresEnvironmentPresent() bool {
 
 func postgresConnectionFromEnvironment(fallback string) string {
 	parsed, _ := url.Parse(fallback)
+	query := url.Values{}
 	user := "registry"
-	password := "dev_password"
+	var password string
 	host := "localhost"
 	port := "5432"
 	database := "registry"
 	sslmode := "disable"
 
-	if parsed != nil && parsed.Scheme == "postgres" {
+	if parsed != nil && isPostgresURL(fallback) {
+		query = parsed.Query()
 		if parsed.User != nil {
 			user = parsed.User.Username()
 			if value, ok := parsed.User.Password(); ok {
@@ -314,11 +333,13 @@ func postgresConnectionFromEnvironment(fallback string) string {
 
 	connection := &url.URL{
 		Scheme: "postgres",
-		User:   url.UserPassword(user, password),
+		User:   url.User(user),
 		Host:   net.JoinHostPort(host, port),
 		Path:   "/" + database,
 	}
-	query := connection.Query()
+	if password != "" {
+		connection.User = url.UserPassword(user, password)
+	}
 	query.Set("sslmode", sslmode)
 	connection.RawQuery = query.Encode()
 	return connection.String()
@@ -336,6 +357,48 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	if c.Agents.Enabled {
+		if _, e := agentwire.Origin(c.Agents.CoreURL); e != nil || c.Server.TLSKey == "" || c.Server.TLSCert == "" || !c.Auth.Enabled {
+			return fmt.Errorf("agents require a trusted HTTPS origin, server TLS key and certificate, and authentication")
+		}
+	}
+	seenWriters := make(map[RegistryWriter]bool)
+	for _, grant := range c.Auth.RegistryWriters {
+		if seenWriters[grant] {
+			return fmt.Errorf("duplicate registry writer grant")
+		}
+		for _, value := range []string{grant.ServiceID, grant.EnvironmentID, grant.ApplicationKeyID} {
+			id, err := uuid.Parse(value)
+			if err != nil || id == uuid.Nil || id.String() != value {
+				return fmt.Errorf("registry writer grant requires canonical resource IDs")
+			}
+		}
+		seenWriters[grant] = true
+	}
+	for target, ip := range c.Alerts.WebhookTargets {
+		if _, _, err := address.WebhookTarget(target, ip); err != nil {
+			return err
+		}
+	}
+	if c.SecretProviders.EnableDevelopmentResolution && (!c.Server.DevMode || !c.Auth.Enabled) {
+		return fmt.Errorf("Core credential resolution requires authenticated development mode")
+	}
+	seenProfiles := map[string]bool{}
+	for _, p := range c.SecretProviders.AuthenticationProfiles {
+		if !p.Valid() || seenProfiles[p.ID] {
+			return fmt.Errorf("invalid or duplicate deployment secret authentication profile")
+		}
+		seenProfiles[p.ID] = true
+	}
+	if len(seenProfiles) > 0 && !c.Auth.Enabled && c.Server.DevMode {
+		return fmt.Errorf("secret authentication profiles require authenticated API access")
+	}
+	for _, name := range c.Health.AllowedDNSNames {
+		host, err := address.NormalizeHost(name)
+		if err != nil || net.ParseIP(host) != nil {
+			return fmt.Errorf("health.allowedDnsNames requires exact hostnames")
+		}
+	}
 	for _, raw := range c.Health.AllowedNetworks {
 		if _, err := netip.ParsePrefix(raw); err != nil {
 			return fmt.Errorf("health.allowedNetworks requires valid CIDR ranges")
@@ -375,20 +438,25 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("server read/write timeouts must be positive")
 	}
 	if c.Storage.Provider == "" {
-		c.Storage.Provider = "postgres"
-	}
-	if c.Storage.Provider != "postgres" && c.Storage.Provider != "sqlite" {
-		return fmt.Errorf("unsupported storage provider %q; supported values: postgres, sqlite", c.Storage.Provider)
-	}
-	if c.Storage.Connection == "" {
-		if c.Storage.Provider == "postgres" {
-			c.Storage.Connection = "postgres://registry:dev_password@localhost:5432/registry?sslmode=disable"
-		} else {
-			c.Storage.Connection = c.Storage.Path
+		c.Storage.Provider = "sqlite"
+		if isPostgresURL(c.Storage.Connection) {
+			c.Storage.Provider = "postgres"
 		}
 	}
-	if c.Storage.Provider == "sqlite" && c.Storage.Connection == "" {
-		return fmt.Errorf("storage.connectionString is required for SQLite")
+	switch c.Storage.Provider {
+	case "postgres":
+		if c.Storage.Connection == "" {
+			return fmt.Errorf("PostgreSQL requires an explicit connection URL or ALAUDA_POSTGRES_* settings")
+		}
+	case "sqlite":
+		if c.Storage.Connection == "" {
+			c.Storage.Connection = c.Storage.Path
+		}
+		if c.Storage.Connection == "" || isPostgresURL(c.Storage.Connection) {
+			return fmt.Errorf("SQLite requires a database file path in storage.connectionString or storage.path")
+		}
+	default:
+		return fmt.Errorf("unsupported storage provider %q; supported values: sqlite, postgres", c.Storage.Provider)
 	}
 	if c.Health.WorkerCount <= 0 {
 		return fmt.Errorf("health.workerCount must be positive")
@@ -402,8 +470,8 @@ func (c *Config) Validate() error {
 	if c.Health.ResultRetentionHours <= 0 {
 		return fmt.Errorf("health.resultRetentionHours must be positive")
 	}
-	if !c.Server.DevMode && !c.Auth.Enabled {
-		return fmt.Errorf("auth must be enabled outside dev mode")
+	if !c.Auth.Enabled {
+		return fmt.Errorf("auth must be enabled for the registry server")
 	}
 	if c.Auth.BootstrapAdminUsername == "" {
 		return fmt.Errorf("auth.bootstrapAdminUsername is required")
@@ -441,8 +509,6 @@ func defaultConfig() *Config {
 			WriteTimeout: 15 * time.Second,
 		},
 		Storage: StorageConfig{
-			Provider:    "postgres",
-			Connection:  "postgres://registry:dev_password@localhost:5432/registry?sslmode=disable",
 			Path:        "./data/registry.db",
 			BusyTimeout: 5 * time.Second,
 		},
@@ -452,7 +518,7 @@ func defaultConfig() *Config {
 			DefaultTimeout:          5 * time.Second,
 			DefaultFailureThreshold: 3,
 			DefaultSuccessThreshold: 2,
-			ResultRetentionHours:    24,
+			ResultRetentionHours:    720,
 			CheckQueueCapacity:      1000,
 			ResultQueueCapacity:     1000,
 		},
@@ -481,4 +547,24 @@ func defaultConfig() *Config {
 			Burst:             60,
 		},
 	}
+}
+
+// ValidateStorageTransport is applied by server and administrative database entry points.
+func (c *Config) ValidateStorageTransport() error {
+	if c.Server.DevMode || c.Storage.Provider != "postgres" {
+		return nil
+	}
+	u, err := url.Parse(c.Storage.Connection)
+	if err != nil || u == nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" {
+		return fmt.Errorf("production PostgreSQL requires an explicit connection URL")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["sslmode"]) != 1 || q.Get("sslmode") != "verify-full" {
+		return fmt.Errorf("production PostgreSQL requires sslmode=verify-full")
+	}
+	password, _ := u.User.Password()
+	if password == "change-me" || password == "dev_password" {
+		return fmt.Errorf("production database credentials must be provisioned by the deployment")
+	}
+	return nil
 }

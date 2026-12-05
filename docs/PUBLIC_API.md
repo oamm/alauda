@@ -4,6 +4,8 @@ The stable public model is `Service -> Environment -> Instance -> Endpoint -> He
 
 ## Authentication
 
+Machine registration and deregistration require both `registry.write` and a deployment-owned `auth.registryWriters` assignment for the authenticated application key, service and environment IDs. Human administrators manage assignments outside the API. Read-only discovery clients do not need a writer assignment. See [authorization and deployment examples](SECURITY_ARCHITECTURE.md).
+
 Send an API token or application key as `Authorization: Bearer <token>`. Discovery clients should receive only `discovery.read`, optionally restricted to permitted environments. Capabilities include `registry.read`, `registry.write`, `health.read`, `health.write`, `health.execute`, `incident.read`, `incident.resolve`, `events.read`, and `admin`.
 
 OpenAPI and Swagger require authentication and any read capability; discovery-only keys can read the contract without administrative privileges.

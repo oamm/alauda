@@ -65,7 +65,7 @@ func TestCatalogHandlersLifecycle(t *testing.T) {
 	endpointResp, err := endpointHandler.CreateEndpoint(ctx, connect.NewRequest(&registryv1.CreateEndpointRequest{
 		InstanceId: instanceID,
 		Name:       "http",
-		Kind:   registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
+		Kind:       registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
 		Port:       8080,
 		Path:       "/healthz",
 		Enabled:    true,
@@ -284,14 +284,8 @@ func TestAlertHandlerTestNotificationChannel(t *testing.T) {
 	resp, err := handler.TestNotificationChannel(ctx, connect.NewRequest(&registryv1.TestNotificationChannelRequest{
 		ChannelId: channelResp.Msg.GetChannel().GetId(),
 	}))
-	if err != nil {
-		t.Fatalf("test notification channel: %v", err)
-	}
-	if !resp.Msg.GetSuccess() || resp.Msg.GetMessage() != "sent" {
-		t.Fatalf("response = %+v, want sent success", resp.Msg)
-	}
-	if payload.Type != "test" || !payload.Test || payload.ChannelID != channelResp.Msg.GetChannel().GetId() {
-		t.Fatalf("payload = %+v, want test payload for channel", payload)
+	if connect.CodeOf(err) != connect.CodeUnavailable || resp != nil || payload.Test {
+		t.Fatalf("unapproved channel contacted or accepted: %v", err)
 	}
 }
 

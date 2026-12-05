@@ -1,0 +1,152 @@
+//go:build linux
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/company/service-registry/internal/storage"
+)
+
+// Requires the disposable systemd fixture prepared by deploy/agent/test-systemd.sh.
+func TestAgentSystemdLifecycle(t *testing.T) {
+	if os.Getenv("ALAUDA_DISPOSABLE_SYSTEMD_FIXTURE") != "1" {
+		t.Skip("Requires dedicated Linux systemd fixture")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	sudo := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, args...)...)
+		cmd.Stdin = strings.NewReader(input)
+		data, e := cmd.Output()
+		if e != nil {
+			t.Fatalf("fixture command failed: %s (%v)", args[0], e)
+		}
+		return string(data)
+	}
+	ln, e := net.Listen("tcp", net.JoinHostPort(agentFixtureIP, "0"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ln.Close()
+	accepted := make(chan struct{}, 10)
+	go func() {
+		for {
+			c, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			c.Close()
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	f := agentSetup(t, ln.Addr().(*net.TCPAddr).Port)
+	put := func(name string, data []byte) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if e := os.WriteFile(path, data, 0600); e != nil {
+			t.Fatal(e)
+		}
+		sudo("", "install", "-m", "0644", path, "/etc/alauda-agent/"+name)
+	}
+	put("fixture-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.server.Certificate().Raw}))
+	exe := "/usr/local/lib/alauda-agent/alauda-agent"
+	cli := func(input string, args ...string) string {
+		return sudo(input, append([]string{"-u", "alauda-agent", "env", "SSL_CERT_FILE=/etc/alauda-agent/fixture-ca.pem", exe}, args...)...)
+	}
+	until := func(check func() bool) {
+		t.Helper()
+		limit := time.Now().Add(50 * time.Second)
+		for time.Now().Before(limit) {
+			if check() {
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		t.Fatal("Timed out waiting for agent state")
+	}
+	if !strings.Contains(cli("", "status"), "Not enrolled") {
+		t.Fatal("unexpected initial identity")
+	}
+	invitation := f.invite(t)
+	cli(invitation.EnrollmentToken+"\n", "join", "--core", f.server.URL, "--token-stdin")
+	info := func() storage.AgentView {
+		t.Helper()
+		a, e := f.db.Agent(ctx, invitation.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return a
+	}
+	until(func() bool { a := info(); return a.Connectivity == "Online" && a.Readiness == "Restricted" })
+	installPolicy := func() {
+		raw, e := json.Marshal(f.policy)
+		if e != nil {
+			t.Fatal(e)
+		}
+		put("security-policy.json", raw)
+	}
+	installPolicy()
+	until(func() bool { return info().Readiness == "Ready" })
+	f.want(t, 200, "PUT", agentsAPI+"/"+invitation.ID+"/assignment", f.token, 0, map[string]string{"checkId": f.check}, nil)
+	until(func() bool {
+		runs, e := f.db.AgentResults(ctx, invitation.ID)
+		return e == nil && len(runs) > 0 && runs[0].Report != nil && runs[0].Report.Outcome == "Passed" && runs[0].Report.Operational != "Healthy"
+	})
+	select {
+	case <-accepted:
+	default:
+		t.Fatal("Positive check did not reach the fixture")
+	}
+	old := info().Policy
+	f.policy.Networks = []string{"10.254.117.31/32"}
+	installPolicy()
+	until(func() bool { return info().Policy != old })
+	var pending struct{ ID string }
+	f.want(t, 202, "POST", agentsAPI+"/"+invitation.ID+"/test", f.token, 0, nil, &pending)
+	until(func() bool {
+		rows, e := f.db.AgentResults(ctx, invitation.ID)
+		if e != nil {
+			return false
+		}
+		for _, r := range rows {
+			if r.ID == pending.ID && r.Report != nil && r.Report.Outcome == "Blocked" {
+				return true
+			}
+		}
+		return false
+	})
+	select {
+	case <-accepted:
+		t.Fatal("Denied check reached the socket")
+	default:
+	}
+	prior := info().Heartbeat
+	sudo("", "systemctl", "restart", "alauda-agent")
+	until(func() bool { return info().Heartbeat > prior })
+	pid := strings.TrimSpace(sudo("", "systemctl", "show", "alauda-agent", "-p", "MainPID", "--value"))
+	n, e := strconv.Atoi(pid)
+	if e != nil || n < 2 {
+		t.Fatal("service PID unavailable")
+	}
+	owner := strings.TrimSpace(sudo("", "ps", "-o", "user:32=", "-p", pid))
+	if owner != "alauda-agent" {
+		t.Fatal("incorrect service identity")
+	}
+	f.want(t, 200, "POST", agentsAPI+"/"+invitation.ID+"/revoke", f.token, 0, nil, nil)
+	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
+}

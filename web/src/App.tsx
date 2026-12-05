@@ -21,7 +21,9 @@ import "./components/ui/console.css";
 import "./components/ui/compact-detail.css";
 import "./components/ui/status-indicator.css";
 import { AppShell } from "./components/AppShell";
-import { SecurityWorkspace } from "./components/SecurityWorkspace";
+import { SecurityAdministration, PolicyAccess } from "./components/NetworkSecurity";
+import { Agents } from "./components/Agents";
+import { SettingsWorkspace } from "./components/SettingsWorkspace";
 import {
   FormField,
   Input,
@@ -178,7 +180,7 @@ function AuthenticatedApp({
   const initialPath = parseApplicationPath(window.location.pathname);
   const [activeView, setActiveView] = useState<ActiveView>(
     !canAdmin &&
-      (initialPath.view === "alerts" || initialPath.view === "security")
+      (initialPath.view === "alerts" || initialPath.view === "security" || initialPath.view === "settings" || initialPath.view === "agents")
       ? "dashboard"
       : initialPath.view,
   );
@@ -855,7 +857,7 @@ function AuthenticatedApp({
     const handlePopState = () => {
       const path = parseApplicationPath(window.location.pathname);
       setActiveView(
-        !canAdmin && (path.view === "alerts" || path.view === "security")
+        !canAdmin && (path.view === "alerts" || path.view === "security" || path.view === "settings" || path.view === "agents")
           ? "dashboard"
           : path.view,
       );
@@ -920,7 +922,7 @@ function AuthenticatedApp({
     );
   }
   function navigateTo(view: ActiveView) {
-    if (!canAdmin && (view === "alerts" || view === "security")) return;
+    if (!canAdmin && (view === "alerts" || view === "security" || view === "settings" || view === "agents")) return;
     if (view==="categories" && !categoryPermissions.read) return;
     setHealthRoute("overview");
     setActiveView(view);
@@ -1884,10 +1886,12 @@ function AuthenticatedApp({
     (loading || catalogUnavailable) &&
     activeView !== "services" &&
     activeView !== "security" &&
+    activeView !== "settings" && activeView !== "agents" &&
     activeView !== "categories" &&
     !healthResultsRoute;
 
   return (
+    <PolicyAccess.Provider value={canAdmin ? {environments,services} : null}>
     <AppShell
       canAdmin={canAdmin}
       canReadCategories={categoryPermissions.read}
@@ -2220,7 +2224,9 @@ function AuthenticatedApp({
         ) : activeView === "alerts" ? (
           <OperationalWorkspace {...operationalProps} view="alerts" />
         ) : activeView === "security" ? (
-          <SecurityWorkspace environments={environments} />
+          <SecurityAdministration catalog={{environments,services}} />
+        ) : activeView === "agents" ? (<Agents environments={environments}/>) : activeView === "settings" ? (
+          <SettingsWorkspace />
         ) : activeView === "categories" ? (
           categoryPermissions.read ? <CategoriesWorkspace
             catalogue={categoryCatalogue} error={categoryError} permissions={categoryPermissions}
@@ -2246,6 +2252,7 @@ function AuthenticatedApp({
         )}
       </div>
     </AppShell>
+    </PolicyAccess.Provider>
   );
 }
 
@@ -2369,6 +2376,8 @@ function parseApplicationPath(pathname: string): {
         "incidents",
         "alerts",
         "security",
+        "settings",
+        "agents",
         "categories",
         "events",
       ].includes(view)

@@ -11,6 +11,9 @@ import (
 func frontendHandler(webFS fs.FS) http.Handler {
 	files := http.FileServer(http.FS(webFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/registry.v1.") {
 			http.NotFound(w, r)
 			return
@@ -43,7 +46,7 @@ func isFrontendRoute(urlPath string) bool {
 	}
 	root := strings.Split(strings.Trim(urlPath, "/"), "/")[0]
 	switch root {
-	case "dashboard", "services", "environments", "health", "incidents", "alerts", "security", "events":
+	case "dashboard", "services", "environments", "health", "incidents", "alerts", "security", "settings", "events":
 		return true
 	default:
 		return false

@@ -1,0 +1,124 @@
+package health
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strconv"
+	"time"
+
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/google/uuid"
+)
+
+const localSource = "IsolatedExecutor"
+
+// LocalDefinition is installed by the host owner. Jobs can only identify it by revision.
+type LocalDefinition struct {
+	ID          string `json:"configurationId"`
+	Environment string `json:"environmentId"`
+	Service     string `json:"serviceId"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Protocol    string `json:"protocol"`
+	Objective   string `json:"verificationObjective"`
+}
+type LocalPolicy struct {
+	Identity       string          `json:"executorId"`
+	Networks       []string        `json:"networks"`
+	TimeoutSeconds int             `json:"timeoutSeconds"`
+	Definition     LocalDefinition `json:"definition"`
+}
+type LocalRevisions struct {
+	Configuration string `json:"configurationRevision"`
+	Policy        string `json:"policyRevision"`
+}
+type LocalRequest struct {
+	LocalRevisions
+	ID              string    `json:"executionId"`
+	ExecutorID      string    `json:"executorId"`
+	ConfigurationID string    `json:"configurationId"`
+	Deadline        time.Time `json:"deadlineUtc"`
+}
+
+type LocalExecution struct {
+	engine    *Executor
+	target    Target
+	identity  string
+	revisions LocalRevisions
+	timeout   time.Duration
+}
+
+func revision(value any) string {
+	raw, _ := json.Marshal(value) // Only fixed, JSON-serializable configuration structs reach this function.
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+type localSnapshot struct{ PolicySnapshot }
+
+func (s localSnapshot) NetworkPolicy(context.Context) (PolicySnapshot, error) {
+	return s.PolicySnapshot, nil
+}
+
+func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
+	invalid := errors.New("invalid local executor policy")
+	def := policy.Definition
+	for _, id := range []string{policy.Identity, def.ID, def.Environment, def.Service} {
+		if u, err := uuid.Parse(id); err != nil || u == uuid.Nil || u.String() != id {
+			return nil, invalid
+		}
+	}
+	if def.Port < 1 || def.Port > 65535 || policy.TimeoutSeconds < 1 || policy.TimeoutSeconds > 30 || len(policy.Networks) == 0 || len(policy.Networks) > 32 {
+		return nil, invalid
+	}
+	for _, raw := range policy.Networks {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix.Masked().String() != raw {
+			return nil, invalid
+		}
+	}
+	// The offline host has two fixed credentialless operations. Neither accepts payloads.
+	if !(def.Protocol == "tcp" && def.Objective == NetworkObjective || def.Protocol == "tls" && def.Objective == SecureObjective) {
+		return nil, invalid
+	}
+	host, err := normalizeHost(def.Host)
+	if err != nil || host != def.Host || protectedHost(host) {
+		return nil, invalid
+	}
+	kind := "Hostname"
+	if _, err := netip.ParseAddr(host); err == nil {
+		kind = "IP"
+	}
+	rev := LocalRevisions{Configuration: revision(def), Policy: revision(policy)}
+	rule := NetworkRule{ID: def.ID, Name: "Installed local check", Action: "Allow", DestinationType: kind, Destination: host, Ports: strconv.Itoa(def.Port), Protocol: def.Protocol, EnvironmentID: def.Environment, ServiceID: def.Service, Source: localSource, Enabled: true, Origin: "Deployment"}
+	snapshot := localSnapshot{PolicySnapshot{Version: rev.Policy, Rules: []NetworkRule{rule}}}
+	engine := NewPolicyExecutor(TargetPolicy{Networks: policy.Networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
+	engine.source, engine.observer = localSource, policy.Identity
+	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), Metadata: map[string]string{ObjectiveKey: def.Objective}, TimeoutSeconds: int32(policy.TimeoutSeconds)}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
+	return &LocalExecution{engine: engine, target: target, identity: policy.Identity, revisions: rev, timeout: time.Duration(policy.TimeoutSeconds) * time.Second}, nil
+}
+
+// Revision binds the registered target and operation to the locally installed definition.
+func (d LocalDefinition) Revision() string { return revision(d) }
+
+func (e *LocalExecution) Revisions() LocalRevisions { return e.revisions }
+
+func (e *LocalExecution) Run(ctx context.Context, job LocalRequest) (*v1.HealthResult, error) {
+	id, err := uuid.Parse(job.ID)
+	if err != nil || id == uuid.Nil || id.String() != job.ID || job.ExecutorID != e.identity || job.ConfigurationID != e.target.Check.Id || job.LocalRevisions != e.revisions {
+		return nil, errors.New("local execution binding or revision mismatch")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if remaining := time.Until(job.Deadline); remaining <= 0 || remaining > e.timeout {
+		return nil, errors.New("execution deadline outside local budget")
+	}
+	ctx, cancel := context.WithDeadline(ctx, job.Deadline)
+	defer cancel()
+	return e.engine.execute(ctx, e.target, job.ID), nil
+}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -58,7 +57,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 		fail(result, "invalid_request", "PolicyDenied", "Only GET or HEAD is permitted.", "Unknown")
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	req, err := http.NewRequestWithContext(x.traceTLS(ctx), method, url, nil)
 	if err != nil {
 		fail(result, "invalid_request", "PolicyDenied", "The HTTP request is invalid.", "Unknown")
 		return
@@ -70,10 +69,25 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	}
 	defer resp.Body.Close()
 	result.StatusCode = int32(resp.StatusCode)
+	x.diag.detected()
+	// Access challenges prove HTTP framing but provide no application health signal.
+	if x.diag.objective != "" {
+		switch resp.StatusCode {
+		case 401:
+			fail(result, "unexpected_status", "AuthenticationRequired", "The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.", "Unknown")
+			return
+		case 403, 407:
+			fail(result, "unexpected_status", "AuthorizationDenied", "The HTTP endpoint denied access to the health operation.", "Unknown")
+			return
+		}
+	}
 	if !matchHTTPStatus(setting(settings, "expectedStatus", "200-299"), resp.StatusCode) {
 		if resp.StatusCode == 401 || resp.StatusCode == 407 {
 			fail(result, "unexpected_status", "AuthenticationRequired", "The HTTP endpoint requires authentication.", "Unknown")
 		} else {
+			if resp.StatusCode != 403 {
+				x.diag.operational("Unhealthy")
+			}
 			fail(result, "unexpected_status", "UnexpectedHttpStatus", fmt.Sprintf("Received HTTP status %d.", resp.StatusCode), "Unhealthy")
 		}
 		return
@@ -90,9 +104,13 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 			return
 		}
 		if len(body) > maxBody || !bytes.Contains(body, []byte(marker)) {
+			x.diag.operational("Unhealthy")
 			fail(result, "unexpected_body", "UnexpectedBody", "The expected marker was not confirmed within the response size limit.", "Unhealthy")
 			return
 		}
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 || x.diag.objective != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		x.diag.operational("Healthy")
 	}
 	result.Success = true
 }
@@ -132,13 +150,21 @@ func probeGRPC(ctx context.Context, x execution, result *v1.HealthResult) {
 	client := connect.NewClient[wrapperspb.StringValue, wrapperspb.Int32Value](
 		x.client(scheme == "http"), scheme+"://"+host+"/grpc.health.v1.Health/Check",
 		connect.WithGRPC(), connect.WithReadMaxBytes(4096), connect.WithSendMaxBytes(4096))
-	response, err := client.CallUnary(ctx, connect.NewRequest(wrapperspb.String(service)))
+	response, err := client.CallUnary(x.traceTLS(ctx), connect.NewRequest(wrapperspb.String(service)))
 	if err != nil {
+		wire := connect.IsWireError(err)
+		if wire {
+			x.diag.detected()
+		}
 		switch connect.CodeOf(err) {
 		case connect.CodeUnimplemented, connect.CodeNotFound:
 			fail(result, "unsupported_type", "UnsupportedHealthProtocol", "The gRPC health service or requested health name is unavailable.", "Unknown")
 		case connect.CodeUnauthenticated, connect.CodePermissionDenied:
-			fail(result, "authorization", "AuthenticationRequired", "The gRPC health service requires authorization.", "Unknown")
+			reason := "AuthenticationRequired"
+			if x.diag.objective != "" && (!wire || connect.CodeOf(err) == connect.CodePermissionDenied) {
+				reason = "AuthorizationDenied"
+			}
+			fail(result, "authorization", reason, "The gRPC health service requires authorization.", "Unknown")
 		case connect.CodeDeadlineExceeded:
 			networkFailure(result, context.DeadlineExceeded)
 		case connect.CodeCanceled:
@@ -148,9 +174,14 @@ func probeGRPC(ctx context.Context, x execution, result *v1.HealthResult) {
 		}
 		return
 	}
+	x.diag.detected()
 	if response.Msg.Value == 1 {
+		x.diag.operational("Healthy")
 		result.Success = true
 		return
+	}
+	if response.Msg.Value == 2 {
+		x.diag.operational("Unhealthy")
 	}
 	fail(result, "not_serving", "NotServing", "The gRPC health service did not report SERVING.", "Unhealthy")
 }
@@ -166,8 +197,8 @@ func readProtocol(ctx context.Context, x execution, result *v1.HealthResult, use
 	defer stop()
 	var stream net.Conn = conn
 	if useTLS {
-		secure := tls.Client(conn, x.tlsConfig())
-		if err := secure.HandshakeContext(ctx); err != nil {
+		secure, err := x.secure(ctx, conn)
+		if err != nil {
 			networkFailure(result, err)
 			return
 		}
@@ -177,7 +208,12 @@ func readProtocol(ctx context.Context, x execution, result *v1.HealthResult, use
 		if errors.Is(err, errProtocol) {
 			fail(result, "protocol_error", "ProtocolError", "The response did not match the expected protocol.", "Unhealthy")
 		} else if errors.Is(err, errAuthentication) {
-			fail(result, "authentication_required", "AuthenticationRequired", "The server responded and requires authentication.", "Unknown")
+			x.diag.detected()
+			message := "The server responded and requires authentication."
+			if x.diag.objective != "" {
+				message = "The service is reachable and responds using the expected protocol. Authentication is required to verify operational health."
+			}
+			fail(result, "authentication_required", "AuthenticationRequired", message, "Unknown")
 		} else if ctx.Err() != nil {
 			networkFailure(result, ctx.Err())
 		} else {
@@ -197,15 +233,21 @@ func probeRedis(ctx context.Context, x execution, result *v1.HealthResult) {
 			return err
 		}
 		line, err := bufio.NewReaderSize(conn, 512).ReadSlice('\n')
-		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return errProtocol
+		}
+		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(string(line), "-NOAUTH ") {
+		if payload, ok := bytes.CutSuffix(line, []byte("\r\n")); ok &&
+			bytes.HasPrefix(payload, []byte("-NOAUTH ")) && len(bytes.TrimSpace(payload[len("-NOAUTH "):])) > 0 &&
+			bytes.IndexFunc(payload, func(c rune) bool { return c < 32 || c == 127 }) < 0 {
 			return errAuthentication
 		}
 		if string(line) != "+PONG\r\n" {
 			return errProtocol
 		}
+		x.diag.operational("Healthy")
 		return nil
 	})
 }
@@ -225,6 +267,7 @@ func probePostgres(ctx context.Context, x execution, result *v1.HealthResult) {
 		if response[0] != 'S' && response[0] != 'N' {
 			return errProtocol
 		}
+		x.diag.detected()
 		return nil
 	})
 }
@@ -240,6 +283,21 @@ func probeMySQL(ctx context.Context, x execution, result *v1.HealthResult) {
 			return errProtocol
 		}
 		if header[4] == 0xff {
+			var packet [4096]byte
+			if length < 10 {
+				return errProtocol
+			}
+			if _, err := io.ReadFull(conn, packet[:length-1]); err != nil {
+				return err
+			}
+			if binary.LittleEndian.Uint16(packet[:2]) != 1045 || packet[2] != '#' {
+				return errProtocol
+			}
+			for _, v := range packet[3:8] {
+				if (v < '0' || v > '9') && (v < 'A' || v > 'Z') {
+					return errProtocol
+				}
+			}
 			return errAuthentication
 		}
 		if header[4] != 10 || length < 20 {
@@ -249,9 +307,10 @@ func probeMySQL(ctx context.Context, x execution, result *v1.HealthResult) {
 		if _, err := io.ReadFull(conn, greeting[:length-1]); err != nil {
 			return err
 		}
-		if bytes.IndexByte(greeting[:length-1], 0) < 1 {
+		if versionEnd := bytes.IndexByte(greeting[:length-1], 0); versionEnd < 1 || versionEnd+15 > length-1 || greeting[versionEnd+13] != 0 {
 			return errProtocol
 		}
+		x.diag.detected()
 		return nil
 	})
 }
@@ -272,7 +331,7 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		if typ == "AAAA" {
 			family = "ip6"
 		}
-		ips, lookupErr := net.DefaultResolver.LookupNetIP(ctx, family, name)
+		ips, lookupErr := net.DefaultResolver.LookupNetIP(ctx, family, strings.TrimSuffix(name, ".")+".")
 		err = lookupErr
 		for _, ip := range ips {
 			if typ == "A" {
@@ -283,7 +342,7 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		}
 	case "CNAME":
 		var canonical string
-		canonical, err = net.DefaultResolver.LookupCNAME(ctx, name)
+		canonical, err = net.DefaultResolver.LookupCNAME(ctx, strings.TrimSuffix(name, ".")+".")
 		if !strings.EqualFold(strings.TrimSuffix(canonical, "."), strings.TrimSuffix(name, ".")) {
 			values = append(values, canonical)
 		}
@@ -311,8 +370,8 @@ func probeCertificate(ctx context.Context, x execution, result *v1.HealthResult)
 		return
 	}
 	defer conn.Close()
-	secure := tls.Client(conn, x.tlsConfig())
-	if err := secure.HandshakeContext(ctx); err != nil {
+	secure, err := x.secure(ctx, conn)
+	if err != nil {
 		networkFailure(result, err)
 		return
 	}
@@ -331,4 +390,8 @@ func probeCertificate(ctx context.Context, x execution, result *v1.HealthResult)
 		return
 	}
 	result.Success = true
+}
+
+func probeSecureConnectivity(ctx context.Context, x execution, result *v1.HealthResult) {
+	readProtocol(ctx, x, result, true, func(net.Conn) error { return nil })
 }

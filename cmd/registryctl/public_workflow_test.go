@@ -48,7 +48,12 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 	if err = storage.RunMigrations(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	key, err := auth.NewRepository(db).CreateApplicationKey(ctx, auth.CreateApplicationKeyInput{Name: "test", Scopes: []auth.Scope{auth.ScopeAdmin}, CreatedBy: "test"})
+	repo := auth.NewRepository(db)
+	user, err := repo.CreateUser(ctx, auth.CreateUserInput{Username: "cli-admin", Password: "fixture-only-password", Role: auth.RoleAdministrator, DisplayName: "Fixture", Email: "fixture@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := repo.CreateToken(ctx, auth.CreateTokenInput{UserID: user.ID, Name: "test", Scopes: []auth.Scope{auth.ScopeAdmin}})
 	if err != nil {
 		t.Fatal(err)
 	}

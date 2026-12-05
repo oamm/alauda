@@ -1,0 +1,617 @@
+//go:build linux
+
+// Command alauda-agent polls one enrolled Core and invokes the operator-installed executor.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/company/service-registry/internal/agentwire"
+	"github.com/company/service-registry/internal/health"
+	"golang.org/x/sys/unix"
+)
+
+var state = "/var/lib/alauda-agent/state"
+var identity = "/var/lib/alauda-agent/identity/core.json"
+var policy = "/etc/alauda-agent/security-policy.json"
+var binary = "/usr/local/lib/alauda-agent/alauda-executor"
+
+var unavailable = errors.New("Core unavailable or request rejected")
+var revoked = errors.New("AgentIdentityRevoked")
+
+func strict(data []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("Invalid document")
+	}
+	return nil
+}
+func readFile(path string, local bool, v any) error {
+	f, e := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	if !info.Mode().IsRegular() || info.Size() > 16384 {
+		return errors.New("Invalid file")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("Invalid ownership")
+	}
+	if local && (stat.Uid != 0 || info.Mode().Perm()&022 != 0) || !local && (stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&077 != 0) {
+		return errors.New("Unsafe file permissions")
+	}
+	data, e := io.ReadAll(io.LimitReader(f, 16385))
+	if len(data) > 16384 {
+		return errors.New("Oversized local document")
+	}
+	if e != nil {
+		return e
+	}
+	return strict(data, v)
+}
+func save(path string, v any, exclusive bool) error {
+	f, e := os.CreateTemp(filepath.Dir(path), ".pending-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if e = json.NewEncoder(f).Encode(v); e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	if exclusive {
+		e = os.Link(f.Name(), path)
+	} else {
+		e = os.Rename(f.Name(), path)
+	}
+	if e != nil {
+		return e
+	}
+	dir, e := os.Open(filepath.Dir(path))
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+func local() (health.LocalPolicy, agentwire.Beat) { return readPolicy(policy) }
+func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
+	b.Version = agentwire.Version
+	b.Readiness = "Invalid policy"
+	if readFile(path, true, &p) != nil {
+		return
+	}
+	if p.Identity == "" && len(p.Networks) == 0 {
+		b.Readiness = "Restricted"
+		return
+	}
+	if !health.AgentAddress(p.Definition.Host) {
+		return
+	}
+	x, e := health.NewLocalExecution(p)
+	if e != nil {
+		return
+	}
+	b.Readiness = "Ready"
+	b.LocalRevisions = x.Revisions()
+	b.Executor = p.Identity
+	b.Check = p.Definition.ID
+	b.Timeout = p.TimeoutSeconds
+	return
+}
+
+type channel struct {
+	client       *http.Client
+	origin       string
+	token        string
+	expires, seq int64
+}
+
+func newChannel(origin string) (*channel, error) {
+	origin, e := agentwire.Origin(origin)
+	if e != nil {
+		return nil, e
+	}
+	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: 8192, MaxConnsPerHost: 2}
+	return &channel{origin: origin, client: &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+func (c *channel) send(ctx context.Context, path, token string, in, out any) (int, error) {
+	data, e := json.Marshal(in)
+	if e != nil {
+		return 0, unavailable
+	}
+	r, e := http.NewRequestWithContext(ctx, "POST", c.origin+agentwire.Prefix+path, bytes.NewReader(data))
+	if e != nil {
+		return 0, unavailable
+	}
+	c.seq++
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Alauda-Protocol", agentwire.Protocol)
+	r.Header.Set("Alauda-Sequence", strconv.FormatInt(c.seq, 10))
+	r.Header.Set("Content-Type", "application/json")
+	resp, e := c.client.Do(r)
+	if e != nil {
+		return 0, unavailable
+	}
+	defer resp.Body.Close()
+	if path == "auth/token" && resp.StatusCode == 410 {
+		return 410, revoked
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == 401 {
+			c.expires = 0
+		}
+		return resp.StatusCode, unavailable
+	}
+	if out != nil && resp.StatusCode != 204 {
+		raw, e := io.ReadAll(io.LimitReader(resp.Body, 16385))
+		if e != nil || len(raw) > 16384 || strict(raw, out) != nil {
+			return 0, unavailable
+		}
+	}
+	return resp.StatusCode, nil
+}
+func (c *channel) auth(ctx context.Context, id agentwire.Identity) error {
+	if c.expires > time.Now().Unix()+15 {
+		return nil
+	}
+	var s agentwire.Session
+	_, e := c.send(ctx, "auth/token", id.Credential, nil, &s)
+	if e != nil {
+		return e
+	}
+	if len(s.Token) != 46 || s.Expires <= time.Now().Unix() {
+		return unavailable
+	}
+	c.token = s.Token
+	c.expires = s.Expires
+	c.seq = 0
+	return nil
+}
+
+type limitedBuffer struct{ data bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.data.Len()+len(p) > 32768 {
+		return 0, errors.New("Oversized evidence")
+	}
+	return b.data.Write(p)
+}
+func execute(ctx context.Context, id agentwire.Identity, j agentwire.Job) agentwire.Report {
+	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
+	p, b := local()
+	now := time.Now()
+	if id.ID != j.Agent || id.Environment != j.Environment || p.Definition.Environment != id.Environment || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID || j.Request.ConfigurationID != b.Check || j.Request.LocalRevisions != b.LocalRevisions || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) || !j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
+		return r
+	}
+	// Refuse duplicate execution across daemon restarts while a lease is live.
+	ledger := map[string]int64{}
+	ledgerPath := state + "/executions.json"
+	if err := readFile(ledgerPath, false, &ledger); err != nil && !os.IsNotExist(err) {
+		return r
+	}
+	if ledger == nil {
+		return r
+	}
+	for key, until := range ledger {
+		if until <= now.UnixMilli() {
+			delete(ledger, key)
+		}
+	}
+	if _, exists := ledger[j.Request.ID]; exists || len(ledger) >= 64 || !agentwire.ID(j.Request.ID) {
+		return r
+	}
+	ledger[j.Request.ID] = j.Request.Deadline.UnixMilli()
+	if save(ledgerPath, ledger, false) != nil {
+		return r
+	}
+	unmeasured := agentwire.Report{ID: r.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Level: "None", Reachability: "Unknown", Outcome: "Unknown", Code: "ExecutionFailed"}
+	ctx, cancel := context.WithDeadline(ctx, j.Request.Deadline)
+	defer cancel()
+	f, e := os.CreateTemp(state, "job-")
+	if e != nil {
+		return r
+	}
+	defer os.Remove(f.Name())
+	e = json.NewEncoder(f).Encode(j.Request)
+	ce := f.Close()
+	if e != nil || ce != nil {
+		return r
+	}
+	cmd := exec.CommandContext(ctx, binary, "-policy", policy, "-request", f.Name())
+	cmd.Env = []string{"LANG=C"}
+	var buf limitedBuffer
+	cmd.Stdout = &buf
+	_ = cmd.Run() // The offline executor also returns evidence on a failed objective.
+	var out struct {
+		health.LocalRevisions
+		ConfigurationID string             `json:"configurationId"`
+		Diagnostic      *health.Diagnostic `json:"diagnostic"`
+	}
+	if strict(buf.data.Bytes(), &out) != nil || out.ConfigurationID != b.Check || out.LocalRevisions != b.LocalRevisions || out.Diagnostic == nil || out.Diagnostic.ExecutionID != j.Request.ID || out.Diagnostic.Evidence == nil {
+		return unmeasured
+	}
+	ev := out.Diagnostic.Evidence
+	r.Capabilities = ev.Capabilities
+	r.Operational = ev.Operational
+	r.Protocol = ev.Protocol
+	r.TLS = ev.TLSValidation
+	r.Duration = &out.Diagnostic.DurationMS
+	r.Latency = out.Diagnostic.NetworkLatencyMS
+	r.Outcome = ev.Outcome
+	r.Level = ev.Level
+	r.Reachability = ev.Reachability
+	r.Code = ev.Code
+	if r.Outcome == "Passed" {
+		r.Code = "Verified"
+	} else if r.Outcome == "Blocked" {
+		r.Code = "SecurityPolicyDenied"
+	} else {
+		switch r.Code {
+		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable":
+		default:
+			r.Code = "ExecutionFailed"
+		}
+	}
+	if !r.Valid(p.Definition.Objective) {
+		return agentwire.Report{ID: r.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Unknown", Level: "None", Reachability: "Unknown", Code: "ExecutionFailed"}
+	}
+	return r
+}
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+type live struct {
+	ID        string
+	Heartbeat int64
+	Readiness string
+}
+
+func run(ctx context.Context) error {
+	lock, e := lockFile(state + "/run.lock")
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	var c *channel
+	var current string
+	var beat time.Time
+	delay := time.Second
+	for ctx.Err() == nil {
+		var id agentwire.Identity
+		if readFile(identity, false, &id) != nil {
+			c = nil
+			current = ""
+			sleep(ctx, 3*time.Second)
+			continue
+		}
+		if current != id.ID || c == nil {
+			if c != nil {
+				c.client.CloseIdleConnections()
+			}
+			c, e = newChannel(id.Core)
+			if e != nil {
+				return e
+			}
+			current = id.ID
+			beat = time.Time{}
+		}
+		e = c.auth(ctx, id)
+		if errors.Is(e, revoked) {
+			if lock, err := lockFile(state + "/identity.lock"); err == nil {
+				var active agentwire.Identity
+				if readFile(identity, false, &active) == nil && active.ID == id.ID {
+					_ = save(state+"/revoked.json", id.ID, false)
+					if err = os.Remove(identity); err != nil {
+						lock.Close()
+						return errors.New("Unable to invalidate revoked identity")
+					}
+				}
+				lock.Close()
+			}
+			fmt.Fprintln(os.Stderr, "AgentIdentityRevoked")
+			continue
+		}
+		if e == nil && time.Since(beat) >= 15*time.Second {
+			p, b := local()
+			if b.Readiness == "Ready" && p.Definition.Environment != id.Environment {
+				b = agentwire.Beat{Version: agentwire.Version, Readiness: "Restricted"}
+			}
+			_, e = c.send(ctx, "heartbeat", c.token, b, nil)
+			if e == nil {
+				beat = time.Now()
+				_ = save(state+"/status.json", live{id.ID, beat.Unix(), b.Readiness}, false)
+			}
+		}
+		if e == nil {
+			var job agentwire.Job
+			var code int
+			code, e = c.send(ctx, "jobs/poll", c.token, nil, &job)
+			if e == nil && code == 200 {
+				jobctx, stop := context.WithCancel(ctx)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					last := time.Now()
+					for sleep(jobctx, 250*time.Millisecond) {
+						if _, err := os.Stat(identity); err != nil {
+							stop()
+							return
+						}
+						if time.Since(last) >= 3*time.Second {
+							_, b := local()
+							if b.Policy != job.Request.Policy || b.Configuration != job.Request.Configuration {
+								stop()
+								return
+							}
+							if _, err := c.send(jobctx, "heartbeat", c.token, b, nil); err != nil {
+								stop()
+								return
+							}
+							last = time.Now()
+						}
+					}
+				}()
+				report := execute(jobctx, id, job)
+				stop()
+				<-done
+				if _, err := os.Stat(identity); err == nil {
+					_, e = c.send(ctx, "jobs/complete", c.token, report, nil)
+					if e != nil && ctx.Err() == nil {
+						if c.auth(ctx, id) == nil {
+							_, e = c.send(ctx, "jobs/complete", c.token, report, nil)
+						}
+					}
+				}
+			}
+		}
+		if e != nil {
+			delay = min(time.Minute, max(2*time.Second, 2*delay))
+		} else {
+			delay = 5 * time.Second
+		}
+		sleep(ctx, delay+time.Duration(rand.IntN(1000))*time.Millisecond)
+	}
+	return nil
+}
+func lockFile(path string) (*os.File, error) {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e == nil {
+		e = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if e != nil {
+			f.Close()
+		}
+	}
+	if e != nil {
+		return nil, errors.New("Another agent operation is active")
+	}
+	return f, nil
+}
+func tokenInput(stdin bool) (string, error) {
+	var rd io.Reader = os.Stdin
+	var f *os.File
+	if !stdin {
+		var e error
+		f, e = os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if e != nil {
+			return "", errors.New("Use --token-stdin for noninteractive enrollment")
+		}
+		defer f.Close()
+		fd := int(f.Fd())
+		old, e := unix.IoctlGetTermios(fd, unix.TCGETS)
+		if e != nil {
+			return "", e
+		}
+		next := *old
+		next.Lflag &^= unix.ECHO
+		if unix.IoctlSetTermios(fd, unix.TCSETS, &next) != nil {
+			return "", unavailable
+		}
+		defer unix.IoctlSetTermios(fd, unix.TCSETS, old)
+		fmt.Fprint(f, "Enrollment token: ")
+		defer fmt.Fprintln(f)
+		rd = f
+	}
+	line, e := bufio.NewReader(io.LimitReader(rd, 128)).ReadString('\n')
+	if e != nil && e != io.EOF {
+		return "", unavailable
+	}
+	token := strings.TrimSpace(line)
+	if len(token) != 46 {
+		return "", errors.New("Invalid enrollment token")
+	}
+	return token, nil
+}
+func verifyInstallation() error {
+	for _, path := range []string{binary, filepath.Join(filepath.Dir(binary), "alauda-agent"), "/etc/systemd/system/alauda-agent.service"} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode().Perm()&022 != 0 {
+			return errors.New("Invalid ownership or permissions on installed service files")
+		}
+		if path != "/etc/systemd/system/alauda-agent.service" && unix.Access(path, unix.X_OK) != nil {
+			return errors.New("Installed executable unavailable")
+		}
+	}
+	for _, dir := range []string{state, filepath.Dir(identity)} {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm() != 0700 {
+			return errors.New("Invalid private runtime directory")
+		}
+	}
+	return nil
+}
+
+func cli(ctx context.Context, args []string) error {
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println("alauda-agent", agentwire.Version, "protocol", agentwire.Protocol)
+		return nil
+	}
+	if os.Geteuid() == 0 {
+		return errors.New("Run as the dedicated alauda-agent user")
+	}
+	if len(args) == 1 && args[0] == "run" {
+		return run(ctx)
+	}
+	if len(args) == 2 && args[0] == "policy" && (args[1] == "show" || args[1] == "validate") {
+		p, b := local()
+		if args[1] == "show" && b.Readiness == "Ready" {
+			_ = json.NewEncoder(os.Stdout).Encode(p)
+		}
+		fmt.Println(b.Readiness)
+		if b.Readiness == "Invalid policy" {
+			return errors.New("Invalid local policy")
+		}
+		return nil
+	}
+	var id agentwire.Identity
+	if len(args) == 1 && (args[0] == "status" || args[0] == "doctor") {
+		if args[0] == "doctor" {
+			if err := verifyInstallation(); err != nil {
+				return err
+			}
+			fmt.Println("Installed service files and private state permissions verified")
+		}
+		_, b := local()
+		fmt.Printf("Version %s / protocol %s\nLocal policy: %s\n", agentwire.Version, agentwire.Protocol, b.Readiness)
+		if e := readFile(identity, false, &id); e != nil {
+			if os.IsNotExist(e) {
+				var previous string
+				if readFile(state+"/revoked.json", false, &previous) == nil {
+					fmt.Println("AgentIdentityRevoked", previous)
+				} else {
+					fmt.Println("Not enrolled")
+				}
+				return nil
+			}
+			return errors.New("Unreadable identity")
+		}
+		var s live
+		_ = readFile(state+"/status.json", false, &s)
+		online := s.ID == id.ID && s.Heartbeat > time.Now().Unix()-60
+		fmt.Printf("Enrolled: %s (%s)\nCore: %s\nEnvironment: %s\nRecent heartbeat: %t\n", id.Name, id.ID, id.Core, id.Environment, online)
+		if s.ID == id.ID {
+			fmt.Println("Last heartbeat:", time.Unix(s.Heartbeat, 0).UTC())
+		}
+		if args[0] == "doctor" {
+			c, e := newChannel(id.Core)
+			if e != nil {
+				return e
+			}
+			if _, e = c.send(ctx, "auth/status", id.Credential, nil, nil); e != nil {
+				return e
+			}
+			fmt.Println("Core address resolution, TLS and individual authentication succeeded")
+			if b.Readiness != "Ready" {
+				return errors.New("Execution restricted by local policy")
+			}
+		}
+		return nil
+	}
+	lock, e := lockFile(state + "/identity.lock")
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if len(args) >= 3 && len(args) <= 4 && args[0] == "join" && args[1] == "--core" && (len(args) == 3 || args[3] == "--token-stdin") {
+		if _, e = os.Lstat(identity); !os.IsNotExist(e) {
+			return errors.New("Leave the existing identity before joining")
+		}
+		c, e := newChannel(args[2])
+		if e != nil {
+			return e
+		}
+		_, b := local()
+		fmt.Println("Local policy:", b.Readiness)
+		token, e := tokenInput(len(args) == 4)
+		if e != nil {
+			return e
+		}
+		host, _ := os.Hostname()
+		if !agentwire.Label.MatchString(host) {
+			host = "linux-agent"
+		}
+		_, e = c.send(ctx, "enroll", token, agentwire.Enrollment{Host: host, Architecture: runtime.GOARCH, Version: agentwire.Version}, &id)
+		if e != nil {
+			return e
+		}
+		if !agentwire.ID(id.ID) || !agentwire.ID(id.Environment) || !agentwire.Label.MatchString(id.Name) || len(id.Credential) != 46 {
+			return errors.New("Invalid enrollment response. Revoke the invitation in Core")
+		}
+		id.Core = c.origin
+		if e = save(identity, id, true); e != nil {
+			return errors.New("Enrollment consumed. Revoke this agent in Core and issue a new invitation")
+		}
+		_ = os.Remove(state + "/revoked.json")
+		fmt.Println("Enrolled", id.ID)
+		return nil
+	}
+	if len(args) == 1 && args[0] == "leave" {
+		if readFile(identity, false, &id) != nil {
+			return errors.New("Cannot read enrolled identity")
+		}
+		c, e := newChannel(id.Core)
+		if e != nil {
+			return e
+		}
+		if e = os.Remove(identity); e != nil {
+			return e
+		}
+		if e = c.auth(ctx, id); e == nil {
+			_, e = c.send(ctx, "leave", c.token, nil, nil)
+		}
+		if e != nil && !errors.Is(e, revoked) {
+			return errors.New("Local identity removed. Remote revocation pending in Core")
+		}
+		fmt.Println("Identity revoked")
+		return nil
+	}
+	return errors.New("Use run, join --core HTTPS_ORIGIN [--token-stdin], status, doctor, version, policy validate|show, or leave")
+}
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := cli(ctx, os.Args[1:]); err != nil {
+		// HTTP errors and executor output are normalized before reaching the CLI.
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

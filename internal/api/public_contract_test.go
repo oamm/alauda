@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +32,7 @@ func TestPublicRegistrationAndDiscoveryUseHumanReadableKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	body := []byte(`{"environment":"stg","instance":{"name":"auth-01","address":"lynx-authentication.lynx"},"endpoints":[{"name":"default","kind":"http","port":81,"path":"/","primary":true}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/services/Authentication.Grpc/instances", bytes.NewReader(body))
 	res := httptest.NewRecorder()
@@ -99,7 +100,7 @@ func TestPublicRegistrationRejectsSchemeInAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	body := []byte(`{"environment":"stg","instance":{"name":"broker","address":"https://pkc-lgk0v.us-west1.gcp.confluent.cloud:9092/"},"endpoints":[{"name":"default","kind":"tcp","port":9092}]}`)
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/services/Kafka/instances", bytes.NewReader(body)))
@@ -125,7 +126,7 @@ func TestPublicPostgresDiscoveryIsStructured(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	body := []byte(`{"environment":"development","instance":{"name":"postgres-01","address":"192.168.0.109"},"endpoints":[{"name":"default","kind":"postgres","port":5432,"primary":true}]}`)
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/services/postgres/instances", bytes.NewReader(body)))
@@ -184,7 +185,7 @@ func TestPublicCustomDiscoveryReturnsHostPortValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	body := []byte(`{"environment":"stg","instance":{"name":"broker","address":"pkc-lgk0v.us-west1.gcp.confluent.cloud"},"endpoints":[{"name":"default","kind":"custom","port":9092,"primary":true}]}`)
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/services/kafka/instances", bytes.NewReader(body)))
@@ -215,7 +216,7 @@ func TestPublicHTTPDiscoveryDoesNotInventSlashForEmptyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	body := []byte(`{"environment":"stg","instance":{"name":"api-01","address":"api.internal"},"endpoints":[{"name":"default","kind":"http","port":8080,"primary":true}]}`)
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/services/api/instances", bytes.NewReader(body)))

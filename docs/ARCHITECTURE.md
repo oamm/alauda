@@ -139,6 +139,8 @@ Response
 
 ### Health Check Execution
 
+Core's scheduler and APIs share the same Go executor. A separate one-shot binary can run an operator-installed credentialless TCP or TLS check under local policy. The [execution contract and trust boundaries](SECURITY_ARCHITECTURE.md#local-execution-contract) describe its scope and provenance.
+
 ```
 Scheduler (time-based)
     ↓

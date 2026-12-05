@@ -11,11 +11,12 @@ import (
 )
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	clients map[string]*rateBucket
-	rate    float64
-	burst   float64
-	now     func() time.Time
+	mu          sync.Mutex
+	clients     map[string]*rateBucket
+	lastCleanup time.Time
+	rate        float64
+	burst       float64
+	now         func() time.Time
 }
 
 type rateBucket struct {
@@ -62,10 +63,16 @@ func (l *rateLimiter) allow(key string) bool {
 	defer l.mu.Unlock()
 
 	now := l.now()
+	if now.Sub(l.lastCleanup) >= time.Minute {
+		l.cleanup(now)
+		l.lastCleanup = now
+	}
 	bucket := l.clients[key]
 	if bucket == nil {
+		if len(l.clients) >= 8192 {
+			return false
+		}
 		l.clients[key] = &rateBucket{tokens: l.burst - 1, updated: now, lastSeen: now}
-		l.cleanup(now)
 		return true
 	}
 	elapsed := now.Sub(bucket.updated).Seconds()
@@ -79,7 +86,6 @@ func (l *rateLimiter) allow(key string) bool {
 		return false
 	}
 	bucket.tokens--
-	l.cleanup(now)
 	return true
 }
 

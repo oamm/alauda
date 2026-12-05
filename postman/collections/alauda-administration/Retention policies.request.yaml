@@ -1,0 +1,16 @@
+$kind: http-request
+name: Read retention policies
+order: 2000
+method: GET
+url: '{{baseUrl}}/api/v1/settings/retention'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Policy listing succeeded", () => pm.response.to.have.status(200));
+      pm.test("Administrative audit is protected indefinitely", () => {
+        const audit = pm.response.json().items.find(item => item.datasetKey === "security-audit");
+        pm.expect(audit.retentionHours).to.equal(0);
+        pm.expect(audit.cleanupStrategy).to.equal("Preserve");
+        pm.expect(audit.cleanupEnabled).to.be.false;
+      });

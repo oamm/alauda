@@ -12,12 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
+// Both source assignment and Core claiming lock the same check on PostgreSQL.
+// SQLite serializes the conditional writes at the database level.
+func lockCheckSource(ctx context.Context, tx *Tx, id string) error {
+	if tx.provider != "postgres" {
+		return nil
+	}
+	var locked string
+	return tx.QueryRowContext(ctx, "SELECT id FROM health_checks WHERE id=? FOR UPDATE", id).Scan(&locked)
+}
+
 // ClaimHealthCheck serializes execution across workers and Core replicas.
 func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.HealthCheck, scheduled bool) (func(), bool, error) {
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	query := `INSERT INTO health_check_leases(check_id,holder,expires_at_us)
-		SELECT id,?,? FROM health_checks hc WHERE id=? AND hc.enabled=TRUE AND hc.deleted_at IS NULL`
+		SELECT id,?,? FROM health_checks hc WHERE id=? AND hc.enabled=TRUE AND hc.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id)`
 	args := []any{token, now.Add(time.Duration(max(5, check.TimeoutSeconds))*time.Second + 30*time.Second).UnixMicro(), check.Id}
 	if scheduled {
 		jitter, _ := strconv.Atoi(check.Metadata["jitterSeconds"])
@@ -32,12 +42,25 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 	}
 	query += ` ON CONFLICT(check_id) DO UPDATE SET holder=excluded.holder,expires_at_us=excluded.expires_at_us WHERE health_check_leases.expires_at_us<=?`
 	args = append(args, now.UnixMicro())
-	res, err := r.db.Exec(ctx, query, args...)
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	if err = lockCheckSource(ctx, tx, check.Id); errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
+		return nil, false, err
+	}
+	if err = tx.Commit(); err != nil {
 		return nil, false, err
 	}
 	return func() {
@@ -48,7 +71,7 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 }
 
 func updateHealthEvaluation(ctx context.Context, tx transaction, check *v1.HealthCheck, result *v1.HealthResult) error {
-	if check.Metadata["policyVersion"] != "1" {
+	if check.Metadata["policyVersion"] != "1" && check.Metadata["verificationObjective"] == "" {
 		return nil
 	}
 	status := result.Metadata["status"]

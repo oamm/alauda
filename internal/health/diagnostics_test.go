@@ -17,10 +17,10 @@ func TestDiagnosticPolicyStopsBeforeSocket(t *testing.T) {
 		policy                  TargetPolicy
 		answers                 []netip.Addr
 	}{
-		{"private match required", "192.168.0.109", "NoMatchingAllowRule", "NotApplicable", TargetPolicy{}, nil},
+		{"private match required", "192.168.0.109", "NoMatchingAllowRule", "NotApplicable", TargetPolicy{BoundaryOnly: true, Networks: []string{"192.168.0.109/32"}}, nil},
 		{"metadata denied despite allow", "169.254.169.254", "ExplicitDenyRule", "NotApplicable", TargetPolicy{Networks: []string{"169.254.169.254/32"}}, nil},
 		{"mapped addresses normalized", "::ffff:169.254.169.254", "ExplicitDenyRule", "NotApplicable", TargetPolicy{}, nil},
-		{"port denied before DNS", "db.example", "PortNotAllowed", "NotExecuted", TargetPolicy{Ports: []int{443}}, nil},
+		{"port denied before DNS", "db.example", "PortNotAllowed", "NotExecuted", TargetPolicy{Networks: []string{"127.0.0.1/32"}, Ports: []int{443}}, nil},
 		{"metadata name denied before DNS", "metadata.google.internal", "ExplicitDenyRule", "NotExecuted", TargetPolicy{}, nil},
 		{"all answers must pass", "db.example", "NoMatchingAllowRule", "Passed", TargetPolicy{Networks: []string{"127.0.0.1/32"}}, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.0.109")}},
 		{"invalid policy fails closed", "db.example", "PolicyConfigurationError", "NotExecuted", TargetPolicy{Networks: []string{"invalid"}}, nil},

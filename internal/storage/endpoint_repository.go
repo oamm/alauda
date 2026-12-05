@@ -89,12 +89,14 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 }
 
 func (r *EndpointRepository) Get(ctx context.Context, id string) (*registryv1.Endpoint, error) {
-	row := r.db.QueryRow(ctx, `
-		SELECT id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint
-		FROM endpoints
-		WHERE id = ? AND deleted_at IS NULL
-	`, id)
-	return scanEndpoint(row)
+	item, _, err := r.GetWithRevision(ctx, id)
+	return item, err
+}
+func (r *EndpointRepository) GetWithRevision(ctx context.Context, id string) (*registryv1.Endpoint, string, error) {
+	var revision string
+	row := r.db.QueryRow(ctx, `SELECT id,instance_id,name,kind,port,path,enabled,tags,metadata,primary_endpoint,updated_at FROM endpoints WHERE id=? AND deleted_at IS NULL`, id)
+	item, err := scanEndpoint(row, &revision)
+	return item, revision, err
 }
 
 func (r *EndpointRepository) List(ctx context.Context, instanceID string, pageSize int, pageToken string) ([]*registryv1.Endpoint, string, error) {
@@ -153,6 +155,9 @@ func (r *EndpointRepository) List(ctx context.Context, instanceID string, pageSi
 }
 
 func (r *EndpointRepository) Update(ctx context.Context, req *registryv1.UpdateEndpointRequest) (*registryv1.Endpoint, error) {
+	return r.UpdateIfMatch(ctx, req, "")
+}
+func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.UpdateEndpointRequest, etag string) (*registryv1.Endpoint, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	query := `
 		UPDATE endpoints
@@ -163,7 +168,7 @@ func (r *EndpointRepository) Update(ctx context.Context, req *registryv1.UpdateE
 		    enabled = ?,
 		    primary_endpoint = COALESCE(?, primary_endpoint),
 		    updated_at = ?
-		WHERE id = ? AND deleted_at IS NULL
+		WHERE id = ? AND deleted_at IS NULL AND updated_at=?
 	`
 	var name *string
 	if req.GetName() != "" {
@@ -190,9 +195,14 @@ func (r *EndpointRepository) Update(ctx context.Context, req *registryv1.UpdateE
 	defer tx.Rollback()
 
 	var instanceID string
-	current, err := scanEndpoint(tx.QueryRowContext(ctx, `SELECT id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint FROM endpoints WHERE id=? AND deleted_at IS NULL`, req.GetId()))
+	var revision string
+	current, err := scanEndpoint(tx.QueryRowContext(ctx, `SELECT id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint,updated_at FROM endpoints WHERE id=? AND deleted_at IS NULL`, req.GetId()), &revision)
 	if err != nil {
 		return nil, err
+	}
+	now = nextRevisionTime(revision)
+	if etag != "" && etag != strconv.Quote(revision) {
+		return nil, ErrAdminConflict
 	}
 	kind, endpointPort, endpointPath := current.Kind, current.Port, address.PublicPath(current.Kind.String(), current.Path)
 	if req.GetKind() != 0 {
@@ -232,9 +242,16 @@ func (r *EndpointRepository) Update(ctx context.Context, req *registryv1.UpdateE
 		}
 	}
 
-	_, err = tx.ExecContext(ctx, query, name, proto, port, path, req.GetEnabled(), primary, now, req.GetId())
+	result, err := tx.ExecContext(ctx, query, name, proto, port, path, req.GetEnabled(), primary, now, req.GetId(), revision)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update endpoint: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if rows != 1 {
+		return nil, ErrAdminConflict
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -261,7 +278,7 @@ func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-func scanEndpoint(scanner interface{ Scan(...interface{}) error }) (*registryv1.Endpoint, error) {
+func scanEndpoint(scanner interface{ Scan(...interface{}) error }, extra ...any) (*registryv1.Endpoint, error) {
 	var (
 		id           string
 		instanceID   string
@@ -275,7 +292,8 @@ func scanEndpoint(scanner interface{ Scan(...interface{}) error }) (*registryv1.
 		primary      bool
 	)
 
-	err := scanner.Scan(&id, &instanceID, &name, &kind, &port, &path, &enabled, &tagsJSON, &metadataJSON, &primary)
+	fields := []any{&id, &instanceID, &name, &kind, &port, &path, &enabled, &tagsJSON, &metadataJSON, &primary}
+	err := scanner.Scan(append(fields, extra...)...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, sql.ErrNoRows

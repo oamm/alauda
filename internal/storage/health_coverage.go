@@ -90,6 +90,10 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 			continue
 		}
 		status := result["status"]
+		if value := result["operationalHealth"]; value != "" {
+			status = value
+			succeeded = value == "Healthy"
+		}
 		if status == "Unknown" || status == "Pending" || status == "Disabled" {
 			continue
 		}

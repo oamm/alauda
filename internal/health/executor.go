@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"runtime"
 	"strconv"
@@ -17,20 +18,28 @@ import (
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type Target struct {
-	Check     *v1.HealthCheck
-	Address   string
-	Port      int32
-	Path      string
-	ServiceID string
-	Source    string
+	// DraftBinding is set only by the permission-checked manual test handler.
+	DraftBinding  *secrets.Binding
+	Check         *v1.HealthCheck
+	Address       string
+	Port          int32
+	Path          string
+	ServiceID     string
+	EnvironmentID string
+	Source        string
 }
 
 type TargetPolicy struct {
+	DNSNames       []string
+	TrustedRoots   *x509.CertPool // nil uses the executor's system trust store.
+	BoundaryOnly   bool
+	Provider       NetworkPolicyProvider
 	Networks       []string
 	Ports          []int
 	Concurrency    int
@@ -38,10 +47,18 @@ type TargetPolicy struct {
 }
 
 type Executor struct {
-	prefixes      []netip.Prefix
-	ports         map[int]bool
-	invalidPolicy bool
-	resolver      interface {
+	source                string
+	observer              string
+	dnsNames              map[string]bool
+	credentials           *CredentialRuntime
+	tlsRoots              *x509.CertPool
+	boundaryOnly          bool
+	provider              NetworkPolicyProvider
+	deploymentFingerprint string
+	prefixes              []netip.Prefix
+	ports                 map[int]bool
+	invalidPolicy         bool
+	resolver              interface {
 		LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 	}
 	dialContext    func(context.Context, string, string) (net.Conn, error)
@@ -53,6 +70,7 @@ type Executor struct {
 }
 
 type execution struct {
+	tlsRoots *x509.CertPool
 	Target
 	ip          netip.Addr
 	diag        *diagnosticRun
@@ -60,24 +78,10 @@ type execution struct {
 	dialContext func(context.Context, string, string) (net.Conn, error)
 }
 
-var forbiddenIPs = []netip.Prefix{
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("168.63.129.16/32"), netip.MustParsePrefix("100.100.100.200/32"),
-	netip.MustParsePrefix("fd00:ec2::254/128"), netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("::ffff:0:0/96"),
-	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-}
 var carrierRange = netip.MustParsePrefix("100.64.0.0/10")
 
-// NewExecutor supports controlled in-process fixtures. Server wiring uses NewPolicyExecutor.
-func NewExecutor(_ *http.Client) *Executor {
-	return NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.0/8", "::1/128"}})
-}
-
 func NewPolicyExecutor(policy TargetPolicy) *Executor {
-	e := &Executor{resolver: net.DefaultResolver, active: make(map[string]int), ports: make(map[int]bool), available: make(chan struct{}),
+	e := &Executor{source: "Core", observer: "core", tlsRoots: policy.TrustedRoots, boundaryOnly: policy.BoundaryOnly, provider: policy.Provider, resolver: net.DefaultResolver, active: make(map[string]int), ports: make(map[int]bool), available: make(chan struct{}),
 		dialContext: (&net.Dialer{}).DialContext,
 		global:      make(chan struct{}, max(policy.Concurrency, 16)), perDestination: policy.PerDestination}
 	if policy.Concurrency > 0 {
@@ -86,9 +90,22 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 	if e.perDestination < 1 {
 		e.perDestination = 2
 	}
+	e.dnsNames = map[string]bool{}
+	for _, raw := range policy.DNSNames {
+		name, err := normalizeHost(raw)
+		if err != nil || net.ParseIP(name) != nil {
+			e.invalidPolicy = true
+			continue
+		}
+		e.dnsNames[name] = true
+	}
 	for _, raw := range policy.Networks {
 		if prefix, err := netip.ParsePrefix(raw); err == nil {
-			e.prefixes = append(e.prefixes, prefix)
+			if prefix.Addr().Is4In6() {
+				e.invalidPolicy = true
+				continue
+			}
+			e.prefixes = append(e.prefixes, prefix.Masked())
 		} else {
 			e.invalidPolicy = true
 		}
@@ -99,23 +116,8 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 		}
 		e.ports[port] = true
 	}
+	e.deploymentFingerprint = e.fingerprint()
 	return e
-}
-
-func (e *Executor) addressDenial(ip netip.Addr) string {
-	ip = ip.Unmap()
-	for _, blocked := range forbiddenIPs {
-		if blocked.Contains(ip) {
-			return "ExplicitDenyRule"
-		}
-	}
-	if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
-		return "AddressRangeDenied"
-	}
-	if (len(e.prefixes) > 0 || ip.IsPrivate() || ip.IsLoopback() || !ip.IsGlobalUnicast() || carrierRange.Contains(ip)) && !e.inAllowedRange(ip) {
-		return "NoMatchingAllowRule"
-	}
-	return ""
 }
 
 func (e *Executor) inAllowedRange(ip netip.Addr) bool {
@@ -163,10 +165,18 @@ func (e *Executor) acquire(ctx context.Context, target string) (func(), bool) {
 }
 
 func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult {
+	return e.execute(ctx, target, uuid.NewString())
+}
+
+func (e *Executor) execute(ctx context.Context, target Target, executionID string) *v1.HealthResult {
 	start := time.Now().UTC()
 	check := target.Check
-	result := &v1.HealthResult{Id: uuid.NewString(), Timestamp: timestamppb.New(start), Metadata: map[string]string{"executionSource": "Core", "observer": "core"}}
+	registeredPort := target.Port
+	result := &v1.HealthResult{Id: executionID, Timestamp: timestamppb.New(start), Metadata: map[string]string{"executionSource": e.source, "observer": e.observer}}
 	d := newDiagnostic(result)
+	if e.source == localSource {
+		d.ExecutionSource = DiagnosticSource{Type: e.source, Name: e.observer}
+	}
 	defer func() {
 		result.LatencyMs = int32(time.Since(start).Milliseconds())
 		result.Metadata["receivedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
@@ -197,6 +207,12 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		return invalid("unsupported_type", "UnsupportedHealthProtocol", "This provider is unavailable.")
 	}
 	config := effectiveConfiguration(p, check.Metadata)
+	d.objective, d.providerID = config[ObjectiveKey], p.ID
+	if config["authenticationMode"] == "ExternalSecretProvider" {
+		d.AuthenticationMode = config["authenticationMode"]
+		result.Metadata["authenticationMode"] = d.AuthenticationMode
+	}
+	d.networkOnly = p.VerificationLevel == "Network"
 	if err := ValidateConfiguration(check.Type, config); err != nil {
 		return invalid("invalid_target", "InvalidConfiguration", err.Error())
 	}
@@ -223,12 +239,16 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		return invalid("invalid_target", "InvalidConfiguration", "The registered HTTP path is invalid.")
 	}
 	d.Target = DiagnosticTarget{Host: target.Address, Port: target.Port, Protocol: p.ID}
+	switch p.ID {
+	case "sql-server", "mongodb", "rabbitmq", "grpc-transport":
+		d.Target.Protocol = "tcp"
+	}
 	if p.ID == "http" && config["scheme"] == "https" {
 		d.Target.Protocol = "https"
 	}
 	d.identify(target, config)
 	d.stage(stageConfig, "Passed", "", start)
-	if target.Source != "" && target.Source != "Core" {
+	if target.Source != "" && target.Source != e.source {
 		d.ExecutionSource = DiagnosticSource{Type: "Agent", Name: "Alauda Agent"}
 		result.Metadata["executionSource"], result.Metadata["observer"] = "Agent", ""
 		d.stage(stageSource, "Failed", "AgentUnavailable", time.Now())
@@ -242,26 +262,26 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		d.stage(stageDNS, "NotApplicable", "", time.Time{})
 		d.stage(stageAddress, "NotApplicable", "", time.Time{})
 	}
-	deny := func(stage int, code, key string, started time.Time) *v1.HealthResult {
-		d.Policy = &DiagnosticPolicy{Decision: "Denied", ReasonCode: code, Setting: key}
-		d.stage(stage, "Denied", code, started)
-		fail(result, "policy_denied", "PolicyDenied", "Connection blocked by security policy.", "Unknown")
+	host, err := normalizeHost(target.Address)
+	if err != nil {
+		return invalid("invalid_target", "InvalidConfiguration", err.Error())
+	}
+	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: target.Port, Protocol: d.Target.Protocol}, EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID, Source: e.source}
+	d.EnvironmentID, d.ServiceID = scope.EnvironmentID, scope.ServiceID
+	deny := func(stage int, decision NetworkDecision, started time.Time) *v1.HealthResult {
+		d.Policy = &decision.DiagnosticPolicy
+		d.stage(stage, "Denied", decision.ReasonCode, started)
+		fail(result, "policy_denied", "PolicyDenied", decision.Message, "Unknown")
 		return result
 	}
-	if e.invalidPolicy {
-		return deny(stageDestination, "PolicyConfigurationError", "health outbound policy", policyStart)
+	unavailable := NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "PolicyUnavailable", Origin: "System"}, Message: "Current outbound policies are unavailable."}
+	snapshot, err := e.snapshot(ctx)
+	if err != nil {
+		return deny(stageDestination, unavailable, policyStart)
 	}
-	if p.ID != "dns" && len(e.ports) > 0 && !e.ports[int(target.Port)] {
-		return deny(stageDestination, "PortNotAllowed", "health.allowedPorts", policyStart)
-	}
-	host := strings.ToLower(strings.TrimSuffix(target.Address, "."))
-	if host == "metadata.google.internal" || host == "instance-data.ec2.internal" || host == "metadata.azure.internal" {
-		return deny(stageDestination, "ExplicitDenyRule", "built-in destination restrictions", policyStart)
-	}
-	if ipErr == nil {
-		if reason := e.addressDenial(ip); reason != "" {
-			return deny(stageDestination, reason, policySetting(reason), policyStart)
-		}
+	decision := e.evaluate(scope, ip, snapshot, time.Now())
+	if decision.Decision == "Denied" {
+		return deny(stageDestination, decision, policyStart)
 	}
 	d.stage(stageDestination, "Passed", "", policyStart)
 	capacityFailure := func() *v1.HealthResult {
@@ -276,7 +296,7 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		d.stage(stageAddress, "NotApplicable", "", time.Time{})
 		d.stage(stageTCP, "NotApplicable", "", time.Time{})
 		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
-		d.Policy = &DiagnosticPolicy{Decision: "Passed", ReasonCode: "ResolverOnly"}
+		d.Policy = &decision.DiagnosticPolicy
 		slot, acquired := e.acquire(ctx, "lookup:"+host)
 		if !acquired {
 			return capacityFailure()
@@ -287,13 +307,14 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		d.recordDNS(started, result)
 		return result
 	}
+	var candidates []netip.Addr
 	if ipErr != nil {
 		slot, acquired := e.acquire(ctx, "lookup:"+host)
 		if !acquired {
 			return capacityFailure()
 		}
 		started := time.Now()
-		ips, err := e.resolver.LookupNetIP(ctx, "ip", target.Address)
+		ips, err := e.resolver.LookupNetIP(ctx, "ip", host+".")
 		slot()
 		if err != nil || len(ips) == 0 {
 			dnsFailure(result, err)
@@ -303,14 +324,15 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 		d.stage(stageDNS, "Passed", "", started)
 		started = time.Now()
 		for _, resolved := range ips {
-			if reason := e.addressDenial(resolved); reason != "" {
-				return deny(stageAddress, reason, policySetting(reason), started)
+			decision = e.evaluate(scope, resolved, snapshot, time.Now())
+			if decision.Decision != "Allowed" {
+				return deny(stageAddress, decision, started)
 			}
 		}
+		candidates = ips
 		ip = ips[0]
 		d.stage(stageAddress, "Passed", "", started)
 	}
-	d.Policy = &DiagnosticPolicy{Decision: "Passed", ReasonCode: "DestinationAllowed"}
 	ip = ip.Unmap()
 	slot, acquired := e.acquire(ctx, ip.String())
 	if !acquired {
@@ -318,7 +340,85 @@ func (e *Executor) Execute(ctx context.Context, target Target) *v1.HealthResult 
 	}
 	defer slot()
 	started := time.Now()
-	p.run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext}, result)
+	// The concurrency queue may outlive a revocation. Re-read before dialing.
+	snapshot, err = e.snapshot(ctx)
+	if err != nil {
+		return deny(stageDestination, unavailable, started)
+	}
+	if len(candidates) == 0 {
+		candidates = []netip.Addr{ip}
+	}
+	for _, candidate := range candidates {
+		decision = e.evaluate(scope, candidate, snapshot, started)
+		if decision.Decision != "Allowed" {
+			return deny(stageDestination, decision, started)
+		}
+	}
+	d.Policy = &decision.DiagnosticPolicy
+	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && (e.credentials == nil || check.Id == "") {
+		credentialFail(result, secrets.Code("SecretBindingDenied"))
+		return result
+	}
+	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && e.credentials != nil && check.Id != "" {
+		var binding secrets.Binding
+		var loadErr error
+		if target.DraftBinding != nil {
+			binding = *target.DraftBinding
+		} else {
+			binding, loadErr = e.credentials.Store.SecretBinding(ctx, check.Id)
+		}
+		if loadErr == nil && binding.CheckID == "" && config["authenticationMode"] == "ExternalSecretProvider" {
+			loadErr = secrets.Code("SecretBindingDenied")
+		}
+		if loadErr != nil {
+			credentialFail(result, loadErr)
+			auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancelAudit()
+			_ = e.credentials.audit(auditCtx, target, binding, result.Id, binding.CredentialID, "", "health.authenticated.execute", string(secrets.Diagnostic(loadErr)))
+			return result
+		}
+		if binding.CheckID != "" {
+			result.Metadata["authenticationMode"] = "ExternalSecretProvider"
+			original := target
+			// Preserve the configured port for revision comparison when a check overrides it.
+			original.Port = registeredPort
+			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: e.tlsRoots}
+			secrets.Metrics.Checks.Add(1)
+			e.authenticated(ctx, x, original, scope, candidates, binding, result)
+			if d.protocolDetected {
+				d.stage(stageProtocol, "Passed", "", started)
+			}
+			auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancelAudit()
+			outcome := result.Metadata["reasonCode"]
+			if result.Success {
+				outcome = "Passed"
+			}
+			if err := e.credentials.audit(auditCtx, original, binding, result.Id, binding.CredentialID, "", "health.authenticated.execute", outcome); err != nil {
+				credentialFail(result, err)
+				d.operationalState = ""
+			}
+			if result.Success {
+				secrets.Metrics.Passed.Add(1)
+			}
+			return result
+		}
+	}
+	run := p.run
+	switch d.objective {
+	case NetworkObjective:
+		run = probeTCP
+		d.stage(stageTLS, "NotApplicable", "", time.Time{})
+	case SecureObjective:
+		if p.ID != "tls" {
+			run = probeSecureConnectivity
+		}
+	default:
+		if !tlsEnabled(p, config) {
+			d.stage(stageTLS, "NotApplicable", "", time.Time{})
+		}
+	}
+	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: e.tlsRoots}, result)
 	d.protocolResult(p, result, started)
 	return result
 }
@@ -331,7 +431,7 @@ func (x execution) dial(ctx context.Context) (net.Conn, error) {
 	if !x.diag.beginTCP(started) {
 		return nil, context.Canceled
 	}
-	conn, err := x.dialContext(ctx, "tcp", net.JoinHostPort(x.ip.String(), strconv.Itoa(int(x.Port))))
+	conn, err := address.DialPinned(ctx, x.dialContext, net.JoinHostPort(x.ip.String(), strconv.Itoa(int(x.Port))))
 	x.diag.attemptedTCP(started, err)
 	if err != nil {
 		return nil, err
@@ -343,7 +443,29 @@ func (x execution) dial(ctx context.Context) (net.Conn, error) {
 }
 
 func (x execution) tlsConfig() *tls.Config {
-	return &tls.Config{ServerName: strings.TrimSuffix(x.Address, "."), MinVersion: tls.VersionTLS12}
+	return &tls.Config{ServerName: strings.TrimSuffix(x.Address, "."), MinVersion: tls.VersionTLS12, RootCAs: x.tlsRoots}
+}
+
+func (x execution) traceTLS(ctx context.Context) context.Context {
+	var started time.Time
+	var handshake sync.Mutex
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { handshake.Lock(); started = time.Now(); handshake.Unlock() },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			handshake.Lock()
+			at := started
+			handshake.Unlock()
+			x.diag.tlsResult(at, err)
+		},
+	})
+}
+
+func (x execution) secure(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
+	start := time.Now()
+	stream := tls.Client(conn, x.tlsConfig())
+	err := stream.HandshakeContext(ctx)
+	x.diag.tlsResult(start, err)
+	return stream, err
 }
 
 func (x execution) client(h2clear bool) *http.Client {

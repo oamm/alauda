@@ -1,0 +1,38 @@
+[Unit]
+Description=Alauda credentialless monitoring agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=alauda-agent
+Group=alauda-agent
+ExecStart=/usr/local/lib/alauda-agent/alauda-agent run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/alauda-agent/identity /var/lib/alauda-agent/state
+UMask=0077
+TasksMax=96
+MemoryMax=192M
+LimitNOFILE=256
+
+[Install]
+WantedBy=multi-user.target

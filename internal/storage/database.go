@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,23 +43,25 @@ func NewDatabase(ctx context.Context, dbPath string) (*Database, error) {
 }
 
 func Open(ctx context.Context, cfg config.StorageConfig) (*Database, error) {
-	return NewStorage(ctx, cfg.Provider, cfg.Connection)
+	return newStorage(ctx, cfg.Provider, cfg.Connection, cfg.BusyTimeout)
 }
 
 func NewStorage(ctx context.Context, provider, connection string) (*Database, error) {
+	return newStorage(ctx, provider, connection, 0)
+}
+
+func newStorage(ctx context.Context, provider, connection string, busyTimeout time.Duration) (*Database, error) {
 	var driver, dsn string
 	switch provider {
 	case "postgres":
 		driver, dsn = "pgx", connection
 	case "sqlite":
-		driver, dsn = "sqlite3", sqliteDSN(connection)
-		if connection != ":memory:" && !strings.HasPrefix(connection, "file:") {
-			if dir := filepath.Dir(connection); dir != "." {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					return nil, fmt.Errorf("create SQLite data directory: %w", err)
-				}
-			}
+		var err error
+		dsn, err = sqliteDSN(connection, busyTimeout)
+		if err != nil {
+			return nil, err
 		}
+		driver = "sqlite3"
 	default:
 		return nil, fmt.Errorf("unsupported storage provider %q; supported values: postgres, sqlite", provider)
 	}
@@ -71,12 +74,6 @@ func NewStorage(ctx context.Context, provider, connection string) (*Database, er
 		// busy_timeout serialize the few concurrent writes without pool starvation.
 		db.SetMaxOpenConns(4)
 		db.SetMaxIdleConns(4)
-		for _, statement := range []string{"PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL", "PRAGMA busy_timeout = 5000"} {
-			if _, err = db.ExecContext(ctx, statement); err != nil {
-				db.Close()
-				return nil, fmt.Errorf("configure SQLite: %w", err)
-			}
-		}
 	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
@@ -85,14 +82,73 @@ func NewStorage(ctx context.Context, provider, connection string) (*Database, er
 	return &Database{db: db, provider: provider}, nil
 }
 
-func sqliteDSN(path string) string {
+func sqliteDSN(path string, busyTimeout time.Duration) (string, error) {
+	if path == "" {
+		return "", errors.New("SQLite database path is required")
+	}
 	if path == ":memory:" {
-		return "file:alauda-" + uuid.NewString() + "?mode=memory&cache=shared&_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+		path = "file:alauda-" + uuid.NewString() + "?mode=memory&cache=shared"
 	}
-	if strings.Contains(path, "?") {
-		return path + "&_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+	name, rawQuery, _ := strings.Cut(path, "?")
+	options, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", errors.New("invalid SQLite connection options")
 	}
-	return path + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+	memory := name == "file::memory:" || options.Get("mode") == "memory"
+	readOnly := options.Get("mode") == "ro" || options.Get("immutable") == "1"
+	if !memory && !readOnly && options.Get("mode") != "rw" {
+		filename := name
+		if strings.HasPrefix(name, "file:") {
+			u, err := url.Parse(name)
+			if err != nil || (u.Host != "" && u.Host != "localhost") {
+				return "", errors.New("invalid SQLite file URI")
+			}
+			filename = u.Path
+			if u.Opaque != "" {
+				filename, err = url.PathUnescape(u.Opaque)
+				if err != nil {
+					return "", errors.New("invalid SQLite file URI")
+				}
+			}
+		}
+		if err := prepareSQLiteFile(filename); err != nil {
+			return "", err
+		}
+	}
+
+	if busyTimeout <= 0 {
+		busyTimeout = 5 * time.Second
+	}
+	// Set connection-local options for every pool connection. BEGIN IMMEDIATE
+	// makes disk-backed writers wait before reading a snapshot they must update.
+	options.Del("_fk")
+	options.Set("_foreign_keys", "on")
+	options.Del("_timeout")
+	options.Set("_busy_timeout", fmt.Sprint(max(1, busyTimeout.Milliseconds())))
+	if !memory && !readOnly {
+		options.Del("_journal")
+		options.Set("_journal_mode", "WAL")
+		options.Set("_txlock", "immediate")
+	}
+	return name + "?" + options.Encode(), nil
+}
+
+func prepareSQLiteFile(filename string) error {
+	// File URIs can use /C:/ on Windows as well as drive-letter paths.
+	if len(filename) >= 3 && filename[0] == '/' && filename[2] == ':' {
+		filename = filename[1:]
+	}
+	if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
+		return fmt.Errorf("create SQLite data directory: %w", err)
+	}
+	f, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("create private SQLite database: %w", err)
+	}
+	return f.Close()
 }
 
 func (d *Database) Provider() string { return d.provider }
@@ -305,18 +361,19 @@ func dialectQuery(query, provider string) string {
 	if provider != "postgres" {
 		return query
 	}
-	query = strings.ReplaceAll(query, "julianday(latest.last_timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)", "latest.last_timestamp::timestamptz <= now() - (hc.interval_seconds * INTERVAL '1 second')")
+	query = strings.ReplaceAll(query, "julianday(latest.timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)", "latest.timestamp::timestamptz <= now() - (hc.interval_seconds * INTERVAL '1 second')")
 	query = strings.ReplaceAll(query, "CAST((julianday(?) - julianday(opened_at)) * 86400 AS INTEGER)", "CAST(EXTRACT(EPOCH FROM (?::timestamptz - opened_at::timestamptz)) AS INTEGER)")
 	query = strings.ReplaceAll(query, "julianday(COALESCE(resolved_at, ?))", "COALESCE(resolved_at::timestamptz, ?::timestamptz)")
-	query = strings.ReplaceAll(query, "julianday(COALESCE(latest.last_timestamp, hc.created_at))", "COALESCE(latest.last_timestamp::timestamptz, hc.created_at::timestamptz)")
+	query = strings.ReplaceAll(query, "julianday(COALESCE(latest.timestamp, hc.created_at))", "COALESCE(latest.timestamp::timestamptz, hc.created_at::timestamptz)")
 	ignoreConflicts := strings.Contains(query, "INSERT OR IGNORE INTO")
 	query = strings.ReplaceAll(query, "INSERT OR IGNORE INTO", "INSERT INTO")
 	if ignoreConflicts {
 		query += " ON CONFLICT DO NOTHING"
 	}
 	query = strings.ReplaceAll(query, " COLLATE NOCASE", "")
-	query = strings.ReplaceAll(query, "julianday(hr.timestamp)", "hr.timestamp::timestamptz")
-	query = strings.ReplaceAll(query, "julianday(latest.timestamp)", "latest.timestamp::timestamptz")
+	query = strings.ReplaceAll(query, "julianday(hr.timestamp)", "alauda_admin_time(hr.timestamp)")
+	query = strings.ReplaceAll(query, "julianday(latest.timestamp)", "alauda_admin_time(latest.timestamp)")
+	query = strings.ReplaceAll(query, "julianday(hr.resolved_at)", "alauda_admin_time(hr.resolved_at)")
 	query = strings.ReplaceAll(query, "julianday(?)", "?::timestamptz")
 	query = strings.ReplaceAll(query, "julianday('now')", "now()")
 	query = regexp.MustCompile(`julianday\(([a-zA-Z_][a-zA-Z0-9_.]*)\)`).ReplaceAllString(query, "$1::timestamptz")
@@ -331,6 +388,7 @@ func dialectQuery(query, provider string) string {
 	query = strings.ReplaceAll(query, "COALESCE(json_extract(hc.metadata, '$.expectedStatus'), '')", "COALESCE(hc.metadata::jsonb ->> 'expectedStatus', '')")
 	query = strings.ReplaceAll(query, "json_extract(hr.metadata, '$.status')", "(hr.metadata::jsonb ->> 'status')")
 	query = strings.ReplaceAll(query, "json_extract(hr.metadata, '$.reasonCode')", "(hr.metadata::jsonb ->> 'reasonCode')")
+	query = strings.ReplaceAll(query, "json_extract(hr.metadata, '$.checkOutcome')", "(hr.metadata::jsonb ->> 'checkOutcome')")
 	query = strings.ReplaceAll(query, "metadata = json_set(metadata, '$.resolution_reason', ?)", "metadata = jsonb_set(metadata::jsonb, '{resolution_reason}', to_jsonb(?::text))::text")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*1\b`).ReplaceAllString(query, "$1 = TRUE")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*0\b`).ReplaceAllString(query, "$1 = FALSE")

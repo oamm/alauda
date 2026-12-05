@@ -3,6 +3,9 @@
 .idea
 .ai
 .artifacts
+.cache
+.env
+.env.*
 test-results
 data
 *.db

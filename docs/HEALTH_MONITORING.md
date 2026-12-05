@@ -31,57 +31,43 @@ Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and
 
 ### Destination policy
 
-Configuration is in `health`. With `allowedNetworks: []`, the Core allows public addresses and denies private, loopback and reserved targets unless explicitly permitted. When a CIDR list is configured, it is an allowlist for both public and private destinations. Known cloud metadata addresses, link-local addresses and several transition address ranges are always denied. `allowedPorts: []` permits valid registered ports. Configure a finite port list for deployments that monitor a fixed set of protocols. `perDestination` defaults to 2 per Core. Keep the existing HTTP API rate limit enabled.
+Core uses the managed outbound evaluator for actual Health Check connections. System protections and the deployment CIDR and port restrictions take precedence over custom rules. The default policy requires explicit authorization. See [Network security and data retention](ADMINISTRATION.md) for deployment transition details, the PostgreSQL authorization workflow and offline policy evaluation.
 
-The engine validates every address returned by DNS and dials the validated address while retaining the original hostname for TLS validation. HTTP proxies and redirects are disabled. HTTP header and optional body inspection are bounded. HTTPS, TLS, and TLS-enabled gRPC and Redis checks validate the system trust chain and hostname. The form only accepts registered targets. Destination CIDRs and ports are Core-wide. Environment authorization applies to configuration, manual checks and observation reads.
+## Verification objectives and evidence
 
-The preview and scheduler share the same validation and connection pipeline. Invalid configuration is detected before DNS or TCP. Known metadata hostnames are denied before resolution. A DNS provider check uses the configured Core resolver and does not connect to the returned addresses. For other providers, DNS answers must all pass outbound policy before one authorized address is pinned for the connection. A missing allowlist match, a port restricted by `health.allowedPorts`, and a built-in denial have separate reason codes. Responses describe the decision and configuration setting without returning allowlist entries or resolved address lists.
+New checks default to Protocol availability when the adapter validates application framing. TCP-only providers default to Network reachability. The TLS certificate and DNS record adapters default to Secure connectivity and DNS resolution respectively. Existing checks without an explicit objective retain their legacy execution and aggregate status behavior. Edit an existing check and choose an objective to migrate it.
 
-#### Authorize the PostgreSQL example
+| Objective | Evidence required |
+| --- | --- |
+| Network reachability | A successful TCP connection from the selected executor |
+| Secure connectivity | A trusted TLS handshake with certificate identity and validity checks |
+| Protocol availability | A recognized response from the configured protocol, including a valid authentication challenge |
+| Operational health | A confirmed application-level operation using the endpoint criteria |
+| DNS resolution | The configured DNS record validated from the Core resolver |
 
-In the configuration file actually mounted by Alauda Core, add `192.168.0.109/32` to `health.allowedNetworks`. Preserve the entries needed by other registered destinations. If `health.allowedPorts` is already restricted, add `5432` to that list. For a dedicated Core that should check only this PostgreSQL destination over TCP port 5432, the minimal configuration is:
+Set `verificationObjective` through the editor or in health check metadata. REST create also accepts it as a top-level field. Use `NetworkReachability`, `SecureConnectivity`, `ProtocolAvailability`, `OperationalHealth` or `DNSResolution`. The provider catalogue describes compatible objectives. Where TLS is configurable, Secure connectivity requires an enabled TLS transport. Core applies outbound policy and DNS address validation before opening the socket. Network and Secure objectives stop at their respective layers. HTTP redirect following stays disabled.
 
-```yaml
-health:
-  allowedNetworks:
-    - 192.168.0.109/32
-  allowedPorts:
-    - 5432
-```
+Results separate `reachability`, `protocolAvailability`, `operationalHealth` and `checkOutcome`. An explicit objective makes legacy `success` equivalent to `checkOutcome == Passed`. The existing `status` and `healthStatus` fields describe operational health for explicit objectives. Checks that use legacy behavior keep these fields' historical meaning. The nested `evidence` object gives the achieved `verificationLevel` and ordered `verifiedCapabilities`. TCP latency and per-stage timing appear in diagnostics with null timing for unmeasured operations.
 
-Restart Core with the updated file and run **Test check** again on the registered development instance. Review the TCP and PostgreSQL stages separately. The `/32` matches only that IPv4 address. The configured port allowlist applies to every allowed destination, so another CIDR in the same Core can also use port 5432. A policy denial means reachability was never tested. A passing PostgreSQL check verifies the server's response before authentication.
-
-Administrative health changes and tests retain audit events with actor, operation and outcome. Request bodies are omitted. Report submissions store only accepted structured observations.
-
-For installations monitoring private services, add the appropriate private CIDRs before enabling these checks. Legacy HTTP and TCP checks retain their original records and history. The legacy gRPC transport check continues to measure TCP connectivity. Use the gRPC Service template for the standard health protocol.
+The Redis adapter sends PING. A RESP PONG can verify basic operational health. A valid RESP NOAUTH confirms the protocol and leaves operational health unknown. HTTP 401 confirms HTTP and indicates an authentication challenge. HTTP 403 confirms HTTP and indicates authorization denial. A configured health operation must meet its response criteria to establish operational health. The PostgreSQL probe verifies the SSLRequest response, while MySQL interprets its initial handshake. SQL Server, MongoDB, RabbitMQ and legacy gRPC transport checks support network reachability. These checks use credentialless operations.
 
 ## Aggregation and history
 
-A version 1 check evaluates its own consecutive successes and failures. Critical failures can make the instance Unhealthy, warning failures produce Degraded after confirmation, and informational checks do not affect effective health. The first successful functional observation can establish health. Recovering from a confirmed failure requires the configured success streak. An authentication challenge, a blocked target, or an expired observation cannot establish health. The freshness window for direct observations is the greater of five minutes and three configured intervals.
+The administrator sees the check outcome in Health Checks and Health Results. Operational health drives service and instance status and topology node colors. Failed DNS, TCP and TLS observations are evidence about the monitoring path. Confirmed application-level failures can change operational health and open incidents. A successful network objective leaves operational health unknown. Verified incident recovery requires operational evidence for evidence-based checks.
 
-A successful network, protocol or certificate check appears as a successful check at that verification level. Only a functional check can establish effective Healthy status for a version 1 policy. Older checks preserve their previous aggregate semantics.
+Explicit objective results preserve independently verified capabilities, the diagnostic code and outcome in result metadata. Historical rows without that evidence keep their original interpretation. Availability calculations use operational observations. Retention aggregates use explicit check outcomes when present, with older rows retaining their previous classification.
 
-A single failed instance does not make a service with healthy peers Unhealthy. The effective service signal comes from direct checks. Consumer observations remain separate and show their reporter, latency, validity, and diagnostic reason. A consumer's failure cannot overwrite the target or create an incident for it.
+## Application reports
 
-Service Availability uses normalized direct observations and exposes monitoring coverage alongside observed availability. A result covers at most one configured interval or until its next observation. Unknown, Pending, Disabled and informational results contribute no coverage. Failed or degraded results within covered periods reduce observed availability. The newest 10,000 samples bound this calculation. Windows that may be incomplete due to that query limit omit the estimate. Existing incident-based API values are retained for older clients.
+1. Create an application key with `health.report` limited to the reporter environment.
+2. Bind it with `POST /api/v1/health/reporter-bindings` using `applicationKeyId`, the reporter's `instanceId` and optional `targetServiceIds`. The new binding permits the reporter's own service and the explicitly listed service IDs in the same environment. Set `evidenceTtlSeconds` between 60 and 3600. The default is 300.
+3. Submit `POST /api/v1/health/reports` using the registered reporter service, instance and environment names. Supply the observation timestamp and up to 32 check observations. A contextual result declares `verificationLevel` as `Operational` for confirmed operational health or `None` for unknown health. Optional target instance and endpoint IDs must resolve inside the authorized service and environment. Display messages are derived from the enumerated reason code.
+4. Review recent reports in Service Details and the complete paginated panel in the consumer observations section. Topology annotates existing discovery relationships with recent observations. Core, application identity, target scope and freshness remain distinct. Expired evidence is shown as Stale and does not affect the effective service state.
 
-New scheduled and explicitly persisted results retain the structured diagnostic in the existing `health_results.metadata` column. No schema migration or historical backfill is required. Older results display their original summary and indicate when detailed diagnostics are unavailable. Health Results and the health-check catalogue treat blocked observations as Unknown, independently of unsuccessful TCP and protocol checks.
+A bound application key can send one new batch per ten seconds. Replayed or older timestamps are ignored. Core rejects timestamps more than two minutes old or 30 seconds ahead, and limits each key to 128 stored check relationships. Accepted batches are logged with the key ID, environment and count. Credentials, raw responses and arbitrary diagnostic text are excluded from the payload.
 
-The structured verification level describes what the execution proved. For example, a PostgreSQL response that fails protocol validation can still have `networkReachability: Reachable` and `verificationLevel: TCP`. A denied check has `healthStatus: Unknown`, `executionStatus: Blocked`, `networkReachability: NotVerified`, `verificationLevel: None` and no network latency. Configuration and policy errors use sanitized messages, and legacy clients can continue reading the original preview fields.
+Migration 033 adds scope, expiry configuration, target identity and evidence level to report storage. An existing binding keeps its legacy same-environment behavior for the legacy payload until an administrator rebinds it. Contextual observations for another service require an explicit target grant. Legacy observations keep unknown verification levels. The Application health observations retention policy removes expired rows after the configured window and starts paused.
 
-## Reported Health setup
+Use the optional method `Health.ReportDependencyHealthAsync` in the separate .NET SDK to submit a result measured by your own application. Core remains the only supported direct executor. An unavailable agent request reports a blocked execution and leaves the destination untouched.
 
-1. Create an Alauda application key with `health.report` and restrict it to the reporter's environment.
-2. As an unrestricted Alauda administrator, call `POST /api/v1/health/reporter-bindings` with `applicationKeyId` and the registered `instanceId`.
-3. The application calls `POST /api/v1/health/reports` with that key. Reporter service, instance and environment are canonical registered keys. Each target must already be deployed in the same environment. Use the reporting service itself as the target for application self-observations.
-4. Use `GET /api/v1/services/{serviceKey}/health-observations?environment=stg` or the service's Health tab to inspect observations. This view returns the 100 latest rows within the authorized scope. Topology annotates existing discovery edges for readers with `health.read`, using fresh observations for the same canonical endpoints and environment. Where reports disagree it marks the discrepancy and identifies the latest reporter. Reports never create topology edges.
-
-The report body takes at most 32 checks, accepts only documented fields and enumerated reasons, and rejects arbitrary diagnostics. The reporting key can publish one new batch per ten seconds. Replayed or older batches are ignored. Each key has up to 128 retained check relationships. Latest observations expire five minutes after they are observed and are pruned using `health.resultRetentionHours` on Core startup. See [Public API](PUBLIC_API.md) and the OpenAPI document for route schemas.
-
-The optional .NET companion project `Alauda.HealthReporting` integrates with Microsoft `IHealthCheckPublisher`. It publishes explicitly mapped native checks and sends only names, registered identities, status, duration and a safe reason code.
-
-## Operational limits
-
-This repository has no Alauda Agent registration, dispatch or observation transport. Core and Reported Health run independently. The provider catalogue and result provenance model can be reused by an agent integration. The console only displays available execution sources.
-
-Scoped policy administration uses name-based create and update. The current console requires a registered reference instance to test and save a policy. It does not include a dedicated policy inventory or a control to clear local suppressions. Registered targets are supported. Custom destinations, per-environment CIDR ACLs and maintenance state are outside the current implementation.
+For authenticated operational checks, see [External secret providers](EXTERNAL_SECRET_PROVIDERS.md) for deployment profiles, approval, supported operations and diagnostics.

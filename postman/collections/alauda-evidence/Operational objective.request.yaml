@@ -1,0 +1,23 @@
+$kind: http-request
+name: Redis authentication challenge leaves operational outcome unknown
+method: POST
+order: 2000
+url: '{{baseUrl}}/api/v1/health/test/run'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |
+    {"instanceId":"{{instanceId}}","endpointId":"{{endpointId}}","type":"redis","timeoutSeconds":3,"metadata":{"tls":"false","verificationObjective":"OperationalHealth"}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The operational objective preserves confirmed protocol evidence", () => {
+        pm.response.to.have.status(200);
+        const e = pm.response.json().evidence;
+        pm.expect(e.checkOutcome).to.equal("Unknown");
+        pm.expect(e.protocolAvailability).to.equal("Detected");
+        pm.expect(e.operationalHealth).to.equal("Unknown");
+        pm.expect(e.authenticationRequired).to.be.true;
+      });

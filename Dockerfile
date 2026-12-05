@@ -12,7 +12,7 @@ COPY web .
 RUN npm run build
 
 # Stage 2: Backend build
-FROM golang:1.25-alpine AS backend-builder
+FROM golang:1.26.11-alpine AS backend-builder
 
 WORKDIR /app
 
@@ -42,7 +42,22 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
     -o alauda ./cmd/registryctl
 
 # Stage 3: Runtime
-FROM alpine:3.18
+FROM golang:1.26.11-alpine AS executor-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/alauda-executor ./cmd/alauda-executor
+COPY internal ./internal
+COPY gen ./gen
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /alauda-executor ./cmd/alauda-executor
+
+FROM scratch AS executor
+COPY --from=executor-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=executor-builder /alauda-executor /alauda-executor
+USER 65532:65532
+ENTRYPOINT ["/alauda-executor"]
+
+FROM alpine:3.23 AS core
 
 WORKDIR /app
 
@@ -62,9 +77,10 @@ RUN ln -s /usr/local/bin/alauda /usr/local/bin/registryctl
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
 # Create data directory
-RUN mkdir -p /data && chown -R registry:registry /data
+RUN install -d -m 0700 -o registry -g registry /data
 
-ENV REGISTRY_BOOTSTRAP_CREDENTIAL_PATH=/data/bootstrap-admin-credential
+ENV REGISTRY_STORAGE_PATH=/data/alauda.db \
+    REGISTRY_BOOTSTRAP_CREDENTIAL_PATH=/data/bootstrap-admin-credential
 
 USER registry
 

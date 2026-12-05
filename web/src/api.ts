@@ -215,6 +215,7 @@ export type HealthCheck = {
 };
 
 export type HealthCheckRecord = HealthCheck & {
+  latestEvidence?: HealthEvidence;
   type: string;
   serviceId: string;
   service: string;
@@ -559,6 +560,27 @@ export const credentialCapabilities = [
   "incident.read",
   "incident.resolve",
   "events.read",
+  "security.policies.read",
+  "security.policies.create",
+  "security.policies.update",
+  "security.policies.delete",
+  "security.policies.evaluate",
+  "security.audit.read",
+  "secrets.read",
+  "secrets.providers.manage",
+  "secrets.references.manage",
+  "secrets.bindings.approve",
+  "secrets.use",
+  "secrets.execute",
+  "settings.read",
+  "retention.read",
+  "retention.update",
+  "retention.preview",
+  "retention.activate",
+  "retention.execute",
+  "maintenance.read",
+  "maintenance.configure",
+  "maintenance.execute",
   "admin",
 ] as const;
 
@@ -619,7 +641,7 @@ async function responseError(
   }
 }
 
-async function restRequest<T>(
+export async function restRequest<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
@@ -1124,6 +1146,7 @@ export async function queryHealthChecks(
 }
 
 export type HealthProvider = {
+  verificationObjectives?: string[]; defaultVerificationObjective?: string;
   id: string; type: string; name: string; category: string; description: string;
   verificationLevel: string; suggestedName: string; intervalSeconds: number; timeoutSeconds: number;
   failureThreshold: number; recoveryThreshold: number;
@@ -1131,10 +1154,25 @@ export type HealthProvider = {
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[]}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;agentAdministration?:boolean}>("/api/v1/health/providers", {signal});
 }
 
+export type HealthEvidence = {
+  verificationObjective: string;
+  verificationLevel: string;
+  verifiedCapabilities: string[];
+  reachability: string;
+  protocolAvailability: string;
+  operationalHealth: string;
+  checkOutcome: string;
+  diagnosticCode: string;
+  authenticationRequired: boolean;
+  tlsValidation: string;
+};
+
 export type HealthDiagnostic = {
+  authenticationMode?:string; credentialDiagnostic?: {stage:string;classification:string;recommendedAction:string;retryable:boolean};
+  evidence?: HealthEvidence;
   healthStatus: string;
   executionStatus: string;
   reasonCode: string;
@@ -1145,7 +1183,9 @@ export type HealthDiagnostic = {
   networkLatencyMs: number | null;
   target: { host?: string; port?: number; protocol?: string };
   executionSource: { type: string; name: string; agentId?: string };
-  policy?: { decision: string; reasonCode: string; setting?: string };
+  environmentId?: string;
+  serviceId?: string;
+  policy?: { decision: string; reasonCode: string; setting?: string; policyOrigin?: string; policyVersion?: string; matchedRuleId?: string; matchedRuleName?: string };
   stages: { name: string; status: string; reasonCode?: string; durationMs?: number }[];
   recommendedActionCode?: string;
   executionId: string;
@@ -1157,15 +1197,18 @@ export type HealthPreview = {
   status: string; reasonCode: string; message: string; executionSource: string;
   verificationLevel: string; durationMs: number; checkedAt?: string;
   diagnostics?: HealthDiagnostic;
+  evidence?: HealthEvidence;
 };
 
 export function testHealthCheck(input: {
+  credentialMapping?: {credentialId:string;credentialRevision:string;usernameId:string;usernameRevision:string};
   instanceId: string; endpointId: string; type: string; timeoutSeconds: number; intervalSeconds?: number; metadata: Record<string, string>;
 }, signal?: AbortSignal) {
   return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input), signal});
 }
 
 export type HealthObservation = {
+  targetInstanceId?: string; targetEndpointId?: string; verificationLevel?: string; freshness?: string; evidenceSource?: string; operationalHealth?: string; diagnosticMessage?: string;
   reporterService: string; reporterInstance: string; targetService: string; name: string; environment: string;
   status: string; durationMs: number; observedAt: string; expiresAt: string; reasonCode: string;
 };

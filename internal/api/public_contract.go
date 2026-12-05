@@ -102,8 +102,8 @@ type publicResolveResponse struct {
 	ResolvedValue string                `json:"resolvedValue,omitempty"`
 }
 
-func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker, limits config.ServiceTopologyConfig, executor *health.Executor) {
-	api := &publicContractAPI{db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker, topologyLimits: limits, healthExecutor: executor}
+func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker, limits config.ServiceTopologyConfig, executor *health.Executor, writers []config.RegistryWriter) {
+	api := &publicContractAPI{registryWriters: writers, db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker, topologyLimits: limits, healthExecutor: executor}
 	mux.HandleFunc("/api/v1/services", api.servicesList)
 	mux.HandleFunc("/api/v1/services/", api.serviceResource)
 	mux.HandleFunc("/api/v1/service-categories", api.serviceCategories)
@@ -113,14 +113,15 @@ func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insigh
 }
 
 type publicContractAPI struct {
-	db             *storage.Database
-	runtime        *storage.RuntimeRepository
-	services       *storage.ServiceRepository
-	environments   *storage.EnvironmentRepository
-	insights       insightsOptions
-	tracker        *discovery.Tracker
-	topologyLimits config.ServiceTopologyConfig
-	healthExecutor *health.Executor
+	registryWriters []config.RegistryWriter
+	db              *storage.Database
+	runtime         *storage.RuntimeRepository
+	services        *storage.ServiceRepository
+	environments    *storage.EnvironmentRepository
+	insights        insightsOptions
+	tracker         *discovery.Tracker
+	topologyLimits  config.ServiceTopologyConfig
+	healthExecutor  *health.Executor
 }
 
 func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +310,9 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		publicError(w, 403, "permission_denied", "Credential is not authorized for this environment.", nil)
 		return
 	}
+	if !a.authorizeRegistryWriter(w, r, service.Id, env.Id) {
+		return
+	}
 	if !env.Enabled {
 		publicError(w, 409, "environment_disabled", "Environment is disabled.", nil)
 		return
@@ -347,6 +351,10 @@ func publicLookupError(w http.ResponseWriter, err error, code, detail string) {
 	}
 }
 func publicStorageError(w http.ResponseWriter, err error) {
+	if errors.Is(err, storage.ErrAdminPermission) {
+		publicError(w, 403, "permission_denied", "Credential authorization is required.", nil)
+		return
+	}
 	switch storage.ClassifyError(err) {
 	case storage.ErrorInvalid:
 		publicError(w, 400, "validation_failed", "Resource fields failed validation.", nil)
@@ -377,6 +385,9 @@ func (a *publicContractAPI) deregister(w http.ResponseWriter, r *http.Request, s
 	}
 	if !environmentAllowed(r, env.GetId()) {
 		publicError(w, http.StatusForbidden, "permission_denied", "Application key is not authorized for this environment.", nil)
+		return
+	}
+	if !a.authorizeRegistryWriter(w, r, service.Id, env.Id) {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)

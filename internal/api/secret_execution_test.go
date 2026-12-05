@@ -1,0 +1,230 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/secrets"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
+	f := newPublicFixture(t)
+	const canary = "fixture-password-7z9"
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previousLogger)
+	spans := tracetest.NewInMemoryExporter()
+	tracer := trace.NewTracerProvider(trace.WithSyncer(spans))
+	previousTracer := otel.GetTracerProvider()
+	otel.SetTracerProvider(tracer)
+	defer otel.SetTracerProvider(previousTracer)
+	defer func() {
+		traceData := fmt.Sprint(spans.GetSpans())
+		for _, s := range []string{canary, "test-bootstrap", "test-provider-session"} {
+			if strings.Contains(logs.String(), s) || strings.Contains(traceData, s) {
+				t.Error("credential leaked into logs or traces")
+			}
+		}
+	}()
+	var gets atomic.Int32
+	inf := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/universal-auth/login":
+			fmt.Fprint(w, `{"accessToken":"test-provider-session","expiresIn":600,"tokenType":"Bearer"}`)
+		case "/api/v4/secrets/MONITOR":
+			gets.Add(1)
+			fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/redis","secretKey":"MONITOR","secretValue":"%s","type":"shared"}}`, canary)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer inf.Close()
+	redis, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: inf.TLS.Certificates})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer redis.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := redis.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		auth := fmt.Sprintf("*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(canary), canary)
+		buf := make([]byte, len(auth))
+		if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != auth {
+			t.Error("Redis received an invalid AUTH")
+			return
+		}
+		io.WriteString(conn, "+OK\r\n")
+		var ping [14]byte
+		if _, err = io.ReadFull(conn, ping[:]); err != nil || string(ping[:]) != "*1\r\n$4\r\nPING\r\n" {
+			t.Error("expected PING")
+			return
+		}
+		io.WriteString(conn, "+PONG\r\n")
+	}()
+	defer func() { redis.Close(); <-done }()
+	port := redis.Addr().(*net.TCPAddr).Port
+	p := secrets.Profile{ID: "deployment", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_FIXTURE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_FIXTURE_SECRET"}
+	t.Setenv(p.ClientIDEnv, "test-client")
+	t.Setenv(p.ClientSecretEnv, "test-bootstrap")
+	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
+	cfg.Server.DevMode = true
+	cfg.SecretProviders.EnableDevelopmentResolution = true
+	cfg.SecretProviders.AuthenticationProfiles = []secrets.Profile{p}
+	roots := x509.NewCertPool()
+	roots.AddCert(inf.Certificate())
+	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
+	f.mux = http.NewServeMux()
+	RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
+	req := func(method, path string, input any, code int, out any) {
+		t.Helper()
+		var body string
+		if input != nil {
+			raw, _ := json.Marshal(input)
+			body = string(raw)
+		}
+		w := f.request(method, path, body)
+		if w.Code != code {
+			t.Fatalf("%s %s returned %d: %.500s", method, path, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), canary) || strings.Contains(w.Body.String(), "test-bootstrap") || strings.Contains(w.Body.String(), "test-provider-session") {
+			t.Fatal("API leaked credential")
+		}
+		if out != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"redis","address":"127.0.0.1"},"endpoints":[{"name":"redis","kind":"redis","port":%d}]}`, port)))
+	provider := secrets.Provider{Name: "Production", Profile: p.ID, Endpoint: inf.URL, Project: "project", Path: "/redis", Environment: f.environmentID, Source: "Core", Enabled: true, Timeout: 3}
+	req("POST", providersPath, provider, 200, &provider)
+	reference := secrets.Reference{Name: "Monitoring password", ProviderID: provider.ID, Project: "project", ProviderEnvironment: "prod", Key: "MONITOR", Path: "/redis", Enabled: true, Role: "credential", Destination: secrets.Destination{Protocol: "redis", Host: "127.0.0.1", Port: port, Source: "Core", Service: f.serviceID, Environment: f.environmentID, Operation: "RedisPing"}}
+	req("POST", referencesPath, reference, 200, &reference)
+	req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
+	checks := registerRoute + "/redis/health-checks"
+	req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, 201, nil)
+	var id string
+	if err = f.db.QueryRow(context.Background(), "SELECT id FROM health_checks WHERE instance_id=?", reg.Instance.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Configuration string            `json:"configurationRevision"`
+		Updated       string            `json:"checkUpdatedAt"`
+		Choices       []referenceChoice `json:"choices"`
+	}
+	req("GET", bindingsPath+"/"+id, nil, 200, &state)
+	choicesInput := map[string]any{"type": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
+	var choices struct{ Items []referenceChoice }
+	req("POST", bindingsPath+"/choices", choicesInput, 200, &choices)
+	invalidDraft := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 1, Metadata: map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: "not-a-reference"}}
+	req("POST", "/api/v1/health/test/run", invalidDraft, 400, nil)
+	invalidDraft.CredentialMapping.CredentialID = reference.ID
+	invalidDraft.CredentialMapping.UsernameID = "unregistered"
+	req("POST", "/api/v1/health/test/run", invalidDraft, 400, nil)
+	invalidDraft.CredentialMapping = nil
+	invalidDraft.CheckID = "missing"
+	req("POST", "/api/v1/health/test/run", invalidDraft, 400, nil)
+	if gets.Load() != 0 {
+		t.Fatal("invalid draft caused secret retrieval")
+	}
+	if len(choices.Items) != 1 || choices.Items[0].ID != reference.ID {
+		t.Fatal("authorized mapping missing from configuration preview")
+	}
+	if len(state.Choices) != 1 {
+		t.Fatal("missing compatible reference")
+	}
+	req("PUT", bindingsPath+"/"+id, secrets.Binding{CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}, 200, nil)
+	var result struct {
+		Evidence health.Evidence `json:"evidence"`
+	}
+	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
+	if result.Evidence.Outcome != "Passed" || result.Evidence.Operational != "Healthy" || gets.Load() != 1 {
+		t.Fatalf("evidence: %+v", result.Evidence)
+	}
+	reference.Enabled = false
+	req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
+	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
+	if result.Evidence.Operational != "Unknown" || gets.Load() != 1 {
+		t.Fatal("revoked reference resolved")
+	}
+	var providers struct{ Items []secrets.Provider }
+	req("GET", providersPath+"?environment="+f.environmentID, nil, 200, &providers)
+	if len(providers.Items) != 1 || providers.Items[0].ID != provider.ID {
+		t.Fatal("incorrect provider scope")
+	}
+	req("GET", providersPath+"?source=Agent", nil, 200, &providers)
+	if len(providers.Items) != 0 {
+		t.Fatal("provider leaked across executor filter")
+	}
+	req("GET", providersPath+"/profiles", nil, 200, nil)
+	req("POST", providersPath+"/test", provider, 200, nil)
+	req("POST", providersPath+"/"+provider.ID+"/test", map[string]any{"revision": provider.Revision - 1}, 409, nil)
+	req("POST", providersPath+"/"+provider.ID+"/test", map[string]any{"revision": provider.Revision}, 200, nil)
+	req("GET", providersPath+"/"+provider.ID+"/usages", nil, 200, nil)
+	req("GET", referencesPath+"/"+reference.ID+"/usages", nil, 200, nil)
+	var refs struct{ Items []secrets.Reference }
+	req("GET", referencesPath+"?provider="+provider.ID, nil, 200, &refs)
+	if len(refs.Items) != 1 || refs.Items[0].UsedBy != 1 || refs.Items[0].Approval != "" {
+		t.Fatal("incorrect disabled reference projection")
+	}
+	var access struct{ Result string }
+	req("POST", referencesPath+"/"+reference.ID+"/test", map[string]any{"revision": reference.Revision}, 200, &access)
+	if access.Result == "Passed" || gets.Load() != 1 {
+		t.Fatal("disabled reference was used")
+	}
+	req("DELETE", referencesPath+"/"+reference.ID, reference, 409, nil)
+	req("DELETE", providersPath+"/"+provider.ID, provider, 409, nil)
+	var binding struct {
+		Binding secrets.Binding
+		Stale   bool
+	}
+	req("GET", bindingsPath+"/"+id, nil, 200, &binding)
+	if !binding.Stale {
+		t.Fatal("disabled mapping should be stale")
+	}
+	req("DELETE", bindingsPath+"/"+id, map[string]any{"revision": binding.Binding.Revision}, 200, nil)
+	req("DELETE", referencesPath+"/"+reference.ID, reference, 200, nil)
+	req("DELETE", providersPath+"/"+provider.ID, provider, 200, nil)
+	for _, query := range []string{"SELECT document FROM secret_providers", "SELECT document FROM secret_references", "SELECT document FROM health_secret_bindings", "SELECT metadata FROM health_checks", "SELECT metadata FROM health_results", "SELECT COALESCE(changes,'') FROM audit_logs"} {
+		rows, err := f.db.Query(context.Background(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var raw string
+			if err = rows.Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range []string{canary, "test-provider-session", "test-bootstrap"} {
+				if strings.Contains(raw, s) {
+					t.Fatal("persistent credential found", query)
+				}
+			}
+		}
+		rows.Close()
+	}
+}

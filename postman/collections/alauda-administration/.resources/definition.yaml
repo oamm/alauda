@@ -1,0 +1,10 @@
+$kind: collection
+name: Alauda administration
+description: Read-only contract checks for an isolated Alauda installation.
+variables:
+  baseUrl: http://127.0.0.1:19872
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{adminToken}}'

@@ -21,19 +21,21 @@ type Field struct {
 }
 
 type Definition struct {
-	ID                string  `json:"id"`
-	Type              string  `json:"type"`
-	Name              string  `json:"name"`
-	Category          string  `json:"category"`
-	Description       string  `json:"description"`
-	VerificationLevel string  `json:"verificationLevel"`
-	Fields            []Field `json:"fields"`
-	IntervalSeconds   int     `json:"intervalSeconds"`
-	TimeoutSeconds    int     `json:"timeoutSeconds"`
-	FailureThreshold  int     `json:"failureThreshold"`
-	RecoveryThreshold int     `json:"recoveryThreshold"`
-	SchemaVersion     int     `json:"schemaVersion"`
-	SuggestedName     string  `json:"suggestedName"`
+	ID                string   `json:"id"`
+	Type              string   `json:"type"`
+	Name              string   `json:"name"`
+	Category          string   `json:"category"`
+	Description       string   `json:"description"`
+	VerificationLevel string   `json:"verificationLevel"`
+	Fields            []Field  `json:"fields"`
+	IntervalSeconds   int      `json:"intervalSeconds"`
+	TimeoutSeconds    int      `json:"timeoutSeconds"`
+	FailureThreshold  int      `json:"failureThreshold"`
+	RecoveryThreshold int      `json:"recoveryThreshold"`
+	SchemaVersion     int      `json:"schemaVersion"`
+	Objectives        []string `json:"verificationObjectives"`
+	DefaultObjective  string   `json:"defaultVerificationObjective"`
+	SuggestedName     string   `json:"suggestedName"`
 }
 
 type provider struct {
@@ -89,6 +91,7 @@ func providerFor(typ v1.HealthCheckType) (provider, bool) {
 func Definitions() []Definition {
 	items := make([]Definition, 0, len(providers))
 	for _, p := range providers {
+		p.Objectives, p.DefaultObjective = objectives(p), defaultObjective(p)
 		items = append(items, p.Definition)
 	}
 	return items
@@ -130,9 +133,15 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	if !ok {
 		return &ConfigurationError{"type", "unsupported health check provider"}
 	}
-	allowed := map[string]Field{"impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}, "policyVersion": {Options: []string{"1"}}}
+	if err := validateObjective(p, data); err != nil {
+		return err
+	}
+	allowed := map[string]Field{ObjectiveKey: {}, "impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}, "policyVersion": {Options: []string{"1"}}}
 	if p.ID != "dns" {
 		allowed["portOverride"] = Field{}
+	}
+	if p.ID == "redis" || p.ID == "postgres" || p.ID == "https" || p.ID == "http" {
+		allowed["authenticationMode"] = Field{Options: []string{"None", "ExternalSecretProvider"}}
 	}
 	for _, f := range p.Fields {
 		allowed[f.Key] = f
@@ -214,7 +223,7 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 // Stored legacy checks can contain fields from other providers and internal
 // inheritance metadata. Validate the settings used by the current provider.
 func effectiveConfiguration(p provider, data map[string]string) map[string]string {
-	keys := []string{"impact", "latencyWarningMs", "jitterSeconds", "policyVersion"}
+	keys := []string{ObjectiveKey, "impact", "latencyWarningMs", "jitterSeconds", "policyVersion", "authenticationMode"}
 	if p.ID != "dns" {
 		keys = append(keys, "portOverride")
 	}

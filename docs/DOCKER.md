@@ -5,37 +5,18 @@ The production image contains the registry server and the public CLI.
 ```bash
 docker build -t alauda/service-registry:latest .
 docker run --rm -p 9700:9700 -v alauda-data:/data \
-  -e ALAUDA_STORAGE_PROVIDER=sqlite \
-  -e ALAUDA_DATABASE_URL=/data/alauda.db \
   alauda/service-registry:latest
 ```
 
-The standalone example selects SQLite for a single-node deployment. For PostgreSQL, set `ALAUDA_STORAGE_PROVIDER=postgres` and either `ALAUDA_DATABASE_URL` or the component environment variables shown below. The container does not start or provision PostgreSQL.
-
-For a database that already exists outside the Alauda container, point the host at an address reachable from inside Docker. On Docker Desktop, `host.docker.internal` reaches the host machine. On Linux Docker Engine, add the host-gateway mapping:
+The image defaults to SQLite at `/data/alauda.db` for a single-node deployment. For external PostgreSQL, supply `ALAUDA_DATABASE_URL` through your deployment environment. Use a hostname reachable from the container that matches the server certificate, `sslmode=verify-full` and a trusted CA. Percent-encode special characters in URL credentials.
 
 ```bash
-docker run --name alauda -p 9700:9700 -d \
-  --add-host=host.docker.internal:host-gateway \
-  -e ALAUDA_STORAGE_PROVIDER=postgres \
-  -e ALAUDA_POSTGRES_HOST=host.docker.internal \
-  -e ALAUDA_POSTGRES_PORT=5432 \
-  -e ALAUDA_POSTGRES_USER=elephas \
-  -e 'ALAUDA_POSTGRES_PASSWORD=15Qx(8qo<%,2' \
-  -e ALAUDA_POSTGRES_DATABASE=alauda \
-  -e ALAUDA_POSTGRES_SSLMODE=disable \
-  oamm/alauda:latest
+docker run --name alauda -p 9700:9700 -v alauda-data:/data -d \
+  -e ALAUDA_STORAGE_PROVIDER=postgres -e ALAUDA_DATABASE_URL \
+  alauda/service-registry:latest
 ```
 
-The component variables avoid manual URL encoding for passwords. If you prefer a single URL, percent-encode special characters and use the same reachable host:
-
-```bash
-docker run --name alauda -p 9700:9700 -d \
-  --add-host=host.docker.internal:host-gateway \
-  -e ALAUDA_STORAGE_PROVIDER=postgres \
-  -e 'ALAUDA_DATABASE_URL=postgres://elephas:15Qx%288qo%3C%25%2C2@host.docker.internal:5432/alauda?sslmode=disable' \
-  oamm/alauda:latest
-```
+The image also supports the `ALAUDA_POSTGRES_*` component variables. [Configuration reference](CONFIGURATION.md) ? [Compose options](DEVELOPMENT.md#docker-compose)
 
 On first production startup, the container writes the one-time root bootstrap credential to `/data/bootstrap-admin-credential`. Mount `/data` to persist it, or read it directly from the running container:
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/company/service-registry/internal/problem"
+	"github.com/company/service-registry/internal/secrets"
 	"net/http"
 	"strings"
 )
@@ -27,15 +28,17 @@ func Middleware(enabled bool, service *Service, next http.Handler) http.Handler 
 }
 
 func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string, next http.Handler) http.Handler {
-	if !enabled {
-		return next
-	}
+
 	if cookieName == "" {
 		cookieName = "alauda_session"
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if !enabled || service == nil {
+			problem.Write(w, 503, "temporarily_unavailable", "Authentication is not configured.", nil)
 			return
 		}
 		secret := bearerToken(r.Header.Get("Authorization"))
@@ -73,6 +76,18 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 			return
 		}
 		required := RequiredScope(r.Method, r.URL.Path)
+		if principal.ApplicationKeyID != "" || principal.Role == RoleAutomation {
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/services/"), "/")
+			runtimeRegistration := strings.HasPrefix(r.URL.Path, "/api/v1/services/") && len(parts) >= 2 && parts[1] == "instances" && (r.Method == http.MethodPost && len(parts) == 2 || r.Method == http.MethodDelete && len(parts) == 3)
+			if required == ScopeRegistryWrite && !runtimeRegistration || strings.HasPrefix(r.URL.Path, "/api/v1/auth/") && required == ScopeAdmin {
+				writeAuthError(w, 403, "operation requires administrative user identity")
+				return
+			}
+		}
+		if r.URL.Path == "/registry.v1.IncidentService/VerifyIncidentRecovery" && !HasScope(principal.Scopes, ScopeHealthExecute) {
+			writeAuthError(w, 403, "health execution scope is required")
+			return
+		}
 		documentation := false
 		if r.Method == http.MethodGet && (r.URL.Path == "/openapi.json" || r.URL.Path == "/swagger") {
 			for _, capability := range []Scope{ScopeRead, ScopeDiscoveryRead, ScopeRegistryRead, ScopeHealthRead, ScopeIncidentRead, ScopeEventsRead} {
@@ -83,15 +98,30 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 			writeAuthError(w, http.StatusForbidden, "insufficient scope")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), principal)))
+		ctx := WithPrincipal(r.Context(), principal)
+		actor := principal.UserID
+		if actor == "" {
+			actor = principal.ApplicationKeyID
+		}
+		if actor == "" {
+			actor = principal.TokenID
+		}
+		ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: actor, Execute: actor != "" && HasScope(principal.Scopes, "secrets.execute") && HasScope(principal.Scopes, "secrets.use")})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 func RequiredScope(method, path string) Scope {
+	if path == "/metrics" {
+		return ScopeMetricsRead
+	}
+	if AdministrationPath(path) {
+		return administrationScope(method, path)
+	}
 	if strings.HasPrefix(path, "/api/v1/auth/users") || strings.HasPrefix(path, "/api/v1/auth/tokens") || strings.HasPrefix(path, "/api/v1/auth/application-keys") || strings.HasPrefix(path, "/api/v1/auth/sessions") {
 		return ScopeAdmin
 	}
-	if strings.HasPrefix(path, "/api/v1/audit-logs") || strings.HasPrefix(path, "/api/v1/alerts/") || strings.Contains(path, "AlertService/") {
+	if strings.HasPrefix(path, "/api/v1/audit-logs") || strings.HasPrefix(path, "/api/v1/alerts/") || strings.HasPrefix(path, "/registry.v1.AlertService/") {
 		return ScopeAdmin
 	}
 	if strings.HasPrefix(path, "/api/v1/discovery/") {
@@ -100,7 +130,7 @@ func RequiredScope(method, path string) Scope {
 	if path == "/api/v1/service-categories/assign" {
 		return ScopeBulkAssignCategory
 	}
-	if strings.HasPrefix(path, "/api/v1/services/") && strings.HasSuffix(path, "/category") {
+	if strings.HasPrefix(path, "/api/v1/services/") && strings.Count(strings.TrimPrefix(path, "/api/v1/services/"), "/") == 1 && strings.HasSuffix(path, "/category") {
 		return ScopeAssignCategory
 	}
 	if path == "/api/v1/service-categories" || strings.HasPrefix(path, "/api/v1/service-categories/") {
@@ -117,14 +147,33 @@ func RequiredScope(method, path string) Scope {
 			return ScopeCategoriesRead
 		}
 	}
-	read := method == http.MethodGet || strings.Contains(path, "/Get") || strings.Contains(path, "/List") || strings.Contains(path, "/Watch")
+	// Only the generated RPC procedure segment determines its operation. REST keys are data.
+	rpcService, procedure, isRPC := strings.Cut(strings.TrimPrefix(path, "/registry.v1."), "/")
+	isRPC = isRPC && strings.HasPrefix(path, "/registry.v1.") && !strings.Contains(procedure, "/")
+	read := !isRPC && method == http.MethodGet || isRPC && (strings.HasPrefix(procedure, "Get") || strings.HasPrefix(procedure, "List") || strings.HasPrefix(procedure, "Watch"))
+	if strings.HasPrefix(path, "/api/v1/services/") {
+		parts := strings.Split(strings.Trim(strings.TrimPrefix(path, "/api/v1/services/"), "/"), "/")
+		if len(parts) == 2 && (parts[1] == "health-results" || parts[1] == "health-observations" || parts[1] == "health-policies") || len(parts) >= 4 && parts[1] == "instances" && parts[3] == "health-checks" {
+			if len(parts) == 6 && parts[5] == "run" {
+				return ScopeHealthExecute
+			}
+			if read {
+				return ScopeHealthRead
+			}
+			return ScopeHealthWrite
+		}
+		if read {
+			return ScopeRegistryRead
+		}
+		return ScopeRegistryWrite
+	}
 	switch path {
 	case "/api/v1/health/reports":
 		return ScopeHealthReport
 	case "/api/v1/health/reporter-bindings":
 		return ScopeAdmin
 	}
-	if strings.Contains(path, "HealthService/") || strings.HasPrefix(path, "/api/v1/health/") || strings.Contains(path, "/health-checks") || strings.Contains(path, "/health-results") || strings.Contains(path, "/health-observations") || strings.Contains(path, "/health-policies") {
+	if isRPC && rpcService == "HealthService" || strings.HasPrefix(path, "/api/v1/health/") {
 		if strings.Contains(path, "/Run") || strings.HasSuffix(path, "/run") {
 			return ScopeHealthExecute
 		}
@@ -133,22 +182,22 @@ func RequiredScope(method, path string) Scope {
 		}
 		return ScopeHealthWrite
 	}
-	if strings.Contains(path, "IncidentService/") || strings.HasPrefix(path, "/api/v1/incidents") {
+	if isRPC && rpcService == "IncidentService" || strings.HasPrefix(path, "/api/v1/incidents") {
 		if read {
 			return ScopeIncidentRead
 		}
 		return ScopeIncidentResolve
 	}
-	if strings.Contains(path, "EventService/") || strings.HasPrefix(path, "/api/v1/events/") {
+	if isRPC && rpcService == "EventService" || strings.HasPrefix(path, "/api/v1/events/") {
 		return ScopeEventsRead
 	}
-	if strings.HasPrefix(path, "/api/v1/services") || strings.HasPrefix(path, "/api/v1/environments") || strings.Contains(path, "Service/") {
+	if strings.HasPrefix(path, "/api/v1/services") || strings.HasPrefix(path, "/api/v1/environments") || isRPC {
 		if read {
 			return ScopeRegistryRead
 		}
 		return ScopeRegistryWrite
 	}
-	if strings.Contains(path, "/List") || strings.Contains(path, "/Get") || strings.Contains(path, "/Watch") || method == http.MethodGet {
+	if read {
 		return ScopeRead
 	}
 	if strings.Contains(path, "/CreateUser") || strings.Contains(path, "/CreateAPIToken") || strings.Contains(path, "/RevokeAPIToken") {
@@ -166,6 +215,7 @@ func passwordChangeAllowed(path string) bool {
 }
 
 func writeAuthError(w http.ResponseWriter, status int, message string) {
+	recordAccessRejection(status, message)
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="alauda"`)
 	}

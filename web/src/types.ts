@@ -7,4 +7,6 @@ export type ActiveView =
   | "alerts"
   | "security"
   | "categories"
+  | "settings"
+  | "agents"
   | "events";

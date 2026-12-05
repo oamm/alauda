@@ -47,7 +47,7 @@ describe("Security workspace", () => {
     expect(screen.queryByText("—")).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("tab", { name: "Users" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "API tokens" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("table", { name: "API tokens" })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "API tokens" })).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "Users" })).not.toBeInTheDocument();
   });
 

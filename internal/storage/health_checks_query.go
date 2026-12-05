@@ -3,7 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+
+	"github.com/company/service-registry/internal/health"
 	"strings"
 )
 
@@ -21,34 +24,35 @@ type HealthChecksQuery struct {
 }
 
 type HealthCheckRecord struct {
-	ID                      string `json:"id"`
-	Name                    string `json:"name"`
-	Enabled                 bool   `json:"enabled"`
-	Type                    string `json:"type"`
-	IntervalSeconds         int32  `json:"intervalSeconds"`
-	TimeoutSeconds          int32  `json:"timeoutSeconds"`
-	FailuresBeforeUnhealthy int32  `json:"failuresBeforeUnhealthy"`
-	SuccessesBeforeHealthy  int32  `json:"successesBeforeHealthy"`
-	Description             string `json:"description"`
-	Path                    string `json:"path"`
-	ExpectedStatus          string `json:"expectedStatus"`
-	ServiceID               string `json:"serviceId"`
-	Service                 string `json:"service"`
-	EnvironmentID           string `json:"environmentId"`
-	Environment             string `json:"environment"`
-	InstanceID              string `json:"instanceId"`
-	Instance                string `json:"instance"`
-	Address                 string `json:"address"`
-	EndpointID              string `json:"endpointId"`
-	Endpoint                string `json:"endpoint"`
-	Kind                    string `json:"kind"`
-	Port                    int32  `json:"port"`
-	LatestStatus            string `json:"latestStatus"`
-	LatestResultAt          string `json:"latestResultAt"`
-	LatestDurationMs        *int32 `json:"latestDurationMs"`
-	LatestStatusCode        *int32 `json:"latestStatusCode"`
-	LatestError             string `json:"latestError"`
-	LatestReasonCode        string `json:"latestReasonCode,omitempty"`
+	ID                      string           `json:"id"`
+	Name                    string           `json:"name"`
+	Enabled                 bool             `json:"enabled"`
+	Type                    string           `json:"type"`
+	IntervalSeconds         int32            `json:"intervalSeconds"`
+	TimeoutSeconds          int32            `json:"timeoutSeconds"`
+	FailuresBeforeUnhealthy int32            `json:"failuresBeforeUnhealthy"`
+	SuccessesBeforeHealthy  int32            `json:"successesBeforeHealthy"`
+	Description             string           `json:"description"`
+	Path                    string           `json:"path"`
+	ExpectedStatus          string           `json:"expectedStatus"`
+	ServiceID               string           `json:"serviceId"`
+	Service                 string           `json:"service"`
+	EnvironmentID           string           `json:"environmentId"`
+	Environment             string           `json:"environment"`
+	InstanceID              string           `json:"instanceId"`
+	Instance                string           `json:"instance"`
+	Address                 string           `json:"address"`
+	EndpointID              string           `json:"endpointId"`
+	Endpoint                string           `json:"endpoint"`
+	Kind                    string           `json:"kind"`
+	Port                    int32            `json:"port"`
+	LatestStatus            string           `json:"latestStatus"`
+	LatestResultAt          string           `json:"latestResultAt"`
+	LatestDurationMs        *int32           `json:"latestDurationMs"`
+	LatestStatusCode        *int32           `json:"latestStatusCode"`
+	LatestError             string           `json:"latestError"`
+	LatestEvidence          *health.Evidence `json:"latestEvidence,omitempty"`
+	LatestReasonCode        string           `json:"latestReasonCode,omitempty"`
 }
 
 type HealthChecksQueryResult struct {
@@ -83,13 +87,17 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 	for rows.Next() {
 		var item HealthCheckRecord
 		var enabled bool
-		var latestStatus, latestAt, latestError sql.NullString
+		var latestStatus, latestAt, latestError, rawMetadata sql.NullString
 		var latestDuration, latestCode sql.NullInt64
 		if err := rows.Scan(&item.ID, &item.Name, &enabled, &item.Type, &item.IntervalSeconds, &item.TimeoutSeconds,
 			&item.FailuresBeforeUnhealthy, &item.SuccessesBeforeHealthy, &item.Description, &item.Path, &item.ExpectedStatus,
 			&item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.Address,
-			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode); err != nil {
+			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode, &rawMetadata); err != nil {
 			return HealthChecksQueryResult{}, err
+		}
+		var metadata map[string]string
+		if rawMetadata.Valid && json.Unmarshal([]byte(rawMetadata.String), &metadata) == nil {
+			item.LatestEvidence = health.EvidenceFromMetadata(metadata)
 		}
 		item.Enabled = enabled
 		item.LatestStatus = "unknown"
@@ -127,7 +135,7 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		s.id, COALESCE(NULLIF(s.display_name, ''), s.name), e.id, e.name, i.id, i.name, i.address,
 		COALESCE(ep.id, ''), COALESCE(ep.name, 'Instance address'), COALESCE(CAST(ep.kind AS TEXT), ''), COALESCE(ep.port, i.port, 0),
 		` + healthResultStatusSQL + `, hr.timestamp, hr.latency_ms, hr.status_code,
-		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), '')
+		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), ''),hr.metadata
 		FROM health_checks hc
 		JOIN service_instances i ON i.id = hc.instance_id AND i.deleted_at IS NULL
 		JOIN service_deployments d ON d.id = i.deployment_id AND d.deleted_at IS NULL

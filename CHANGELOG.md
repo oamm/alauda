@@ -1,5 +1,27 @@
 # Alauda changelog
 
+## [0.6.0](docs/releases/v0.6.0.md) (2026-12-05)
+
+### Added
+
+- Network policy administration, policy evaluation, security audit history, and bounded retention jobs.
+- Health evidence that distinguishes reachability, protocol availability, operational health, and check outcome.
+- Scoped application-reported health and an independent executor for fixed TCP and TLS checks.
+- Optional Agent v0.1 for credentialless distributed TCP and TLS monitoring, with individual enrollment and revocation.
+- Development-only secret provider integration with destination-bound credential references.
+
+### Changed
+
+- SQLite is the default for the server, local development, and base Compose. PostgreSQL deployments select the provider and configure the destination explicitly.
+- Registry writer grants, environment authorization, and outbound network ceilings are enforced at their respective boundaries.
+- Production PostgreSQL connections require certificate and hostname verification. Security audit retention remains protected.
+
+### Upgrade
+
+- Back up and rehearse the upgrade before applying migrations 031 through 035.
+- Review PostgreSQL TLS, writer grants, and deployment network ceilings before starting the new Core. The migration runner applies changes to the selected database.
+
+
 ## [0.5.0](docs/releases/v0.5.0.md) — 2026-12-05
 
 ### Added

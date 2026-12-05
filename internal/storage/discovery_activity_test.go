@@ -3,8 +3,8 @@ package storage
 import (
 	"context"
 	"fmt"
+	"github.com/company/service-registry/internal/testutil"
 	"math"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -152,7 +152,7 @@ func runDiscoveryStorageContract(t *testing.T, ctx context.Context, db *Database
 
 func TestDiscoveryActivitySurvivesReopeningSQLite(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "discovery.db")
+	path := testutil.DatabasePath(t)
 	db, err := NewDatabase(ctx, path)
 	if err != nil {
 		t.Fatal(err)

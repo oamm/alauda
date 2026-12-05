@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/company/service-registry/internal/testutil/authenticated"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,7 +29,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	api.RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, api.RegisterRoutesWithConfig)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +39,14 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(webhook.Close)
+	dependency := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(dependency.Close)
+	dependencyHost, dependencyPort, err := net.SplitHostPort(dependency.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	oldConfig := cliConfig
 	cliConfig = &config{ServerURL: server.URL, Timeout: time.Second}
@@ -49,19 +59,25 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list auth users: %v", err)
 	}
-	if len(users) != 1 {
-		t.Fatalf("auth users = %d, want 1", len(users))
+	adminID := ""
+	for _, u := range users {
+		if u.Username == "admin" {
+			adminID = u.ID
+		}
+	}
+	if adminID == "" {
+		t.Fatal("new administrator not found")
 	}
 	createdToken, err := auth.NewRepository(db).CreateToken(ctx, auth.CreateTokenInput{
-		UserID:    users[0].ID,
+		UserID:    adminID,
 		Name:      "automation",
 		Scopes:    []auth.Scope{auth.ScopeRead},
-		CreatedBy: users[0].ID,
+		CreatedBy: adminID,
 	})
 	if err != nil {
 		t.Fatalf("create auth token: %v", err)
 	}
-	runCommand(t, newAuthTokenListCommand(), "--user-id", users[0].ID)
+	runCommand(t, newAuthTokenListCommand(), "--user-id", adminID)
 	runCommand(t, newAuthTokenRevokeCommand(), createdToken.Token.ID)
 
 	runCommand(t, newEnvironmentCreateCommand(), "--key", "prod", "--name", "Production", "--tier", "prod")
@@ -113,7 +129,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	instanceID := instances[0].GetId()
 	runCommand(t, newInstanceListCommand(), "--deployment-id", deploymentID)
 	runCommand(t, newInstanceGetCommand(), instanceID)
-	runCommand(t, newInstanceUpdateCommand(), instanceID, "--address", "127.0.0.2", "--port", "9090", "--enabled=true")
+	runCommand(t, newInstanceUpdateCommand(), instanceID, "--address", dependencyHost, "--port", "9090", "--enabled=true")
 
 	runCommand(t, newEndpointCreateCommand(), "--instance-id", instanceID, "--name", "ready", "--kind", "1", "--port", "9090", "--path", "/ready", "--enabled=true")
 	endpoints, _, err := storage.NewEndpointRepository(db).List(ctx, instanceID, 10, "")
@@ -126,7 +142,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	endpointID := endpoints[0].GetId()
 	runCommand(t, newEndpointListCommand(), "--instance-id", instanceID)
 	runCommand(t, newEndpointGetCommand(), endpointID)
-	runCommand(t, newEndpointUpdateCommand(), endpointID, "--name", "ready", "--kind", "1", "--port", "9091", "--path", "/healthz", "--enabled=true")
+	runCommand(t, newEndpointUpdateCommand(), endpointID, "--name", "ready", "--kind", "1", "--port", dependencyPort, "--path", "/healthz", "--enabled=true")
 
 	runCommand(t, newHealthCheckCreateCommand(), "--instance-id", instanceID, "--endpoint-id", endpointID, "--name", "ready", "--type", "http", "--interval-seconds", "10", "--timeout-seconds", "1", "--failures-before-unhealthy", "1", "--successes-before-healthy", "1")
 	checks, _, err := storage.NewHealthRepository(db).ListHealthChecks(ctx, instanceID, true, 10, "")
@@ -164,7 +180,10 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	}
 	channelID := channels[0].GetId()
 	runCommand(t, newNotificationChannelListCommand())
-	runCommand(t, newNotificationChannelTestCommand(), channelID)
+	cmd := newNotificationChannelTestCommand()
+	if err := cmd.RunE(cmd, []string{channelID}); err == nil {
+		t.Fatal("unapproved delivery succeeded")
+	}
 	runCommand(t, newAlertPolicyCreateCommand(), "--deployment-id", deploymentID, "--channel", channelID, "--notify-on", "unhealthy,recovered", "--filter", "severity=high")
 	runCommand(t, newAlertPolicyListCommand(), "--deployment-id", deploymentID)
 

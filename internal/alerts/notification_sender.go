@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/smtp"
 	"strings"
-	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 )
@@ -27,15 +26,8 @@ type SendResult struct {
 }
 
 type Sender struct {
-	client   *http.Client
+	clients  map[string]*http.Client
 	sendMail func(addr string, a smtp.Auth, from string, to []string, msg []byte) error
-}
-
-func NewSender(client *http.Client) *Sender {
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	return &Sender{client: client, sendMail: smtp.SendMail}
 }
 
 func (s *Sender) Send(ctx context.Context, channel *registryv1.NotificationChannel, notification Notification) SendResult {
@@ -43,6 +35,9 @@ func (s *Sender) Send(ctx context.Context, channel *registryv1.NotificationChann
 	case "webhook":
 		return s.sendWebhook(ctx, channel, notification)
 	case "email":
+		if s.sendMail == nil {
+			return SendResult{ErrorMessage: "SMTP delivery is disabled by deployment policy."}
+		}
 		return s.sendEmail(channel, notification)
 	default:
 		return SendResult{ErrorMessage: fmt.Sprintf("unsupported channel type %q", channel.GetType())}
@@ -53,6 +48,10 @@ func (s *Sender) sendWebhook(ctx context.Context, channel *registryv1.Notificati
 	url := channel.GetConfiguration()["url"]
 	if url == "" {
 		return SendResult{ErrorMessage: "webhook url is required"}
+	}
+	client := s.clients[url]
+	if client == nil {
+		return SendResult{ErrorMessage: "Webhook destination is not authorized by the deployment."}
 	}
 	payload := map[string]any{
 		"type":           notification.Type,
@@ -69,20 +68,20 @@ func (s *Sender) sendWebhook(ctx context.Context, channel *registryv1.Notificati
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return SendResult{ErrorMessage: err.Error()}
+		return SendResult{ErrorMessage: "Notification delivery failed."}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return SendResult{ErrorMessage: err.Error()}
+		return SendResult{ErrorMessage: "Notification delivery failed."}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return SendResult{ErrorMessage: err.Error()}
+		return SendResult{ErrorMessage: "Notification delivery failed."}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return SendResult{StatusCode: resp.StatusCode, ErrorMessage: resp.Status}
+		return SendResult{StatusCode: resp.StatusCode, ErrorMessage: "Webhook returned an unsuccessful status."}
 	}
 	return SendResult{StatusCode: resp.StatusCode}
 }
@@ -110,7 +109,7 @@ func (s *Sender) sendEmail(channel *registryv1.NotificationChannel, notification
 	}
 	err := s.sendMail(host+":"+port, auth, from, emailRecipients(to), message)
 	if err != nil {
-		return SendResult{ErrorMessage: err.Error()}
+		return SendResult{ErrorMessage: "Notification delivery failed."}
 	}
 	return SendResult{}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -60,7 +61,11 @@ func (s *Server) Start() error {
 	if cookieName == "" {
 		cookieName = "alauda_session"
 	}
-	protectInfrastructure := auth.MiddlewareWithCookieName(s.cfg.Auth.Enabled || !s.cfg.Server.DevMode, authService, cookieName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	protectInfrastructure := auth.MiddlewareWithCookieName(true, authService, cookieName, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := auth.PrincipalFromContext(r.Context()); !ok || len(p.EnvironmentIDs) > 0 && r.URL.Path == "/metrics" {
+			http.Error(w, "Forbidden", 403)
+			return
+		}
 		if r.URL.Path == "/version" {
 			s.version(w, r)
 			return
@@ -75,7 +80,19 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	executor := health.NewPolicyExecutor(health.TargetPolicy{Networks: s.cfg.Health.AllowedNetworks, Ports: s.cfg.Health.AllowedPorts, Concurrency: s.cfg.Health.WorkerCount, PerDestination: s.cfg.Health.PerDestination})
+	executor := health.NewPolicyExecutor(s.cfg.Health.CorePolicy(s.db))
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelInit()
+	if err := s.db.RecordNetworkDeployment(initCtx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules()); err != nil {
+		return fmt.Errorf("initialize network policy: %w", err)
+	}
+	legacyHours := 0
+	if s.cfg.Health.ResultRetentionExplicit {
+		legacyHours = s.cfg.Health.ResultRetentionHours
+	}
+	if err := s.db.InitializeRetention(initCtx, legacyHours); err != nil {
+		return fmt.Errorf("initialize retention: %w", err)
+	}
 	api.RegisterRoutesWithDiscovery(mux, s.db, s.cfg, s.discoveryTracker, executor)
 
 	// Create HTTP server
@@ -95,7 +112,7 @@ func (s *Server) Start() error {
 	s.listen = listener
 	s.discoveryTracker.Start()
 
-	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), nil)
+	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), alerts.NewDeploymentSender(s.cfg.Alerts.WebhookTargets))
 	healthRepo := storage.NewHealthRepositoryWithAlerts(s.db, alertEngine)
 	s.monitor = health.NewMonitor(healthStore{repo: healthRepo}, executor, health.MonitorConfig{
 		WorkerCount:   s.cfg.Health.WorkerCount,
@@ -105,23 +122,19 @@ func (s *Server) Start() error {
 	})
 	s.monitor.Start(context.Background())
 	defer s.monitor.Stop()
-	if s.cfg.Health.ResultRetentionHours > 0 {
-		cutoff := time.Now().UTC().Add(-time.Duration(s.cfg.Health.ResultRetentionHours) * time.Hour)
-		pruned, err := healthRepo.PruneHealthResults(context.Background(), cutoff)
-		if err != nil {
-			slog.Warn("Failed to prune health results", slog.Any("error", err))
-		} else if pruned > 0 {
-			slog.Info("Pruned old health results", slog.Int64("count", pruned))
-		}
-		if _, err := healthRepo.PruneReportedHealth(context.Background(), cutoff); err != nil {
-			slog.Warn("Failed to prune reported health observations")
-		}
-	}
+	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
+	cleanupDone := make(chan struct{})
+	go func() { defer close(cleanupDone); s.db.RunRetention(cleanupCtx) }()
+	defer func() { cancelCleanup(); <-cleanupDone }()
 
 	slog.Info("Server listening", slog.String("address", s.server.Addr))
 
 	// Start server (blocks until shutdown)
-	if err := s.server.Serve(listener); err != nil && err != http.ErrServerClosed {
+	serve := s.server.Serve
+	if s.cfg.Server.TLSCert != "" || s.cfg.Server.TLSKey != "" {
+		serve = func(l net.Listener) error { return s.server.ServeTLS(l, s.cfg.Server.TLSCert, s.cfg.Server.TLSKey) }
+	}
+	if err := serve(listener); err != nil && err != http.ErrServerClosed {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		s.discoveryTracker.Stop(ctx)
@@ -194,6 +207,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# HELP registry_health_worker_count Configured health check worker count.\n")
 	fmt.Fprintf(w, "# TYPE registry_health_worker_count gauge\n")
 	fmt.Fprintf(w, "registry_health_worker_count %d\n", s.cfg.Health.WorkerCount)
+	auth.WriteRejectionMetrics(w)
+	secrets.Metrics.Write(w)
 }
 
 type healthStore struct {
@@ -215,11 +230,11 @@ func (s healthStore) ListDueHealthCheckTargets(ctx context.Context, limit int) (
 	mapped := make([]health.Target, 0, len(targets))
 	for _, target := range targets {
 		mapped = append(mapped, health.Target{
-			ServiceID: target.ServiceID,
-			Check:     target.Check,
-			Address:   target.Address,
-			Port:      target.Port,
-			Path:      target.Path,
+			ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID,
+			Check:   target.Check,
+			Address: target.Address,
+			Port:    target.Port,
+			Path:    target.Path,
 		})
 	}
 	return mapped, nil

@@ -1,0 +1,222 @@
+// Package secrets describes executor-local credential access. Only metadata types are serializable.
+package secrets
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/company/service-registry/internal/address"
+)
+
+type Profile struct {
+	Environments         []string `yaml:"allowedEnvironments,omitempty" json:"-"`
+	Projects             []string `yaml:"allowedProjects,omitempty" json:"-"`
+	Paths                []string `yaml:"allowedSecretPaths,omitempty" json:"-"`
+	ProviderEnvironments []string `yaml:"allowedProviderEnvironments,omitempty" json:"-"`
+	ID                   string   `yaml:"id" json:"id"`
+	Type                 string   `yaml:"type" json:"type"`
+	Method               string   `yaml:"authenticationMethod" json:"authenticationMethod"`
+	Endpoint             string   `yaml:"allowedProviderUrl" json:"endpoint"`
+	ClientIDEnv          string   `yaml:"clientIdEnvironmentVariable" json:"-"`
+	ClientSecretEnv      string   `yaml:"clientSecretEnvironmentVariable" json:"-"`
+}
+
+var nameRE = regexp.MustCompile("^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
+var envRE = regexp.MustCompile("^ALAUDA_INFISICAL_[A-Z0-9_]{1,80}$")
+
+func (p Profile) Valid() bool {
+	u, e := url.Parse(p.Endpoint)
+	if e != nil || u.Host == "" || strings.HasSuffix(u.Host, ":") || strings.HasSuffix(u.Hostname(), ".") {
+		return false
+	}
+	if raw := u.Port(); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != raw {
+			return false
+		}
+	}
+	for _, list := range [][]string{p.Environments, p.Projects, p.ProviderEnvironments} {
+		for _, v := range list {
+			if !nameRE.MatchString(v) {
+				return false
+			}
+		}
+	}
+	for _, root := range p.Paths {
+		if !validPath(root) {
+			return false
+		}
+	}
+	return e == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && address.ValidateHost(u.Hostname()) == nil && p.Endpoint == "https://"+u.Host && nameRE.MatchString(p.ID) && p.Method == "UniversalAuth" && p.Type == "Infisical" && envRE.MatchString(p.ClientIDEnv) && envRE.MatchString(p.ClientSecretEnv) && p.ClientIDEnv != p.ClientSecretEnv
+}
+func (p Profile) Stamp() string {
+	return Digest([]any{p.ID, p.Type, p.Method, p.Endpoint, p.ClientIDEnv, p.ClientSecretEnv, p.Environments, p.Projects, p.Paths, p.ProviderEnvironments})
+}
+func Digest(v any) string {
+	b, _ := json.Marshal(v)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+type Lifecycle struct {
+	CreatedAt time.Time `json:"createdAtUtc"`
+	UpdatedAt time.Time `json:"updatedAtUtc"`
+	CreatedBy string    `json:"createdBy"`
+	UpdatedBy string    `json:"updatedBy"`
+}
+type Provider struct {
+	Lifecycle
+	Type         string     `json:"providerType"`
+	Method       string     `json:"authenticationMethod"`
+	LastSuccess  *time.Time `json:"lastSuccessfulAt,omitempty"`
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Description  string     `json:"description"`
+	Profile      string     `json:"profileId"`
+	Endpoint     string     `json:"endpoint"`
+	Environment  string     `json:"environmentId"`
+	Project      string     `json:"projectId"`
+	Path         string     `json:"pathScope"`
+	Source       string     `json:"executionSource"`
+	Enabled      bool       `json:"enabled"`
+	Timeout      int        `json:"timeoutSeconds"`
+	Retries      int        `json:"maxRetries"`
+	Revision     int64      `json:"revision"`
+	VerifiedAt   *time.Time `json:"lastVerifiedAt,omitempty"`
+	Verification string     `json:"verification,omitempty"`
+}
+
+func validPath(s string) bool {
+	if s == "/" {
+		return true
+	}
+	if len(s) > 300 || path.Clean(s) != s || !strings.HasPrefix(s, "/") {
+		return false
+	}
+	for _, part := range strings.Split(s[1:], "/") {
+		if !nameRE.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+func (p Provider) Valid(profile Profile) bool {
+	if len(profile.Environments) > 0 && !slices.Contains(profile.Environments, p.Environment) || len(profile.Projects) > 0 && !slices.Contains(profile.Projects, p.Project) {
+		return false
+	}
+	if len(profile.Paths) > 0 && !slices.ContainsFunc(profile.Paths, func(root string) bool { return root == "/" || p.Path == root || strings.HasPrefix(p.Path, root+"/") }) {
+		return false
+	}
+	return profile.Valid() && p.Profile == profile.ID && p.Endpoint == profile.Endpoint && len(strings.TrimSpace(p.Name)) > 0 && len(p.Name) <= 100 && len(p.Description) <= 500 && p.Source == "Core" && nameRE.MatchString(p.Environment) && nameRE.MatchString(p.Project) && validPath(p.Path) && p.Timeout >= 1 && p.Timeout <= 30 && p.Retries >= 0 && p.Retries <= 2
+}
+
+type Destination struct {
+	Service     string `json:"serviceId"`
+	Environment string `json:"environmentId"`
+	Source      string `json:"executionSource"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Protocol    string `json:"protocol"`
+	Operation   string `json:"operation"`
+	Path        string `json:"endpointPath,omitempty"`
+	Database    string `json:"database,omitempty"`
+}
+
+func (d Destination) Valid() bool {
+	if d.Source != "Core" || d.Port < 1 || d.Port > 65535 || address.ValidateHost(d.Host) != nil || d.Host != strings.ToLower(d.Host) || strings.HasSuffix(d.Host, ".") || !nameRE.MatchString(d.Environment) || !nameRE.MatchString(d.Service) {
+		return false
+	}
+	switch d.Protocol {
+	case "redis":
+		return d.Operation == "RedisPing" && d.Path == "" && d.Database == ""
+	case "postgres":
+		return d.Operation == "PostgresSelectOne" && nameRE.MatchString(d.Database) && d.Path == ""
+	case "https":
+		return (d.Operation == "HttpsBearer" || d.Operation == "HttpsBasic" || d.Operation == "HttpsApiKey") && validPath(d.Path) && d.Database == ""
+	}
+	return false
+}
+
+type Reference struct {
+	Lifecycle
+	UsedBy              int         `json:"usedBy,omitempty"`
+	ID                  string      `json:"id"`
+	Name                string      `json:"name"`
+	ProviderID          string      `json:"providerId"`
+	Project             string      `json:"projectId"`
+	ProviderEnvironment string      `json:"providerEnvironment"`
+	Path                string      `json:"secretPath"`
+	Key                 string      `json:"secretName"`
+	Role                string      `json:"role"`
+	Destination         Destination `json:"destination"`
+	Revision            int64       `json:"revision"`
+	Enabled             bool        `json:"enabled"`
+	Approval            string      `json:"approval,omitempty"`
+}
+
+func (r Reference) Valid(p Provider) bool {
+	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Environment == p.Environment && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (r.Destination.Protocol != "https" || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
+}
+
+type Entry struct {
+	Provider  Provider
+	Reference Reference
+}
+
+func (e Entry) Stamp(profile Profile) string {
+	r := e.Reference
+	r.Approval = ""
+	r.UsedBy = 0
+	r.Lifecycle = Lifecycle{}
+	return Digest([]any{r, e.Provider.ID, e.Provider.Revision, profile.Stamp()})
+}
+func (e Entry) Authorize(profile Profile, dest Destination) error {
+	switch {
+	case !e.Provider.Enabled:
+		return Code("SecretProviderDisabled")
+	case !e.Reference.Enabled:
+		return Code("SecretReferenceDisabled")
+	case !e.Provider.Valid(profile):
+		return Code("AuthenticationProfileUnavailable")
+	case len(profile.ProviderEnvironments) > 0 && !slices.Contains(profile.ProviderEnvironments, e.Reference.ProviderEnvironment):
+		return Code("SecretBindingDenied")
+	case !e.Reference.Valid(e.Provider) || e.Reference.Destination != dest:
+		return Code("SecretBindingDenied")
+	case e.Reference.Approval != e.Stamp(profile):
+		return Code("SecretBindingRevisionMismatch")
+	}
+	return nil
+}
+
+type Code string
+
+func (c Code) Error() string { return string(c) }
+func Diagnostic(err error) Code {
+	var c Code
+	if errors.As(err, &c) {
+		return c
+	}
+	return "SecretResolutionFailed"
+}
+
+type Capabilities struct {
+	AuthenticationMethods []string `json:"authenticationMethods"`
+	IndividualRead        bool     `json:"individualRead"`
+	VerifyAuthentication  bool     `json:"verifyAuthentication"`
+}
+
+type Adapter interface {
+	Capabilities() Capabilities
+	Verify(context.Context, Provider, Profile) error
+	Resolve(context.Context, Entry, Profile) ([]byte, error)
+}

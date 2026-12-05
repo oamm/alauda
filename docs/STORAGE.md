@@ -1,42 +1,31 @@
 # Storage Providers
 
-Alauda supports PostgreSQL and SQLite through the persistence layer. Repositories and public APIs use the same logical records for both providers.
+SQLite is the default for local development and single-instance deployments. PostgreSQL is available for multiple Core replicas and workloads with higher write concurrency. Both engines use the same repositories and API contracts.
 
 ## Configuration
 
 ```yaml
 storage:
-  provider: postgres
-  connectionString: "postgres://alauda:password@db:5432/alauda?sslmode=require"
-```
-
-The equivalent environment variables are `ALAUDA_STORAGE_PROVIDER` (`postgres` or `sqlite`) and `ALAUDA_DATABASE_URL`. `REGISTRY_STORAGE_PATH` remains supported for older SQLite deployments. Provider selection defaults to PostgreSQL. Environment values override YAML settings; the development script sets both variables from its `--db` selection.
-
-For SQLite, use a persistent file:
-
-```yaml
-storage:
   provider: sqlite
-  connectionString: "./data/alauda.db"
+  connectionString: "./data/registry.db"
+  busyTimeout: 5s
 ```
 
-SQLite enables foreign keys, WAL journaling, and a five-second busy timeout. The file's directory is created by the server. SQLite is supported for local use, tests, demos, and single-node deployments with low or moderate write volume. It is not suitable for multiple Alauda replicas, HA, or workloads that need PostgreSQL's write concurrency.
+Use `ALAUDA_STORAGE_PROVIDER` to select `sqlite` or `postgres`. Set `ALAUDA_DATABASE_URL` to a SQLite file path or a PostgreSQL connection URL for the chosen provider. `REGISTRY_STORAGE_PATH` sets the legacy SQLite path when no connection string is configured. Existing PostgreSQL URLs and the `ALAUDA_POSTGRES_*` component settings continue to select PostgreSQL when a provider is omitted. Explicit provider settings take precedence. An unavailable PostgreSQL database causes startup to fail.
+
+SQLite turns on foreign keys for each connection and uses WAL on writable files. The default busy timeout is five seconds. Four pooled connections support concurrent reads while write transactions obtain the writer lock before reading state they intend to change. SQLite allows one writer at a time. Use local storage with reliable file locking and dedicate the file to one Core instance. New files on Unix use owner-only permissions and new data directories are private. On Windows, protect the directory with inherited access controls. Review the permissions on existing databases and their directory.
 
 ## Development
 
-The recommended development workflow uses PostgreSQL. `scripts/dev.sh` delegates to the existing `scripts/run-app.ps1` bootstrap workflow and accepts the same provider choice:
-
 ```sh
 ./scripts/dev.sh
-./scripts/dev.sh --db postgres
 ./scripts/dev.sh --db sqlite
+./scripts/dev.sh --db postgres
 ```
 
-The PostgreSQL path starts only the `postgres` service from Docker Compose, waits for its healthcheck, applies migrations, then starts Alauda. The script uses the active Docker context endpoint as the database host for remote Docker contexts; set `ALAUDA_POSTGRES_HOST` to override it and `ALAUDA_POSTGRES_PORT` to select the published port. Local Docker uses `localhost`. Local-only credentials are in `docker-compose.yml`. SQLite starts no container and persists at `.artifacts/alauda-dev.db`.
+The SQLite launcher persists data at `.artifacts/alauda-dev.db` by default. With PostgreSQL, provide `ALAUDA_DATABASE_URL` for an existing server or let the helper start the bundled development container. The bundled database is published on the Docker host's loopback interface. With a remote Docker context, run the helper on that host or use an existing authorized forwarding setup and configure `ALAUDA_POSTGRES_HOST` and `ALAUDA_POSTGRES_PORT`. [Development and Compose commands](DEVELOPMENT.md)
 
-To rotate the local bootstrap credential, add `--reset-dev-password`; the existing database and records are preserved.
-
-To run storage tests locally, use `go test ./...` for SQLite coverage. To include PostgreSQL migration and repository smoke coverage, start the Compose service and set `ALAUDA_TEST_POSTGRES_URL` to its connection URL before running `go test ./internal/storage`.
+Use `go test ./...` to exercise SQLite. Run the suite with `ALAUDA_TEST_POSTGRES_URL` pointing to a disposable PostgreSQL instance to include the PostgreSQL migration and repository contracts.
 
 ## Migrations
 

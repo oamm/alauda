@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,8 +34,10 @@ func registerReportedHealth(mux *http.ServeMux, db *storage.Database) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var input struct {
-			ApplicationKeyID string `json:"applicationKeyId"`
-			InstanceID       string `json:"instanceId"`
+			ApplicationKeyID   string   `json:"applicationKeyId"`
+			InstanceID         string   `json:"instanceId"`
+			TargetServiceIDs   []string `json:"targetServiceIds,omitempty"`
+			EvidenceTTLSeconds int      `json:"evidenceTtlSeconds,omitempty"`
 		}
 		if !decodePublic(w, r, &input) {
 			return
@@ -48,7 +51,20 @@ func registerReportedHealth(mux *http.ServeMux, db *storage.Database) {
 			publicError(w, 403, "permission_denied", "An unrestricted Alauda administrator must bind reporters.", nil)
 			return
 		}
-		if err := repo.BindReporter(r.Context(), input.ApplicationKeyID, input.InstanceID); err != nil {
+		if input.EvidenceTTLSeconds == 0 {
+			input.EvidenceTTLSeconds = 300
+		}
+		if input.EvidenceTTLSeconds < 60 || input.EvidenceTTLSeconds > 3600 || len(input.TargetServiceIDs) > 128 {
+			publicError(w, 400, "validation_failed", "Use 60 to 3600 seconds and at most 128 authorized targets.", nil)
+			return
+		}
+		for _, id := range input.TargetServiceIDs {
+			if !validPublicKey(id) {
+				publicError(w, 400, "validation_failed", "Targets must be registered service IDs.", nil)
+				return
+			}
+		}
+		if err := repo.BindReporter(r.Context(), input.ApplicationKeyID, input.InstanceID, input.TargetServiceIDs, input.EvidenceTTLSeconds); err != nil {
 			if errors.Is(err, storage.ErrHealthReporterBinding) {
 				publicError(w, 404, "resource_not_found", "The key or instance does not exist.", nil)
 				return
@@ -88,6 +104,13 @@ func registerReportedHealth(mux *http.ServeMux, db *storage.Database) {
 				publicError(w, 400, "validation_failed", "An observation has an invalid identifier, status, reason or duration.", nil)
 				return
 			}
+			if check.EvidenceLevel != "" && check.EvidenceLevel != "Operational" && (check.EvidenceLevel != "None" || check.Status != "Unknown") ||
+				check.TargetInstanceID != "" && !validPublicKey(check.TargetInstanceID) ||
+				check.TargetEndpointID != "" && (!validPublicKey(check.TargetEndpointID) || check.TargetInstanceID == "") ||
+				(check.TargetInstanceID != "" || check.TargetEndpointID != "") && check.EvidenceLevel == "" {
+				publicError(w, 400, "validation_failed", "Contextual observations need a registered target and a supported evidence level.", nil)
+				return
+			}
 			seen[id] = true
 		}
 		accepted, err := repo.RecordObservations(r.Context(), principal.ApplicationKeyID, input.ReporterService, input.ReporterInstance, input.Environment, input.ObservedAt.UTC(), now, input.Checks)
@@ -103,6 +126,9 @@ func registerReportedHealth(mux *http.ServeMux, db *storage.Database) {
 			}
 			publicStorageError(w, err)
 			return
+		}
+		if accepted > 0 {
+			slog.Info("Application health observations accepted", "applicationKeyId", principal.ApplicationKeyID, "environment", input.Environment, "accepted", accepted)
 		}
 		writeJSON(w, 202, map[string]int{"accepted": accepted, "ignored": len(input.Checks) - accepted})
 	})

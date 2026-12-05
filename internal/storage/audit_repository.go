@@ -29,6 +29,9 @@ type AuditLog struct {
 }
 
 type AuditFilters struct {
+	Status        string
+	From          string
+	To            string
 	Actor         string
 	Action        string
 	ResourceType  string
@@ -141,6 +144,12 @@ func (r *AuditRepository) List(ctx context.Context, filters AuditFilters, pageSi
 	if filters.EnvironmentID != "" {
 		query += ` AND environment_id = ?`
 		args = append(args, filters.EnvironmentID)
+	}
+	for _, filter := range []struct{ predicate, value string }{{" AND status=?", filters.Status}, {" AND julianday(timestamp)>=julianday(?)", filters.From}, {" AND julianday(timestamp)<=julianday(?)", filters.To}} {
+		if filter.value != "" {
+			query += filter.predicate
+			args = append(args, filter.value)
+		}
 	}
 	query += ` ORDER BY julianday(timestamp) DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, pageSize, offset)

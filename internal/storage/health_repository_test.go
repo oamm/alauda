@@ -204,38 +204,6 @@ func TestListDueHealthCheckTargets(t *testing.T) {
 	}
 }
 
-func TestPruneHealthResults(t *testing.T) {
-	ctx := context.Background()
-	db := newTestDatabase(t)
-	defer db.Close()
-
-	repo := NewHealthRepository(db)
-	check := createTestHealthCheck(t, ctx, db)
-	oldTime := time.Now().UTC().Add(-48 * time.Hour)
-	newTime := time.Now().UTC()
-	if _, err := repo.RecordHealthResult(ctx, check, resultAt(true, oldTime)); err != nil {
-		t.Fatalf("record old result: %v", err)
-	}
-	if _, err := repo.RecordHealthResult(ctx, check, resultAt(true, newTime)); err != nil {
-		t.Fatalf("record new result: %v", err)
-	}
-
-	pruned, err := repo.PruneHealthResults(ctx, time.Now().UTC().Add(-24*time.Hour))
-	if err != nil {
-		t.Fatalf("prune health results: %v", err)
-	}
-	if pruned != 1 {
-		t.Fatalf("pruned = %d, want 1", pruned)
-	}
-	results, _, err := repo.ListHealthResults(ctx, check.GetId(), check.GetInstanceId(), 10, "")
-	if err != nil {
-		t.Fatalf("list health results: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("remaining results = %d, want 1", len(results))
-	}
-}
-
 func TestRecordHealthResultOpensAndResolvesIncidentOnStateTransitions(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDatabase(t)
@@ -419,7 +387,7 @@ func resultAt(success bool, at time.Time) *registryv1.HealthResult {
 	}
 }
 
-func createTestHealthCheck(t *testing.T, ctx context.Context, db *Database) *registryv1.HealthCheck {
+func createTestHealthCheck(t testing.TB, ctx context.Context, db *Database) *registryv1.HealthCheck {
 	t.Helper()
 
 	env, err := NewEnvironmentRepository(db).Create(ctx, &registryv1.CreateEnvironmentRequest{

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -24,7 +25,7 @@ func TestPublicCatalogRESTListsServices(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/services?pageSize=10", nil)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -70,7 +71,7 @@ func TestPublicCatalogRESTListsServicesByEnvironmentKey(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/services?environment=staging", nil)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -95,7 +96,7 @@ func TestPublicCatalogRESTReturnsNotFoundForUnknownEnvironment(t *testing.T) {
 	ctx := context.Background()
 	db := newAPITestDB(t, ctx)
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/services?environment=missing", nil)
 	response := httptest.NewRecorder()
@@ -110,7 +111,7 @@ func TestPublicManagementRESTBootstrapAndReadResources(t *testing.T) {
 	ctx := context.Background()
 	db := newAPITestDB(t, ctx)
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 
 	requests := []struct {
 		method string

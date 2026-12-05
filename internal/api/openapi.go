@@ -117,6 +117,7 @@ func buildPublicOpenAPI() schemaMap {
 	checkProps["timeoutSeconds"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 300, "default": 5}
 	checkProps["failuresBeforeUnhealthy"] = schemaMap{"type": "integer", "minimum": 1, "default": 3, "deprecated": true, "description": "Compatibility field; current health follows the latest completed result."}
 	checkProps["successesBeforeHealthy"] = schemaMap{"type": "integer", "minimum": 1, "default": 2, "deprecated": true, "description": "Compatibility field; current health follows the latest completed result."}
+	checkProps["verificationObjective"] = schemaMap{"type": "string", "enum": []string{health.NetworkObjective, health.SecureObjective, health.ProtocolObjective, health.OperationalObjective, health.DNSObjective}}
 	schemas["HealthCheckCreate"] = objectSchema(checkProps, "name", "endpoint", "type")
 	schemas["Instance"].(schemaMap)["properties"].(schemaMap)["healthState"] = schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}
 	registration["required"] = []string{"environment", "instance"}
@@ -235,7 +236,7 @@ func buildPublicOpenAPI() schemaMap {
 		}
 		schemas[name] = objectSchema(props, field)
 	}
-	schemas["HealthRun"] = objectSchema(schemaMap{"check": stringSchema(), "instance": stringSchema(), "success": schemaMap{"type": "boolean"}, "timestamp": schemaMap{"type": "string", "format": "date-time"}, "healthState": stringSchema()}, "check", "instance", "success", "timestamp", "healthState")
+	schemas["HealthRun"] = objectSchema(schemaMap{"check": stringSchema(), "instance": stringSchema(), "success": schemaMap{"type": "boolean"}, "timestamp": schemaMap{"type": "string", "format": "date-time"}, "healthState": stringSchema(), "evidence": schemaRef("HealthEvidence")}, "check", "instance", "success", "timestamp", "healthState")
 	paths := schemaMap{}
 	add := func(path, method, summary, capability, response, code, body string, environment, pagination bool) {
 		params := []any{}
@@ -259,6 +260,7 @@ func buildPublicOpenAPI() schemaMap {
 		}
 		paths[path].(schemaMap)[method] = op
 	}
+	addSecretContracts(schemas, add)
 	add("/api/v1/services", "get", "List Services", "registry.read", "Services", "200", "", false, true)
 	add("/api/v1/health/status", "get", "Read current Service and Instance health snapshot", "health.read", "HealthStatusSnapshot", "200", "", false, false)
 	paths["/api/v1/health/status"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{queryParameter("environment", false, key)}
@@ -266,13 +268,16 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
 	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
 	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
-	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{})))}, "providers")
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
 	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
+	schemas["HealthEvidence"] = dtoSchema(reflect.TypeOf(health.Evidence{}))
+	schemas["HealthEvidence"].(schemaMap)["description"] = "Evidence obtained during execution. Check outcome evaluates the requested objective. Operational health is assessed independently. Legacy results without evidence omit this object."
+	schemas["HealthDiagnostic"].(schemaMap)["properties"].(schemaMap)["evidence"] = schemaRef("HealthEvidence")
 	schemas["HealthPreview"] = objectSchema(schemaMap{"status": healthStatus, "reasonCode": stringSchema(), "message": stringSchema(),
-		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime, "diagnostics": schemaRef("HealthDiagnostic")},
+		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime, "diagnostics": schemaRef("HealthDiagnostic"), "evidence": schemaRef("HealthEvidence")},
 		"status", "reasonCode", "message", "durationMs", "executionSource", "verificationLevel", "checkedAt")
 	schemas["HealthPreviewInput"] = dtoSchema(reflect.TypeOf(healthPreviewInput{}))
-	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key}, "applicationKeyId", "instanceId")
+	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key, "targetServiceIds": arraySchema(key), "evidenceTtlSeconds": schemaMap{"type": "integer", "minimum": 60, "maximum": 3600}}, "applicationKeyId", "instanceId")
 	observation := dtoSchema(reflect.TypeOf(storage.Observation{}))
 	schemas["HealthReport"] = objectSchema(schemaMap{"reporterService": key, "reporterInstance": key, "environment": key, "observedAt": dateTime, "checks": arraySchema(observation)},
 		"reporterService", "reporterInstance", "environment", "observedAt", "checks")
@@ -282,7 +287,7 @@ func buildPublicOpenAPI() schemaMap {
 	for _, field := range []string{"observedAt", "receivedAt", "expiresAt"} {
 		observed[field] = dateTime
 	}
-	for _, field := range []string{"reporterService", "reporterInstance", "environment", "executionSource"} {
+	for _, field := range []string{"reporterService", "reporterInstance", "environment", "executionSource", "evidenceSource", "operationalHealth", "freshness", "diagnosticMessage"} {
 		observed[field] = stringSchema()
 	}
 	observed["expired"] = schemaMap{"type": "boolean"}
@@ -387,7 +392,7 @@ func buildPublicOpenAPI() schemaMap {
 	add(base+"/instances", "get", "List Instances regardless of discovery eligibility", "registry.read", "Instances", "200", "", true, true)
 	add(base+"/instances", "post", "Atomic idempotent registration UPSERT", "registry.write", "RegistrationResponse", "200", "Registration", false, false)
 	op := paths[base+"/instances"].(schemaMap)["post"].(schemaMap)
-	op["description"] = "Identity: Service + Environment + Instance name. Omitted fields preserve values; explicit empty tags/metadata clear them. Matching Endpoint names are updated, new names created, omitted names preserved unless replaceEndpoints=true. Primary promotion atomically demotes the old Primary. A new singleton with Primary omitted defaults to Primary; existing incremental singletons do not. Only mode=upsert is supported. Service and Environment must exist and Environment must be enabled. Requires registry.write."
+	op["description"] = "Application keys require a deployment registryWriters grant for this service and environment in addition to registry.write. Identity: Service + Environment + Instance name. Omitted fields preserve values; explicit empty tags/metadata clear them. Matching Endpoint names are updated, new names created, omitted names preserved unless replaceEndpoints=true. Primary promotion atomically demotes the old Primary. A new singleton with Primary omitted defaults to Primary; existing incremental singletons do not. Only mode=upsert is supported. Service and Environment must exist and Environment must be enabled. Requires registry.write."
 	add(base+"/instances/{instanceName}", "get", "Get Instance", "registry.read", "Instance", "200", "", true, false)
 	add(base+"/instances/{instanceName}", "delete", "Idempotent deregistration preserving history and retained endpoints/checks", "registry.write", "", "204", "", true, false)
 	add(base+"/instances/{instanceName}/endpoints", "get", "List registered Endpoints including disabled", "registry.read", "Endpoints", "200", "", true, true)

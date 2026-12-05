@@ -1,0 +1,97 @@
+name: Validate runtime images
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [core, executor]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        id: build
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          tags: local/alauda:${{ matrix.target }}
+          load: true
+          push: false
+      - name: Check image identity and runtime user
+        env:
+          IMAGE: local/alauda:${{ matrix.target }}
+          EXPECTED_ID: ${{ steps.build.outputs.imageid }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          test "$(docker inspect --format '{{.Id}}' "$IMAGE")" = "$EXPECTED_ID"
+          user=$(docker inspect --format '{{.Config.User}}' "$IMAGE")
+          case "$TARGET:$user" in core:registry|executor:65532:65532) ;; *) exit 1 ;; esac
+      - name: Start Compose with SQLite and PostgreSQL
+        if: matrix.target == 'core'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ALAUDA_DEV_POSTGRES_PASSWORD ALAUDA_DATABASE_URL
+          project=alauda-storage-ci
+          base=(docker compose --env-file /dev/null -p "$project" -f docker-compose.yml)
+          postgres=(docker compose --env-file /dev/null -p "$project-pg" -f docker-compose.yml -f docker-compose.postgres.yml)
+          cleanup() {
+            # The hosted runner and this project's volumes are disposable.
+            "${base[@]}" down --volumes
+            ALAUDA_DEV_POSTGRES_PASSWORD=fixture-cleanup "${postgres[@]}" down --volumes
+          }
+          trap cleanup EXIT
+          services=$("${base[@]}" config --services)
+          test "$services" = registry
+          if "${postgres[@]}" config -q; then
+            echo "PostgreSQL Compose accepted missing credentials"
+            exit 1
+          fi
+          docker tag local/alauda:core "$project-registry"
+          "${base[@]}" up -d --wait --wait-timeout 120 --no-build
+          test "$("${base[@]}" ps --services --status running)" = registry
+          "${base[@]}" exec -T registry wget -qO- http://127.0.0.1:9700/readyz
+          query="SELECT id FROM users WHERE username='root'"
+          before=$("${base[@]}" exec -T registry sqlite3 /data/alauda.db "$query")
+          test -n "$before"
+          "${base[@]}" up -d --wait --wait-timeout 120 --no-build --force-recreate
+          after=$("${base[@]}" exec -T registry sqlite3 /data/alauda.db "$query")
+          test "$before" = "$after"
+          "${base[@]}" down
+          export ALAUDA_DEV_POSTGRES_PASSWORD
+          ALAUDA_DEV_POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          docker tag local/alauda:core "$project-pg-registry"
+          "${postgres[@]}" up -d --wait --wait-timeout 120 --no-build
+          "${postgres[@]}" exec -T registry wget -qO- http://127.0.0.1:9700/readyz
+          id=$("${postgres[@]}" exec -T postgres psql -U registry -d registry -Atc "$query")
+          test -n "$id"
+          test "$id" != "$before"
+          if "${postgres[@]}" run --rm -T --no-deps \
+            -e 'ALAUDA_DATABASE_URL=postgres://registry@127.0.0.1:1/registry?sslmode=disable&connect_timeout=1' \
+            registry migrate up; then
+            echo "Unreachable PostgreSQL unexpectedly accepted"
+            exit 1
+          fi
+          "${postgres[@]}" exec -T registry test ! -f /data/alauda.db
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.77.0
+          image-ref: local/alauda:${{ matrix.target }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.77.0
+          image-ref: local/alauda:${{ matrix.target }}
+          format: cyclonedx
+          output: candidate.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-${{ matrix.target }}-inventory
+          path: candidate.cdx.json
+          if-no-files-found: error

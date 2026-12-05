@@ -2,61 +2,35 @@ services:
   registry:
     build:
       context: .
-      dockerfile: Dockerfile.dev
+      target: core
     ports:
-      - "9700:9700"
-      - "9090:9090"  # Prometheus metrics
+      - "127.0.0.1:9700:9700"
+      - "127.0.0.1:9090:9090"  # Prometheus metrics
     environment:
-      REGISTRY_ENV: development
+      REGISTRY_DEV_MODE: "true"
       REGISTRY_LOG_LEVEL: debug
-      ALAUDA_STORAGE_PROVIDER: postgres
-      ALAUDA_DATABASE_URL: postgres://registry:dev_password@postgres:5432/registry?sslmode=disable
+      ALAUDA_STORAGE_PROVIDER: sqlite
       REGISTRY_HEALTH_WORKERS: "20"
       REGISTRY_TELEMETRY_ENABLED: "true"
     volumes:
-      - ./:/app
       - registry_data:/data
-    command: go run cmd/registry/main.go --dev
-    depends_on:
-      postgres:
-        condition: service_healthy
     networks:
       - registry
 
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: registry
-      POSTGRES_USER: registry
-      POSTGRES_PASSWORD: dev_password
-    ports:
-      - "${ALAUDA_POSTGRES_PORT:-5432}:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks:
-      - registry
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U registry -d registry"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Optional: Prometheus for metrics collection
   prometheus:
+    profiles: [metrics]
     image: prom/prometheus:latest
     ports:
-      - "9091:9090"
+      - "127.0.0.1:9091:9090"
     volumes:
       - ./deployments/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
     networks:
       - registry
 
 volumes:
   registry_data:
-  postgres_data:
   prometheus_data:
 
 networks:

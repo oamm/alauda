@@ -153,11 +153,13 @@ export function TabsTrigger({
 
 type TabsContentProps = HTMLAttributes<HTMLDivElement> & {
   value: string;
+  forceMount?: boolean;
   children: ReactNode;
 };
 
 export function TabsContent({
   value,
+  forceMount = false,
   className,
   children,
   ...props
@@ -166,14 +168,15 @@ export function TabsContent({
   const selected = tabs.value === value;
   return (
     <div
-      hidden={!selected}
+      hidden={!selected && !forceMount}
+      data-state={selected ? "active" : "inactive"}
       id={`${tabs.baseId}-content-${value}`}
       aria-labelledby={`${tabs.baseId}-tab-${value}`}
       role="tabpanel"
       className={cn("tab-content", className)}
       {...props}
     >
-      {selected ? children : null}
+      {selected || forceMount ? children : null}
     </div>
   );
 }

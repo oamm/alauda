@@ -20,6 +20,7 @@ func (h *healthHandler) CreateHealthCheck(ctx context.Context, req *connect.Requ
 	if err := healthsvc.ValidateAnnotations(req.Msg.GetDescription(), req.Msg.GetTags()); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
+	req.Msg.Metadata = healthsvc.ConfigureNewCheck(req.Msg.GetType(), req.Msg.Metadata)
 	item, err := h.repo.CreateHealthCheck(ctx, req.Msg)
 	if err != nil {
 		return nil, safeConnectError(codeForStorageError(err), err)
@@ -110,6 +111,9 @@ func (h *healthHandler) RunHealthCheck(ctx context.Context, req *connect.Request
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
 
+	if !canRunCheck(ctx, target.Check) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("authenticated check execution requires credential authorization"))
+	}
 	release, claimed, err := h.repo.ClaimHealthCheck(ctx, target.Check, false)
 	if err != nil {
 		return nil, safeConnectError(connect.CodeInternal, err)
@@ -119,16 +123,17 @@ func (h *healthHandler) RunHealthCheck(ctx context.Context, req *connect.Request
 	}
 	defer release()
 	result := h.executor.Execute(ctx, healthsvc.Target{
-		ServiceID: target.ServiceID,
-		Check:     target.Check,
-		Address:   target.Address,
-		Port:      target.Port,
-		Path:      target.Path,
+		ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID,
+		Check:   target.Check,
+		Address: target.Address,
+		Port:    target.Port,
+		Path:    target.Path,
 	})
 	state, err := h.repo.RecordHealthResult(ctx, target.Check, result)
 	if err != nil {
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
+	sanitizeHealthResult(ctx, result)
 	return connect.NewResponse(&registryv1.RunHealthCheckResponse{
 		Result: result,
 		State:  state,
@@ -162,6 +167,9 @@ func (h *healthHandler) ListHealthResults(ctx context.Context, req *connect.Requ
 	items, nextToken, err := h.repo.ListHealthResults(ctx, req.Msg.GetHealthCheckId(), req.Msg.GetInstanceId(), int(pageSize), pageToken)
 	if err != nil {
 		return nil, safeConnectError(connect.CodeInternal, err)
+	}
+	for _, item := range items {
+		sanitizeHealthResult(ctx, item)
 	}
 	return connect.NewResponse(&registryv1.ListHealthResultsResponse{
 		Results: items,

@@ -9,6 +9,7 @@ import (
 )
 
 type HealthResultsQuery struct {
+	Outcome                                                                                   string
 	From, To, Search, ServiceID, EnvironmentID, InstanceID, EndpointID, CheckID, Type, Status string
 	Port, PageSize, Offset                                                                    int
 	Oldest                                                                                    bool
@@ -72,6 +73,10 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	if q.Port > 0 {
 		where = append(where, "COALESCE(e.port, si.port) = ?")
 		args = append(args, q.Port)
+	}
+	if q.Outcome != "" {
+		where = append(where, "json_extract(hr.metadata, '$.checkOutcome') = ?")
+		args = append(args, q.Outcome)
 	}
 	if q.Status != "" {
 		where = append(where, healthResultStatusSQL+" = ?")

@@ -5,26 +5,14 @@ import (
 
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
 	"github.com/company/service-registry/internal/alerts"
-	"github.com/company/service-registry/internal/config"
+
 	healthsvc "github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
-// RegisterConnectHandlers mounts generated ConnectRPC handlers.
-func RegisterConnectHandlers(mux *http.ServeMux, db *storage.Database) {
-	RegisterConnectHandlersWithMiddleware(mux, db, func(handler http.Handler) http.Handler {
-		return handler
-	})
-}
-
-// RegisterConnectHandlersWithMiddleware mounts generated ConnectRPC handlers through a wrapper.
-func RegisterConnectHandlersWithMiddleware(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler) {
-	registerConnectHandlers(mux, db, wrap, config.DefaultDiscoveryInsights(), healthsvc.NewExecutor(nil))
-}
-
-func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor) {
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender) {
 	alertRepo := storage.NewAlertRepository(db)
-	alertEngine := alerts.NewEngine(alertRepo, nil)
+	alertEngine := alerts.NewEngine(alertRepo, sender)
 
 	path, handler := registryv1connect.NewEnvironmentServiceHandler(&environmentHandler{repo: storage.NewEnvironmentRepository(db)})
 	mux.Handle(path, wrap(handler))

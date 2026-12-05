@@ -293,6 +293,16 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
     (edge) => edge.id === (selection?.kind === "edge" ? selection.id : hovered),
   );
   const inspectedEdge = selection?.kind === "edge" ? activeEdge : undefined;
+  const [, refreshEvidenceExpiry] = useState(0);
+  const observationExpiry = inspectedEdge?.reportedHealth?.expiresAt;
+  useEffect(() => {
+    if (!observationExpiry) return;
+    const delay = Date.parse(observationExpiry) - Date.now();
+    if (delay <= 0) return;
+    const timer = setTimeout(() => refreshEvidenceExpiry(value => value + 1), delay);
+    return () => clearTimeout(timer);
+  }, [observationExpiry]);
+  const staleObservation = !!observationExpiry && Date.parse(observationExpiry) <= Date.now();
   const selectedNode =
     selection?.kind === "node" ? byID.get(selection.id) : undefined;
   const visibleEdges = graph?.edges ?? noEdges;
@@ -802,7 +812,7 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
                   <dd>{selectedNode.name}</dd>
                   {selectedNode.healthStatus && (
                     <>
-                      <dt>Health status</dt>
+                      <dt>Operational health</dt>
                       <dd>
                         <HealthStatus
                           status={selectedNode.healthStatus}
@@ -905,17 +915,23 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
                 </dd>
                 <dt>Cumulative discoveries</dt>
                 <dd>{BigInt(inspectedEdge.discoveryCount).toLocaleString()}</dd>
-                <dt>Identity trust</dt>
+                <dt>Discovery identity trust</dt>
                 <dd>Self-reported</dd>
                 {inspectedEdge.reportedHealth && (
                   <>
-                    <dt>Consumer health observation</dt>
+                    <dt>Application health observation</dt>
                     <dd>
-                      {inspectedEdge.reportedHealth.conflicting && "Conflicting reports · "}
-                      {inspectedEdge.reportedHealth.status}
+                      {!staleObservation && inspectedEdge.reportedHealth.conflicting && "Conflicting reports · "}
+                      {staleObservation ? "Stale" : inspectedEdge.reportedHealth.status}
                     </dd>
                     <dt>Reporter</dt>
                     <dd>{inspectedEdge.reportedHealth.reporterInstance} · {inspectedEdge.reportedHealth.check}</dd>
+                    {inspectedEdge.reportedHealth.targetInstanceId && <>
+                      <dt>Target instance</dt><dd>{inspectedEdge.reportedHealth.targetInstanceId}</dd>
+                    </>}
+                    {inspectedEdge.reportedHealth.targetEndpointId && <>
+                      <dt>Target endpoint</dt><dd>{inspectedEdge.reportedHealth.targetEndpointId}</dd>
+                    </>}
                     <dt>Observed at</dt>
                     <dd>{formatTimestamp(inspectedEdge.reportedHealth.observedAt)}</dd>
                     <dt>Expires</dt>
@@ -931,6 +947,7 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
       </div>
       <footer className="topology-footer">
         <div className="topology-legend">
+          <span>Node color {"\u00b7"} Operational health</span>
           <span>
             <i className="topology-root-swatch" />
             Focused service

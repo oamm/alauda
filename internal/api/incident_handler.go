@@ -74,6 +74,9 @@ func (h *incidentHandler) VerifyIncidentRecovery(ctx context.Context, req *conne
 		}
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
+	if !canRunCheck(ctx, target.Check) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("authenticated check execution requires credential authorization"))
+	}
 	release, claimed, err := h.healthRepo.ClaimHealthCheck(ctx, target.Check, false)
 	if err != nil {
 		return nil, safeConnectError(connect.CodeInternal, err)
@@ -82,7 +85,7 @@ func (h *incidentHandler) VerifyIncidentRecovery(ctx context.Context, req *conne
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("originating health check is already running or disabled"))
 	}
 	defer release()
-	result := h.executor.Execute(ctx, healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID})
+	result := h.executor.Execute(ctx, healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID})
 	if _, err := h.healthRepo.RecordHealthResultForIncident(ctx, target.Check, result, incident.GetId()); err != nil {
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
@@ -95,8 +98,8 @@ func (h *incidentHandler) VerifyIncidentRecovery(ctx context.Context, req *conne
 		reason = result.GetErrorType()
 	}
 	return connect.NewResponse(&registryv1.VerifyIncidentRecoveryResponse{
-		Incident: updated, Recovered: result.GetSuccess() && updated.GetState() == registryv1.IncidentState_INCIDENT_STATE_RESOLVED,
-		CheckedAt: result.GetTimestamp(), Result: result, Reason: reason,
+		Incident: updated, Recovered: result.GetSuccess() && (result.Metadata["operationalHealth"] == "" || result.Metadata["operationalHealth"] == "Healthy") && updated.GetState() == registryv1.IncidentState_INCIDENT_STATE_RESOLVED,
+		CheckedAt: result.GetTimestamp(), Result: sanitizedResult(ctx, result), Reason: reason,
 	}), nil
 }
 

@@ -5,8 +5,7 @@ server:
   devMode: true
 
 storage:
-  provider: postgres
-  connectionString: "postgres://alauda:change-me@localhost:5432/alauda?sslmode=disable"
+  provider: sqlite
   path: "./data/alauda.db"
   busyTimeout: 5s
 
@@ -16,8 +15,12 @@ health:
   defaultTimeout: 5s
   defaultFailureThreshold: 3
   defaultSuccessThreshold: 2
-  resultRetentionHours: 24
-  # Empty allows public IPs and rejects private IPs. Explicit CIDRs restrict all probes.
+  # Optional: seeds the persistent policy once when migrating a previous installation.
+  # resultRetentionHours: 24
+  # An empty network ceiling blocks all managed outbound connections.
+  allowedDnsNames: []  # Exact names for standalone DNS checks.
+  # Set this to true to require a managed Allow rule within a nonempty boundary.
+  allowedNetworksAsBoundary: false
   allowedNetworks: []
   allowedPorts: []
   perDestination: 2
@@ -48,11 +51,13 @@ telemetry:
   serviceVersion: "0.2.0"
 
 alerts:
+  webhookTargets: {} # Exact HTTPS URL mapped to a deployment-pinned IP.
   enabled: true
   cooldown: 10m
   maxRetries: 5
 
 auth:
+  registryWriters: [] # Each entry binds applicationKeyId, serviceId and environmentId.
   enabled: true
   bootstrapAdminUsername: "root"
   bootstrapAdminEmail: "root@example.local"
@@ -61,6 +66,23 @@ auth:
   tokenTTL: 24h
 
 rateLimit:
-  enabled: false
+  enabled: true
   requestsPerMinute: 600
   burst: 60
+
+# Development fixtures only. Production Core must not receive Infisical credentials.
+# Register a deployment profile before adding its provider under Settings.
+secretProviders:
+  enableDevelopmentResolution: false
+  authenticationProfiles: []
+  # authenticationProfiles:
+  #   - id: infisical-development
+  #     type: Infisical
+  #     authenticationMethod: UniversalAuth
+  #     allowedProviderUrl: https://us.infisical.com
+  #     clientIdEnvironmentVariable: ALAUDA_INFISICAL_DEV_CLIENT_ID
+  #     clientSecretEnvironmentVariable: ALAUDA_INFISICAL_DEV_CLIENT_SECRET
+  #     allowedEnvironments: ["<alauda-environment-id>"]
+  #     allowedProjects: ["<infisical-project-id>"]
+  #     allowedProviderEnvironments: ["dev"]
+  #     allowedSecretPaths: ["/monitoring"]

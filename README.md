@@ -2,15 +2,15 @@
 
 Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
 
-[Release notes for v0.5.0](docs/releases/v0.5.0.md) · [Changelog](CHANGELOG.md)
+[Release notes for v0.6.0](docs/releases/v0.6.0.md) · [Changelog](CHANGELOG.md)
 
 Run Alauda with the public container image:
 
 ```sh
-docker pull oamm/alauda:0.5.0
+docker pull oamm/alauda:0.6.0
 ```
 
-To build v0.5.0 from its source tag, run `docker build -t alauda:0.5.0 .`.
+To build v0.6.0 from its source tag, run `docker build -t alauda:0.6.0 .`.
 
 ## Features
 
@@ -73,44 +73,19 @@ Open the **Topology** tab to explore observed discovery as a directed graph. Fol
 
 ## Choose a Storage Provider
 
-Alauda supports SQLite for a simple single-node installation and PostgreSQL for shared or production deployments. Set both `ALAUDA_STORAGE_PROVIDER` and `ALAUDA_DATABASE_URL` explicitly in production.
+SQLite is the default for local development, evaluations and single-node installations.
 
-### SQLite
-
-SQLite is convenient for local development, evaluation, and a single Alauda instance:
-
-```sh
-docker volume create alauda-data
-docker run --name alauda \
-  -p 9700:9700 \
-  -v alauda-data:/data \
-  -e ALAUDA_STORAGE_PROVIDER=sqlite \
-  -e ALAUDA_DATABASE_URL=/data/alauda.db \
-  oamm/alauda:0.5.0
+```powershell
+.\scripts\run-app.ps1
 ```
 
-The database is stored in the `alauda-data` volume. Back up that volume or the database file before upgrading or moving the installation.
-
-### PostgreSQL
-
-PostgreSQL is recommended when multiple users, replicas, or shared operational data are expected. The following example starts PostgreSQL and Alauda on the same Docker network:
-
 ```sh
-docker network create alauda
-
-docker run --name alauda-postgres --network alauda -d \
-  -e POSTGRES_DB=alauda \
-  -e POSTGRES_USER=alauda \
-  -e POSTGRES_PASSWORD=change-me \
-  postgres:16-alpine
-
-docker run --name alauda --network alauda -p 9700:9700 -d \
-  -e ALAUDA_STORAGE_PROVIDER=postgres \
-  -e ALAUDA_DATABASE_URL='postgres://alauda:change-me@alauda-postgres:5432/alauda?sslmode=disable' \
-  oamm/alauda:0.5.0
+docker compose up --build
 ```
 
-Use a managed PostgreSQL service or a secret manager for real deployments. Do not keep the example password in production configuration.
+Compose stores the SQLite file in the `registry_data` volume. With the standalone container image, mount a volume at `/data`. Use one Core instance per SQLite file.
+
+PostgreSQL is supported for higher write concurrency and multiple Core replicas. Select `ALAUDA_STORAGE_PROVIDER=postgres` and provide a database URL through `ALAUDA_DATABASE_URL`. The development launcher also accepts `-Database PostgreSQL`. Each engine retains its own data when you change the selection. [Storage configuration](docs/STORAGE.md) ? [Compose options](docs/DEVELOPMENT.md#docker-compose)
 
 ## Command-Line Interface
 

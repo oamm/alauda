@@ -233,6 +233,7 @@ func (r *ServiceRepository) SaveCategory(ctx context.Context, id string, input C
 		if err := checkCategoryVersion(previous, input.ExpectedUpdatedAt); err != nil {
 			return item, err
 		}
+		now = nextRevisionTime(previous.UpdatedAt)
 		before = &previous.CategoryAppearance
 		action = "CategoryUpdated"
 		_, err = tx.ExecContext(ctx, `UPDATE service_categories SET name=?,name_fold=?,description=?,icon_key=?,color_key=?,updated_at=? WHERE id=?`,

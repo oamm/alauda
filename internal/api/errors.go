@@ -9,6 +9,12 @@ import (
 )
 
 func codeForStorageError(err error) connect.Code {
+	if errors.Is(err, storage.ErrAdminConflict) {
+		return connect.CodeFailedPrecondition
+	}
+	if errors.Is(err, storage.ErrAdminPermission) {
+		return connect.CodePermissionDenied
+	}
 	if errors.Is(err, storage.ErrInvalidEndpoint) {
 		return connect.CodeInvalidArgument
 	}

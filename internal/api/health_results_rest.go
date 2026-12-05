@@ -18,7 +18,7 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 			return
 		}
 		v := r.URL.Query()
-		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), PageSize: 25}
+		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), Outcome: v.Get("outcome"), PageSize: 25}
 		var from, to time.Time
 		for _, bound := range []struct {
 			raw    string
@@ -51,6 +51,12 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 				*field.target = value
 			}
 		}
+		switch q.Outcome {
+		case "", "Passed", "Failed", "Unknown", "Blocked", "NotExecuted":
+		default:
+			writeAPIError(w, 400, "Invalid check outcome")
+			return
+		}
 		if q.Status != "" && q.Status != "healthy" && q.Status != "unhealthy" && q.Status != "unknown" && q.Status != "degraded" {
 			writeAPIError(w, 400, "Invalid result status")
 			return
@@ -71,6 +77,9 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 		if err != nil {
 			writeAPIError(w, 500, "Failed to query health results")
 			return
+		}
+		for i := range items {
+			sanitizeHealthMetadata(r.Context(), items[i].Metadata)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {

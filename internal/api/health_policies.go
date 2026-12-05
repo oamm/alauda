@@ -25,6 +25,10 @@ func (a *publicContractAPI) healthPolicy(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	policy := input.HealthPolicy
+	if policy.Metadata["authenticationMode"] == "ExternalSecretProvider" {
+		publicError(w, 400, "invalid_scope", "Bind credentials to one instance check.", nil)
+		return
+	}
 	typ := v1.HealthCheckType(v1.HealthCheckType_value[policy.Type])
 	if policy.ID != "" || !validPublicKey(policy.Name) || policy.EndpointName != "" && !validPublicKey(policy.EndpointName) ||
 		policy.IntervalSeconds < 1 || policy.IntervalSeconds > 86400 || policy.TimeoutSeconds < 1 || policy.TimeoutSeconds > 300 ||

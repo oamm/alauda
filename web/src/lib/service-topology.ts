@@ -24,6 +24,9 @@ export type TopologyEdge = {
   discoveryCount: string;
   identityTrust: "SELF_REPORTED";
   reportedHealth?: {
+    evidenceSource?: string;
+    targetInstanceId?: string;
+    targetEndpointId?: string;
     status: string;
     check: string;
     reporterInstance: string;

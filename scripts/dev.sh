@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-db=postgres
+db=${ALAUDA_STORAGE_PROVIDER:-sqlite}
 reset_password=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -18,6 +18,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+db=$(printf "%s" "$db" | tr "[:upper:]" "[:lower:]")
+if [ "$db" = postgresql ]; then db=postgres; fi
 case "$db" in
   postgres|sqlite) ;;
   *) printf "Unsupported database provider '%s'. Supported values: postgres, sqlite\n" "$db" >&2; exit 2 ;;

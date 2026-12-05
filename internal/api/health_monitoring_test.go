@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func TestReportedHealthUsesBoundIdentityAndDoesNotMutateDirectHealth(t *testing.
 	f := newPublicFixture(t)
 	ctx := context.Background()
 	source := requireRegistration(t, f.request("POST", registerRoute, `{"environment":"stg","instance":{"name":"reporter","address":"registry.example"},"endpoints":[]}`))
-	_, err := storage.NewServiceRepository(f.db).Create(ctx, &v1.CreateServiceRequest{Name: "database", DisplayName: "Database"})
+	database, err := storage.NewServiceRepository(f.db).Create(ctx, &v1.CreateServiceRequest{Name: "database", DisplayName: "Database"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestReportedHealthUsesBoundIdentityAndDoesNotMutateDirectHealth(t *testing.
 	}
 	reporter := *f
 	reporter.token = key.Secret
-	binding := f.request("POST", "/api/v1/health/reporter-bindings", fmt.Sprintf(`{"applicationKeyId":%q,"instanceId":%q}`, key.Key.ID, source.Instance.ID))
+	binding := f.request("POST", "/api/v1/health/reporter-bindings", fmt.Sprintf(`{"applicationKeyId":%q,"instanceId":%q,"targetServiceIds":[%q]}`, key.Key.ID, source.Instance.ID, database.Id))
 	if binding.Code != 204 {
 		t.Fatalf("binding %d %s", binding.Code, binding.Body.String())
 	}
@@ -190,8 +191,26 @@ func TestReportedHealthUsesBoundIdentityAndDoesNotMutateDirectHealth(t *testing.
 	if w := reporter.request("POST", route, report("reporter", `,"details":"secret"`)); w.Code != 400 {
 		t.Fatalf("unknown field: %d %s", w.Code, w.Body.String())
 	}
+	if _, err = storage.NewServiceRepository(f.db).Create(ctx, &v1.CreateServiceRequest{Name: "outside-target-scope", DisplayName: "Outside target scope"}); err != nil {
+		t.Fatal(err)
+	}
+	requireRegistration(t, f.request("POST", "/api/v1/services/outside-target-scope/instances", `{"environment":"stg","instance":{"name":"outside","address":"outside.example"},"endpoints":[]}`))
+	for _, test := range []struct {
+		body   string
+		status int
+	}{
+		{strings.ReplaceAll(report("reporter", `,"verificationLevel":"Operational"`), `"targetService":"database"`, `"targetService":"outside-target-scope"`), 403},
+		{report("reporter", `,"verificationLevel":"TCP"`), 400},
+		{report("reporter", fmt.Sprintf(`,"verificationLevel":"Operational","targetInstanceId":%q`, source.Instance.ID)), 403},
+	} {
+		if w := reporter.request("POST", route, test.body); w.Code != test.status {
+			t.Fatalf("report authorization: %d %s", w.Code, w.Body)
+		}
+	}
+	extra := fmt.Sprintf(`,"verificationLevel":"Operational","targetInstanceId":%q`, target.Instance.ID)
+
 	for _, accepted := range []int{1, 0} {
-		w := reporter.request("POST", route, report("reporter", ""))
+		w := reporter.request("POST", route, report("reporter", extra))
 		var receipt map[string]int
 		if err := json.Unmarshal(w.Body.Bytes(), &receipt); w.Code != 202 || err != nil || receipt["accepted"] != accepted {
 			t.Fatalf("report: %d %s", w.Code, w.Body.String())
@@ -202,6 +221,23 @@ func TestReportedHealthUsesBoundIdentityAndDoesNotMutateDirectHealth(t *testing.
 	if err != nil || status.Instances[target.Instance.ID] != "Unknown" {
 		t.Fatalf("report altered direct health: %+v %v", status, err)
 	}
+	var observations struct {
+		Items []struct{ EvidenceSource, Status, TargetInstanceID string }
+	}
+	adminCall(t, f, "GET", "/api/v1/services/database/health-observations?environment=stg", nil, 200, &observations)
+	if len(observations.Items) != 1 || observations.Items[0].EvidenceSource != "Application" || observations.Items[0].Status != "Unhealthy" || observations.Items[0].TargetInstanceID != target.Instance.ID {
+		t.Fatalf("incorrect observation projection: %+v", observations)
+	}
+	adminCall(t, f, "GET", "/api/v1/services/database/health-observations?environment=missing", nil, 404, nil)
+	adminCall(t, f, "GET", "/api/v1/services/missing/health-observations?environment=stg", nil, 404, nil)
+	adminCall(t, f, "GET", "/api/v1/health/service-overview?serviceId="+database.Id+"&environmentId="+f.environmentID, nil, 200, nil)
+	adminCall(t, f, "GET", "/api/v1/health/service-overview", nil, 400, nil)
+	adminCall(t, f, "GET", "/api/v1/health/service-overview?serviceId=missing", nil, 404, nil)
+	rejectedBinding := map[string]any{"applicationKeyId": key.Key.ID, "instanceId": source.Instance.ID, "targetServiceIds": []string{database.Id}, "evidenceTtlSeconds": -1}
+	adminCall(t, f, "POST", "/api/v1/health/reporter-bindings", rejectedBinding, 400, nil)
+	rejectedBinding["evidenceTtlSeconds"] = 300
+	rejectedBinding["targetServiceIds"] = []string{"invalid target"}
+	adminCall(t, f, "POST", "/api/v1/health/reporter-bindings", rejectedBinding, 400, nil)
 	items, err := repo.ReportedObservations(ctx, f.serviceID, f.environmentID, now)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("wrong target observations: %v %v", items, err)
@@ -211,7 +247,7 @@ func TestReportedHealthUsesBoundIdentityAndDoesNotMutateDirectHealth(t *testing.
 		t.Fatal(err)
 	}
 	items, err = repo.ReportedObservations(ctx, svc.Id, f.environmentID, now.Add(5*time.Minute+time.Second))
-	if err != nil || len(items) != 1 || items[0].Status != "Unknown" || items[0].ReasonCode != "ResultExpired" {
+	if err != nil || len(items) != 1 || items[0].Status != "Unknown" || items[0].ReasonCode != "ResultExpired" || items[0].Freshness != "Stale" || items[0].EvidenceSource != "Application" || items[0].EvidenceLevel != "Operational" || items[0].TargetInstanceID != target.Instance.ID {
 		t.Fatalf("expiry: %v %v", items, err)
 	}
 }

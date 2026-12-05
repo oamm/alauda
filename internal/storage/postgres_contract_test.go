@@ -25,34 +25,9 @@ func TestPostgresCategoryUpgrade(t *testing.T) {
 
 func runPostgresCategoryContract(t *testing.T, upgrade bool) {
 	t.Helper()
-	databaseURL := os.Getenv("ALAUDA_TEST_POSTGRES_URL")
-	if databaseURL == "" {
-		t.Skip("ALAUDA_TEST_POSTGRES_URL is not set")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	admin, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-	schema := "contract_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
-		t.Fatal(err)
-	}
-	defer admin.ExecContext(context.Background(), `DROP SCHEMA "`+schema+`" CASCADE`)
-	parsedURL, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	params := parsedURL.Query()
-	params.Set("search_path", schema)
-	parsedURL.RawQuery = params.Encode()
-	db, err := NewStorage(ctx, "postgres", parsedURL.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := openPostgresContractDB(t, ctx)
 	if upgrade {
 		runCategoryUpgradeContract(t, ctx, db)
 		runCategoryMutationContract(t, ctx, db)
@@ -151,4 +126,45 @@ func runSharedStorageContract(t *testing.T, ctx context.Context, db *Database) {
 	if again.GetInstance().GetId() != registered.GetInstance().GetId() {
 		t.Fatalf("idempotent registration changed instance identity: %s => %s", registered.GetInstance().GetId(), again.GetInstance().GetId())
 	}
+}
+
+func openPostgresContractDB(t *testing.T, ctx context.Context) *Database {
+	t.Helper()
+	databaseURL := os.Getenv("ALAUDA_TEST_POSTGRES_URL")
+	if databaseURL == "" {
+		t.Skip("ALAUDA_TEST_POSTGRES_URL is not set")
+	}
+	admin, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	schema := "contract_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.ExecContext(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = admin.ExecContext(context.Background(), `DROP SCHEMA "`+schema+`" CASCADE`) })
+	parsedURL, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := parsedURL.Query()
+	params.Set("search_path", schema)
+	parsedURL.RawQuery = params.Encode()
+	db, err := NewStorage(ctx, "postgres", parsedURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	return db
+}
+
+func postgresContractDB(t *testing.T, ctx context.Context) *Database {
+	t.Helper()
+	db := openPostgresContractDB(t, ctx)
+	if err := db.RunMigrations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return db
 }

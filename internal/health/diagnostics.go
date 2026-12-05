@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/company/service-registry/internal/secrets"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,23 +15,28 @@ import (
 // Diagnostic records which operations actually ran, independently of health.
 // Only sanitized fields are written to result metadata.
 type Diagnostic struct {
-	HealthStatus          string            `json:"healthStatus"`
-	ExecutionStatus       string            `json:"executionStatus"`
-	ReasonCode            string            `json:"reasonCode"`
-	Message               string            `json:"message"`
-	NetworkReachability   string            `json:"networkReachability"`
-	VerificationLevel     string            `json:"verificationLevel"`
-	DurationMS            int32             `json:"durationMs"`
-	NetworkLatencyMS      *int64            `json:"networkLatencyMs"`
-	Target                DiagnosticTarget  `json:"target"`
-	ExecutionSource       DiagnosticSource  `json:"executionSource"`
-	Policy                *DiagnosticPolicy `json:"policy,omitempty"`
-	Stages                []DiagnosticStage `json:"stages"`
-	RecommendedActionCode string            `json:"recommendedActionCode,omitempty"`
-	ExecutionID           string            `json:"executionId"`
-	CorrelationID         string            `json:"correlationId"`
-	ConfigurationID       string            `json:"configurationId,omitempty"`
-	CheckedAt             time.Time         `json:"checkedAt"`
+	AuthenticationMode    string                    `json:"authenticationMode,omitempty"`
+	CredentialDiagnostic  *secrets.DiagnosticDetail `json:"credentialDiagnostic,omitempty"`
+	Evidence              *Evidence                 `json:"evidence,omitempty"`
+	HealthStatus          string                    `json:"healthStatus"`
+	ExecutionStatus       string                    `json:"executionStatus"`
+	ReasonCode            string                    `json:"reasonCode"`
+	Message               string                    `json:"message"`
+	NetworkReachability   string                    `json:"networkReachability"`
+	VerificationLevel     string                    `json:"verificationLevel"`
+	DurationMS            int32                     `json:"durationMs"`
+	NetworkLatencyMS      *int64                    `json:"networkLatencyMs"`
+	Target                DiagnosticTarget          `json:"target"`
+	EnvironmentID         string                    `json:"environmentId,omitempty"`
+	ServiceID             string                    `json:"serviceId,omitempty"`
+	ExecutionSource       DiagnosticSource          `json:"executionSource"`
+	Policy                *DiagnosticPolicy         `json:"policy,omitempty"`
+	Stages                []DiagnosticStage         `json:"stages"`
+	RecommendedActionCode string                    `json:"recommendedActionCode,omitempty"`
+	ExecutionID           string                    `json:"executionId"`
+	CorrelationID         string                    `json:"correlationId"`
+	ConfigurationID       string                    `json:"configurationId,omitempty"`
+	CheckedAt             time.Time                 `json:"checkedAt"`
 }
 
 type DiagnosticTarget struct {
@@ -45,9 +52,13 @@ type DiagnosticSource struct {
 }
 
 type DiagnosticPolicy struct {
-	Decision   string `json:"decision"`
-	ReasonCode string `json:"reasonCode"`
-	Setting    string `json:"setting,omitempty"`
+	Origin          string `json:"policyOrigin,omitempty"`
+	Version         string `json:"policyVersion,omitempty"`
+	MatchedRuleID   string `json:"matchedRuleId,omitempty"`
+	MatchedRuleName string `json:"matchedRuleName,omitempty"`
+	Decision        string `json:"decision"`
+	ReasonCode      string `json:"reasonCode"`
+	Setting         string `json:"setting,omitempty"`
 }
 
 type DiagnosticStage struct {
@@ -64,11 +75,15 @@ const (
 	stageDNS
 	stageAddress
 	stageTCP
+	stageTLS
 	stageProtocol
+	stageOperational
 	stageHealth
 )
 
 type diagnosticRun struct {
+	objective, providerID, operationalState string
+	protocolDetected, networkOnly           bool
 	Diagnostic
 	mu              sync.Mutex
 	finished        bool
@@ -82,7 +97,7 @@ func newDiagnostic(result *v1.HealthResult) *diagnosticRun {
 		ExecutionSource:     DiagnosticSource{Type: "Core", Name: "Alauda Core"},
 		NetworkReachability: "NotVerified", VerificationLevel: "None",
 	}}
-	for _, name := range []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "ProtocolValidation", "FinalHealthEvaluation"} {
+	for _, name := range []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "ProtocolValidation", "OperationalValidation", "FinalHealthEvaluation"} {
 		d.Stages = append(d.Stages, DiagnosticStage{Name: name, Status: "NotExecuted"})
 	}
 	return d
@@ -143,13 +158,6 @@ func (d *diagnosticRun) attemptedTCP(start time.Time, err error) {
 	if state == "Unhealthy" {
 		d.NetworkReachability = "ConnectionFailed"
 	}
-}
-
-func policySetting(reason string) string {
-	if reason == "NoMatchingAllowRule" {
-		return "health.allowedNetworks"
-	}
-	return "built-in destination restrictions"
 }
 
 func (d *diagnosticRun) recordDNS(start time.Time, result *v1.HealthResult) {
@@ -247,7 +255,19 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 	case "AgentUnavailable", "ExecutionCapacity":
 		d.RecommendedActionCode = "ReviewExecutor"
 	}
+	if d.objective != "" && d.Stages[stageTLS].ReasonCode != "" {
+		d.ReasonCode = d.Stages[stageTLS].ReasonCode
+	}
+	if d.ReasonCode == "LatencyWarning" && d.operationalState == "Healthy" {
+		d.operationalState = "Degraded"
+	}
+	d.finishEvidence(result)
 	d.stage(stageHealth, "Passed", d.HealthStatus, time.Now())
+	if d.AuthenticationMode == "ExternalSecretProvider" {
+		d.CredentialDiagnostic = secrets.Explain(d.ReasonCode)
+		order := []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DestinationAuthorization", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "SecretResolution", "ServiceAuthentication", "ProtocolValidation", "OperationalValidation", "FinalHealthEvaluation"}
+		slices.SortStableFunc(d.Stages, func(a, b DiagnosticStage) int { return slices.Index(order, a.Name) - slices.Index(order, b.Name) })
+	}
 	encoded, _ := json.Marshal(d.Diagnostic)
 	result.Metadata["diagnostics"] = string(encoded)
 }

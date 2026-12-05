@@ -1,8 +1,12 @@
+import { useContext, useEffect, useState } from "react";
 import { Activity } from "lucide-react";
 import type { HealthDiagnostic, HealthPreview } from "../api";
+import { NetworkRuleDialog, PolicyAccess, PolicyEvaluator, type Connection, type Decision } from "./NetworkSecurity";
+import { errorText, networkURL, send, State } from "./AdministrationUI";
 import { formatTimestamp } from "../utils/format";
 import {
   Button,
+  Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle,
   ExecutionStatus,
   HealthStatus,
   StatusIndicator,
@@ -13,10 +17,15 @@ const stageLabels: Record<string, string> = {
   ConfigurationValidation: "Configuration validation",
   ExecutionSourceValidation: "Execution source validation",
   SecurityPolicy: "Security policy",
+  DestinationAuthorization:"Destination authorization",
+  SecretResolution:"Secret resolution",
+  ServiceAuthentication:"Service authentication",
   DnsResolution: "DNS resolution",
   ResolvedAddressPolicy: "Resolved address policy",
   TcpConnectivity: "TCP connectivity",
+  TlsValidation: "TLS validation",
   ProtocolValidation: "Protocol validation",
+  OperationalValidation: "Operational validation",
   FinalHealthEvaluation: "Health evaluation",
 };
 
@@ -38,9 +47,11 @@ const actions: Record<string, string> = {
 };
 
 const policyReasons: Record<string, string> = {
-  NoMatchingAllowRule: "No configured network allows this address.",
+  NoMatchingAllowRule: "No active outbound policy allows this destination.",
+  DeploymentNetworkDenied: "The deployment network allowlist excludes this address.",
+  PolicyUnavailable: "The current network policy could not be obtained.",
   ExplicitDenyRule:
-    "A built-in restriction explicitly denies this destination.",
+    "An explicit policy denies this destination.",
   AddressRangeDenied: "A built-in restriction denies this address range.",
   PortNotAllowed: "The port is outside the configured port allowlist.",
   PolicyConfigurationError:
@@ -103,6 +114,8 @@ export function HealthExecutionStatus({
   result: { success: boolean; metadata?: Record<string, string> };
 }) {
   const diagnostic = diagnosticFromMetadata(result.metadata);
+  if (diagnostic?.evidence && diagnostic.evidence.verificationObjective !== "Legacy")
+    return <StatusIndicator domain="evidence" status={diagnostic.evidence.checkOutcome} />;
   if (diagnostic && diagnostic.executionStatus !== "Passed")
     return <DiagnosticStatus diagnostic={diagnostic} />;
   return (
@@ -127,7 +140,7 @@ export function DiagnosticStages({
   stages?: HealthDiagnostic["stages"];
   compact?: boolean;
 }) {
-  const rows =
+  const rows: HealthDiagnostic["stages"] =
     stages ??
     Object.keys(stageLabels).map((name) => ({ name, status: "NotExecuted" }));
   return (
@@ -140,11 +153,13 @@ export function DiagnosticStages({
             status === "Denied" ||
             (name === "ExecutionSourceValidation" && status === "Failed"),
         )
-        .map(({ name, status }) => (
+        .map(({ name, status, durationMs, reasonCode }) => (
           <div key={name}>
             <dt>{stageLabels[name] ?? name}</dt>
             <dd>
               <StatusIndicator domain="diagnostic" status={status} />
+              {durationMs != null && <small>{durationMs} ms</small>}
+              {reasonCode && <small>{reasonCode}</small>}
             </dd>
           </div>
         ))}
@@ -157,11 +172,17 @@ export function HealthDiagnosticDetails({
 }: {
   diagnostic?: HealthDiagnostic;
 }) {
+  const [copyStatus,setCopyStatus] = useState("");
   if (!diagnostic)
     return <p>Detailed diagnostics are not available for this execution.</p>;
   return (
     <details className="health-diagnostic-technical">
       <summary>Technical details</summary>
+      <Button size="sm" variant="ghost" onClick={async () => {
+        try { await navigator.clipboard.writeText(JSON.stringify(diagnostic,null,2));setCopyStatus("Copied"); }
+        catch { setCopyStatus("Clipboard unavailable"); }
+      }}>Copy details</Button>
+      <span role="status">{copyStatus}</span>
       <dl className="health-diagnostic-metadata">
         <div>
           <dt>Checked at</dt>
@@ -208,17 +229,21 @@ export function HealthDiagnosticDetails({
 
 export function TestDiagnostics({
   preview,
+  serviceName,
   target,
   timeout,
   running,
+  runningLabel,
   stale,
   error,
   onCancel,
 }: {
   preview?: HealthPreview;
+  serviceName?: string;
   target: string;
   timeout: number;
   running: boolean;
+  runningLabel?: string;
   stale: boolean;
   error: string;
   onCancel: () => void;
@@ -230,6 +255,8 @@ export function TestDiagnostics({
   const source = diagnostic?.executionSource.name ?? "Alauda Core";
   const policyDenied = diagnostic?.reasonCode === "PolicyDenied";
   const timedOut = diagnostic?.reasonCode === "ConnectionTimeout";
+  if (diagnostic?.evidence && !running && !stale && !error)
+    return <EvidenceDiagnostics diagnostic={diagnostic} target={effectiveTarget} serviceName={serviceName} />;
   const explanation = policyDenied
     ? "Network reachability could not be determined because the destination is blocked by the effective security policy."
     : diagnostic?.networkReachability === "Reachable"
@@ -249,6 +276,7 @@ export function TestDiagnostics({
               <StatusIndicator
                 domain="diagnostic"
                 status="Running"
+                label={runningLabel}
                 className="health-diagnostic-running"
               />
               <Button size="sm" variant="ghost" onClick={onCancel}>
@@ -370,6 +398,7 @@ export function TestDiagnostics({
           <div>
             <h4>Explanation</h4>
             <p>{explanation}</p>
+            {policyDenied && !stale && <HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic} />}
             {policyDenied && diagnostic.policy && (
               <p>
                 {policyReasons[diagnostic.policy.reasonCode]}{" "}
@@ -391,4 +420,118 @@ export function TestDiagnostics({
       {preview && !diagnostic && <HealthDiagnosticDetails />}
     </section>
   );
+}
+
+function HealthPolicyActions({diagnostic}: {diagnostic:HealthDiagnostic}){
+  const catalog=useContext(PolicyAccess);
+  const [show,setShow]=useState<"rule"|"evaluate">();
+  const [evaluation,setEvaluation]=useState<Decision>();
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const policy=diagnostic.policy;
+  const {host,port,protocol}=diagnostic.target;
+  const {environmentId,serviceId}=diagnostic;
+  const source=diagnostic.executionSource.type;
+  const canEvaluate=Boolean(catalog&&host&&port&&protocol&&environmentId&&serviceId&&source==="Core");
+  const connection:Connection={host:host??"",port:port??0,protocol:protocol??"",environmentId:environmentId??"",serviceId:serviceId??"",executionSource:source};
+  useEffect(()=>{setEvaluation(undefined);setError("");},[diagnostic.executionId]);
+  async function onSaved(){
+    setShow(undefined);setBusy(true);setError("");
+    try {setEvaluation(await send<Decision>(networkURL+"/evaluate","POST",connection));}
+    catch(error){setError(errorText(error));}
+    finally{setBusy(false);}
+  }
+  return <div className="admin-stack">
+    <dl className="health-diagnostic-metadata">
+      <div><dt>Environment</dt><dd>{catalog?.environments.find(item=>item.id===environmentId)?.name??environmentId??"Unknown"}</dd></div>
+      <div><dt>Service</dt><dd>{catalog?.services.find(item=>item.id===serviceId)?.displayName??serviceId??"Unknown"}</dd></div>
+      <div><dt>Effective policy</dt><dd>{policy?.decision}</dd></div>
+      <div><dt>Diagnostic reason</dt><dd>{policy?.reasonCode}</dd></div>
+      <div><dt>Policy origin</dt><dd>{policy?.policyOrigin??"Unknown"}</dd></div>
+      {policy?.matchedRuleName&&<div><dt>Matching rule</dt><dd>{policy.matchedRuleName}</dd></div>}
+      {policy?.policyVersion&&<div><dt>Policy version</dt><dd>{policy.policyVersion}</dd></div>}
+      <div><dt>Network reachability</dt><dd>Not verified</dd></div>
+    </dl>
+    {canEvaluate && catalog && <>
+      <div className="admin-actions flex-wrap">
+        <Button asChild size="sm" variant="link"><a target="_blank" rel="noopener noreferrer" href={"/security?tab=network&destination="+encodeURIComponent(connection.host)}>Review network policies</a></Button>
+        {policy?.reasonCode==="NoMatchingAllowRule" && policy.policyOrigin!=="Deployment" && !evaluation && <Button size="sm" onClick={()=>setShow("rule")}>Create authorization rule</Button>}
+        <Button size="sm" onClick={()=>setShow("evaluate")}>Evaluate policy</Button>
+      </div>
+      {busy&&<p role="status">Authorization saved. Evaluating the effective policy.</p>}
+      {evaluation&&<div role="status"><State value={evaluation.decision}/> {evaluation.message} Run Test check to verify connectivity.</div>}
+      {error&&<p role="alert">Authorization saved. {error}</p>}
+      {show==="rule"&&<NetworkRuleDialog catalog={catalog} mode="create" initial={{
+        destinationType:connection.host.includes(":")||/^\d+\.\d+\.\d+\.\d+$/.test(connection.host)?"IP":"Hostname",
+        destination:connection.host,ports:String(connection.port),protocol:connection.protocol,environmentId:connection.environmentId,
+        executionSource:source,serviceId:connection.serviceId,name:`${connection.protocol} ${connection.host}`,
+      }} onClose={()=>setShow(undefined)} onSaved={()=>void onSaved()}/>}
+      {show==="evaluate"&&<Dialog open onOpenChange={open=>{if(!open)setShow(undefined);}}>
+        <DialogContent size="lg"><DialogHeader><DialogTitle>Policy evaluator</DialogTitle>
+          <DialogDescription>Evaluate the Health Check destination.</DialogDescription></DialogHeader>
+          <DialogBody><PolicyEvaluator initial={connection} catalog={catalog}/></DialogBody>
+        </DialogContent>
+      </Dialog>}
+    </>}
+  </div>;
+}
+
+export const objectiveLabels: Record<string,string> = {
+  NetworkReachability:"Network reachability",
+  SecureConnectivity:"Secure connectivity",
+  ProtocolAvailability:"Protocol availability",
+  OperationalHealth:"Operational health",
+  DNSResolution:"DNS resolution",
+  Legacy:"Legacy behavior",
+};
+
+function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:HealthDiagnostic;target:string;serviceName?:string}){
+  const evidence=diagnostic.evidence!;
+  const evidenceStages = {
+    DNS:"DnsResolution", TCP:"TcpConnectivity", TLS:"TlsValidation",
+    Protocol:"ProtocolValidation", Operational:"OperationalValidation",
+  };
+  const ms=(value?: number | null)=>value==null?"Not measured":value===0?"<1 ms":String(value)+" ms";
+  const auth=evidence.authenticationRequired;
+  return <section className="health-diagnostics" aria-label="Test diagnostics">
+    <div className="health-evidence-heading">
+      <h3><Activity size={16} aria-hidden="true"/> {serviceName || diagnostic.target.protocol?.toUpperCase() || "Test diagnostics"}</h3>
+      <StatusIndicator domain="evidence" status={evidence.checkOutcome}/>
+    </div>
+    <code>{target}</code>
+    <p>Executed from {diagnostic.executionSource.name} {"\u00b7"} Objective {objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective}</p>
+    <dl className="health-evidence-grid" aria-label="Observed evidence">
+      <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>
+      <div><dt>Protocol availability</dt><dd><StatusIndicator domain="evidence" status={evidence.protocolAvailability}/></dd></div>
+      <div><dt>Operational health</dt><dd><StatusIndicator domain="evidence" status={evidence.operationalHealth}/></dd></div>
+      <div><dt>TCP latency</dt><dd>{ms(diagnostic.networkLatencyMs)}</dd></div>
+      <div><dt>DNS resolution</dt><dd>{ms(diagnostic.stages.find(s=>s.name==="DnsResolution")?.durationMs)}</dd></div>
+      <div><dt>Total duration</dt><dd>{ms(diagnostic.durationMs)}</dd></div>
+    </dl>
+    <div>
+      <h4>Verification level {"\u00b7"} {evidence.verificationLevel}</h4>
+      <ul className="health-evidence-levels">
+        {Object.entries(evidenceStages).map(([level,name])=>{
+          const stage=diagnostic.stages.find(item=>item.name===name);
+          const status=evidence.verifiedCapabilities.includes(level)?"Verified":
+            resolveStatus("diagnostic",stage?.status??"NotExecuted").label;
+          return <li key={level}><strong>{level}</strong> <span>{status}</span></li>;
+        })}
+      </ul>
+    </div>
+    {auth ? <div className="health-evidence-notice">
+      <h4>Authentication required</h4>
+      <p>The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.</p>
+      <p>{evidence.verificationObjective==="ProtocolAvailability"
+        ? "Report operational health from the application that owns the credentials."
+        : "Use Protocol availability to monitor without credentials, or report operational health from the application that owns the credentials."}</p>
+    </div>: diagnostic.message && <div><h4>{resolveStatus("diagnostic",evidence.diagnosticCode).label}</h4><p>{diagnostic.message}</p></div>}
+    {diagnostic.credentialDiagnostic?.recommendedAction&&<p>{diagnostic.credentialDiagnostic.recommendedAction}</p>}
+    {evidence.diagnosticCode==="PolicyDenied"&&<HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic}/>}
+    <div><h4>Execution stages</h4>
+      <DiagnosticStages stages={diagnostic.stages.filter(stage=>stage.status!=="NotApplicable" &&
+        (stage.status!=="NotExecuted" || Boolean(stage.reasonCode)))}/>
+    </div>
+    <HealthDiagnosticDetails diagnostic={diagnostic}/>
+  </section>;
 }

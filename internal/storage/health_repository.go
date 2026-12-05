@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/company/service-registry/internal/secrets"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -22,11 +23,12 @@ type HealthRepository struct {
 }
 
 type HealthCheckTarget struct {
-	ServiceID string
-	Check     *registryv1.HealthCheck
-	Address   string
-	Port      int32
-	Path      string
+	EnvironmentID string
+	ServiceID     string
+	Check         *registryv1.HealthCheck
+	Address       string
+	Port          int32
+	Path          string
 }
 
 func NewHealthRepository(db *Database) *HealthRepository {
@@ -38,6 +40,9 @@ func NewHealthRepositoryWithAlerts(db *Database, dispatcher AlertDispatcher) *He
 }
 
 func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv1.CreateHealthCheckRequest) (*registryv1.HealthCheck, error) {
+	if req.GetMetadata()["authenticationMode"] == "ExternalSecretProvider" && !secrets.ExecutionAuthority(ctx).Execute {
+		return nil, ErrAdminPermission
+	}
 	if req.GetEndpointId() != "" {
 		var matches int
 		if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM endpoints WHERE id=? AND instance_id=? AND deleted_at IS NULL",
@@ -205,6 +210,9 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	if err != nil {
 		return nil, err
 	}
+	if (current.GetMetadata()["authenticationMode"] == "ExternalSecretProvider" || req.GetMetadata()["authenticationMode"] == "ExternalSecretProvider") && !secrets.ExecutionAuthority(ctx).Execute {
+		return nil, ErrAdminPermission
+	}
 	options := current.GetMetadata()
 	if req.GetReplaceConfiguration() {
 		options = req.GetMetadata()
@@ -245,23 +253,32 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 
 func (r *HealthRepository) DeleteHealthCheck(ctx context.Context, id string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := r.db.Exec(ctx, `
-		UPDATE health_checks
-		SET deleted_at = ?, updated_at = ?
-		WHERE id = ? AND deleted_at IS NULL
-	`, now, now, id)
-	return err
-}
-
-func (r *HealthRepository) PruneHealthResults(ctx context.Context, olderThan time.Time) (int64, error) {
-	result, err := r.db.Exec(ctx, `
-		DELETE FROM health_results
-		WHERE julianday(timestamp) < julianday(?)
-	`, olderThan.UTC().Format(time.RFC3339Nano))
+	tx, err := r.db.BeginTx(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return result.RowsAffected()
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE health_checks SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
+		return err
+	}
+	removed, err := tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=?", id)
+	if err != nil {
+		return err
+	}
+	n, err := removed.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		authority := secrets.ExecutionAuthority(ctx)
+		if !authority.Execute {
+			return ErrAdminPermission
+		}
+		if err = adminAudit(ctx, tx, AdminActor{Name: authority.Actor}, "credential_binding.detach", "health_check", id, "Bound check deleted.", "success", nil, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *HealthRepository) GetInstanceHealthState(ctx context.Context, instanceID string) (*registryv1.HealthStateView, error) {
@@ -420,26 +437,26 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       d.service_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL AND d.health_enabled=1
 		JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 		JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 		LEFT JOIN endpoints e ON e.id = hc.endpoint_id AND e.deleted_at IS NULL AND e.enabled = 1
-		LEFT JOIN (
-			SELECT health_check_id, MAX(timestamp) AS last_timestamp
-			FROM health_results
-			GROUP BY health_check_id
-		) latest ON latest.health_check_id = hc.id
+		LEFT JOIN health_results latest ON latest.id = (
+			SELECT hr.id FROM health_results hr WHERE hr.health_check_id = hc.id
+			ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1
+		)
 		WHERE hc.deleted_at IS NULL
 		  AND hc.enabled = 1
+          AND NOT EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id)
 		  AND (hc.endpoint_id IS NULL OR hc.endpoint_id='' OR e.id IS NOT NULL)
 		  AND (
-			latest.last_timestamp IS NULL
-			OR julianday(latest.last_timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)
+			latest.timestamp IS NULL
+			OR julianday(latest.timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)
 		  )
-		ORDER BY julianday(COALESCE(latest.last_timestamp, hc.created_at)) ASC
+		ORDER BY julianday(COALESCE(latest.timestamp, hc.created_at)) ASC
 		LIMIT ?
 	`, limit)
 	if err != nil {
@@ -462,20 +479,38 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 }
 
 func (r *HealthRepository) GetHealthCheckTarget(ctx context.Context, id string) (HealthCheckTarget, error) {
-	row := r.db.QueryRow(ctx, `
+	return r.checkTarget(ctx, id, true)
+}
+
+// CredentialConfigurationTarget also includes paused checks so bindings can be managed while paused.
+func (r *HealthRepository) CredentialConfigurationTarget(ctx context.Context, id string) (HealthCheckTarget, error) {
+	return r.checkTarget(ctx, id, false)
+}
+func (r *HealthRepository) checkTarget(ctx context.Context, id string, enabledOnly bool) (HealthCheckTarget, error) {
+	return readCheckTarget(ctx, r.db.QueryRow, id, enabledOnly, false)
+}
+func readCheckTarget(ctx context.Context, lookup func(context.Context, string, ...any) *sql.Row, id string, enabledOnly, scheduled bool) (HealthCheckTarget, error) {
+	filter := ""
+	if enabledOnly {
+		filter = " AND hc.enabled=1"
+	}
+	if scheduled {
+		filter += " AND d.health_enabled=TRUE"
+	}
+	row := lookup(ctx, `
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       d.service_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
 		JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 		JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 		LEFT JOIN endpoints e ON e.id = hc.endpoint_id AND e.deleted_at IS NULL AND e.enabled = 1
-		WHERE hc.id = ? AND hc.deleted_at IS NULL AND hc.enabled = 1
+		WHERE hc.id = ? AND hc.deleted_at IS NULL
 		  AND (hc.endpoint_id IS NULL OR hc.endpoint_id='' OR e.id IS NOT NULL)
-	`, id)
+	`+filter, id)
 
 	target, err := scanHealthCheckTarget(row)
 	if err != nil {
@@ -637,7 +672,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 			}
 		}
 	}
-	if incidentID != "" && next.GetCurrentState() == registryv1.HealthState_HEALTH_STATE_HEALTHY {
+	if incidentID != "" && next.GetCurrentState() == registryv1.HealthState_HEALTH_STATE_HEALTHY && (result.Metadata["operationalHealth"] == "" || result.Metadata["operationalHealth"] == "Healthy") {
 		resolved, err := resolveIncidentTx(ctx, tx, incidentID, "health check recovery verified", "VerifiedRecovery", result.GetId(), "operator", "Incident resolved after recovery verification", timestamp)
 		if err != nil {
 			return nil, err
@@ -769,6 +804,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		metadataRaw             string
 		address                 string
 		serviceID               string
+		environmentID           string
 		port                    int32
 		path                    string
 	)
@@ -788,6 +824,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		&tagsRaw,
 		&metadataRaw,
 		&serviceID,
+		&environmentID,
 		&address,
 		&port,
 		&path,
@@ -820,11 +857,12 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 	}
 
 	return HealthCheckTarget{
-		ServiceID: serviceID,
-		Check:     check,
-		Address:   address,
-		Port:      port,
-		Path:      path,
+		ServiceID:     serviceID,
+		EnvironmentID: environmentID,
+		Check:         check,
+		Address:       address,
+		Port:          port,
+		Path:          path,
 	}, nil
 }
 
@@ -917,7 +955,7 @@ func transitionState(current *registryv1.HealthStateView, check *registryv1.Heal
 	if result.GetMetadata()["status"] == "Unknown" {
 		successes, failures = 0, 0
 		nextState = registryv1.HealthState_HEALTH_STATE_UNKNOWN
-	} else if result.GetSuccess() {
+	} else if result.GetMetadata()["operationalHealth"] == "Healthy" || result.GetMetadata()["operationalHealth"] == "" && result.GetSuccess() {
 		successes++
 		failures = 0
 		nextState = registryv1.HealthState_HEALTH_STATE_HEALTHY

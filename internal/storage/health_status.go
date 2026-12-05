@@ -160,16 +160,24 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		var observation map[string]string
 		_ = json.Unmarshal([]byte(resultMeta.String), &observation)
 		state := observation["status"]
-		if evaluation.Valid && config["policyVersion"] == "1" {
+		if explicit := observation["operationalHealth"]; explicit != "" {
+			state = explicit
+		}
+		evidenceMode := config["verificationObjective"] != ""
+		if evaluation.Valid && (config["policyVersion"] == "1" || evidenceMode) && (!evidenceMode || observation["operationalHealth"] != "") {
 			state = evaluation.String
 		}
-		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor || state == "Unknown" {
+		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor || state == "Unknown" || evidenceMode && observation["operationalHealth"] == "" {
 			counts.unknown++
 		} else if state == "Degraded" {
 			counts.warning++
-		} else if state == "Unhealthy" && config["policyVersion"] == "1" {
+		} else if state == "Unhealthy" && (config["policyVersion"] == "1" || evidenceMode) {
 			counts.critical++
 		} else if state == "Healthy" {
+			if evidenceMode {
+				counts.healthy++
+				continue
+			}
 			switch observation["verificationLevel"] {
 			case "Network", "Protocol", "Security":
 				if config["policyVersion"] != "1" {

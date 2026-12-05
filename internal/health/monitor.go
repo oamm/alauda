@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"github.com/company/service-registry/internal/secrets"
 	"log/slog"
 	"sync"
 	"time"
@@ -38,7 +39,7 @@ type Monitor struct {
 
 func NewMonitor(store Store, executor *Executor, cfg MonitorConfig) *Monitor {
 	if executor == nil {
-		executor = NewExecutor(nil)
+		executor = NewPolicyExecutor(TargetPolicy{})
 	}
 	if cfg.WorkerCount <= 0 {
 		cfg.WorkerCount = 1
@@ -151,6 +152,7 @@ func (m *Monitor) executeScheduled(ctx context.Context, target Target) {
 		}
 		defer release()
 	}
+	ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: "Core scheduler", Execute: true})
 	result := m.executor.Execute(ctx, target)
 	if result.GetErrorType() == "busy" || result.GetErrorType() == "canceled" {
 		return

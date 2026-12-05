@@ -11,16 +11,16 @@ Use `server.devMode: false`. Production API resources are protected by default. 
 
 ## Health And Metrics
 
-| Endpoint   | Purpose                                |
-| ---------- | -------------------------------------- |
-| `/healthz` | Process liveness                       |
-| `/readyz`  | Database readiness                     |
-| `/version` | Binary version metadata; authenticated |
-| `/metrics` | Prometheus text metrics; authenticated |
+| Endpoint   | Purpose                                                                             |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `/healthz` | Process liveness                                                                    |
+| `/readyz`  | Database readiness                                                                  |
+| `/version` | Binary version metadata; authenticated                                              |
+| `/metrics` | Prometheus text metrics; requires unrestricted environment scope and `metrics.read` |
 
 ## Storage Providers
 
-PostgreSQL is recommended for production clusters, multiple Alauda replicas, HA, and higher write concurrency. SQLite supports local and single-node deployments with low or moderate write volume. See [Storage Providers](STORAGE.md) for configuration and limitations.
+Select PostgreSQL explicitly for multiple Alauda replicas, HA and higher write concurrency. Use a reachable connection URL with `sslmode=verify-full`. SQLite is the default and supports single-instance deployments on a local filesystem with low or moderate write volume. Persist its data directory, restrict access to the Core identity and keep the database file dedicated to one instance. See [Storage Providers](STORAGE.md) for configuration and limitations.
 
 ## SQLite Backups
 
@@ -35,7 +35,7 @@ Recommended schedule:
 
 ## Retention
 
-Detailed health results are pruned on startup using `health.resultRetentionHours`. Audit logs are retained indefinitely. Events, incidents, and availability history are retained for operational history and should be archived externally before manual cleanup.
+Historical cleanup is configured in Settings and starts paused. The scheduler applies persisted retention policies in bounded batches, and audit logs remain protected. See [Network security and data retention](ADMINISTRATION.md) for migration and recovery.
 
 ## Security Checklist
 

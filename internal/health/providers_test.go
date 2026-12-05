@@ -207,7 +207,7 @@ func TestNativeReadDeadline(t *testing.T) {
 }
 
 func TestDNSProviderReturnsExpectedLocalAddress(t *testing.T) {
-	got := NewExecutor(nil).Execute(context.Background(), Target{
+	got := NewPolicyExecutor(TargetPolicy{DNSNames: []string{"localhost"}}).Execute(context.Background(), Target{
 		Address: "localhost",
 		Check: &v1.HealthCheck{Type: ParseProviderType("dns"), TimeoutSeconds: 2, Metadata: map[string]string{
 			"recordName": "localhost", "recordType": "A", "expectedValue": "127.0.0.1",

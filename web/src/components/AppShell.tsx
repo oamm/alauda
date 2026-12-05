@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
+  Monitor,
   AlertTriangle,
   Bell,
   Boxes,
@@ -11,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
+  Settings,
   Shapes,
 } from "lucide-react";
 
@@ -58,6 +60,7 @@ const groups: Array<{
     label: "Operations",
     items: [
       { icon: Activity, label: "Health", view: "health" },
+      { icon: Monitor, label: "Agents", view: "agents", admin: true },
       { icon: AlertTriangle, label: "Incidents", view: "incidents" },
       { icon: Bell, label: "Alerts", view: "alerts", admin: true },
       { icon: Clock3, label: "Events", view: "events" },
@@ -68,6 +71,7 @@ const groups: Array<{
     items: [
       { icon: Shapes, label: "Categories", view: "categories" },
       { icon: Shield, label: "Security", view: "security", admin: true },
+      { icon: Settings, label: "Settings", view: "settings", admin: true },
     ],
   },
 ];
@@ -234,7 +238,7 @@ export function AppShell({
       <div className="alauda-workspace">
         <UnifiedContextualHeader
           breadcrumb={
-            activeView === "categories" ? [{label:"Administration"},{label:viewLabel}] : context
+            ["categories","security","settings"].includes(activeView) ? [{label:"Administration"},{label:viewLabel}] : context
               ? [
                   {
                     label: viewLabel,

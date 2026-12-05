@@ -73,7 +73,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, secret string) (*Princi
 		Username:           user.Username,
 		Role:               user.Role,
 		TokenID:            token.ID,
-		Scopes:             token.Scopes,
+		Scopes:             intersectRoleScopes(token.Scopes, RoleScopes(user.Role)),
 		EnvironmentIDs:     token.EnvironmentIDs,
 		MustChangePassword: user.MustChangePassword,
 	}, nil
