@@ -275,6 +275,10 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		ips, lookupErr := net.DefaultResolver.LookupNetIP(ctx, family, name)
 		err = lookupErr
 		for _, ip := range ips {
+			if typ == "A" {
+				// Some resolvers return A records as IPv4-mapped IPv6 addresses.
+				ip = ip.Unmap()
+			}
 			values = append(values, ip.String())
 		}
 	case "CNAME":
