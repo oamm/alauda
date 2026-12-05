@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -61,7 +62,7 @@ func main() {
 		Short: "Run migrations",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slog.Info("Running migrations...")
-			cfg, err := config.Load()
+			cfg, err := loadCommandConfiguration(cmd)
 			if err != nil {
 				return err
 			}
@@ -80,10 +81,53 @@ func main() {
 	}
 	migrateCmd.AddCommand(migrateUpCmd)
 	rootCmd.AddCommand(migrateCmd)
+	rootCmd.AddCommand(categoryCommand())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+func loadCommandConfiguration(cmd *cobra.Command) (*config.Config, error) {
+	path, _ := cmd.Flags().GetString("config")
+	if path != "" {
+		if err := os.Setenv("REGISTRY_CONFIG", path); err != nil {
+			return nil, err
+		}
+	}
+	return config.Load()
+}
+
+func categoryCommand() *cobra.Command {
+	categories := &cobra.Command{Use: "categories", Short: "Manage service category classification"}
+	var apply bool
+	classify := &cobra.Command{
+		Use: "classify", Short: "Preview category assignments for Uncategorized services", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadCommandConfiguration(cmd)
+			if err != nil {
+				return err
+			}
+			db, err := storage.Open(cmd.Context(), cfg.Storage)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			report, err := storage.NewServiceRepository(db).ClassifyUncategorized(cmd.Context(), apply)
+			if err != nil {
+				return err
+			}
+			output := json.NewEncoder(cmd.OutOrStdout())
+			output.SetIndent("", "  ")
+			return output.Encode(struct {
+				Mode string `json:"mode"`
+				storage.ClassificationReport
+			}{map[bool]string{false: "dry-run", true: "apply"}[apply], report})
+		},
+	}
+	classify.Flags().BoolVar(&apply, "apply", false, "Persist the proposed category assignments")
+	categories.AddCommand(classify)
+	return categories
 }
 
 func runServer(cmd *cobra.Command, args []string) error {

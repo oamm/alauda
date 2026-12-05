@@ -196,3 +196,30 @@
   --neutral-bg: #1e293b;
   --neutral-border: #475569;
 }
+
+:root {
+  --category-blue: #1d4ed8;
+  --category-violet: #6d28d9;
+  --category-amber: #92400e;
+  --category-cyan: #0e7490;
+  --category-pink: #be185d;
+  --category-teal: #0f766e;
+  --category-slate: #475569;
+  --category-indigo: #4338ca;
+  --category-purple: #7e22ce;
+  --category-sky: #0369a1;
+  --category-gray: #4b5563;
+}
+:root[data-theme="dark"] {
+  --category-blue: #93c5fd;
+  --category-violet: #c4b5fd;
+  --category-amber: #fcd34d;
+  --category-cyan: #67e8f9;
+  --category-pink: #f9a8d4;
+  --category-teal: #5eead4;
+  --category-slate: #cbd5e1;
+  --category-indigo: #a5b4fc;
+  --category-purple: #d8b4fe;
+  --category-sky: #7dd3fc;
+  --category-gray: #d1d5db;
+}

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -75,31 +74,10 @@ func readServiceCatalog(w http.ResponseWriter, r *http.Request, db *storage.Data
 	}
 	now := time.Now().UTC()
 	values := r.URL.Query()
-	q, err := catalogQuery(opts, now, size, offset, environmentID, values.Get("discoveryActivity"), values.Get("sort"))
+	q, err := serviceCatalogParameters(opts, now, size, offset, environmentID, values)
 	if err != nil {
 		publicError(w, 400, "validation_failed", err.Error(), nil)
 		return
-	}
-	q.Search, q.Tag = strings.TrimSpace(values.Get("search")), strings.TrimSpace(values.Get("tag"))
-	q.Health = strings.ToLower(values.Get("health"))
-	switch q.Health {
-	case "", "healthy", "degraded", "unhealthy", "unknown":
-	default:
-		publicError(w, 400, "validation_failed", "Unsupported health filter.", nil)
-		return
-	}
-	if ids := values.Get("ids"); ids != "" {
-		q.IDs = strings.Split(ids, ",")
-		if len(q.IDs) > 200 {
-			publicError(w, 400, "validation_failed", "Use at most 200 service IDs.", nil)
-			return
-		}
-		for _, id := range q.IDs {
-			if !validPublicKey(id) {
-				publicError(w, 400, "validation_failed", "Invalid service ID.", nil)
-				return
-			}
-		}
 	}
 	health := storage.NewHealthRepository(db)
 	var snapshot storage.HealthStatusSnapshot
@@ -135,6 +113,19 @@ func readServiceCatalog(w http.ResponseWriter, r *http.Request, db *storage.Data
 		result = append(result, data)
 	}
 	response := map[string]any{"services": result, "nextPageToken": next, "totalSize": total}
+	if q.GroupByCategory || values.Get("categoryCounts") == "true" || values.Get("categoryCounts") == "1" {
+		groups, err := storage.NewServiceRepository(db).CatalogCategoryGroups(r.Context(), q)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		counts := make(map[string]int, len(groups))
+		for _, group := range groups {
+			counts[group.ID] = group.Count
+		}
+		response["categoryCounts"] = counts
+		response["categoryGroups"] = groups
+	}
 	if nested {
 		response["pagination"] = map[string]any{"nextPageToken": next, "totalSize": total}
 	}

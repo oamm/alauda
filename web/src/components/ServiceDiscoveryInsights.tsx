@@ -1,5 +1,5 @@
-import { Info } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Info, Network } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   listConsumerRelationships,
   type ConsumerInsights,
@@ -11,8 +11,20 @@ import {
   discoveryRelativeTime,
 } from "../lib/discovery-insights";
 import { formatTimestamp } from "../utils/format";
-import { IconButton, Tooltip } from "./ui";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+  IconButton,
+  Tooltip,
+} from "./ui";
 import { ConsumerRelationships } from "./ConsumerRelationships";
+import "./service-topology.css";
+
+const ServiceTopologyDialog = lazy(() => import("./ServiceTopologyDialog"));
 
 const explanation =
   "Discovery activity represents successful service resolution requests processed by Alauda. It does not measure actual service traffic or requests made directly to service instances.";
@@ -40,6 +52,7 @@ export function ServiceDiscoveryInsights({
   const [kind, setKind] = useState("");
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
+  const [topologyOpen, setTopologyOpen] = useState(false);
   const [loadedSummary, setLoadedSummary] = useState<ConsumerInsights>();
   const summary = loadedSummary ?? insights.consumerInsights;
   const [response, setResponse] = useState<{
@@ -174,6 +187,38 @@ export function ServiceDiscoveryInsights({
         </dl>
       </section>
       <ConsumerRelationships
+        topology={
+          <Dialog open={topologyOpen} onOpenChange={setTopologyOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm" className="topology-trigger">
+                <Network size={14} aria-hidden="true" /> View topology
+              </Button>
+            </DialogTrigger>
+            {topologyOpen && (
+              <Suspense
+                fallback={
+                  <DialogContent size="lg" className="topology-dialog">
+                    <header className="topology-header">
+                      <div>
+                        <DialogTitle>Service topology</DialogTitle>
+                        <DialogDescription>Loading topology…</DialogDescription>
+                      </div>
+                    </header>
+                  </DialogContent>
+                }
+              >
+                <ServiceTopologyDialog
+                  service={service}
+                  environment={environment}
+                  onNavigate={(id) => {
+                    setTopologyOpen(false);
+                    onNavigate(id);
+                  }}
+                />
+              </Suspense>
+            )}
+          </Dialog>
+        }
         direction={direction}
         onDirection={(value) => {
           setPage(1);

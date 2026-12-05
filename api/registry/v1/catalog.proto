@@ -17,6 +17,16 @@ message Service {
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp updated_at = 8;
   DiscoveryInsights discovery_insights = 9;
+  ServiceCategoryIdentity category = 10;
+  string category_id = 11;
+}
+
+message ServiceCategoryIdentity {
+  string id = 1;
+  string key = 2;
+  string name = 3;
+  string icon_key = 4;
+  string color_key = 5;
 }
 
 message DiscoveryInsights {
@@ -83,6 +93,7 @@ message CreateServiceRequest {
   string description = 3;
   map<string, string> tags = 4;
   map<string, string> metadata = 5;
+  optional string category_id = 6;
 }
 message CreateServiceResponse { Service service = 1; }
 message GetServiceRequest {
@@ -95,6 +106,7 @@ message ListServicesRequest {
   string environment_id = 2;
   string discovery_activity = 3;
   string sort = 4;
+  repeated string category_ids = 5;
 }
 message ListServicesResponse {
   repeated Service services = 1;
@@ -106,6 +118,7 @@ message UpdateServiceRequest {
   string description = 3;
   map<string, string> tags = 4;
   map<string, string> metadata = 5;
+  optional string category_id = 6;
 }
 message UpdateServiceResponse { Service service = 1; }
 message DeleteServiceRequest { string id = 1; }

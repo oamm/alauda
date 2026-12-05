@@ -24,13 +24,20 @@ func AuditMiddleware(logger AuditLogger, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		required := RequiredScope(r.Method, r.URL.Path)
-		if HasScope([]Scope{ScopeRead}, required) || isPublicPath(r.URL.Path) {
+		if HasScope([]Scope{ScopeRead}, required) || required == ScopeHealthReport || isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		var body []byte
-		if r.Body != nil {
+		// Keep the audit event for health administration while avoiding storage of
+		// arbitrary configuration values, including requests validation rejects.
+		logChanges := required != ScopeHealthWrite && required != ScopeHealthExecute && r.URL.Path != "/api/v1/health/reporter-bindings"
+		switch required {
+		case ScopeCategoriesCreate, ScopeCategoriesUpdate, ScopeCategoriesDelete, ScopeAssignCategory, ScopeBulkAssignCategory:
+			logChanges = false
+		}
+		if r.Body != nil && logChanges {
 			var err error
 			body, err = io.ReadAll(r.Body)
 			if err != nil {

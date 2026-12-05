@@ -207,3 +207,13 @@ The supplied palette met all measured thresholds without token adjustments. At 1
 In Service Overview, the Discovery Insights summary uses a responsive one- to three-column grid for last discovery, total discoveries, and known consumers. Discovery activity sits below the timestamp as muted metadata. Consumer classifications, coverage, and discovery activity use neutral or informational colors independently of service health.
 
 Incoming and outgoing relationships share a three-column table with an identity, last discovery, and a right-aligned, tabular count. Dates expose first and last observation on hover and focus. The incoming view shows a 6px progress bar only when coverage can be calculated, with counts below it. Disabled tracking, absent activity, and an empty filtered result have distinct messages. Warnings appear only when stored counts report unattributed discoveries.
+
+## Health Monitoring
+
+The Configure health check dialog uses the complex dialog width and an 85dvh height limit. The header and footer stay visible while the form body scrolls. Select the provider in General, then configure the registered target and the fields defined by that provider. Form fields use two columns on wide layouts and one column on mobile. The Test check action shows a sanitized result with the execution source and verification level.
+
+The service Health view presents a compact checks table. Discovery, reachability, functional health, and reported observations have separate meanings. Use the shared status indicators for observations, Pending when a check has yet to run, and Unknown after expiration. The availability summary includes coverage so gaps in monitoring remain visible. See [Health Monitoring Engine](HEALTH_MONITORING.md).
+
+## Service category identity
+
+Use the category's icon and palette token in service references, grouped explorer rows, entity headers and topology nodes. Use the category name as visible text whenever it identifies a group or document section. Category colors affect icons only. Selection and health keep their existing roles and tokens. The Categories editor uses the server's icon and color catalogues. See [Service Categories](SERVICE_CATEGORIES.md).

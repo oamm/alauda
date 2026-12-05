@@ -14,6 +14,12 @@ func (h *healthHandler) CreateHealthCheck(ctx context.Context, req *connect.Requ
 	if req.Msg.GetInstanceId() == "" || req.Msg.GetName() == "" || req.Msg.GetType() == registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("instance_id, name, and type are required"))
 	}
+	if err := healthsvc.ValidateConfiguration(req.Msg.GetType(), req.Msg.GetMetadata()); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	if err := healthsvc.ValidateAnnotations(req.Msg.GetDescription(), req.Msg.GetTags()); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	item, err := h.repo.CreateHealthCheck(ctx, req.Msg)
 	if err != nil {
 		return nil, safeConnectError(codeForStorageError(err), err)
@@ -60,6 +66,18 @@ func (h *healthHandler) UpdateHealthCheck(ctx context.Context, req *connect.Requ
 	if req.Msg.GetId() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
 	}
+	if err := healthsvc.ValidateAnnotations(req.Msg.GetDescription(), nil); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	if req.Msg.GetReplaceConfiguration() {
+		current, err := h.repo.GetHealthCheck(ctx, req.Msg.GetId())
+		if err != nil {
+			return nil, safeConnectError(codeForStorageError(err), err)
+		}
+		if err := healthsvc.ValidateConfiguration(current.GetType(), req.Msg.GetMetadata()); err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+	}
 	item, err := h.repo.UpdateHealthCheck(ctx, req.Msg)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -92,11 +110,20 @@ func (h *healthHandler) RunHealthCheck(ctx context.Context, req *connect.Request
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
 
+	release, claimed, err := h.repo.ClaimHealthCheck(ctx, target.Check, false)
+	if err != nil {
+		return nil, safeConnectError(connect.CodeInternal, err)
+	}
+	if !claimed {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("health check is already running or disabled"))
+	}
+	defer release()
 	result := h.executor.Execute(ctx, healthsvc.Target{
-		Check:   target.Check,
-		Address: target.Address,
-		Port:    target.Port,
-		Path:    target.Path,
+		ServiceID: target.ServiceID,
+		Check:     target.Check,
+		Address:   target.Address,
+		Port:      target.Port,
+		Path:      target.Path,
 	})
 	state, err := h.repo.RecordHealthResult(ctx, target.Check, result)
 	if err != nil {

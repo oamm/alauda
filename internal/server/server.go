@@ -75,7 +75,8 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	api.RegisterRoutesWithDiscovery(mux, s.db, s.cfg, s.discoveryTracker)
+	executor := health.NewPolicyExecutor(health.TargetPolicy{Networks: s.cfg.Health.AllowedNetworks, Ports: s.cfg.Health.AllowedPorts, Concurrency: s.cfg.Health.WorkerCount, PerDestination: s.cfg.Health.PerDestination})
+	api.RegisterRoutesWithDiscovery(mux, s.db, s.cfg, s.discoveryTracker, executor)
 
 	// Create HTTP server
 	s.server = &http.Server{
@@ -96,7 +97,7 @@ func (s *Server) Start() error {
 
 	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), nil)
 	healthRepo := storage.NewHealthRepositoryWithAlerts(s.db, alertEngine)
-	s.monitor = health.NewMonitor(healthStore{repo: healthRepo}, health.NewExecutor(nil), health.MonitorConfig{
+	s.monitor = health.NewMonitor(healthStore{repo: healthRepo}, executor, health.MonitorConfig{
 		WorkerCount:   s.cfg.Health.WorkerCount,
 		CheckInterval: s.cfg.Health.CheckInterval,
 		QueueCapacity: s.cfg.Health.CheckQueueCapacity,
@@ -105,11 +106,15 @@ func (s *Server) Start() error {
 	s.monitor.Start(context.Background())
 	defer s.monitor.Stop()
 	if s.cfg.Health.ResultRetentionHours > 0 {
-		pruned, err := healthRepo.PruneHealthResults(context.Background(), time.Now().UTC().Add(-time.Duration(s.cfg.Health.ResultRetentionHours)*time.Hour))
+		cutoff := time.Now().UTC().Add(-time.Duration(s.cfg.Health.ResultRetentionHours) * time.Hour)
+		pruned, err := healthRepo.PruneHealthResults(context.Background(), cutoff)
 		if err != nil {
 			slog.Warn("Failed to prune health results", slog.Any("error", err))
 		} else if pruned > 0 {
 			slog.Info("Pruned old health results", slog.Int64("count", pruned))
+		}
+		if _, err := healthRepo.PruneReportedHealth(context.Background(), cutoff); err != nil {
+			slog.Warn("Failed to prune reported health observations")
 		}
 	}
 
@@ -195,7 +200,14 @@ type healthStore struct {
 	repo *storage.HealthRepository
 }
 
+func (s healthStore) ClaimHealthCheck(ctx context.Context, check *registryv1.HealthCheck, scheduled bool) (func(), bool, error) {
+	return s.repo.ClaimHealthCheck(ctx, check, scheduled)
+}
+
 func (s healthStore) ListDueHealthCheckTargets(ctx context.Context, limit int) ([]health.Target, error) {
+	if err := s.repo.ReconcileHealthPolicies(ctx); err != nil {
+		return nil, err
+	}
 	targets, err := s.repo.ListDueHealthCheckTargets(ctx, limit)
 	if err != nil {
 		return nil, err
@@ -203,10 +215,11 @@ func (s healthStore) ListDueHealthCheckTargets(ctx context.Context, limit int) (
 	mapped := make([]health.Target, 0, len(targets))
 	for _, target := range targets {
 		mapped = append(mapped, health.Target{
-			Check:   target.Check,
-			Address: target.Address,
-			Port:    target.Port,
-			Path:    target.Path,
+			ServiceID: target.ServiceID,
+			Check:     target.Check,
+			Address:   target.Address,
+			Port:      target.Port,
+			Path:      target.Path,
 		})
 	}
 	return mapped, nil

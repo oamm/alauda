@@ -92,9 +92,20 @@ Health Check routes use the same resource keys:
 - `POST /api/v1/services/{serviceKey}/instances/{instanceName}/health-checks/{checkName}/run?environment=stg`
 - `GET /api/v1/services/{serviceKey}/health-results?environment=stg`
 
-Create accepts `name`, `endpoint`, `type` (http/tcp/dns), Enabled, description, tags/metadata and threshold/interval fields documented in OpenAPI. Defaults: enabled=true, intervalSeconds=30, timeoutSeconds=5, failuresBeforeUnhealthy=3, successesBeforeHealthy=2. The Endpoint is resolved internally. Read/write/execute require `health.read` / `health.write` / `health.execute`, respectively. Results accept `instance`, `endpoint`, `check`, `from`, `to` plus public pagination; timestamps are UTC RFC3339. History remains visible after deregistration. Disabled targets and disabled Environments cannot execute checks; scheduled monitoring also respects monitoring-disabled state.
+Create accepts `name`, `endpoint`, the provider `type`, `enabled`, description, metadata, and the threshold and interval fields documented in OpenAPI. Defaults are an enabled check every 30 seconds with a five-second timeout, a failure threshold of 3, and a recovery threshold of 2. The Endpoint is resolved internally. Read, write, and execute operations require `health.read`, `health.write`, and `health.execute`, respectively. Results accept `instance`, `endpoint`, `check`, `from`, `to`, and public pagination. Timestamps use UTC RFC3339. History remains visible after deregistration. Disabled targets and environments cannot execute checks. Scheduled monitoring respects deployment monitoring settings.
 
-HTTP checks inherit HTTP/HTTPS transport from their Endpoint. Use tcp for a TCP-connect liveness check on a gRPC Endpoint; this does not claim application-level gRPC health-protocol verification. Explicit zero/negative timing and threshold values fail validation rather than silently applying defaults.
+Public `http` checks inherit HTTP or HTTPS transport from the registered Endpoint. Use `grpc` for gRPC Health Checking or `tcp` for connectivity. See the [provider catalogue](HEALTH_MONITORING.md#provider-catalogue) for verification levels.
+
+| Method and route | Required capability | Result |
+| --- | --- | --- |
+| `GET /api/v1/health/providers` | `health.read` | Provider definitions and editable template defaults |
+| `POST /api/v1/health/test/run` | `health.execute` | Sanitized temporary result without persistence |
+| `POST /api/v1/services/{serviceKey}/health-policies` | `health.write` | Upsert a named service or environment policy |
+| `POST /api/v1/health/reporter-bindings` | Unrestricted administrator | Bind an application key to a registered instance |
+| `POST /api/v1/health/reports` | Bound application key with `health.report` | `202` with accepted and ignored counts |
+| `GET /api/v1/services/{serviceKey}/health-observations` | `health.read` | Latest reported observations, optionally filtered by environment |
+
+Report payloads use registered reporter and target keys, observation time, and up to 32 checks with a fixed status and reason. See [Reported Health setup](HEALTH_MONITORING.md#reported-health-setup).
 
 ## Errors and compatibility
 
@@ -106,6 +117,14 @@ The obsolete `/api/v1/catalog/*`, `/api/v1/discovery/services/*` and RegistrySer
 Service list and detail responses, including environment-scoped reads, expose `discoveryInsights` with `trackingEnabled`, a nullable UTC `lastDiscoveredAt`, a decimal-string `discoveryCount`, and nullable `activityStatus`. The discovery response schemas are unchanged.
 
 Service lists accept `discoveryActivity` (`RECENT`, `IDLE`, `INACTIVE`, or `NEVER_DISCOVERED`), `sort` (`discovered-desc`, `discovered-asc`, `discovery-count-desc`, or `discovery-count-asc`, plus the catalog's name, health, and instance orders), and optional `health`, `search`, `tag`, and `ids` filters. Pass up to 200 comma-separated service IDs in `ids`. `totalSize` describes the filtered scope. Read the exact parameters and schemas from `/openapi.json` and the activity guarantees in [Service Discovery](SERVICE_DISCOVERY.md#service-discovery-insights).
+
+## Service Topology
+
+`GET /api/v1/services/{serviceKey}/topology` returns the bounded graph of observations visible to a credential with `registry.read`. See [Service Topology](SERVICE_TOPOLOGY.md#administrative-api) for query parameters and response semantics.
+
+## Service Categories
+
+Category fields and filters in administrative service responses are documented in [Service Categories](SERVICE_CATEGORIES.md#administrative-api). Consumer discovery payloads are unchanged.
 
 ## Consumer Insights
 

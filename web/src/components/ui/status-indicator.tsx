@@ -40,6 +40,7 @@ const statuses = {
     healthy: { role: "success", label: "Healthy" },
     degraded: { role: "warning", label: "Degraded" },
     unhealthy: { role: "danger", label: "Unhealthy" },
+    pending: { role: "information", label: "Pending" },
     unknown,
     unspecified: unknown,
     disabled,
@@ -158,11 +159,14 @@ export function HealthStatus(props: HealthStatusProps) {
 
 export function ExecutionStatus({
   success,
+  normalizedStatus,
   variant,
 }: {
   success: boolean;
+  normalizedStatus?: string;
   variant?: StatusVariant;
 }) {
+  if (normalizedStatus) return <HealthStatus status={normalizedStatus} variant={variant} />;
   return (
     <StatusIndicator
       domain="execution"

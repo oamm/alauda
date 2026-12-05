@@ -346,7 +346,8 @@ func newPublicFixture(t *testing.T) *publicFixture {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	RegisterRoutesWithConfig(mux, db, &config.Config{Auth: config.AuthConfig{Enabled: true, TokenTTL: time.Hour}})
+	RegisterRoutesWithConfig(mux, db, &config.Config{Auth: config.AuthConfig{Enabled: true, TokenTTL: time.Hour},
+		Health: config.HealthConfig{AllowedNetworks: []string{"127.0.0.0/8", "::1/128"}}})
 	return &publicFixture{db: db, mux: mux, token: key.Secret, serviceID: service.Id, environmentID: env.Id}
 }
 func (f *publicFixture) request(method, path, body string) *httptest.ResponseRecorder {

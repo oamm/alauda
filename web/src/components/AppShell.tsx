@@ -11,6 +11,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
+  Shapes,
 } from "lucide-react";
 
 import { Environment } from "../api";
@@ -20,6 +21,7 @@ import { UnifiedContextualHeader } from "./UnifiedContextualHeader";
 
 type AppShellProps = {
   canAdmin: boolean;
+  canReadCategories?: boolean;
   activeView: ActiveView;
   context?: string;
   contextualActionsEnabled?: boolean;
@@ -63,7 +65,10 @@ const groups: Array<{
   },
   {
     label: "Administration",
-    items: [{ icon: Shield, label: "Security", view: "security", admin: true }],
+    items: [
+      { icon: Shapes, label: "Categories", view: "categories" },
+      { icon: Shield, label: "Security", view: "security", admin: true },
+    ],
   },
 ];
 
@@ -72,6 +77,7 @@ const sidebarPreference = "alauda.sidebar";
 export function AppShell({
   activeView,
   canAdmin,
+  canReadCategories,
   children,
   context,
   contextualActionsEnabled = true,
@@ -156,7 +162,8 @@ export function AppShell({
         </div>
         <nav aria-label="Primary navigation" className="alauda-nav">
           {groups.map(({ label, items }) => {
-            const visible = items.filter((item) => !item.admin || canAdmin);
+            const visible = items.filter((item) =>
+              item.view === "categories" ? canReadCategories : !item.admin || canAdmin);
             if (!visible.length) return null;
             return (
               <div
@@ -220,7 +227,7 @@ export function AppShell({
       <div className="alauda-workspace">
         <UnifiedContextualHeader
           breadcrumb={
-            context
+            activeView === "categories" ? [{label:"Administration"},{label:viewLabel}] : context
               ? [
                   {
                     label: viewLabel,

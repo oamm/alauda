@@ -7,8 +7,13 @@ import {
   Endpoint,
   AvailabilitySummary,
   listHealthResults,
+  listHealthObservations,
+  testHealthCheck,
+  updateHealthCheck,
+  type HealthPreview,
+  type HealthObservation,
 } from "../api";
-import { formatTimestamp, pluralize } from "../utils/format";
+import { formatTimestamp } from "../utils/format";
 import { getEndpointKindCapabilities } from "../lib/endpoint-form";
 import {
   Alert,
@@ -32,9 +37,17 @@ import {
   StatusIndicator,
   HealthStatus,
   ExecutionStatus,
+  Table,
+  TableHeader,
+  TableHead,
+  TableBody,
+  TableRow,
+  TableCell,
 } from "./ui";
 
 type Props = {
+  serviceKey?: string;
+  environmentKey?: string;
   checks: HealthCheck[];
   states: HealthStateView[];
   instances: ServiceInstance[];
@@ -47,6 +60,7 @@ type Props = {
   error: string;
   saving: boolean;
   onRun: (id: string) => Promise<void>;
+  onSaved: () => Promise<void>;
   onConfigure: (instance: ServiceInstance) => void;
   onEdit: (check: HealthCheck) => void;
   onDelete: (check: HealthCheck) => void;
@@ -70,6 +84,92 @@ function resultObservation(result: HealthResult) {
   );
 }
 
+function ReportedHealth({
+  serviceKey,
+  environmentKey,
+}: Pick<Props, "serviceKey" | "environmentKey">) {
+  const [items, setItems] = useState<HealthObservation[]>();
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!serviceKey) return;
+    const request = new AbortController();
+    setItems(undefined);
+    setError(false);
+    listHealthObservations(serviceKey, environmentKey, request.signal)
+      .then((response) => {
+        if (!request.signal.aborted) setItems(response.items ?? []);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setError(true);
+      });
+    return () => request.abort();
+  }, [serviceKey, environmentKey, retry]);
+  if (!serviceKey) return null;
+  const now = Date.now();
+  const groupKey = (item: HealthObservation) =>
+    JSON.stringify([item.environment, item.name]);
+  const statuses = new Map<string, Set<string>>();
+  for (const item of items ?? []) {
+    if (item.status === "Unknown" || Date.parse(item.expiresAt) <= now)
+      continue;
+    const key = groupKey(item);
+    const group = statuses.get(key) ?? new Set<string>();
+    group.add(item.status);
+    statuses.set(key, group);
+  }
+  return (
+    <Section title="Reported by consumers">
+      {error ? (
+        <Alert tone="danger" title="Reported observations unavailable">
+          <Button size="sm" onClick={() => setRetry((value) => value + 1)}>
+            Retry
+          </Button>
+        </Alert>
+      ) : !items ? (
+        <Skeleton className="h-12" />
+      ) : items.length ? (
+        <ResourceList label="Reported observations">
+          {items.map((item, index) => (
+            <ResourceRow
+              key={`${item.environment}/${item.reporterService}/${item.reporterInstance}/${item.name}/${item.observedAt}/${index}`}
+              title={item.name}
+              description={
+                <>
+                  <span>
+                    {item.reporterService} / {item.reporterInstance} →{" "}
+                    {item.targetService} · {item.environment}
+                  </span>
+                  <span>
+                    {item.reasonCode} · {item.durationMs} ms ·{" "}
+                    {formatTimestamp(item.observedAt)}
+                  </span>
+                  <span>Expires {formatTimestamp(item.expiresAt)}</span>
+                  {(statuses.get(groupKey(item))?.size ?? 0) > 1 && (
+                    <span>Conflicting reports in this environment.</span>
+                  )}
+                </>
+              }
+              status={
+                <HealthStatus
+                  status={
+                    Date.parse(item.expiresAt) <= now ? "Unknown" : item.status
+                  }
+                />
+              }
+            />
+          ))}
+        </ResourceList>
+      ) : (
+        <EmptyState
+          variant="inline"
+          text="No observations reported for this service."
+        />
+      )}
+    </Section>
+  );
+}
+
 export function ServiceHealthView(props: Props) {
   const [selection, setSelection] = useState("");
 
@@ -78,6 +178,9 @@ export function ServiceHealthView(props: Props) {
   const [resultsError, setResultsError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [running, setRunning] = useState("");
+  const [drawerBusy, setDrawerBusy] = useState(false);
+  const [drawerError, setDrawerError] = useState("");
+  const [preview, setPreview] = useState<HealthPreview>();
   const checkIds = JSON.stringify(props.checks.map((check) => check.id).sort());
   useEffect(() => {
     let active = true;
@@ -120,6 +223,57 @@ export function ServiceHealthView(props: Props) {
   }, [checkIds, refresh]);
 
   const selected = props.checks.find((check) => check.id === selection);
+  function selectCheck(id: string) {
+    setPreview(undefined);
+    setDrawerError("");
+    setSelection(id);
+  }
+  async function test(check: HealthCheck) {
+    setDrawerBusy(true);
+    setDrawerError("");
+    setPreview(undefined);
+    try {
+      const metadata = { ...check.metadata };
+      delete metadata.policyScope;
+      setPreview(
+        await testHealthCheck({
+          instanceId: check.instanceId,
+          endpointId: check.endpointId ?? "",
+          type: check.type,
+          timeoutSeconds: check.timeoutSeconds,
+          metadata,
+        }),
+      );
+    } catch (error) {
+      setDrawerError(
+        error instanceof Error ? error.message : "Unable to test the check.",
+      );
+    } finally {
+      setDrawerBusy(false);
+    }
+  }
+  async function toggle(check: HealthCheck) {
+    setDrawerBusy(true);
+    setDrawerError("");
+    try {
+      await updateHealthCheck({
+        id: check.id,
+        enabled: !check.enabled,
+        description: check.description ?? "",
+        intervalSeconds: check.intervalSeconds,
+        timeoutSeconds: check.timeoutSeconds,
+        failuresBeforeUnhealthy: check.failuresBeforeUnhealthy,
+        successesBeforeHealthy: check.successesBeforeHealthy,
+      });
+      await props.onSaved();
+    } catch (error) {
+      setDrawerError(
+        error instanceof Error ? error.message : "Unable to update the check.",
+      );
+    } finally {
+      setDrawerBusy(false);
+    }
+  }
   const stateFor = (instance: ServiceInstance) =>
     props.states.find((state) => state.instanceId === instance.id)
       ?.currentState;
@@ -135,10 +289,15 @@ export function ServiceHealthView(props: Props) {
   const disabled = props.instances.filter(
     (instance) => stateFor(instance) === "HEALTH_STATE_DISABLED",
   ).length;
-  const unknown = props.instances.length - healthy - unhealthy - degraded - disabled;
+  const unknown =
+    props.instances.length - healthy - unhealthy - degraded - disabled;
   const overall = props.status;
+  const latest = results[0];
+  const lastSuccess = results.find((result) => result.success);
   const monitored = props.instances.filter((instance) =>
-    props.states.some((state) => state.instanceId === instance.id && state.monitored),
+    props.states.some(
+      (state) => state.instanceId === instance.id && state.monitored,
+    ),
   ).length;
   const windows: Array<[string, AvailabilitySummary | undefined]> = [
     ["24 hours", props.availability.availability24h],
@@ -188,7 +347,10 @@ export function ServiceHealthView(props: Props) {
                 </>
               }
               status={
-                <ExecutionStatus success={result.success} />
+                <ExecutionStatus
+                  success={result.success}
+                  normalizedStatus={result.metadata?.status}
+                />
               }
             />
           );
@@ -200,6 +362,34 @@ export function ServiceHealthView(props: Props) {
     <div className="service-section-new">
       <Section title="Current status" divider={false}>
         <StatGroup label="Current health">
+          <Stat
+            label="Effective health"
+            value={<HealthStatus status={overall} />}
+          />
+          <Stat
+            label="Active checks"
+            value={props.checks.filter((check) => check.enabled).length}
+          />
+          <Stat
+            label="Last checked"
+            value={
+              latest?.timestamp
+                ? formatTimestamp(latest.timestamp)
+                : "No results"
+            }
+          />
+          <Stat
+            label="Last successful check"
+            value={
+              lastSuccess?.timestamp
+                ? formatTimestamp(lastSuccess.timestamp)
+                : "No results"
+            }
+          />
+          <Stat
+            label="Last latency"
+            value={latest?.latencyMs == null ? "—" : latest.latencyMs + " ms"}
+          />
           <Stat label="Instances" value={props.instances.length} />
           <Stat label="Monitored" value={monitored} />
           <Stat label="Healthy" value={healthy} />
@@ -217,23 +407,21 @@ export function ServiceHealthView(props: Props) {
                 key={label}
                 label={label}
                 value={
-                  typeof summary?.availabilityPercent === "number" &&
-                  (overall !== "unknown" || results.length > 0 || summary.incidentCount > 0 || summary.downtimeSeconds > 0)
-                    ? `${summary.availabilityPercent.toFixed(2)}%`
+                  typeof summary?.observedAvailabilityPercent === "number"
+                    ? `${summary.observedAvailabilityPercent.toFixed(2)}%`
                     : "No data"
                 }
                 detail={
-                  summary &&
-                  typeof summary.incidentCount === "number" &&
-                  typeof summary.downtimeSeconds === "number"
-                    ? `${pluralize(summary.incidentCount, "incident")} · ${Math.round(summary.downtimeSeconds / 60)}m downtime`
+                  typeof summary?.monitoringCoveragePercent === "number"
+                    ? `${summary.monitoringCoveragePercent.toFixed(1)}% monitoring coverage`
                     : undefined
                 }
               />
             ))}
           </StatGroup>
           {!windows.some(
-            ([, summary]) => typeof summary?.availabilityPercent === "number",
+            ([, summary]) =>
+              typeof summary?.observedAvailabilityPercent === "number",
           ) ? (
             <p className="mt-2 text-xs text-[var(--text-muted)]">
               Availability data will appear after health results are collected.
@@ -262,63 +450,104 @@ export function ServiceHealthView(props: Props) {
         }
       >
         {props.checks.length ? (
-          <ResourceList label="Health checks">
-            {props.checks.slice(0, 5).map((check) => {
-              const latest = results.find(
-                (result) => result.healthCheckId === check.id,
-              );
-              return (
-                <ResourceRow
-                  key={check.id}
-                  title={
-                    <Button
-                      variant="link"
-                      onClick={() => setSelection(check.id)}
-                    >
-                      {check.name}
-                    </Button>
-                  }
-                  description={
-                    <>
-                      <span>
-                        {checkType(check)} · every {check.intervalSeconds}s
-                      </span>
-                      <span>{target(check)}</span>
-                      {latest ? (
-                        <span>
-                          Last result:{" "}
-                          <ExecutionStatus success={latest.success} /> ·{" "}
-                          {resultObservation(latest)}
-                        </span>
-                      ) : null}
-                    </>
-                  }
-                  status={
-                    <StatusIndicator domain="configuration"
-                      status={check.enabled ? "enabled" : "disabled"}
-                    />
-                  }
-                  action={
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!!running}
-                      onClick={() => {
-                        void run(check);
-                      }}
-                    >
-                      {running === check.id ? "Running" : "Run check"}
-                    </Button>
-                  }
-                />
-              );
-            })}
+          <>
+            <Table aria-label="Health checks">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead>Verification level</TableHead>
+                  <TableHead>Scope</TableHead>
+                  <TableHead>Source</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead numeric>Latency</TableHead>
+                  <TableHead>Last checked</TableHead>
+                  <TableHead>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {props.checks.slice(0, 5).map((check) => {
+                  const latest = results.find(
+                    (result) => result.healthCheckId === check.id,
+                  );
+                  const expired = latest?.metadata?.expiresAt
+                    ? Date.parse(latest.metadata.expiresAt) < Date.now()
+                    : false;
+                  const status = !check.enabled
+                    ? "disabled"
+                    : expired
+                      ? "unknown"
+                      : (latest?.metadata?.status ??
+                        (latest
+                          ? latest.success
+                            ? "healthy"
+                            : "unhealthy"
+                          : "pending"));
+                  return (
+                    <TableRow key={check.id}>
+                      <TableCell>
+                        <Button
+                          variant="link"
+                          onClick={() => selectCheck(check.id)}
+                        >
+                          {check.name}
+                        </Button>
+                        <div
+                          className="text-xs text-[var(--text-muted)]"
+                          title={target(check)}
+                        >
+                          {props.instances.find(
+                            (instance) => instance.id === check.instanceId,
+                          )?.name || "Instance unavailable"}
+                        </div>
+                      </TableCell>
+                      <TableCell>{checkType(check)}</TableCell>
+                      <TableCell>
+                        {latest?.metadata?.verificationLevel ?? "—"}
+                      </TableCell>
+                      <TableCell>
+                        {check.metadata?.policyScope
+                          ? "Inherited from " +
+                            check.metadata.policyScope.toLowerCase()
+                          : "Instance"}
+                      </TableCell>
+                      <TableCell>
+                        {latest?.metadata?.executionSource ?? "Core"}
+                      </TableCell>
+                      <TableCell>
+                        <HealthStatus status={status} />
+                      </TableCell>
+                      <TableCell numeric>
+                        {latest?.latencyMs == null
+                          ? "—"
+                          : latest.latencyMs + " ms"}
+                      </TableCell>
+                      <TableCell>
+                        {latest?.timestamp
+                          ? formatTimestamp(latest.timestamp)
+                          : "—"}
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!!running || !check.enabled}
+                          onClick={() => void run(check)}
+                        >
+                          {running === check.id ? "Running" : "Run check"}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
             {props.checks.length > 5 && props.onChecks ? (
               <div className="px-4 py-2 text-xs text-[var(--text-muted)]">
                 Showing 5 of {props.checks.length} checks.
               </div>
             ) : null}
-          </ResourceList>
+          </>
         ) : (
           <EmptyState
             variant="section"
@@ -336,6 +565,10 @@ export function ServiceHealthView(props: Props) {
           />
         )}
       </Section>
+      <ReportedHealth
+        serviceKey={props.serviceKey}
+        environmentKey={props.environmentKey}
+      />
       {props.checks.length > 0 ? (
         <Section
           title="Recent results"
@@ -372,7 +605,7 @@ export function ServiceHealthView(props: Props) {
         open={!!selected}
         onOpenChange={(open) => {
           if (!open) {
-            setSelection("");
+            selectCheck("");
           }
         }}
       >
@@ -387,6 +620,14 @@ export function ServiceHealthView(props: Props) {
           </DialogHeader>
           <DialogBody className="max-h-none">
             {props.error ? <Alert tone="danger" title={props.error} /> : null}
+            {drawerError ? <Alert tone="danger" title={drawerError} /> : null}
+            {preview && (
+              <Alert tone="info" title="Test result">
+                <HealthStatus status={preview.status} /> · {preview.reasonCode}{" "}
+                · {preview.verificationLevel} · {preview.durationMs} ms
+                {preview.message && <p>{preview.message}</p>}
+              </Alert>
+            )}
             {selected ? (
               <div className="alauda-detail-stack">
                 <Section title="Configuration" divider={false}>
@@ -395,7 +636,8 @@ export function ServiceHealthView(props: Props) {
                     <dd>{checkType(selected)}</dd>
                     <dt>State</dt>
                     <dd>
-                      <StatusIndicator domain="configuration"
+                      <StatusIndicator
+                        domain="configuration"
                         status={selected.enabled ? "enabled" : "disabled"}
                       />
                     </dd>
@@ -464,7 +706,10 @@ export function ServiceHealthView(props: Props) {
                         .slice(0, 3),
                     )
                   ) : (
-                    <EmptyState variant="inline" text="No executions recorded." />
+                    <EmptyState
+                      variant="inline"
+                      text="No executions recorded."
+                    />
                   )}
                 </Section>
               </div>
@@ -474,7 +719,13 @@ export function ServiceHealthView(props: Props) {
             {selected ? (
               <Inline>
                 <Button
-                  disabled={!!running}
+                  disabled={drawerBusy || !!running}
+                  onClick={() => void test(selected)}
+                >
+                  Test check
+                </Button>
+                <Button
+                  disabled={!!running || drawerBusy || !selected.enabled}
                   onClick={() => {
                     void run(selected);
                   }}
@@ -482,6 +733,7 @@ export function ServiceHealthView(props: Props) {
                   Run check
                 </Button>
                 <Button
+                  disabled={drawerBusy}
                   onClick={() => {
                     setSelection("");
                     props.onEdit(selected);
@@ -490,8 +742,14 @@ export function ServiceHealthView(props: Props) {
                   Edit check
                 </Button>
                 <Button
+                  disabled={drawerBusy || !!running}
+                  onClick={() => void toggle(selected)}
+                >
+                  {selected.enabled ? "Disable check" : "Enable check"}
+                </Button>
+                <Button
                   variant="danger"
-                  disabled={props.saving}
+                  disabled={props.saving || drawerBusy}
                   onClick={() => props.onDelete(selected)}
                 >
                   Delete check

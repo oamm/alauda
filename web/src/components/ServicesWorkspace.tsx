@@ -5,6 +5,9 @@ import { FormEvent, useId, useRef, useState, type CSSProperties } from "react";
 import { ServiceHealthView } from "./ServiceHealthView";
 import { HealthCheckForm } from "./HealthCheckForm";
 import { EndpointEditor } from "./EndpointEditor";
+import type { ServiceCategory } from "../api";
+import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
+import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import {
   validateEndpointCollection,
   endpointPath,
@@ -91,7 +94,7 @@ type RegistrationFormState = {
   description: string;
   endpoints: EndpointFormValue[];
 };
-type ServiceForm = { name: string; displayName: string; description: string };
+type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined };
 type InstanceEditForm = {
   address: string;
   description: string;
@@ -100,6 +103,9 @@ type InstanceEditForm = {
 type EndpointEditForm = EndpointFormValue;
 
 type ServicesWorkspaceProps = {
+  categories: ServiceCategory[];
+  categoriesError: string;
+  canAssignCategory: boolean;
   onHealthSaved: () => Promise<void>;
   onHealthResults: (serviceId?: string, checkId?: string) => void;
   onHealthChecks?: (serviceId: string) => void;
@@ -361,18 +367,20 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
               </Button>
               <EntityDetailHeader
                 icon={Boxes}
+                iconElement={selectedService.category && <ServiceCategoryIcon category={selectedService.category} size={22} />}
                 title={selectedService.displayName || selectedService.name}
                 headingRef={detailHeading}
                 status={<HealthStatus variant="badge" status={selectedService.healthStatus} />}
                 description={selectedService.description}
                 metadata={
-                  props.serviceTab === "overview"
-                    ? undefined
-                    : [
+                  [
+                    selectedService.category?.name,
+                    ...(props.serviceTab === "overview" ? [] : [
                         pluralize(environmentCount, "environment"),
                         pluralize(selectedInstances.length, "instance"),
                         pluralize(selectedEndpoints.length, "endpoint"),
-                      ].join(" · ")
+                    ]),
+                  ].filter(Boolean).join(" · ") || undefined
                 }
                 actions={
                   <>
@@ -387,6 +395,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                           displayName:
                             selectedService.displayName || selectedService.name,
                           description: selectedService.description ?? "",
+                          categoryId: selectedService.categoryId ?? selectedService.category?.id,
                         });
                       }}
                     >
@@ -435,7 +444,6 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     service={selectedService}
                     discoveryEnvironment={props.environments.find(({ id }) => id === props.selectedEnvironmentId)?.key}
                     onNavigate={props.onSelectService}
-                    status={status}
                     healthChecks={selectedHealthChecks}
                     availability={props.availability}
                     events={selectedEvents}
@@ -458,6 +466,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                 <TabsContent value="health">
                   <ServiceHealthView
                     status={status}
+                    serviceKey={selectedService.name}
+                    environmentKey={props.environments.find(({ id }) => id === props.selectedEnvironmentId)?.key}
                     key={selectedService.id}
                     onResults={(checkId) =>
                       props.onHealthResults(selectedService.id, checkId)
@@ -474,6 +484,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     onEdit={props.startEditHealthCheck}
                     onDelete={props.handleDeleteHealthCheck}
                     onRun={props.handleRunHealthCheck}
+                    onSaved={props.onHealthSaved}
                     onConfigure={(instance) => {
                       setHealthInstanceContext(undefined);
                       props.onConfigureInstance?.(instance);
@@ -512,6 +523,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
         saving={props.savingService}
         onClose={() => props.setShowCreateService(false)}
         onSubmit={props.handleCreateService}
+        categories={props.canAssignCategory ? props.categories : undefined}
+        categoriesError={props.canAssignCategory ? props.categoriesError : undefined}
       />
       {props.editingServiceId ? (
         <ServiceFormDialog
@@ -523,6 +536,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
           saving={props.savingService}
           onClose={() => props.setEditingServiceId("")}
           onSubmit={props.handleUpdateService}
+          categories={props.canAssignCategory ? props.categories : undefined}
+          categoriesError={props.canAssignCategory ? props.categoriesError : undefined}
         />
       ) : null}
       {selectedService && props.showAddRuntime && !props.registeredRuntime ? (
@@ -550,7 +565,6 @@ function ServiceOverview({
   service,
   discoveryEnvironment,
   onNavigate,
-  status,
   healthChecks,
   availability,
   events,
@@ -561,7 +575,6 @@ function ServiceOverview({
   service: Service;
   discoveryEnvironment?: string;
   onNavigate: (id: string) => void;
-  status: string;
   healthChecks: HealthCheck[];
   availability: ServicesWorkspaceProps["availability"];
   events: EventRecord[];
@@ -571,9 +584,6 @@ function ServiceOverview({
     ["7 days", availability.availability7d],
     ["30 days", availability.availability30d],
   ];
-  const observedHealth =
-    healthChecks.some((check) => check.enabled) &&
-    ["healthy", "degraded", "unhealthy"].includes(status);
   return (
     <div className="alauda-detail-stack">
       <EntitySummary label="Service summary" items={counts} />
@@ -591,19 +601,17 @@ function ServiceOverview({
         <Section title="Availability" divider={false}>
           <dl className="alauda-overview-availability">
             {windows.map(([label, summary]) => {
-              const hasData =
-                typeof summary?.availabilityPercent === "number" &&
-                (observedHealth ||
-                  summary.incidentCount > 0 ||
-                  summary.downtimeSeconds > 0);
+              const observed = summary?.observedAvailabilityPercent;
+              const coverage = summary?.monitoringCoveragePercent;
               return (
                 <div key={label}>
                   <dt>{label}</dt>
-                  <dd data-no-data={!hasData || undefined}>
-                    {hasData
-                      ? `${summary.availabilityPercent.toFixed(2)}%`
+                  <dd data-no-data={observed == null || undefined}>
+                    {observed != null
+                      ? `${observed.toFixed(2)}%`
                       : "No data"}
                   </dd>
+                  {coverage != null && <dd className="text-xs text-[var(--text-muted)]">{coverage.toFixed(1)}% coverage</dd>}
                 </div>
               );
             })}
@@ -1311,6 +1319,8 @@ function ServiceFormDialog({
   saving,
   onClose,
   onSubmit,
+  categories,
+  categoriesError,
 }: {
   open: boolean;
   title: string;
@@ -1320,6 +1330,8 @@ function ServiceFormDialog({
   saving: boolean;
   onClose: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  categories?: ServiceCategory[];
+  categoriesError?: string;
 }) {
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
@@ -1369,6 +1381,10 @@ function ServiceFormDialog({
                   }
                 />
               </FormField>
+              {categories?.length ? <ServiceCategoryPicker categories={categories}
+                value={form.categoryId ?? categories.find(({key})=>key==="uncategorized")?.id ?? ""}
+                onChange={(categoryId)=>setForm((value)=>({...value,categoryId}))} disabled={saving} />
+                : categoriesError ? <p role="status" className="service-category-muted">Categories are unavailable. Existing category settings will be preserved.</p> : null}
             </div>
           </DialogBody>
           <DialogFooter>
@@ -1638,6 +1654,7 @@ function HealthDialog(
   const check = props.healthChecks.find(
     (c) => c.id === props.editingHealthCheckId,
   );
+  const service = props.services.find((item) => item.id === props.selectedServiceId);
   return (
     <Dialog
       open
@@ -1645,13 +1662,14 @@ function HealthDialog(
         if (!open) props.setEditingHealthCheckId("");
       }}
     >
-      <DialogContent size="lg">
+      <DialogContent size="lg" className="health-check-dialog">
         <DialogHeader>
           <DialogTitle>
-            {check ? "Edit health check" : "Configure health"}
+            {check ? "Edit health check" : "Configure health check"}
           </DialogTitle>
           <DialogDescription>
-            Configure how Alauda monitors this service instance.
+            Define how Alauda monitors this service.
+            {service && <span className="block truncate" title={service.name}>{service.displayName || service.name}</span>}
           </DialogDescription>
         </DialogHeader>
         <HealthCheckForm
@@ -1660,6 +1678,8 @@ function HealthDialog(
           check={check}
           instances={props.instances}
           endpoints={props.endpoints}
+          services={props.services}
+          deployments={props.deployments}
           serviceId={props.selectedServiceId}
           initialInstanceId={props.healthTargetInstanceId}
           instanceId={props.lockedInstanceId}

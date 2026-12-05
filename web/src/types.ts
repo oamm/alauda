@@ -6,4 +6,5 @@ export type ActiveView =
   | "incidents"
   | "alerts"
   | "security"
+  | "categories"
   | "events";

@@ -747,6 +747,8 @@ type UpdateHealthCheckRequest struct {
 	FailuresBeforeUnhealthy int32                  `protobuf:"varint,5,opt,name=failures_before_unhealthy,json=failuresBeforeUnhealthy,proto3" json:"failures_before_unhealthy,omitempty"`
 	SuccessesBeforeHealthy  int32                  `protobuf:"varint,6,opt,name=successes_before_healthy,json=successesBeforeHealthy,proto3" json:"successes_before_healthy,omitempty"`
 	Description             string                 `protobuf:"bytes,7,opt,name=description,proto3" json:"description,omitempty"`
+	Metadata                map[string]string      `protobuf:"bytes,8,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ReplaceConfiguration    bool                   `protobuf:"varint,9,opt,name=replace_configuration,json=replaceConfiguration,proto3" json:"replace_configuration,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -828,6 +830,20 @@ func (x *UpdateHealthCheckRequest) GetDescription() string {
 		return x.Description
 	}
 	return ""
+}
+
+func (x *UpdateHealthCheckRequest) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *UpdateHealthCheckRequest) GetReplaceConfiguration() bool {
+	if x != nil {
+		return x.ReplaceConfiguration
+	}
+	return false
 }
 
 type UpdateHealthCheckResponse struct {
@@ -1251,19 +1267,21 @@ func (x *ListHealthResultsResponse) GetPagination() *PaginationResponse {
 }
 
 type AvailabilitySummary struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	EnvironmentId       string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
-	ServiceId           string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
-	DeploymentId        string                 `protobuf:"bytes,3,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	InstanceId          string                 `protobuf:"bytes,4,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
-	WindowHours         int32                  `protobuf:"varint,5,opt,name=window_hours,json=windowHours,proto3" json:"window_hours,omitempty"`
-	WindowStart         *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
-	WindowEnd           *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
-	AvailabilityPercent float64                `protobuf:"fixed64,8,opt,name=availability_percent,json=availabilityPercent,proto3" json:"availability_percent,omitempty"`
-	DowntimeSeconds     int64                  `protobuf:"varint,9,opt,name=downtime_seconds,json=downtimeSeconds,proto3" json:"downtime_seconds,omitempty"`
-	IncidentCount       int32                  `protobuf:"varint,10,opt,name=incident_count,json=incidentCount,proto3" json:"incident_count,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId               string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	ServiceId                   string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	DeploymentId                string                 `protobuf:"bytes,3,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	InstanceId                  string                 `protobuf:"bytes,4,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	WindowHours                 int32                  `protobuf:"varint,5,opt,name=window_hours,json=windowHours,proto3" json:"window_hours,omitempty"`
+	WindowStart                 *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
+	WindowEnd                   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
+	AvailabilityPercent         float64                `protobuf:"fixed64,8,opt,name=availability_percent,json=availabilityPercent,proto3" json:"availability_percent,omitempty"`
+	DowntimeSeconds             int64                  `protobuf:"varint,9,opt,name=downtime_seconds,json=downtimeSeconds,proto3" json:"downtime_seconds,omitempty"`
+	IncidentCount               int32                  `protobuf:"varint,10,opt,name=incident_count,json=incidentCount,proto3" json:"incident_count,omitempty"`
+	ObservedAvailabilityPercent *float64               `protobuf:"fixed64,11,opt,name=observed_availability_percent,json=observedAvailabilityPercent,proto3,oneof" json:"observed_availability_percent,omitempty"`
+	MonitoringCoveragePercent   *float64               `protobuf:"fixed64,12,opt,name=monitoring_coverage_percent,json=monitoringCoveragePercent,proto3,oneof" json:"monitoring_coverage_percent,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *AvailabilitySummary) Reset() {
@@ -1362,6 +1380,20 @@ func (x *AvailabilitySummary) GetDowntimeSeconds() int64 {
 func (x *AvailabilitySummary) GetIncidentCount() int32 {
 	if x != nil {
 		return x.IncidentCount
+	}
+	return 0
+}
+
+func (x *AvailabilitySummary) GetObservedAvailabilityPercent() float64 {
+	if x != nil && x.ObservedAvailabilityPercent != nil {
+		return *x.ObservedAvailabilityPercent
+	}
+	return 0
+}
+
+func (x *AvailabilitySummary) GetMonitoringCoveragePercent() float64 {
+	if x != nil && x.MonitoringCoveragePercent != nil {
+		return *x.MonitoringCoveragePercent
 	}
 	return 0
 }
@@ -1740,7 +1772,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\rhealth_checks\x18\x01 \x03(\v2\x18.registry.v1.HealthCheckR\fhealthChecks\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xb0\x02\n" +
+	"pagination\"\xf3\x03\n" +
 	"\x18UpdateHealthCheckRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12)\n" +
@@ -1748,7 +1780,12 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x0ftimeout_seconds\x18\x04 \x01(\x05R\x0etimeoutSeconds\x12:\n" +
 	"\x19failures_before_unhealthy\x18\x05 \x01(\x05R\x17failuresBeforeUnhealthy\x128\n" +
 	"\x18successes_before_healthy\x18\x06 \x01(\x05R\x16successesBeforeHealthy\x12 \n" +
-	"\vdescription\x18\a \x01(\tR\vdescription\"X\n" +
+	"\vdescription\x18\a \x01(\tR\vdescription\x12O\n" +
+	"\bmetadata\x18\b \x03(\v23.registry.v1.UpdateHealthCheckRequest.MetadataEntryR\bmetadata\x123\n" +
+	"\x15replace_configuration\x18\t \x01(\bR\x14replaceConfiguration\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"X\n" +
 	"\x19UpdateHealthCheckResponse\x12;\n" +
 	"\fhealth_check\x18\x01 \x01(\v2\x18.registry.v1.HealthCheckR\vhealthCheck\"*\n" +
 	"\x18DeleteHealthCheckRequest\x12\x0e\n" +
@@ -1775,7 +1812,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\aresults\x18\x01 \x03(\v2\x19.registry.v1.HealthResultR\aresults\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xc3\x03\n" +
+	"pagination\"\x93\x05\n" +
 	"\x13AvailabilitySummary\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x1d\n" +
 	"\n" +
@@ -1790,7 +1827,11 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x14availability_percent\x18\b \x01(\x01R\x13availabilityPercent\x12)\n" +
 	"\x10downtime_seconds\x18\t \x01(\x03R\x0fdowntimeSeconds\x12%\n" +
 	"\x0eincident_count\x18\n" +
-	" \x01(\x05R\rincidentCount\"\xa4\x01\n" +
+	" \x01(\x05R\rincidentCount\x12G\n" +
+	"\x1dobserved_availability_percent\x18\v \x01(\x01H\x00R\x1bobservedAvailabilityPercent\x88\x01\x01\x12C\n" +
+	"\x1bmonitoring_coverage_percent\x18\f \x01(\x01H\x01R\x19monitoringCoveragePercent\x88\x01\x01B \n" +
+	"\x1e_observed_availability_percentB\x1e\n" +
+	"\x1c_monitoring_coverage_percent\"\xa4\x01\n" +
 	"\x16GetAvailabilityRequest\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x1d\n" +
 	"\n" +
@@ -1842,7 +1883,7 @@ func file_api_registry_v1_health_proto_rawDescGZIP() []byte {
 	return file_api_registry_v1_health_proto_rawDescData
 }
 
-var file_api_registry_v1_health_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_api_registry_v1_health_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_api_registry_v1_health_proto_goTypes = []any{
 	(*HealthCheck)(nil),                    // 0: registry.v1.HealthCheck
 	(*HealthResult)(nil),                   // 1: registry.v1.HealthResult
@@ -1873,69 +1914,71 @@ var file_api_registry_v1_health_proto_goTypes = []any{
 	nil,                                    // 26: registry.v1.HealthResult.MetadataEntry
 	nil,                                    // 27: registry.v1.CreateHealthCheckRequest.TagsEntry
 	nil,                                    // 28: registry.v1.CreateHealthCheckRequest.MetadataEntry
-	(HealthCheckType)(0),                   // 29: registry.v1.HealthCheckType
-	(*timestamppb.Timestamp)(nil),          // 30: google.protobuf.Timestamp
-	(HealthState)(0),                       // 31: registry.v1.HealthState
-	(*PaginationRequest)(nil),              // 32: registry.v1.PaginationRequest
-	(*PaginationResponse)(nil),             // 33: registry.v1.PaginationResponse
+	nil,                                    // 29: registry.v1.UpdateHealthCheckRequest.MetadataEntry
+	(HealthCheckType)(0),                   // 30: registry.v1.HealthCheckType
+	(*timestamppb.Timestamp)(nil),          // 31: google.protobuf.Timestamp
+	(HealthState)(0),                       // 32: registry.v1.HealthState
+	(*PaginationRequest)(nil),              // 33: registry.v1.PaginationRequest
+	(*PaginationResponse)(nil),             // 34: registry.v1.PaginationResponse
 }
 var file_api_registry_v1_health_proto_depIdxs = []int32{
-	29, // 0: registry.v1.HealthCheck.type:type_name -> registry.v1.HealthCheckType
+	30, // 0: registry.v1.HealthCheck.type:type_name -> registry.v1.HealthCheckType
 	24, // 1: registry.v1.HealthCheck.tags:type_name -> registry.v1.HealthCheck.TagsEntry
 	25, // 2: registry.v1.HealthCheck.metadata:type_name -> registry.v1.HealthCheck.MetadataEntry
-	30, // 3: registry.v1.HealthResult.timestamp:type_name -> google.protobuf.Timestamp
+	31, // 3: registry.v1.HealthResult.timestamp:type_name -> google.protobuf.Timestamp
 	26, // 4: registry.v1.HealthResult.metadata:type_name -> registry.v1.HealthResult.MetadataEntry
-	31, // 5: registry.v1.HealthStateView.current_state:type_name -> registry.v1.HealthState
-	30, // 6: registry.v1.HealthStateView.last_transition_time:type_name -> google.protobuf.Timestamp
-	30, // 7: registry.v1.HealthStateView.last_check_time:type_name -> google.protobuf.Timestamp
-	29, // 8: registry.v1.CreateHealthCheckRequest.type:type_name -> registry.v1.HealthCheckType
+	32, // 5: registry.v1.HealthStateView.current_state:type_name -> registry.v1.HealthState
+	31, // 6: registry.v1.HealthStateView.last_transition_time:type_name -> google.protobuf.Timestamp
+	31, // 7: registry.v1.HealthStateView.last_check_time:type_name -> google.protobuf.Timestamp
+	30, // 8: registry.v1.CreateHealthCheckRequest.type:type_name -> registry.v1.HealthCheckType
 	27, // 9: registry.v1.CreateHealthCheckRequest.tags:type_name -> registry.v1.CreateHealthCheckRequest.TagsEntry
 	28, // 10: registry.v1.CreateHealthCheckRequest.metadata:type_name -> registry.v1.CreateHealthCheckRequest.MetadataEntry
 	0,  // 11: registry.v1.CreateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
 	0,  // 12: registry.v1.GetHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
-	32, // 13: registry.v1.ListHealthChecksRequest.pagination:type_name -> registry.v1.PaginationRequest
+	33, // 13: registry.v1.ListHealthChecksRequest.pagination:type_name -> registry.v1.PaginationRequest
 	0,  // 14: registry.v1.ListHealthChecksResponse.health_checks:type_name -> registry.v1.HealthCheck
-	33, // 15: registry.v1.ListHealthChecksResponse.pagination:type_name -> registry.v1.PaginationResponse
-	0,  // 16: registry.v1.UpdateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
-	1,  // 17: registry.v1.RunHealthCheckResponse.result:type_name -> registry.v1.HealthResult
-	2,  // 18: registry.v1.RunHealthCheckResponse.state:type_name -> registry.v1.HealthStateView
-	2,  // 19: registry.v1.GetInstanceHealthStateResponse.state:type_name -> registry.v1.HealthStateView
-	32, // 20: registry.v1.ListHealthResultsRequest.pagination:type_name -> registry.v1.PaginationRequest
-	1,  // 21: registry.v1.ListHealthResultsResponse.results:type_name -> registry.v1.HealthResult
-	33, // 22: registry.v1.ListHealthResultsResponse.pagination:type_name -> registry.v1.PaginationResponse
-	30, // 23: registry.v1.AvailabilitySummary.window_start:type_name -> google.protobuf.Timestamp
-	30, // 24: registry.v1.AvailabilitySummary.window_end:type_name -> google.protobuf.Timestamp
-	19, // 25: registry.v1.GetAvailabilityResponse.availability_24h:type_name -> registry.v1.AvailabilitySummary
-	19, // 26: registry.v1.GetAvailabilityResponse.availability_7d:type_name -> registry.v1.AvailabilitySummary
-	19, // 27: registry.v1.GetAvailabilityResponse.availability_30d:type_name -> registry.v1.AvailabilitySummary
-	31, // 28: registry.v1.HealthEvent.previous_state:type_name -> registry.v1.HealthState
-	31, // 29: registry.v1.HealthEvent.current_state:type_name -> registry.v1.HealthState
-	30, // 30: registry.v1.HealthEvent.timestamp:type_name -> google.protobuf.Timestamp
-	3,  // 31: registry.v1.HealthService.CreateHealthCheck:input_type -> registry.v1.CreateHealthCheckRequest
-	5,  // 32: registry.v1.HealthService.GetHealthCheck:input_type -> registry.v1.GetHealthCheckRequest
-	7,  // 33: registry.v1.HealthService.ListHealthChecks:input_type -> registry.v1.ListHealthChecksRequest
-	9,  // 34: registry.v1.HealthService.UpdateHealthCheck:input_type -> registry.v1.UpdateHealthCheckRequest
-	11, // 35: registry.v1.HealthService.DeleteHealthCheck:input_type -> registry.v1.DeleteHealthCheckRequest
-	13, // 36: registry.v1.HealthService.RunHealthCheck:input_type -> registry.v1.RunHealthCheckRequest
-	15, // 37: registry.v1.HealthService.GetInstanceHealthState:input_type -> registry.v1.GetInstanceHealthStateRequest
-	17, // 38: registry.v1.HealthService.ListHealthResults:input_type -> registry.v1.ListHealthResultsRequest
-	20, // 39: registry.v1.HealthService.GetAvailability:input_type -> registry.v1.GetAvailabilityRequest
-	22, // 40: registry.v1.HealthService.WatchHealthEvents:input_type -> registry.v1.WatchHealthEventsRequest
-	4,  // 41: registry.v1.HealthService.CreateHealthCheck:output_type -> registry.v1.CreateHealthCheckResponse
-	6,  // 42: registry.v1.HealthService.GetHealthCheck:output_type -> registry.v1.GetHealthCheckResponse
-	8,  // 43: registry.v1.HealthService.ListHealthChecks:output_type -> registry.v1.ListHealthChecksResponse
-	10, // 44: registry.v1.HealthService.UpdateHealthCheck:output_type -> registry.v1.UpdateHealthCheckResponse
-	12, // 45: registry.v1.HealthService.DeleteHealthCheck:output_type -> registry.v1.DeleteHealthCheckResponse
-	14, // 46: registry.v1.HealthService.RunHealthCheck:output_type -> registry.v1.RunHealthCheckResponse
-	16, // 47: registry.v1.HealthService.GetInstanceHealthState:output_type -> registry.v1.GetInstanceHealthStateResponse
-	18, // 48: registry.v1.HealthService.ListHealthResults:output_type -> registry.v1.ListHealthResultsResponse
-	21, // 49: registry.v1.HealthService.GetAvailability:output_type -> registry.v1.GetAvailabilityResponse
-	23, // 50: registry.v1.HealthService.WatchHealthEvents:output_type -> registry.v1.HealthEvent
-	41, // [41:51] is the sub-list for method output_type
-	31, // [31:41] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	34, // 15: registry.v1.ListHealthChecksResponse.pagination:type_name -> registry.v1.PaginationResponse
+	29, // 16: registry.v1.UpdateHealthCheckRequest.metadata:type_name -> registry.v1.UpdateHealthCheckRequest.MetadataEntry
+	0,  // 17: registry.v1.UpdateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
+	1,  // 18: registry.v1.RunHealthCheckResponse.result:type_name -> registry.v1.HealthResult
+	2,  // 19: registry.v1.RunHealthCheckResponse.state:type_name -> registry.v1.HealthStateView
+	2,  // 20: registry.v1.GetInstanceHealthStateResponse.state:type_name -> registry.v1.HealthStateView
+	33, // 21: registry.v1.ListHealthResultsRequest.pagination:type_name -> registry.v1.PaginationRequest
+	1,  // 22: registry.v1.ListHealthResultsResponse.results:type_name -> registry.v1.HealthResult
+	34, // 23: registry.v1.ListHealthResultsResponse.pagination:type_name -> registry.v1.PaginationResponse
+	31, // 24: registry.v1.AvailabilitySummary.window_start:type_name -> google.protobuf.Timestamp
+	31, // 25: registry.v1.AvailabilitySummary.window_end:type_name -> google.protobuf.Timestamp
+	19, // 26: registry.v1.GetAvailabilityResponse.availability_24h:type_name -> registry.v1.AvailabilitySummary
+	19, // 27: registry.v1.GetAvailabilityResponse.availability_7d:type_name -> registry.v1.AvailabilitySummary
+	19, // 28: registry.v1.GetAvailabilityResponse.availability_30d:type_name -> registry.v1.AvailabilitySummary
+	32, // 29: registry.v1.HealthEvent.previous_state:type_name -> registry.v1.HealthState
+	32, // 30: registry.v1.HealthEvent.current_state:type_name -> registry.v1.HealthState
+	31, // 31: registry.v1.HealthEvent.timestamp:type_name -> google.protobuf.Timestamp
+	3,  // 32: registry.v1.HealthService.CreateHealthCheck:input_type -> registry.v1.CreateHealthCheckRequest
+	5,  // 33: registry.v1.HealthService.GetHealthCheck:input_type -> registry.v1.GetHealthCheckRequest
+	7,  // 34: registry.v1.HealthService.ListHealthChecks:input_type -> registry.v1.ListHealthChecksRequest
+	9,  // 35: registry.v1.HealthService.UpdateHealthCheck:input_type -> registry.v1.UpdateHealthCheckRequest
+	11, // 36: registry.v1.HealthService.DeleteHealthCheck:input_type -> registry.v1.DeleteHealthCheckRequest
+	13, // 37: registry.v1.HealthService.RunHealthCheck:input_type -> registry.v1.RunHealthCheckRequest
+	15, // 38: registry.v1.HealthService.GetInstanceHealthState:input_type -> registry.v1.GetInstanceHealthStateRequest
+	17, // 39: registry.v1.HealthService.ListHealthResults:input_type -> registry.v1.ListHealthResultsRequest
+	20, // 40: registry.v1.HealthService.GetAvailability:input_type -> registry.v1.GetAvailabilityRequest
+	22, // 41: registry.v1.HealthService.WatchHealthEvents:input_type -> registry.v1.WatchHealthEventsRequest
+	4,  // 42: registry.v1.HealthService.CreateHealthCheck:output_type -> registry.v1.CreateHealthCheckResponse
+	6,  // 43: registry.v1.HealthService.GetHealthCheck:output_type -> registry.v1.GetHealthCheckResponse
+	8,  // 44: registry.v1.HealthService.ListHealthChecks:output_type -> registry.v1.ListHealthChecksResponse
+	10, // 45: registry.v1.HealthService.UpdateHealthCheck:output_type -> registry.v1.UpdateHealthCheckResponse
+	12, // 46: registry.v1.HealthService.DeleteHealthCheck:output_type -> registry.v1.DeleteHealthCheckResponse
+	14, // 47: registry.v1.HealthService.RunHealthCheck:output_type -> registry.v1.RunHealthCheckResponse
+	16, // 48: registry.v1.HealthService.GetInstanceHealthState:output_type -> registry.v1.GetInstanceHealthStateResponse
+	18, // 49: registry.v1.HealthService.ListHealthResults:output_type -> registry.v1.ListHealthResultsResponse
+	21, // 50: registry.v1.HealthService.GetAvailability:output_type -> registry.v1.GetAvailabilityResponse
+	23, // 51: registry.v1.HealthService.WatchHealthEvents:output_type -> registry.v1.HealthEvent
+	42, // [42:52] is the sub-list for method output_type
+	32, // [32:42] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_api_registry_v1_health_proto_init() }
@@ -1944,13 +1987,14 @@ func file_api_registry_v1_health_proto_init() {
 		return
 	}
 	file_api_registry_v1_common_proto_init()
+	file_api_registry_v1_health_proto_msgTypes[19].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_registry_v1_health_proto_rawDesc), len(file_api_registry_v1_health_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   29,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

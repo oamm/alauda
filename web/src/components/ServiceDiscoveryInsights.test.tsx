@@ -144,6 +144,7 @@ describe("Consumer Insights in Service Overview", () => {
     expect(
       screen.getByText("No historical consumer relationships are available."),
     ).toBeVisible();
+    expect(screen.getByRole("button", { name: "View topology" })).toBeEnabled();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   });
 });

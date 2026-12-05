@@ -83,15 +83,18 @@ func relationshipScope(ctx context.Context, environmentID string) (string, []any
 	return appendEnvironmentAccess(ctx, where, "rel.environment_id", args)
 }
 
+func canonicalConsumerAssociation(ctx context.Context, environmentID string) (string, []any) {
+	match, args := catalogDeployments(ctx, environmentID)
+	return ` EXISTS (SELECT 1 FROM service_deployments d
+		JOIN environments ns ON ns.id=d.environment_id AND ns.deleted_at IS NULL
+		WHERE d.service_id=consumer.id AND ` + match + `
+		AND ((rel.consumer_namespace='' AND ns.id=rel.environment_id) OR (rel.consumer_namespace<>'' AND ns.key=rel.consumer_namespace)))`, args
+}
+
 func (r *ServiceRepository) ConsumerRelationships(ctx context.Context, q ConsumerRelationshipQuery) ([]ConsumerRelationship, int, error) {
 	observed, args := relationshipScope(ctx, q.EnvironmentID)
 	observed = " FROM discovery_consumer_relationships rel JOIN environments e ON e.id=rel.environment_id AND e.deleted_at IS NULL " + observed
-	// The environment join protects both observations and the canonical association.
-	match, scopeArgs := catalogDeployments(ctx, q.EnvironmentID)
-	association := ` EXISTS (SELECT 1 FROM service_deployments d
-		JOIN environments ns ON ns.id=d.environment_id AND ns.deleted_at IS NULL
-		WHERE d.service_id=consumer.id AND ` + match + `
-		AND ((rel.consumer_namespace='' AND ns.id=rel.environment_id) OR (rel.consumer_namespace<>'' AND ns.key=rel.consumer_namespace)))`
+	association, scopeArgs := canonicalConsumerAssociation(ctx, q.EnvironmentID)
 
 	var from string
 	var params []any

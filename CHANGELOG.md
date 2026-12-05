@@ -1,5 +1,19 @@
 # Alauda changelog
 
+## [0.4.0](docs/releases/v0.4.0.md) — 2026-12-04
+
+### Added
+
+- Explore observed discovery relationships in an interactive service topology with direction, depth, recency, and external consumer filters.
+- Configure protocol-specific health checks, test them before saving, and apply policies at service, environment, or instance scope. Inspect direct and application-reported observations separately.
+- Group and filter the Service Explorer by category. Manage custom categories and classify services individually or in bulk.
+- Seed 12 protected system categories, classify existing services conservatively, and provide an administrative classification command with a dry-run default.
+
+### Changed
+
+- Apply destination policies, TLS validation, and sanitized diagnostics to health checks. Review `health.allowedNetworks` before upgrading deployments that monitor private targets.
+- Use category icons for service identity while preserving the independent health indicators in the console and topology.
+
 ## [0.3.0](docs/releases/v0.3.0.md) — 2026-12-04
 
 ### Added

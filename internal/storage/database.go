@@ -112,6 +112,10 @@ func (d *Database) Ready(ctx context.Context) error {
 func (d *Database) RunMigrations(ctx context.Context) error { return RunMigrations(ctx, d) }
 
 func RunMigrations(ctx context.Context, d *Database) error {
+	return runMigrationsBefore(ctx, d, "")
+}
+
+func runMigrationsBefore(ctx context.Context, d *Database, before string) error {
 	create := `CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`
 	if d.provider == "postgres" {
 		create = `CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`
@@ -127,6 +131,9 @@ func RunMigrations(ctx context.Context, d *Database) error {
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
+		}
+		if before != "" && entry.Name() >= before {
+			break
 		}
 		var applied bool
 		if err := d.QueryRow(ctx, "SELECT COUNT(*) > 0 FROM migrations WHERE name = ?", entry.Name()).Scan(&applied); err != nil {
@@ -195,6 +202,13 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	if _, err := tx.ExecContext(ctx, up); err != nil {
 		return err
 	}
+	var categoryReport ClassificationReport
+	if name == categoryMigration {
+		categoryReport, err = finishCategoryMigration(ctx, tx)
+		if err != nil {
+			return err
+		}
+	}
 	if rebuild {
 		var invalid bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil {
@@ -207,7 +221,13 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	if _, err := tx.ExecContext(ctx, "INSERT INTO migrations (name, applied_at) VALUES (?, ?)", name, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if name == categoryMigration {
+		logCategoryMigration(categoryReport)
+	}
+	return nil
 }
 
 func migrateSQLiteEndpointKind(ctx context.Context, tx *Tx) error {

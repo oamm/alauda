@@ -646,6 +646,9 @@
 .alauda-dialog[data-size="lg"] {
   max-width: var(--dialog-complex);
 }
+.alauda-dialog.health-check-dialog {
+  max-height: 85dvh;
+}
 .alauda-dialog[data-placement="right"] {
   height: 100dvh;
   max-height: 100dvh;

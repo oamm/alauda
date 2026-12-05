@@ -2,7 +2,7 @@
 
 Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
 
-[Release notes for v0.3.0](docs/releases/v0.3.0.md) · [Changelog](CHANGELOG.md)
+[Release notes for v0.4.0](docs/releases/v0.4.0.md) · [Changelog](CHANGELOG.md)
 
 Run Alauda with the public container image:
 
@@ -10,10 +10,12 @@ Run Alauda with the public container image:
 docker pull oamm/alauda:latest
 ```
 
+To build v0.4.0 from its source tag, run `docker build -t alauda:0.4.0 .`.
+
 ## Features
 
 - Service, environment, instance, and endpoint registration
-- Health checks, execution history, incidents, and recovery workflows
+- Protocol-specific health checks, scoped monitoring policies, execution history, incidents, and recovery workflows
 - REST and ConnectRPC APIs with OpenAPI documentation
 - Web console for day-to-day operations
 - `alauda` CLI for automation and public management workflows
@@ -21,14 +23,32 @@ docker pull oamm/alauda:latest
 - Runtime registration and service discovery workflows
 - Discovery Insights with persisted lookup counts, last discovery timestamps, and activity filters
 - Consumer Insights with optional caller identity, incoming and outgoing discovery relationships, and attribution coverage
+- Interactive service topology for observed discovery relationships
+- System and custom service categories with grouping, filtering, and bulk assignment
 
 ## Web Console
 
-![Alauda dashboard overview](docs/assets/screenshots/alauda-dashboard.png)
+These screenshots show Alauda v0.4.0 running against an isolated demo registry.
 
-![Service inventory and endpoint detail](docs/assets/screenshots/alauda-service-inventory.png)
+**Dashboard** with service and instance counts, health, active incidents, and recent events.
 
-![Health check execution history](docs/assets/screenshots/alauda-health-results.png)
+![Dashboard with health summary, active incidents, and recent events](docs/assets/screenshots/alauda-dashboard.png)
+
+**Service Explorer** grouped by category, with compact health indicators, last discovery times, and instances grouped by environment.
+
+![Service Explorer beside the API Gateway instance list, grouped by environment](docs/assets/screenshots/alauda-service-inventory.png)
+
+**Category administration** with protected system categories, custom categories, and service counts. [Service Categories](docs/SERVICE_CATEGORIES.md)
+
+![Category administration showing system and custom categories](docs/assets/screenshots/alauda-service-categories.png)
+
+**Health check configuration** with protocol-specific fields and execution policy. [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
+
+![Health check dialog showing HTTP configuration and execution policy](docs/assets/screenshots/alauda-health-check-editor.png)
+
+**Health execution history** with filters and results from real check executions.
+
+![Health execution history showing successful and failed checks](docs/assets/screenshots/alauda-health-results.png)
 
 ## Discovery and Consumer Insights
 
@@ -37,6 +57,12 @@ In Services, open a service's Overview to see its last recorded discovery, total
 Clients can send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on discovery requests. Use the calling application's stable name across replicas. .NET applications using the companion Lynx SDK can set `ConsumerName` and `ConsumerNamespace` in `AddAlaudaClient`, or use `ALAUDA_CONSUMER_NAME` and `ALAUDA_CONSUMER_NAMESPACE`.
 
 Consumer identities are self-reported. A relationship records successful resolution through Alauda. It does not establish subsequent application traffic. See [Service Discovery](docs/SERVICE_DISCOVERY.md#consumer-insights) and [configuration](docs/CONFIGURATION.md#discovery-insights).
+
+![Dark-mode Service Overview showing discovery totals, registered and external consumers, and identification coverage](docs/assets/screenshots/alauda-consumer-insights.png)
+
+Select **View topology** in Discovery relationships to explore the same observations as a directed graph. Follow arrows from consumers to discovered services, adjust the traversal scope, and inspect individual relationships. [Service Topology](docs/SERVICE_TOPOLOGY.md)
+
+![Service topology showing API Gateway, its consumers, and services it discovered](docs/assets/screenshots/alauda-service-topology.png)
 
 ## Choose a Storage Provider
 
@@ -101,6 +127,9 @@ Set `ALAUDA_URL` and `ALAUDA_TOKEN` for scripts and CI jobs. The CLI uses the se
 - [Docker usage](docs/DOCKER.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Service discovery](docs/SERVICE_DISCOVERY.md)
+- [Service topology](docs/SERVICE_TOPOLOGY.md)
+- [Service categories](docs/SERVICE_CATEGORIES.md)
+- [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
 - [Health model](docs/HEALTH.md)
 - [Development guide](docs/DEVELOPMENT.md)
 

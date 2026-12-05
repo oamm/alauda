@@ -17,6 +17,17 @@ health:
   defaultFailureThreshold: 3
   defaultSuccessThreshold: 2
   resultRetentionHours: 24
+  # Empty allows public IPs and rejects private IPs. Explicit CIDRs restrict all probes.
+  allowedNetworks: []
+  allowedPorts: []
+  perDestination: 2
+
+serviceTopology:
+  defaultDepth: 1
+  maxDepth: 3
+  defaultMaxNodes: 100
+  maxNodes: 250
+  maxEdges: 500
 
 discoveryInsights:
   enabled: true

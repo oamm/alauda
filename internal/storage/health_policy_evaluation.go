@@ -1,0 +1,92 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"hash/fnv"
+	"strconv"
+	"time"
+
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/google/uuid"
+)
+
+// ClaimHealthCheck serializes execution across workers and Core replicas.
+func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.HealthCheck, scheduled bool) (func(), bool, error) {
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	query := `INSERT INTO health_check_leases(check_id,holder,expires_at_us)
+		SELECT id,?,? FROM health_checks hc WHERE id=? AND hc.enabled=TRUE AND hc.deleted_at IS NULL`
+	args := []any{token, now.Add(time.Duration(max(5, check.TimeoutSeconds))*time.Second + 30*time.Second).UnixMicro(), check.Id}
+	if scheduled {
+		jitter, _ := strconv.Atoi(check.Metadata["jitterSeconds"])
+		delay := int64(check.IntervalSeconds)
+		if jitter > 0 && jitter <= 3600 {
+			hash := fnv.New32a()
+			_, _ = hash.Write([]byte(check.Id))
+			delay += int64(hash.Sum32() % uint32(jitter+1))
+		}
+		query += ` AND NOT EXISTS (SELECT 1 FROM health_results result WHERE result.health_check_id=hc.id AND julianday(result.timestamp)>julianday(?))`
+		args = append(args, now.Add(-time.Duration(delay)*time.Second).Format(time.RFC3339Nano))
+	}
+	query += ` ON CONFLICT(check_id) DO UPDATE SET holder=excluded.holder,expires_at_us=excluded.expires_at_us WHERE health_check_leases.expires_at_us<=?`
+	args = append(args, now.UnixMicro())
+	res, err := r.db.Exec(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return nil, false, err
+	}
+	return func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = r.db.Exec(cleanup, "DELETE FROM health_check_leases WHERE check_id=? AND holder=?", check.Id, token)
+	}, true, nil
+}
+
+func updateHealthEvaluation(ctx context.Context, tx transaction, check *v1.HealthCheck, result *v1.HealthResult) error {
+	if check.Metadata["policyVersion"] != "1" {
+		return nil
+	}
+	status := result.Metadata["status"]
+	if status == "" {
+		if result.Success {
+			status = "Healthy"
+		} else {
+			status = "Unhealthy"
+		}
+	}
+	prior := "Unknown"
+	var failures, successes int32
+	err := tx.QueryRowContext(ctx, "SELECT status, failures, successes FROM health_check_evaluations WHERE check_id=?", check.Id).Scan(&prior, &failures, &successes)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	switch status {
+	case "Healthy":
+		failures = 0
+		successes = min(successes+1, max(1, check.SuccessesBeforeHealthy))
+		if prior == "Unknown" || successes >= max(1, check.SuccessesBeforeHealthy) {
+			prior = "Healthy"
+		}
+	case "Unknown":
+		prior = "Unknown"
+		failures, successes = 0, 0
+	default:
+		successes = 0
+		failures = min(failures+1, max(1, check.FailuresBeforeUnhealthy))
+		if failures >= max(1, check.FailuresBeforeUnhealthy) {
+			prior = status
+			if check.Metadata["impact"] == "warning" && prior == "Unhealthy" {
+				prior = "Degraded"
+			}
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO health_check_evaluations(check_id,status,failures,successes) VALUES(?,?,?,?)
+		ON CONFLICT(check_id) DO UPDATE SET status=excluded.status,failures=excluded.failures,successes=excluded.successes`,
+		check.Id, prior, failures, successes)
+	return err
+}

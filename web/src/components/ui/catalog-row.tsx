@@ -1,4 +1,4 @@
-import { Boxes, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { useId } from "react";
 import type { Service } from "../../api";
 import { discoveryRowText } from "../../lib/discovery-insights";
@@ -6,11 +6,13 @@ import { cn } from "../../lib/utils";
 import { formatTimestamp } from "../../utils/format";
 import { Tooltip } from "./tooltip";
 import { HealthStatus, resolveStatus } from "./status-indicator";
+import { ServiceCategoryIcon } from "../ServiceCategoryIcon";
 
 export function CatalogRow({
   id,
   name,
   qualifier,
+  category,
   instanceCount,
   status,
   discoveryInsights,
@@ -25,6 +27,7 @@ export function CatalogRow({
   id: string;
   name: string;
   qualifier?: string;
+  category?: Service["category"];
   instanceCount?: number;
   status?: Service["healthStatus"];
   discoveryInsights?: Service["discoveryInsights"];
@@ -79,7 +82,7 @@ export function CatalogRow({
                 {bulkChecked ? <Check size={12} /> : null}
               </span>
             ) : (
-              <Boxes size={16} />
+              <ServiceCategoryIcon category={category} />
             )}
           </span>
           <span className="alauda-catalog-label">
@@ -97,7 +100,7 @@ export function CatalogRow({
           </Tooltip>
           <HealthStatus status={status} variant="icon" className="alauda-catalog-health" />
           <span id={descriptionId} className="sr-only">
-            {[countsLabel, health, discoveryDescription].filter(Boolean).join(", ")}
+            {[category?.name, countsLabel, health, discoveryDescription].filter(Boolean).join(", ")}
           </span>
         </button>
       </Tooltip>

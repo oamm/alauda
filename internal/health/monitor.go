@@ -14,6 +14,10 @@ type Store interface {
 	RecordHealthResult(context.Context, *registryv1.HealthCheck, *registryv1.HealthResult) (*registryv1.HealthStateView, error)
 }
 
+type scheduledClaims interface {
+	ClaimHealthCheck(context.Context, *registryv1.HealthCheck, bool) (func(), bool, error)
+}
+
 type MonitorConfig struct {
 	WorkerCount   int
 	CheckInterval time.Duration
@@ -134,10 +138,24 @@ func (m *Monitor) worker(ctx context.Context, queue <-chan Target) {
 			if !ok {
 				return
 			}
-			result := m.executor.Execute(ctx, target)
-			if _, err := m.store.RecordHealthResult(ctx, target.Check, result); err != nil {
-				slog.Warn("failed to record health result", slog.String("check_id", target.Check.GetId()), slog.Any("error", err))
-			}
+			m.executeScheduled(ctx, target)
 		}
+	}
+}
+
+func (m *Monitor) executeScheduled(ctx context.Context, target Target) {
+	if claims, ok := m.store.(scheduledClaims); ok {
+		release, acquired, err := claims.ClaimHealthCheck(ctx, target.Check, true)
+		if err != nil || !acquired {
+			return
+		}
+		defer release()
+	}
+	result := m.executor.Execute(ctx, target)
+	if result.GetErrorType() == "busy" || result.GetErrorType() == "canceled" {
+		return
+	}
+	if _, err := m.store.RecordHealthResult(ctx, target.Check, result); err != nil {
+		slog.Warn("failed to record health result", slog.String("check_id", target.Check.GetId()), slog.Any("error", err))
 	}
 }

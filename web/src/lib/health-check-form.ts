@@ -1,5 +1,19 @@
 import { object, string, number, boolean, type infer as Infer } from "zod";
-export const healthTypes = ["HTTP", "HTTPS", "TCP", "GRPC"];
+export const healthTypes = [
+  "HTTP",
+  "HTTPS",
+  "TCP",
+  "GRPC",
+  "GRPC_HEALTH",
+  "REDIS",
+  "POSTGRES",
+  "SQL_SERVER",
+  "MYSQL",
+  "MONGODB",
+  "RABBITMQ",
+  "DNS",
+  "TLS",
+];
 export const allHealthTypes = [...healthTypes, "UDP", "HEARTBEAT"];
 const healthCheckFields = object({
   name: string().trim().min(1, "Check name is required."),

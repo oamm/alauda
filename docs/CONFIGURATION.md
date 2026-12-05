@@ -58,6 +58,19 @@ Durations must be positive. The inactivity threshold must exceed the recent thre
 
 Consumer limits must be positive. The identity lengths can be lowered to match the installation's naming policy, with 128 as the maximum. General `discoveryInsights.enabled: false` stops both kinds of collection. Setting only `consumerTracking.enabled: false` preserves consumer relationships and continues recording general discovery activity as historical unclassified. Lowering the cardinality limits preserves existing records and constrains new relationships. All Alauda replicas should use the same limits.
 
+## Service Topology
+
+```yaml
+serviceTopology:
+  defaultDepth: 1
+  maxDepth: 3
+  defaultMaxNodes: 100
+  maxNodes: 250
+  maxEdges: 500
+```
+
+All limits are positive integers. Deployments can lower the maximum depth, number of nodes, and number of edges. The hard ceilings are 3 levels, 250 nodes, and 500 edges. Default depth and default nodes must fit their configured maxima. Topology reads existing consumer observations when collection is disabled.
+
 ## Environment Variables
 
 | Variable                                  | Description                                   |
@@ -91,3 +104,7 @@ Consumer limits must be positive. The identity lengths can be lowered to match t
 ## Validation
 
 The server validates the storage provider, positive health scheduler values, token TTL, rate-limit values, and security bootstrap settings before startup. Production authentication cannot be disabled. See [Storage Providers](STORAGE.md) for development and deployment guidance.
+
+## Health Monitoring
+
+Use `health.allowedNetworks` to authorize private networks and restrict destinations to the listed CIDRs. Configure `health.allowedPorts` to restrict ports. The per-destination concurrency setting `health.perDestination` defaults to 2. Existing `health.workerCount`, `health.checkInterval`, and `health.resultRetentionHours` control scheduling and retention. See [Health Monitoring Engine](HEALTH_MONITORING.md).

@@ -9,7 +9,7 @@ func TestRoleScopesAndValidation(t *testing.T) {
 		valid  bool
 	}{
 		{RoleAdministrator, []Scope{ScopeRead, ScopeWrite, ScopeAdmin}, true},
-		{RoleOperator, []Scope{ScopeRead, ScopeWrite}, true},
+		{RoleOperator, []Scope{ScopeRead, ScopeWrite, ScopeAssignCategory, ScopeBulkAssignCategory}, true},
 		{RoleAutomation, []Scope{ScopeRead, ScopeWrite}, true},
 		{RoleViewer, []Scope{ScopeRead}, true},
 		{Role("Other"), nil, false},

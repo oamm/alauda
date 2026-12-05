@@ -5,6 +5,7 @@ import { Tooltip } from "./tooltip";
 
 export function EntityDetailHeader({
   icon: Icon,
+  iconElement,
   title,
   headingRef,
   status,
@@ -13,6 +14,7 @@ export function EntityDetailHeader({
   actions,
 }: {
   icon: LucideIcon;
+  iconElement?: ReactNode;
   title: string;
   headingRef?: Ref<HTMLHeadingElement>;
   status?: ReactNode;
@@ -22,7 +24,7 @@ export function EntityDetailHeader({
 }) {
   return (
     <header className="alauda-entity-header">
-      <Icon className="alauda-entity-icon" aria-hidden="true" />
+      {iconElement ?? <Icon className="alauda-entity-icon" aria-hidden="true" />}
       <div className="alauda-entity-heading">
         <div className="alauda-entity-title">
           <Tooltip label={title}>

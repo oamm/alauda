@@ -19,10 +19,10 @@ func RegisterConnectHandlers(mux *http.ServeMux, db *storage.Database) {
 
 // RegisterConnectHandlersWithMiddleware mounts generated ConnectRPC handlers through a wrapper.
 func RegisterConnectHandlersWithMiddleware(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler) {
-	registerConnectHandlers(mux, db, wrap, config.DefaultDiscoveryInsights())
+	registerConnectHandlers(mux, db, wrap, config.DefaultDiscoveryInsights(), healthsvc.NewExecutor(nil))
 }
 
-func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions) {
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor) {
 	alertRepo := storage.NewAlertRepository(db)
 	alertEngine := alerts.NewEngine(alertRepo, nil)
 
@@ -48,14 +48,14 @@ func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func
 	path, handler = registryv1connect.NewHealthServiceHandler(&healthHandler{
 		repo:             healthRepo,
 		availabilityRepo: storage.NewAvailabilityRepository(db),
-		executor:         healthsvc.NewExecutor(nil),
+		executor:         executor,
 	})
 	mux.Handle(path, wrap(handler))
 
 	path, handler = registryv1connect.NewIncidentServiceHandler(&incidentHandler{
 		repo:       storage.NewIncidentRepositoryWithAlerts(db, alertEngine),
 		healthRepo: healthRepo,
-		executor:   healthsvc.NewExecutor(nil),
+		executor:   executor,
 	})
 	mux.Handle(path, wrap(handler))
 

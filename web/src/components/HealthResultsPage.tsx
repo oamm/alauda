@@ -443,7 +443,7 @@ export function HealthResultsPage(props: Props) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <ExecutionStatus success={result.success} />
+                        <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
                       </TableCell>
                       <TableCell numeric>
                         <span
@@ -507,7 +507,7 @@ export function HealthResultsPage(props: Props) {
                           {result.check} · {typeName(result.type)}
                         </span>
                         <span>
-                          <ExecutionStatus success={result.success} />
+                          <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
                         </span>
                         <span
                           className={
@@ -529,7 +529,7 @@ export function HealthResultsPage(props: Props) {
                       </>
                     }
                     status={
-                      <ExecutionStatus success={result.success} />
+                      <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
                     }
                     action={
                       <IconButton
@@ -658,7 +658,7 @@ function ResultDetail(props: {
                 {result.service} · {result.environment} · {result.instance}
               </p>
             </div>
-            <ExecutionStatus variant="badge" success={result.success} />
+            <ExecutionStatus variant="badge" success={result.success} normalizedStatus={result.metadata?.status} />
           </div>
         </DialogHeader>
         <DialogBody>
@@ -669,7 +669,7 @@ function ResultDetail(props: {
                 <dd>{formatTimestamp(result.timestamp)}</dd>
                 <dt>Result</dt>
                 <dd>
-                  <ExecutionStatus success={result.success} />
+                  <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />
                 </dd>
                 <dt>Duration</dt>
                 <dd

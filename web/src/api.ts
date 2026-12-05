@@ -1,3 +1,5 @@
+import type { ServiceTopology } from "./lib/service-topology";
+
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
 let bearerToken = "";
 let authenticationFailureHandler: (() => void) | undefined;
@@ -29,6 +31,40 @@ export type Service = {
   metadata?: Record<string, string>;
   healthStatus?: "Healthy" | "Degraded" | "Unhealthy" | "Unknown" | "Disabled";
   discoveryInsights?: DiscoveryInsights;
+  categoryId?: string;
+  category?: ServiceCategoryIdentity;
+};
+
+export type ServiceCategoryIdentity = {
+  id: string;
+  key: string;
+  name: string;
+  iconKey: string;
+  colorKey: string;
+};
+
+export type ServiceCategory = ServiceCategoryIdentity & {
+  description: string;
+  isSystem: boolean;
+  createdAt: string;
+  updatedAt: string;
+  serviceCount: number;
+};
+
+export type ServiceCategoryCatalog = {
+  categories: ServiceCategory[];
+  iconKeys: string[];
+  colorKeys: string[];
+};
+
+export type CategoryDraft = Pick<ServiceCategory, "name" | "description" | "iconKey" | "colorKey">;
+export type CategorySelection = {
+  environment?: string;
+  search?: string;
+  tag?: string;
+  health?: string;
+  discoveryActivity?: string;
+  categoryIds?: string[];
 };
 
 export type DiscoveryActivity = "RECENT" | "IDLE" | "INACTIVE" | "NEVER_DISCOVERED";
@@ -86,7 +122,16 @@ export async function listConsumerRelationships(
   return result;
 }
 
+export function getServiceTopology(service: string, params: URLSearchParams, signal: AbortSignal) {
+  return restRequest<ServiceTopology>(
+    `/api/v1/services/${encodeURIComponent(service)}/topology?${params}`,
+    { signal },
+  );
+}
+
 export type ServiceCatalogPage = {
+  categoryCounts?: Record<string, number>;
+  categoryGroups?: Array<ServiceCategoryIdentity & {count:number}>;
   services: Service[];
   totalSize: number;
   nextPageToken: string;
@@ -179,6 +224,7 @@ export type HealthResult = {
   statusCode?: number;
   errorType?: string;
   errorMessage?: string;
+  metadata?: Record<string, string>;
 };
 
 export type HealthStateView = {
@@ -218,6 +264,8 @@ export type AvailabilitySummary = {
   windowStart?: string;
   windowEnd?: string;
   availabilityPercent: number;
+  observedAvailabilityPercent?: number;
+  monitoringCoveragePercent?: number;
   downtimeSeconds: number;
   incidentCount: number;
 };
@@ -494,6 +542,13 @@ export const credentialCapabilities = [
   "health.read",
   "health.write",
   "health.execute",
+  "health.report",
+  "categories.read",
+  "categories.create",
+  "categories.update",
+  "categories.delete",
+  "services.assign-category",
+  "services.bulk-assign-category",
   "incident.read",
   "incident.resolve",
   "events.read",
@@ -746,6 +801,7 @@ export async function createService(input: {
   name: string;
   displayName: string;
   description: string;
+  categoryId?: string;
 }): Promise<Service> {
   return restRequest<Service>("/api/v1/services", {
     method: "POST",
@@ -759,6 +815,7 @@ export async function updateService(input: {
   description: string;
   tags?: Record<string, string>;
   metadata?: Record<string, string>;
+  categoryId?: string;
 }): Promise<Service> {
   const response = await connectRequest<UpdateServiceResponse>(
     "/registry.v1.CatalogService/UpdateService",
@@ -772,6 +829,48 @@ export async function updateService(input: {
     throw new Error("UpdateService returned no service");
   }
   return response.service;
+}
+
+export async function listServiceCategories(signal?: AbortSignal): Promise<ServiceCategoryCatalog> {
+  const categories: ServiceCategory[] = [];
+  const tokens = new Set<string>();
+  let token = "";
+  let iconKeys: string[];
+  let colorKeys: string[];
+  do {
+    const query = new URLSearchParams({ pageSize: "200", ...(token ? { pageToken: token } : {}) });
+    const page = await restRequest<ServiceCategoryCatalog & {nextPageToken: string}>(`/api/v1/service-categories?${query}`, {signal});
+    if (!Array.isArray(page.categories) || !Array.isArray(page.iconKeys) || !Array.isArray(page.colorKeys)) {
+      throw new Error("The service category catalogue could not be read.");
+    }
+    categories.push(...page.categories);
+    iconKeys = page.iconKeys;
+    colorKeys = page.colorKeys;
+    token = page.nextPageToken;
+    if (token && tokens.has(token)) throw new Error("Invalid category pagination token.");
+    if (token) tokens.add(token);
+  } while (token);
+  return { categories,iconKeys,colorKeys };
+}
+
+export function saveServiceCategory(input: CategoryDraft, category?: ServiceCategory) {
+  const path = category ? `/${encodeURIComponent(category.id)}` : "";
+  return restRequest<ServiceCategory>(`/api/v1/service-categories${path}`,{
+    method: category ? "PATCH" : "POST",
+    body: JSON.stringify({...input, ...(category ? {expectedUpdatedAt:category.updatedAt} : {})}),
+  });
+}
+
+export function deleteServiceCategory(category: ServiceCategory,destinationCategoryId: string) {
+  const query = new URLSearchParams({ expectedUpdatedAt:category.updatedAt });
+  if (destinationCategoryId) query.set("destinationCategoryId",destinationCategoryId);
+  return restRequest<{reassigned:number}>(`/api/v1/service-categories/${encodeURIComponent(category.id)}?${query}`,{method:"DELETE"});
+}
+
+export function assignServiceCategories(categoryId: string, selection: {serviceIds: string[]} | {filter: CategorySelection; expectedCount: number}) {
+  return restRequest<{updated:number}>("/api/v1/service-categories/assign",{
+    method:"POST",body:JSON.stringify({categoryId,...selection}),
+  });
 }
 
 export async function deleteService(id: string): Promise<void> {
@@ -1040,6 +1139,52 @@ export async function queryHealthChecks(
   return response.json();
 }
 
+export type HealthProvider = {
+  id: string; type: string; name: string; category: string; description: string;
+  verificationLevel: string; suggestedName: string; intervalSeconds: number; timeoutSeconds: number;
+  failureThreshold: number; recoveryThreshold: number;
+  fields: Array<{ key: string; label: string; options?: string[]; default?: string }>;
+};
+
+export function listHealthProviders(signal: AbortSignal) {
+  return restRequest<{providers: HealthProvider[]}>("/api/v1/health/providers", {signal});
+}
+
+export type HealthPreview = {
+  status: string; reasonCode: string; message: string; executionSource: string;
+  verificationLevel: string; durationMs: number;
+};
+
+export function testHealthCheck(input: {
+  instanceId: string; endpointId: string; type: string; timeoutSeconds: number; metadata: Record<string, string>;
+}) {
+  return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input)});
+}
+
+export type HealthObservation = {
+  reporterService: string; reporterInstance: string; targetService: string; name: string; environment: string;
+  status: string; durationMs: number; observedAt: string; expiresAt: string; reasonCode: string;
+};
+
+export function listHealthObservations(service: string, environment: string | undefined, signal: AbortSignal) {
+  const query = environment ? `?environment=${encodeURIComponent(environment)}` : "";
+  return restRequest<{items: HealthObservation[]}>(`/api/v1/services/${encodeURIComponent(service)}/health-observations${query}`, {signal});
+}
+
+export async function saveHealthPolicy(service: string, input: {
+  instanceId: string; environmentId: string; endpointName: string;
+  name: string; type: string; enabled: boolean; description: string;
+  intervalSeconds: number; timeoutSeconds: number;
+  failuresBeforeUnhealthy: number; successesBeforeHealthy: number;
+  metadata: Record<string,string>;
+}) {
+  const response = await restRequest<{healthCheck: HealthCheck}>(
+    `/api/v1/services/${encodeURIComponent(service)}/health-policies`,
+    {method:"POST", body:JSON.stringify(input)},
+  );
+  return response.healthCheck;
+}
+
 export async function createHealthCheck(input: {
   instanceId: string;
   endpointId: string;
@@ -1074,6 +1219,8 @@ export async function updateHealthCheck(input: {
   failuresBeforeUnhealthy: number;
   successesBeforeHealthy: number;
   description: string;
+  metadata?: Record<string, string>;
+  replaceConfiguration?: boolean;
 }): Promise<HealthCheck> {
   const response = await connectRequest<UpdateHealthCheckResponse>(
     "/registry.v1.HealthService/UpdateHealthCheck",
@@ -1148,6 +1295,7 @@ export type HealthResultRecord = {
   statusCode: number | null;
   errorType: string;
   errorMessage: string;
+  metadata?: Record<string, string>;
 };
 export async function queryHealthResults(
   params: URLSearchParams,

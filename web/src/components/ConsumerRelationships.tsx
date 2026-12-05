@@ -1,4 +1,5 @@
 import { Info } from "lucide-react";
+import type { ReactNode } from "react";
 import type { ConsumerInsights, ConsumerRelationshipPage } from "../api";
 import { discoveryRelativeTime } from "../lib/discovery-insights";
 import { formatTimestamp } from "../utils/format";
@@ -93,6 +94,7 @@ function ConsumerCoverage({ insights }: { insights: ConsumerInsights }) {
 }
 
 type Props = {
+  topology?: ReactNode;
   direction: "consumers" | "dependencies";
   onDirection: (value: "consumers" | "dependencies") => void;
   search: string;
@@ -309,6 +311,7 @@ export function ConsumerRelationships(props: Props) {
         >
           <Info aria-hidden="true" />
         </IconButton>
+        {props.topology}
       </header>
       <Tabs
         value={props.direction}

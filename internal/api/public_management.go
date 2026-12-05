@@ -57,8 +57,13 @@ type publicBootstrap struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+type publicServiceCreateInput struct {
+	publicBootstrap
+	CategoryID *string `json:"categoryId,omitempty"`
+}
+
 func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request) {
-	var input publicBootstrap
+	var input publicServiceCreateInput
 	if !decodePublic(w, r, &input) {
 		return
 	}
@@ -69,9 +74,13 @@ func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request
 	if input.DisplayName == "" {
 		input.DisplayName = input.Name
 	}
-	item, err := a.services.Create(r.Context(), &v1.CreateServiceRequest{Name: input.Name, DisplayName: input.DisplayName, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
+	if err := authorizeCategoryChoice(r.Context(), input.CategoryID); err != nil {
+		categoryError(w, err)
+		return
+	}
+	item, err := a.services.Create(categoryContext(r.Context()), &v1.CreateServiceRequest{Name: input.Name, DisplayName: input.DisplayName, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata, CategoryId: input.CategoryID})
 	if err != nil {
-		publicStorageError(w, err)
+		categoryError(w, err)
 		return
 	}
 	data := publicServiceData(item)
@@ -79,7 +88,8 @@ func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 201, data)
 }
 func publicServiceData(item *v1.Service) map[string]any {
-	return map[string]any{"name": item.Name, "displayName": item.DisplayName, "description": item.Description, "tags": item.Tags, "metadata": item.Metadata, "id": item.Id, "healthStatus": "Unknown"}
+	return map[string]any{"name": item.Name, "displayName": item.DisplayName, "description": item.Description, "tags": item.Tags, "metadata": item.Metadata, "id": item.Id, "healthStatus": "Unknown",
+		"categoryId": item.CategoryId, "category": map[string]string{"id": item.Category.GetId(), "key": item.Category.GetKey(), "name": item.Category.GetName(), "iconKey": item.Category.GetIconKey(), "colorKey": item.Category.GetColorKey()}}
 }
 
 func (a *publicContractAPI) managementContext(w http.ResponseWriter, r *http.Request, key string) (*v1.Service, *v1.Environment, bool) {

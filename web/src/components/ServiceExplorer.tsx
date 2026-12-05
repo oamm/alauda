@@ -15,12 +15,17 @@ import {
 } from "lucide-react";
 import {
   useLayoutEffect,
+  useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
   type RefObject,
+  type FormEvent,
 } from "react";
-import type { DiscoveryActivity, Service } from "../api";
+import type { DiscoveryActivity, Service, ServiceCategory } from "../api";
+import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
+import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import { discoveryActivityLabels } from "../lib/discovery-insights";
 import {
   servicePageSize,
@@ -32,6 +37,13 @@ import {
   Button,
   Card,
   CatalogRow,
+  Checkbox,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogForm,
+  DialogHeader,
+  DialogTitle,
   EmptyState,
   FilterChip,
   FormField,
@@ -39,11 +51,13 @@ import {
   IconButton,
   Input,
   SearchInput,
+  Select,
   SelectList,
   Skeleton,
   Tooltip,
   healthFilterValues,
   resolveStatus,
+  notify,
 } from "./ui";
 
 const healthOptions = [
@@ -64,7 +78,10 @@ const healthOptions = [
 
 const discoveryOptions = [
   { value: "all", content: "All activity" },
-  ...Object.entries(discoveryActivityLabels).map(([value, content]) => ({ value, content })),
+  ...Object.entries(discoveryActivityLabels).map(([value, content]) => ({
+    value,
+    content,
+  })),
 ];
 
 export type ServiceExplorerProps = {
@@ -104,6 +121,17 @@ export type ServiceExplorerProps = {
   onCopyBulk: () => void;
   onDeleteBulk: () => void;
   deleting: boolean;
+  categories: ServiceCategory[];
+  categoryIds: string[];
+  onCategories: (ids: string[]) => void;
+  categoryCounts?: Record<string, number>;
+  categoryGroups?: Array<NonNullable<Service["category"]> & { count: number }>;
+  grouped: boolean;
+  categoryOrder: "asc" | "desc";
+  onGrouping: (grouped: boolean) => void;
+  onCategoryOrder: (value: "asc" | "desc") => void;
+  canCategorize: boolean;
+  onCategorize: (categoryId: string, allResults: boolean) => Promise<number>;
 };
 
 export function ServiceExplorer(props: ServiceExplorerProps) {
@@ -111,34 +139,107 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [focusedId, setFocusedId] = useState("");
+  const [allMatching, setAllMatching] = useState(false);
+  const [showCategorize, setShowCategorize] = useState(false);
+  const [lookup, setLookup] = useState("");
+  const [closed, setClosed] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(
+        localStorage.getItem("alauda.category-collapsed") ?? "[]",
+      );
+      return Array.isArray(saved)
+        ? saved.filter((id): id is string => typeof id === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const search = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const selectionButton = useRef<HTMLButtonElement>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
+  const revealedSelection = useRef("");
+  const pendingGroup = useRef("");
   const selectedForBatch = new Set(props.bulkIds);
-  const healthFilter = healthFilterValues.some((value) => value === props.health)
+  const healthFilter = healthFilterValues.some(
+    (value) => value === props.health,
+  )
     ? resolveStatus("health", props.health)
     : undefined;
   const activityFilter =
-    props.discoveryActivity === "all" ? undefined : discoveryActivityLabels[props.discoveryActivity];
+    props.discoveryActivity === "all"
+      ? undefined
+      : discoveryActivityLabels[props.discoveryActivity];
   const activeFilters =
-    Number(Boolean(healthFilter)) + Number(Boolean(props.tag.trim())) + Number(Boolean(activityFilter));
+    Number(Boolean(healthFilter)) +
+    Number(Boolean(props.tag.trim())) +
+    Number(Boolean(activityFilter)) +
+    Number(props.categoryIds.length > 0);
   const filtering = Boolean(activeFilters || props.query.trim());
-  const canSelect = props.canCopy || props.canWrite;
+  const canSelect = props.canCopy || props.canWrite || props.canCategorize;
   const selecting = canSelect && selectionMode;
+  const selectedCategoryId = props.services.find(
+    ({ id }) => id === props.selectedId,
+  )?.category?.id;
+  const groupIds = new Set(
+    props.categoryGroups?.map(({ id }) => id) ??
+      props.services.flatMap(({ category }) => (category ? [category.id] : [])),
+  );
+  const searchActive = Boolean(props.query.trim());
+  const visibleRows = props.services.filter(
+    ({ category }) =>
+      !props.grouped ||
+      searchActive ||
+      !category ||
+      !closed.includes(category.id),
+  );
   const tabStop =
-    props.services.find(({ id }) => id === focusedId) ??
-    props.services.find(({ id }) => id === props.selectedId) ??
-    props.services[0];
+    visibleRows.find(({ id }) => id === focusedId) ??
+    visibleRows.find(({ id }) => id === props.selectedId) ??
+    visibleRows[0];
+
+  function changeClosed(ids: string[]) {
+    localStorage.setItem("alauda.category-collapsed", JSON.stringify(ids));
+    setClosed(ids);
+  }
+  useEffect(() => {
+    if (!selectedCategoryId || !props.grouped || searchActive) return;
+    const selection = props.selectedId + "/" + selectedCategoryId;
+    if (revealedSelection.current === selection) return;
+    revealedSelection.current = selection;
+    setClosed((current) => {
+      if (!current.includes(selectedCategoryId)) return current;
+      const next = current.filter((id) => id !== selectedCategoryId);
+      localStorage.setItem("alauda.category-collapsed", JSON.stringify(next));
+      return next;
+    });
+  }, [selectedCategoryId, props.selectedId, props.grouped, searchActive]);
+
+  useEffect(() => {
+    setAllMatching(false);
+    setShowCategorize(false);
+  }, [props.scrollKey]);
 
   useLayoutEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
   }, [props.scrollKey]);
+  useLayoutEffect(() => {
+    if (props.loading || !pendingGroup.current) return;
+    const button = [
+      ...(scroll.current?.querySelectorAll<HTMLButtonElement>(
+        "[data-category-group]",
+      ) ?? []),
+    ].find((item) => item.dataset.categoryGroup === pendingGroup.current);
+    pendingGroup.current = "";
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView?.({ block: "nearest" });
+  }, [props.loading, props.services]);
 
   function resetFilters() {
     props.onHealth("all");
     props.onDiscoveryActivity("all");
     props.onTag("");
+    props.onCategories([]);
   }
 
   function clearSearch() {
@@ -148,6 +249,7 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
 
   function exitSelection() {
     setSelectionMode(false);
+    setAllMatching(false);
     props.onClearBulk();
     selectionButton.current?.focus();
   }
@@ -158,7 +260,7 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
       event.currentTarget.querySelectorAll<HTMLButtonElement>(
         "button[data-service-id]",
       ),
-    );
+    ).filter((button) => !button.closest("[hidden]"));
     const current = buttons.findIndex(
       (button) => button === document.activeElement,
     );
@@ -175,6 +277,63 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
             : Math.max(0, current - 1);
     buttons[next]?.focus();
   }
+
+  function row(service: Service) {
+    const name = service.displayName || service.name;
+    return (
+      <CatalogRow
+        key={service.id}
+        id={service.id}
+        name={name}
+        category={service.category}
+        qualifier={
+          props.duplicateNames.has(name)
+            ? [service.name !== name ? service.name : "", service.id]
+                .filter(Boolean)
+                .join(" · ")
+            : undefined
+        }
+        instanceCount={props.instanceCounts.get(service.id)}
+        status={service.healthStatus}
+        discoveryInsights={service.discoveryInsights}
+        discoveryNow={props.discoveryNow}
+        selected={service.id === props.selectedId}
+        bulkChecked={
+          selecting
+            ? allMatching || selectedForBatch.has(service.id)
+            : undefined
+        }
+        tabIndex={service.id === tabStop?.id ? 0 : -1}
+        onFocus={() => setFocusedId(service.id)}
+        onSelect={() => props.onNavigate(service.id)}
+        onToggle={() => {
+          setAllMatching(false);
+          props.onToggleBulk(service.id);
+        }}
+      />
+    );
+  }
+  const groups = new Map<string, Service[]>();
+  if (props.grouped) {
+    for (const service of props.services) {
+      const id = service.category?.id ?? "";
+      const group = groups.get(id);
+      if (group) group.push(service);
+      else groups.set(id, [service]);
+    }
+  }
+  let categoryOffset = 0;
+  const categorySections =
+    props.categoryGroups?.map((category) => {
+      const firstPage = Math.floor(categoryOffset / servicePageSize) + 1;
+      categoryOffset += category.count;
+      return { category, firstPage, services: groups.get(category.id) ?? [] };
+    }) ??
+    [...groups.values()].flatMap((services) =>
+      services[0].category
+        ? [{ category: services[0].category, firstPage: props.page, services }]
+        : [],
+    );
 
   return (
     <Card
@@ -213,6 +372,17 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
           </span>
         ) : null}
         <div className="service-explorer-controls">
+          <Select
+            className="service-category-mode"
+            aria-label="Group services"
+            value={props.grouped ? "category" : "all"}
+            onChange={(event) =>
+              props.onGrouping(event.target.value === "category")
+            }
+          >
+            <option value="category">By category</option>
+            <option value="all">All services</option>
+          </Select>
           {canSelect ? (
             <IconButton
               ref={selectionButton}
@@ -241,7 +411,10 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
               >
                 <DropdownMenu.RadioGroup
                   value={props.sort}
-                  onValueChange={(value) => props.onSort(value as ServiceSort)}
+                  onValueChange={(value) => {
+                    if (props.grouped) props.onGrouping(false);
+                    props.onSort(value as ServiceSort);
+                  }}
                 >
                   {serviceSortOptions
                     .filter(
@@ -262,6 +435,51 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
                       </DropdownMenu.RadioItem>
                     ))}
                 </DropdownMenu.RadioGroup>
+                {props.grouped && (
+                  <>
+                    <DropdownMenu.Separator />
+                    <DropdownMenu.RadioGroup
+                      value={props.categoryOrder}
+                      onValueChange={(value) =>
+                        props.onCategoryOrder(value === "desc" ? "desc" : "asc")
+                      }
+                    >
+                      <DropdownMenu.RadioItem
+                        value="asc"
+                        className="alauda-menu-item"
+                      >
+                        Category A–Z
+                      </DropdownMenu.RadioItem>
+                      <DropdownMenu.RadioItem
+                        value="desc"
+                        className="alauda-menu-item"
+                      >
+                        Category Z–A
+                      </DropdownMenu.RadioItem>
+                    </DropdownMenu.RadioGroup>
+                    <DropdownMenu.Item
+                      className="alauda-menu-item"
+                      disabled={searchActive || !groupIds.size}
+                      onSelect={() => changeClosed([])}
+                    >
+                      Expand all
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      className="alauda-menu-item"
+                      disabled={searchActive || !groupIds.size}
+                      onSelect={() =>
+                        changeClosed([
+                          ...new Set([
+                            ...props.categories.map(({ id }) => id),
+                            ...groupIds,
+                          ]),
+                        ])
+                      }
+                    >
+                      Collapse all
+                    </DropdownMenu.Item>
+                  </>
+                )}
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
@@ -349,9 +567,64 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
                 <SelectList
                   options={discoveryOptions}
                   value={props.discoveryActivity}
-                  onChange={(value) => props.onDiscoveryActivity(value as DiscoveryActivity | "all")}
+                  onChange={(value) =>
+                    props.onDiscoveryActivity(
+                      value as DiscoveryActivity | "all",
+                    )
+                  }
                 />
               </FormField>
+              {props.categories.length > 0 && (
+                <fieldset className="service-category-picker">
+                  <legend>Category</legend>
+                  {props.categories.length > 12 && (
+                    <SearchInput
+                      aria-label="Find a category filter"
+                      placeholder="Find category…"
+                      value={lookup}
+                      onChange={(event) => setLookup(event.target.value)}
+                    />
+                  )}
+                  <div className="service-category-options">
+                    {props.categories
+                      .filter(({ name }) =>
+                        name
+                          .toLowerCase()
+                          .includes(lookup.trim().toLowerCase()),
+                      )
+                      .map((category) => (
+                        <label key={category.id}>
+                          <Checkbox
+                            aria-label={category.name}
+                            checked={props.categoryIds.includes(category.id)}
+                            disabled={
+                              props.categoryIds.length >= 200 &&
+                              !props.categoryIds.includes(category.id)
+                            }
+                            onCheckedChange={(checked) =>
+                              props.onCategories(
+                                checked === true
+                                  ? [...props.categoryIds, category.id]
+                                  : props.categoryIds.filter(
+                                      (id) => id !== category.id,
+                                    ),
+                              )
+                            }
+                          />
+                          <ServiceCategoryIcon category={category} />
+                          {category.name}
+                        </label>
+                      ))}
+                  </div>
+                  {!props.categories.some(({ name }) =>
+                    name.toLowerCase().includes(lookup.trim().toLowerCase()),
+                  ) && (
+                    <p className="service-category-muted">
+                      No matching categories.
+                    </p>
+                  )}
+                </fieldset>
+              )}
               <Popover.Close asChild>
                 <Button>Done</Button>
               </Popover.Close>
@@ -396,6 +669,23 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
               }}
             />
           ) : null}
+          {props.categoryIds.map((id) => (
+            <FilterChip
+              key={id}
+              label="Category"
+              value={
+                props.categories.find((item) => item.id === id)?.name ??
+                "Category filter"
+              }
+              removeLabel={`Remove category filter: ${props.categories.find((item) => item.id === id)?.name ?? id}`}
+              onRemove={() => {
+                props.onCategories(
+                  props.categoryIds.filter((item) => item !== id),
+                );
+                filtersButton.current?.focus();
+              }}
+            />
+          ))}
           <Button
             variant="link"
             onClick={() => {
@@ -410,21 +700,58 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
 
       {selecting ? (
         <div className="service-explorer-bulk">
-          <span role="status">{props.bulkIds.length} selected</span>
+          <span role="status">
+            {allMatching
+              ? (props.total ?? 0).toLocaleString() +
+                " matching services selected"
+              : props.bulkIds.length + " selected"}
+          </span>
           <Button
             size="sm"
             title="Select only the services on this page"
-            onClick={props.onSelectPage}
+            onClick={() => {
+              setAllMatching(false);
+              props.onSelectPage();
+            }}
             disabled={!props.services.length || props.deleting}
           >
             Select all
           </Button>
+          {props.canCategorize && (
+            <>
+              {props.pageCount > 1 && (
+                <Button
+                  size="sm"
+                  disabled={
+                    !props.total || props.total > 10000 || props.loading
+                  }
+                  onClick={() => {
+                    props.onClearBulk();
+                    setAllMatching(true);
+                  }}
+                >
+                  Select all matching
+                </Button>
+              )}
+              <Button
+                size="sm"
+                disabled={
+                  (!props.bulkIds.length && !allMatching) ||
+                  !props.categories.length ||
+                  props.loading
+                }
+                onClick={() => setShowCategorize(true)}
+              >
+                Change category
+              </Button>
+            </>
+          )}
           {props.canCopy ? (
             <Button
               size="sm"
               variant="ghost"
               onClick={props.onCopyBulk}
-              disabled={!props.bulkIds.length || props.deleting}
+              disabled={!props.bulkIds.length || props.deleting || allMatching}
             >
               Copy IDs
             </Button>
@@ -434,7 +761,7 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
               size="sm"
               variant="danger"
               onClick={props.onDeleteBulk}
-              disabled={!props.bulkIds.length || props.deleting}
+              disabled={!props.bulkIds.length || props.deleting || allMatching}
             >
               {props.deleting ? "Deleting" : "Delete"}
             </Button>
@@ -521,36 +848,41 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
             className="alauda-resource-list"
             onKeyDown={moveFocus}
           >
-            {props.services.map((service) => {
-              const name = service.displayName || service.name;
-              const duplicate = props.duplicateNames.has(name);
-              return (
-                <CatalogRow
-                  key={service.id}
-                  id={service.id}
-                  name={name}
-                  qualifier={
-                    duplicate
-                      ? [service.name !== name ? service.name : "", service.id]
-                          .filter(Boolean)
-                          .join(" · ")
-                      : undefined
-                  }
-                  instanceCount={props.instanceCounts.get(service.id)}
-                  status={service.healthStatus}
-                  discoveryInsights={service.discoveryInsights}
-                  discoveryNow={props.discoveryNow}
-                  selected={service.id === props.selectedId}
-                  bulkChecked={
-                    selecting ? selectedForBatch.has(service.id) : undefined
-                  }
-                  tabIndex={service.id === tabStop?.id ? 0 : -1}
-                  onFocus={() => setFocusedId(service.id)}
-                  onSelect={() => props.onNavigate(service.id)}
-                  onToggle={() => props.onToggleBulk(service.id)}
-                />
-              );
-            })}
+            {props.grouped ? (
+              <>
+                {categorySections.map(({ category, firstPage, services }) => (
+                  <CategoryGroup
+                    key={category.id}
+                    category={category}
+                    count={props.categoryCounts?.[category.id]}
+                    expanded={
+                      !!services.length &&
+                      (searchActive || !closed.includes(category.id))
+                    }
+                    searching={searchActive && !!services.length}
+                    onToggle={() => {
+                      if (!services.length) {
+                        pendingGroup.current = category.id;
+                        changeClosed(
+                          closed.filter((item) => item !== category.id),
+                        );
+                        props.onPage(firstPage);
+                      } else
+                        changeClosed(
+                          closed.includes(category.id)
+                            ? closed.filter((item) => item !== category.id)
+                            : [...closed, category.id],
+                        );
+                    }}
+                  >
+                    {services.map(row)}
+                  </CategoryGroup>
+                ))}
+                {groups.get("")?.map(row)}
+              </>
+            ) : (
+              props.services.map(row)
+            )}
           </ul>
         )}
       </div>
@@ -585,6 +917,161 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
           </div>
         </nav>
       ) : null}
+      {showCategorize && (
+        <BulkCategoryDialog
+          categories={props.categories}
+          count={allMatching ? (props.total ?? 0) : props.bulkIds.length}
+          allMatching={allMatching}
+          onCancel={() => setShowCategorize(false)}
+          onSave={async (id) => {
+            const updated = await props.onCategorize(id, allMatching);
+            setAllMatching(false);
+            setShowCategorize(false);
+            notify.success(
+              "Categories updated",
+              updated.toLocaleString() + " services changed.",
+            );
+          }}
+        />
+      )}
     </Card>
+  );
+}
+
+function CategoryGroup({
+  category,
+  count,
+  expanded,
+  searching,
+  onToggle,
+  children,
+}: {
+  category: NonNullable<Service["category"]>;
+  count?: number;
+  expanded: boolean;
+  searching: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  return (
+    <li className="service-category-group">
+      <button
+        type="button"
+        className="service-category-group-toggle"
+        aria-expanded={expanded}
+        aria-controls={id}
+        data-category-group={category.id}
+        aria-label={
+          count === undefined
+            ? category.name
+            : `${category.name}, ${count.toLocaleString()} ${count === 1 ? "service" : "services"}`
+        }
+        aria-disabled={searching || undefined}
+        onClick={() => {
+          if (!searching) onToggle();
+        }}
+      >
+        <ChevronRight size={14} aria-hidden="true" />
+        <ServiceCategoryIcon category={category} />
+        <span className="alauda-truncate" title={category.name}>
+          {category.name}
+        </span>
+        <span className="service-category-muted">
+          {count?.toLocaleString()}
+        </span>
+      </button>
+      <ul
+        id={id}
+        aria-label={category.name}
+        className="alauda-resource-list"
+        hidden={!expanded}
+      >
+        {children}
+      </ul>
+    </li>
+  );
+}
+
+function BulkCategoryDialog({
+  categories,
+  count,
+  allMatching,
+  onCancel,
+  onSave,
+}: {
+  categories: ServiceCategory[];
+  count: number;
+  allMatching: boolean;
+  onCancel: () => void;
+  onSave: (id: string) => Promise<void>;
+}) {
+  const [id, setId] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!id || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(id);
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Unable to assign the category.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !saving) onCancel();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Change category</DialogTitle>
+          <DialogDescription>
+            {count.toLocaleString()}{" "}
+            {allMatching
+              ? "services matching the current filters"
+              : "selected services"}{" "}
+            will be assigned to this category.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogForm
+          inDialog
+          onSubmit={save}
+          actions={
+            <>
+              <Button variant="ghost" disabled={saving} onClick={onCancel}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!id || saving}
+                loading={saving}
+              >
+                Change category
+              </Button>
+            </>
+          }
+        >
+          {error && <Alert tone="danger" title={error} />}
+          <ServiceCategoryPicker
+            categories={categories}
+            value={id}
+            onChange={setId}
+            disabled={saving}
+          />
+        </DialogForm>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -19,19 +19,22 @@ var ServiceCatalogSorts = []string{
 }
 
 type ServiceCatalogQuery struct {
-	EnvironmentID   string
-	PageSize        int
-	Offset          int
-	IDs             []string
-	Sort            string
-	Activity        string
-	Search          string
-	Tag             string
-	Health          string
-	HealthStates    map[string]string
-	TrackingEnabled bool
-	RecentCutoff    time.Time
-	InactiveCutoff  time.Time
+	EnvironmentID      string
+	PageSize           int
+	Offset             int
+	IDs                []string
+	CategoryIDs        []string
+	GroupByCategory    bool
+	CategoryDescending bool
+	Sort               string
+	Activity           string
+	Search             string
+	Tag                string
+	Health             string
+	HealthStates       map[string]string
+	TrackingEnabled    bool
+	RecentCutoff       time.Time
+	InactiveCutoff     time.Time
 }
 
 type ServiceCatalogRow struct {
@@ -40,8 +43,82 @@ type ServiceCatalogRow struct {
 }
 
 func (r *ServiceRepository) QueryCatalog(ctx context.Context, q ServiceCatalogQuery) ([]ServiceCatalogRow, string, int, error) {
+	from, args, order, err := r.catalogSource(ctx, q)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	rows, err := r.db.Query(ctx, "SELECT "+serviceFields+","+categoryIdentityFields+
+		",COALESCE(history.discovery_count,0),history.last_discovered_at_us,COUNT(*) OVER()"+from+" ORDER BY "+order+" LIMIT ? OFFSET ?",
+		append(slices.Clone(args), q.PageSize, q.Offset)...)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	defer rows.Close()
+	items := make([]ServiceCatalogRow, 0, q.PageSize)
+	var total int
+	for rows.Next() {
+		var count int64
+		var timestamp sql.NullInt64
+		item, err := scanService(rows, &count, &timestamp, &total)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		items = append(items, ServiceCatalogRow{Service: item, Activity: makeActivity(count, timestamp)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", 0, err
+	}
+	if len(items) == 0 && q.Offset > 0 {
+		rows.Close()
+		if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
+			return nil, "", 0, err
+		}
+	}
+	next := ""
+	if len(items) > 0 && q.Offset+len(items) < total {
+		next = strconv.Itoa(q.Offset + len(items))
+	}
+	return items, next, total, nil
+}
+
+type CategoryGroup struct {
+	CategoryIdentity
+	Count int `json:"count"`
+}
+
+func (r *ServiceRepository) CatalogCategoryGroups(ctx context.Context, q ServiceCatalogQuery) ([]CategoryGroup, error) {
+	from, args, _, err := r.catalogSource(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Query(ctx, "SELECT "+categoryIdentityFields+",COUNT(*)"+from+
+		" GROUP BY c.id,c.key,c.name,c.icon_key,c.color_key,c.name_fold ORDER BY "+categoryCatalogOrder(q.CategoryDescending), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := []CategoryGroup{}
+	for rows.Next() {
+		var group CategoryGroup
+		if err := rows.Scan(&group.ID, &group.Key, &group.Name, &group.IconKey, &group.ColorKey, &group.Count); err != nil {
+			return nil, err
+		}
+		groups = append(groups, group)
+	}
+	return groups, rows.Err()
+}
+
+func categoryCatalogOrder(descending bool) string {
+	direction := " ASC"
+	if descending {
+		direction = " DESC"
+	}
+	return "CASE WHEN c.id='category-uncategorized' THEN 1 ELSE 0 END,c.name_fold" + direction + ",c.id"
+}
+
+func (r *ServiceRepository) catalogSource(ctx context.Context, q ServiceCatalogQuery) (string, []any, string, error) {
 	history, args := activityFrom(ctx, q.EnvironmentID)
-	from := ` FROM services s
+	from := ` FROM services s JOIN service_categories c ON c.id=s.category_id
 		LEFT JOIN (SELECT activity.service_id, ` + sumDiscoveryCount() + ` AS discovery_count,
 			MAX(activity.last_discovered_at_us) AS last_discovered_at_us ` + history + `
 			GROUP BY activity.service_id) history ON history.service_id=s.id`
@@ -53,7 +130,7 @@ func (r *ServiceRepository) QueryCatalog(ctx context.Context, q ServiceCatalogQu
 		}
 		states, err := json.Marshal(q.HealthStates)
 		if err != nil {
-			return nil, "", 0, err
+			return "", nil, "", err
 		}
 		from += " LEFT JOIN " + r.db.jsonObjectRows("?") + " health ON health.key=s.id"
 		args = append(args, string(states))
@@ -82,8 +159,13 @@ func (r *ServiceRepository) QueryCatalog(ctx context.Context, q ServiceCatalogQu
 			args = append(args, id)
 		}
 	}
+	if len(q.CategoryIDs) > 0 {
+		marks, categoryArgs := topologyIDs(q.CategoryIDs)
+		from += " AND s.category_id IN " + marks
+		args = append(args, categoryArgs...)
+	}
 	if q.Search != "" {
-		search := "s.name || ' ' || s.display_name || ' ' || COALESCE(s.description,'') || ' ' || " + r.db.mapSearchText("s.tags") + " || ' ' || " + r.db.mapSearchText("s.metadata")
+		search := "s.name || ' ' || s.display_name || ' ' || c.name || ' ' || COALESCE(s.description,'') || ' ' || " + r.db.mapSearchText("s.tags") + " || ' ' || " + r.db.mapSearchText("s.metadata")
 		from += " AND LOWER(" + search + ") LIKE ? ESCAPE '!'"
 		args = append(args, catalogPattern(q.Search))
 	}
@@ -134,38 +216,10 @@ func (r *ServiceRepository) QueryCatalog(ctx context.Context, q ServiceCatalogQu
 		order = "COALESCE(topology.instance_count,0)" + direction + ", " + name + ", s.id"
 	}
 
-	rows, err := r.db.Query(ctx, `SELECT s.id,s.name,s.display_name,s.description,s.tags,s.metadata,s.created_at,s.updated_at,`+
-		countExpr+","+last+",COUNT(*) OVER()"+from+" ORDER BY "+order+" LIMIT ? OFFSET ?",
-		append(slices.Clone(args), q.PageSize, q.Offset)...)
-	if err != nil {
-		return nil, "", 0, err
+	if q.GroupByCategory {
+		order = categoryCatalogOrder(q.CategoryDescending) + "," + name + ",s.id"
 	}
-	defer rows.Close()
-	items := make([]ServiceCatalogRow, 0, q.PageSize)
-	var total int
-	for rows.Next() {
-		var count int64
-		var timestamp sql.NullInt64
-		item, err := scanService(rows, &count, &timestamp, &total)
-		if err != nil {
-			return nil, "", 0, err
-		}
-		items = append(items, ServiceCatalogRow{Service: item, Activity: makeActivity(count, timestamp)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, "", 0, err
-	}
-	if len(items) == 0 && q.Offset > 0 {
-		rows.Close()
-		if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+from, args...).Scan(&total); err != nil {
-			return nil, "", 0, err
-		}
-	}
-	next := ""
-	if len(items) > 0 && q.Offset+len(items) < total {
-		next = strconv.Itoa(q.Offset + len(items))
-	}
-	return items, next, total, nil
+	return from, args, order, nil
 }
 
 func catalogDeployments(ctx context.Context, environmentID string) (string, []any) {

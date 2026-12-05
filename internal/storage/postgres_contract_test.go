@@ -16,6 +16,15 @@ import (
 )
 
 func TestPostgresStorageContract(t *testing.T) {
+	runPostgresCategoryContract(t, false)
+}
+
+func TestPostgresCategoryUpgrade(t *testing.T) {
+	runPostgresCategoryContract(t, true)
+}
+
+func runPostgresCategoryContract(t *testing.T, upgrade bool) {
+	t.Helper()
 	databaseURL := os.Getenv("ALAUDA_TEST_POSTGRES_URL")
 	if databaseURL == "" {
 		t.Skip("ALAUDA_TEST_POSTGRES_URL is not set")
@@ -44,12 +53,19 @@ func TestPostgresStorageContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if upgrade {
+		runCategoryUpgradeContract(t, ctx, db)
+		runCategoryMutationContract(t, ctx, db)
+		return
+	}
 	if err := RunMigrations(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	runSharedStorageContract(t, ctx, db)
 	runDiscoveryStorageContract(t, ctx, db)
 	runConsumerStorageContract(t, ctx, db)
+	runTopologyStorageContract(t, ctx, db)
+	runMonitoringStorageContract(t, ctx, db)
 }
 
 func TestSQLiteStorageContract(t *testing.T) {
@@ -66,6 +82,8 @@ func TestSQLiteStorageContract(t *testing.T) {
 	runSharedStorageContract(t, ctx, db)
 	runDiscoveryStorageContract(t, ctx, db)
 	runConsumerStorageContract(t, ctx, db)
+	runTopologyStorageContract(t, ctx, db)
+	runMonitoringStorageContract(t, ctx, db)
 }
 
 func runSharedStorageContract(t *testing.T, ctx context.Context, db *Database) {

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -24,6 +25,19 @@ type Config struct {
 	Auth              AuthConfig              `yaml:"auth"`
 	RateLimit         RateLimitConfig         `yaml:"rateLimit"`
 	DiscoveryInsights DiscoveryInsightsConfig `yaml:"discoveryInsights"`
+	ServiceTopology   ServiceTopologyConfig   `yaml:"serviceTopology"`
+}
+
+type ServiceTopologyConfig struct {
+	DefaultDepth    int `yaml:"defaultDepth"`
+	MaxDepth        int `yaml:"maxDepth"`
+	DefaultMaxNodes int `yaml:"defaultMaxNodes"`
+	MaxNodes        int `yaml:"maxNodes"`
+	MaxEdges        int `yaml:"maxEdges"`
+}
+
+func DefaultServiceTopology() ServiceTopologyConfig {
+	return ServiceTopologyConfig{DefaultDepth: 1, MaxDepth: 3, DefaultMaxNodes: 100, MaxNodes: 250, MaxEdges: 500}
 }
 
 type DiscoveryInsightsConfig struct {
@@ -64,6 +78,9 @@ type StorageConfig struct {
 
 // HealthConfig represents health check configuration
 type HealthConfig struct {
+	AllowedNetworks         []string      `yaml:"allowedNetworks"`
+	AllowedPorts            []int         `yaml:"allowedPorts"`
+	PerDestination          int           `yaml:"perDestination"`
 	WorkerCount             int           `yaml:"workerCount"`
 	CheckInterval           time.Duration `yaml:"checkInterval"`
 	DefaultTimeout          time.Duration `yaml:"defaultTimeout"`
@@ -319,6 +336,23 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	for _, raw := range c.Health.AllowedNetworks {
+		if _, err := netip.ParsePrefix(raw); err != nil {
+			return fmt.Errorf("health.allowedNetworks requires valid CIDR ranges")
+		}
+	}
+	for _, port := range c.Health.AllowedPorts {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("health.allowedPorts must contain ports from 1 through 65535")
+		}
+	}
+	if c.Health.PerDestination < 0 {
+		return fmt.Errorf("health.perDestination must be positive when configured")
+	}
+	if t := c.ServiceTopology; t.DefaultDepth < 1 || t.DefaultDepth > t.MaxDepth || t.MaxDepth > 3 ||
+		t.DefaultMaxNodes < 1 || t.DefaultMaxNodes > t.MaxNodes || t.MaxNodes > 250 || t.MaxEdges < 1 || t.MaxEdges > 500 {
+		return fmt.Errorf("serviceTopology requires depth limits within 1–3, node limits within 1–250, and an edge limit within 1–500")
+	}
 	if c.DiscoveryInsights.FlushInterval <= 0 || c.DiscoveryInsights.RecentlyDiscoveredThreshold <= 0 || c.DiscoveryInsights.InactiveThreshold <= 0 {
 		return fmt.Errorf("discoveryInsights durations must be positive")
 	}
@@ -398,6 +432,7 @@ func (c *Config) Validate() error {
 func defaultConfig() *Config {
 	return &Config{
 		DiscoveryInsights: DefaultDiscoveryInsights(),
+		ServiceTopology:   DefaultServiceTopology(),
 		Server: ServerConfig{
 			Address:      "0.0.0.0",
 			Port:         9700,

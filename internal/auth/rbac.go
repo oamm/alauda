@@ -12,25 +12,34 @@ const (
 type Scope string
 
 const (
-	ScopeRead            Scope = "read"
-	ScopeWrite           Scope = "write"
-	ScopeAdmin           Scope = "admin"
-	ScopeDiscoveryRead   Scope = "discovery.read"
-	ScopeRegistryRead    Scope = "registry.read"
-	ScopeRegistryWrite   Scope = "registry.write"
-	ScopeHealthRead      Scope = "health.read"
-	ScopeHealthWrite     Scope = "health.write"
-	ScopeHealthExecute   Scope = "health.execute"
-	ScopeIncidentRead    Scope = "incident.read"
-	ScopeIncidentResolve Scope = "incident.resolve"
-	ScopeEventsRead      Scope = "events.read"
+	ScopeRead               Scope = "read"
+	ScopeWrite              Scope = "write"
+	ScopeAdmin              Scope = "admin"
+	ScopeDiscoveryRead      Scope = "discovery.read"
+	ScopeRegistryRead       Scope = "registry.read"
+	ScopeRegistryWrite      Scope = "registry.write"
+	ScopeHealthRead         Scope = "health.read"
+	ScopeHealthWrite        Scope = "health.write"
+	ScopeHealthExecute      Scope = "health.execute"
+	ScopeHealthReport       Scope = "health.report"
+	ScopeIncidentRead       Scope = "incident.read"
+	ScopeIncidentResolve    Scope = "incident.resolve"
+	ScopeEventsRead         Scope = "events.read"
+	ScopeCategoriesRead     Scope = "categories.read"
+	ScopeCategoriesCreate   Scope = "categories.create"
+	ScopeCategoriesUpdate   Scope = "categories.update"
+	ScopeCategoriesDelete   Scope = "categories.delete"
+	ScopeAssignCategory     Scope = "services.assign-category"
+	ScopeBulkAssignCategory Scope = "services.bulk-assign-category"
 )
 
 func RoleScopes(role Role) []Scope {
 	switch role {
 	case RoleAdministrator:
 		return []Scope{ScopeRead, ScopeWrite, ScopeAdmin}
-	case RoleOperator, RoleAutomation:
+	case RoleOperator:
+		return []Scope{ScopeRead, ScopeWrite, ScopeAssignCategory, ScopeBulkAssignCategory}
+	case RoleAutomation:
 		return []Scope{ScopeRead, ScopeWrite}
 	case RoleViewer:
 		return []Scope{ScopeRead}
@@ -55,7 +64,7 @@ func HasScope(scopes []Scope, required Scope) bool {
 		}
 		if scope == ScopeRead {
 			switch required {
-			case ScopeDiscoveryRead, ScopeRegistryRead, ScopeHealthRead, ScopeIncidentRead, ScopeEventsRead:
+			case ScopeDiscoveryRead, ScopeRegistryRead, ScopeHealthRead, ScopeIncidentRead, ScopeEventsRead, ScopeCategoriesRead:
 				return true
 			}
 		}

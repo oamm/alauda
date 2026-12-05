@@ -17,11 +17,13 @@ import {
   EventRecord,
   Incident,
   HealthCheck,
+  HealthStateView,
   NotificationChannel,
   ServiceDeployment,
   ServiceInstance,
   Service,
 } from "../api";
+import { ServiceCategoryIcon,ServiceIdentity } from "./ServiceCategoryIcon";
 import {
   formatActivityTimestamp,
   formatAvailability,
@@ -101,6 +103,8 @@ type OperationalWorkspaceProps = {
   };
   healthChecksCount: number;
   healthChecks: HealthCheck[];
+  healthStates?: HealthStateView[];
+  instanceCounts?: ReadonlyMap<string,number>;
   alertPolicies: AlertPolicy[];
   notificationChannels: NotificationChannel[];
   selectedEnvironmentId: string;
@@ -180,6 +184,9 @@ function Dashboard({
   alertPolicies,
   onViewChange,
   onSelectedIncident,
+  deployments,
+  healthStates,
+  instanceCounts,
 }: OperationalWorkspaceProps) {
   const open = incidents.filter(
     (incident) => incident.state === "INCIDENT_STATE_OPEN",
@@ -213,7 +220,7 @@ function Dashboard({
           title="Health summary"
           description={
             services.length > states.unknown || incidents.length
-              ? `24-hour availability · ${formatAvailability(availability.availability24h?.availabilityPercent)}`
+              ? `24-hour availability · ${formatAvailability(availability.availability24h?.observedAvailabilityPercent)}`
               : "Service states in the selected environment scope."
           }
         />
@@ -226,6 +233,8 @@ function Dashboard({
           ))}
         </div>
       </Card>
+      <CategoryHealthSummary services={services} deployments={deployments} instances={instances} healthStates={healthStates}
+        instanceCounts={instanceCounts} />
       <Card>
         <SectionHeader
           title="Active incidents"
@@ -263,10 +272,7 @@ function Dashboard({
                     </TableCell>
                     <TableCell>{incident.reason || "Open incident"}</TableCell>
                     <TableCell>
-                      {service?.displayName ||
-                        service?.name ||
-                        incident.serviceId ||
-                        incident.instanceId}
+                      <ServiceIdentity service={service} fallback={incident.serviceId || incident.instanceId} />
                     </TableCell>
                     <TableCell className="alauda-timestamp">
                       {formatTimestamp(incident.openedAt)}
@@ -431,14 +437,8 @@ function Incidents({
                           onSelectService(incident.serviceId);
                         }}
                       >
-                        {services.find(
-                          (service) => service.id === incident.serviceId,
-                        )?.displayName ||
-                          services.find(
-                            (service) => service.id === incident.serviceId,
-                          )?.name ||
-                          incident.serviceId ||
-                          incident.instanceId}
+                        <ServiceIdentity service={services.find(({id})=>id===incident.serviceId)}
+                          fallback={incident.serviceId || incident.instanceId} />
                       </Button>
                     </TableCell>
                     <TableCell className={muted}>
@@ -694,6 +694,8 @@ function Incidents({
 }
 
 function Alerts({
+  services,
+  deployments,
   alertPolicies,
   notificationChannels,
   alertsSection,
@@ -781,9 +783,8 @@ function Alerts({
                   {alertPolicies.map((policy) => (
                     <TableRow key={policy.id}>
                       <TableCell>
-                        {policy.deploymentId ||
-                          policy.environmentId ||
-                          "Global"}
+                        <ServiceIdentity service={services.find(({id})=>id===deployments.find((d)=>d.id===policy.deploymentId)?.serviceId)}
+                          fallback={policy.deploymentId || policy.environmentId || "Global"} />
                       </TableCell>
                       <TableCell className={muted}>
                         {policy.notifyOn?.join(", ") || "No triggers"}
@@ -1193,6 +1194,7 @@ function ChannelForm({
 }
 
 function Events({
+  services,
   events,
   filteredEvents,
   eventTypeFilter,
@@ -1287,7 +1289,9 @@ function Events({
                   <TableCell>
                     <span>{event.resourceType}</span>
                     <br />
-                    <code>{event.resourceId}</code>
+                    <ServiceIdentity service={event.resourceType.toLowerCase()==="service"
+                      ? services.find(({id})=>id===event.resourceId) : undefined}
+                      fallback={<code>{event.resourceId}</code>} />
                   </TableCell>
                   <TableCell className={muted}>{event.actor}</TableCell>
                   <TableCell>
@@ -1316,4 +1320,48 @@ function Events({
       </Card>
     </div>
   );
+}
+
+function CategoryHealthSummary({
+  services,deployments,instances,healthStates,instanceCounts,
+}: Pick<OperationalWorkspaceProps,"services"|"deployments"|"instances"|"healthStates"|"instanceCounts">) {
+  const stateByInstance=new Map((healthStates ?? []).map((state)=>[state.instanceId,state.monitored]));
+  const serviceByDeployment=new Map(deployments.map((deployment)=>[deployment.id,deployment.serviceId]));
+  const monitoring=new Map<string,{known:number;enabled:number;total:number}>();
+  for (const instance of instances) {
+    const id=serviceByDeployment.get(instance.deploymentId);
+    if (!id) continue;
+    const state=monitoring.get(id) ?? {known:0,enabled:0,total:0};
+    const monitored=stateByInstance.get(instance.id);
+    state.total++;
+    if (monitored!==undefined) state.known++;
+    if (monitored) state.enabled++;
+    monitoring.set(id,state);
+  }
+  const summary=new Map<string,{category:NonNullable<Service["category"]>;healthy:number;degraded:number;unhealthy:number;unknown:number;unmonitored:number;disabled:number}>();
+  for (const service of services) {
+    const {category}=service;
+    if (!category) continue;
+    const row=summary.get(category.id) ?? {category,healthy:0,degraded:0,unhealthy:0,unknown:0,unmonitored:0,disabled:0};
+    const status=service.healthStatus?.toLowerCase();
+    const checks=monitoring.get(service.id);
+    if (status==="healthy" || status==="degraded" || status==="unhealthy" || status==="disabled") row[status]++;
+    else if (instanceCounts?.get(service.id)===0 || checks && checks.known===checks.total && !checks.enabled) row.unmonitored++;
+    else row.unknown++;
+    summary.set(category.id,row);
+  }
+  if (!summary.size) return null;
+  return <Card>
+    <SectionHeader title="Health by category" />
+    <Table aria-label="Health by category">
+      <TableHeader><TableRow><TableHead>Category</TableHead>
+        {["Healthy","Degraded","Unhealthy","Unknown","Not monitored","Disabled"].map((label)=><TableHead key={label} numeric>{label}</TableHead>)}
+      </TableRow></TableHeader>
+      <TableBody>{[...summary.values()].sort((a,b)=>Number(a.category.key==="uncategorized")-Number(b.category.key==="uncategorized") || a.category.name.localeCompare(b.category.name))
+        .map(({category,healthy,degraded,unhealthy,unknown,unmonitored,disabled})=><TableRow key={category.id}>
+          <TableCell><span className="service-category-label"><ServiceCategoryIcon category={category} />{category.name}</span></TableCell>
+          {[healthy,degraded,unhealthy,unknown,unmonitored,disabled].map((count,index)=><TableCell key={index} numeric>{count.toLocaleString()}</TableCell>)}
+        </TableRow>)}</TableBody>
+    </Table>
+  </Card>;
 }

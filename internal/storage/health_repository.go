@@ -11,6 +11,7 @@ import (
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -21,10 +22,11 @@ type HealthRepository struct {
 }
 
 type HealthCheckTarget struct {
-	Check   *registryv1.HealthCheck
-	Address string
-	Port    int32
-	Path    string
+	ServiceID string
+	Check     *registryv1.HealthCheck
+	Address   string
+	Port      int32
+	Path      string
 }
 
 func NewHealthRepository(db *Database) *HealthRepository {
@@ -36,6 +38,16 @@ func NewHealthRepositoryWithAlerts(db *Database, dispatcher AlertDispatcher) *He
 }
 
 func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv1.CreateHealthCheckRequest) (*registryv1.HealthCheck, error) {
+	if req.GetEndpointId() != "" {
+		var matches int
+		if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM endpoints WHERE id=? AND instance_id=? AND deleted_at IS NULL",
+			req.GetEndpointId(), req.GetInstanceId()).Scan(&matches); err != nil {
+			return nil, err
+		}
+		if matches != 1 {
+			return nil, sql.ErrNoRows
+		}
+	}
 	now := time.Now().UTC()
 	id := uuid.NewString()
 	tagsJSON, err := json.Marshal(req.GetTags())
@@ -188,11 +200,31 @@ func (r *HealthRepository) ListHealthChecks(ctx context.Context, instanceID stri
 }
 
 func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv1.UpdateHealthCheckRequest) (*registryv1.HealthCheck, error) {
+	var configuration any
+	current, err := r.GetHealthCheck(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	options := current.GetMetadata()
+	if req.GetReplaceConfiguration() {
+		options = req.GetMetadata()
+		if err := health.ValidateConfiguration(current.GetType(), options); err != nil {
+			return nil, err
+		}
+	}
+	if req.GetReplaceConfiguration() || options["policyScope"] != "" {
+		delete(options, "policyScope")
+		metadata, err := json.Marshal(options)
+		if err != nil {
+			return nil, err
+		}
+		configuration = string(metadata)
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := r.db.Exec(ctx, `
+	_, err = r.db.Exec(ctx, `
 		UPDATE health_checks
 		SET enabled = ?, interval_seconds = ?, timeout_seconds = ?, failures_before_unhealthy = ?,
-		    successes_before_healthy = ?, description = ?, updated_at = ?
+		    successes_before_healthy = ?, description = ?, updated_at = ?, metadata = COALESCE(CAST(? AS TEXT), metadata), inherited_policy_id = NULL
 		WHERE id = ? AND deleted_at IS NULL
 	`,
 		req.GetEnabled(),
@@ -202,6 +234,7 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 		req.GetSuccessesBeforeHealthy(),
 		req.GetDescription(),
 		now,
+		configuration,
 		req.GetId(),
 	)
 	if err != nil {
@@ -387,10 +420,11 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL AND d.health_enabled=1
+		JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 		JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 		LEFT JOIN endpoints e ON e.id = hc.endpoint_id AND e.deleted_at IS NULL AND e.enabled = 1
 		LEFT JOIN (
@@ -432,10 +466,11 @@ func (r *HealthRepository) GetHealthCheckTarget(ctx context.Context, id string) 
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
+		JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 		JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 		LEFT JOIN endpoints e ON e.id = hc.endpoint_id AND e.deleted_at IS NULL AND e.enabled = 1
 		WHERE hc.id = ? AND hc.deleted_at IS NULL AND hc.enabled = 1
@@ -522,6 +557,9 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 	}
 
 	next := transitionState(current, check, result, timestamp)
+	if err := updateHealthEvaluation(ctx, tx, check, result); err != nil {
+		return nil, err
+	}
 	currentStatus, err := currentInstanceHealthTx(ctx, tx, check.GetInstanceId())
 	if err != nil {
 		return nil, err
@@ -730,6 +768,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		tagsRaw                 string
 		metadataRaw             string
 		address                 string
+		serviceID               string
 		port                    int32
 		path                    string
 	)
@@ -748,6 +787,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		&description,
 		&tagsRaw,
 		&metadataRaw,
+		&serviceID,
 		&address,
 		&port,
 		&path,
@@ -780,10 +820,11 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 	}
 
 	return HealthCheckTarget{
-		Check:   check,
-		Address: address,
-		Port:    port,
-		Path:    path,
+		ServiceID: serviceID,
+		Check:     check,
+		Address:   address,
+		Port:      port,
+		Path:      path,
 	}, nil
 }
 

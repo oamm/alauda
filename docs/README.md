@@ -8,7 +8,13 @@ For storage provider configuration, local development, migration, and backup gui
 
 For web console components, tokens, and validation, see the [UI design system](ui-design-system.md).
 
-For upgrade guidance, see the [v0.3.0 release notes](releases/v0.3.0.md) and the [changelog](../CHANGELOG.md).
+For upgrade guidance, see the [v0.4.0 release notes](releases/v0.4.0.md) and the [changelog](../CHANGELOG.md).
+
+[Service Topology](SERVICE_TOPOLOGY.md) documents observed relationships, access scope, and the topology API.
+
+[Health Monitoring Engine](HEALTH_MONITORING.md) documents protocol providers, scoped policies, destination security, and Reported Health.
+
+[Service Categories](SERVICE_CATEGORIES.md) documents category management, upgrade behavior and the administrative classifier.
 
 ---
 

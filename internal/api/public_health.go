@@ -60,7 +60,17 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicLookupError(w, err, "health_check_inactive", "Health Check or its target is inactive.")
 			return
 		}
-		result := healthsvc.NewExecutor(nil).Execute(r.Context(), healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path})
+		release, claimed, err := repo.ClaimHealthCheck(r.Context(), target.Check, false)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		if !claimed {
+			publicError(w, 409, "health_check_busy", "Health check is already running or disabled.", nil)
+			return
+		}
+		defer release()
+		result := a.healthExecutor.Execute(r.Context(), healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID})
 		_, err = repo.RecordHealthResult(r.Context(), target.Check, result)
 		if err != nil {
 			publicStorageError(w, err)
@@ -79,13 +89,16 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 		if !decodePublic(w, r, &input) {
 			return
 		}
-		typ := v1.HealthCheckType(v1.HealthCheckType_value["HEALTH_CHECK_TYPE_"+strings.ToUpper(input.Type)])
+		typ := healthsvc.ParseProviderType(input.Type)
 		fields := map[string][]string{}
 		if !validPublicKey(input.Name) {
 			fields["name"] = []string{"Use a valid Check name."}
 		}
-		if input.Type != "http" && input.Type != "tcp" && input.Type != "dns" {
-			fields["type"] = []string{"Use http, tcp or dns."}
+		if err := healthsvc.ValidateConfiguration(typ, input.Metadata); err != nil {
+			fields["metadata"] = []string{err.Error()}
+		}
+		if err := healthsvc.ValidateAnnotations(input.Description, input.Tags); err != nil {
+			fields["description"] = []string{err.Error()}
 		}
 		if !validPublicKey(input.Endpoint) {
 			fields["endpoint"] = []string{"An active Endpoint name is required."}

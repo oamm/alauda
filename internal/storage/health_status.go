@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +25,8 @@ type instanceHealthCounts struct {
 	healthOn  bool
 	healthy   int
 	unhealthy int
+	warning   int
+	critical  int
 	unknown   int
 	checks    int
 }
@@ -64,13 +68,14 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	query := `SELECT d.service_id, si.id, si.enabled, d.health_enabled,
 	 hc.id, hc.interval_seconds, hc.type, hc.endpoint_id,
 	 ep.enabled, ep.deleted_at, ep.port, si.port,
-	 hr.success, hr.timestamp
+	 hr.success, hr.timestamp, hr.metadata, hc.metadata, evaluation.status
 	 FROM service_instances si
 	 JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
 	 JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 	 JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 	 LEFT JOIN health_checks hc ON hc.instance_id=si.id AND hc.deleted_at IS NULL AND hc.enabled=1
 	 LEFT JOIN endpoints ep ON ep.id=hc.endpoint_id
+	 LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 	 LEFT JOIN health_results hr ON hr.id=(SELECT latest.id FROM health_results latest
 	     WHERE latest.health_check_id=hc.id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 	 WHERE si.deleted_at IS NULL`
@@ -108,7 +113,8 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		var checkID, checkType, endpointID, endpointDeleted, resultAt sql.NullString
 		var interval, endpointPort, instancePort sql.NullInt64
 		var endpointEnabled, success sql.NullBool
-		if err := rows.Scan(&service, &instance, &enabled, &healthOn, &checkID, &interval, &checkType, &endpointID, &endpointEnabled, &endpointDeleted, &endpointPort, &instancePort, &success, &resultAt); err != nil {
+		var resultMeta, checkMeta, evaluation sql.NullString
+		if err := rows.Scan(&service, &instance, &enabled, &healthOn, &checkID, &interval, &checkType, &endpointID, &endpointEnabled, &endpointDeleted, &endpointPort, &instancePort, &success, &resultAt, &resultMeta, &checkMeta, &evaluation); err != nil {
 			return snapshot, err
 		}
 		counts := instances[instance]
@@ -119,6 +125,8 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		if !enabled || !healthOn || !checkID.Valid {
 			continue
 		}
+		var config map[string]string
+		_ = json.Unmarshal([]byte(checkMeta.String), &config)
 		port := instancePort.Int64
 		if endpointID.Valid && endpointID.String != "" {
 			if !endpointEnabled.Valid || !endpointEnabled.Bool || endpointDeleted.Valid {
@@ -126,10 +134,16 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 			}
 			port = endpointPort.Int64
 		}
+		if value, err := strconv.ParseInt(config["portOverride"], 10, 32); err == nil && value >= 1 && value <= 65535 {
+			port = value
+		}
 		if checkType.String != "HEALTH_CHECK_TYPE_DNS" && (port < 1 || port > 65535) {
 			continue
 		}
 		counts.checks++
+		if config["impact"] == "informational" {
+			continue
+		}
 		if !success.Valid || !resultAt.Valid {
 			counts.unknown++
 			continue
@@ -143,8 +157,27 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		if freshFor < 5*time.Minute {
 			freshFor = 5 * time.Minute
 		}
-		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor {
+		var observation map[string]string
+		_ = json.Unmarshal([]byte(resultMeta.String), &observation)
+		state := observation["status"]
+		if evaluation.Valid && config["policyVersion"] == "1" {
+			state = evaluation.String
+		}
+		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor || state == "Unknown" {
 			counts.unknown++
+		} else if state == "Degraded" {
+			counts.warning++
+		} else if state == "Unhealthy" && config["policyVersion"] == "1" {
+			counts.critical++
+		} else if state == "Healthy" {
+			switch observation["verificationLevel"] {
+			case "Network", "Protocol", "Security":
+				if config["policyVersion"] != "1" {
+					counts.healthy++
+				}
+			default:
+				counts.healthy++
+			}
 		} else if success.Bool {
 			counts.healthy++
 		} else {
@@ -161,6 +194,11 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 			state = "Disabled"
 		} else if counts.healthOn {
 			state = AggregateHealth(counts.healthy, counts.unhealthy, counts.unknown)
+			if counts.critical > 0 {
+				state = "Unhealthy"
+			} else if counts.warning > 0 {
+				state = "Degraded"
+			}
 		}
 		snapshot.Instances[id] = state
 		snapshot.Monitored[id] = counts.enabled && counts.healthOn && counts.checks > 0

@@ -901,7 +901,7 @@ describe("App", () => {
       screen.queryByRole("button", { name: "Add instance" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("list", { name: "Health checks" }),
+      screen.getByRole("table", { name: "Health checks" }),
     ).toHaveTextContent("checkout-a");
   });
 
@@ -1307,7 +1307,7 @@ describe("App", () => {
       screen.queryByRole("dialog", { name: "checkout-a" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("dialog", { name: "Configure health" }),
+      screen.getByRole("dialog", { name: "Configure health check" }),
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe("/services/svc-1/health");
   });
@@ -1472,7 +1472,7 @@ describe("App", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Configure monitoring" }),
     );
-    const dialog = screen.getByRole("dialog", { name: "Configure health" });
+    const dialog = screen.getByRole("dialog", { name: "Configure health check" });
     expect(
       within(dialog).getByRole("combobox", { name: "Instance" }),
     ).toHaveValue("inst-1");
@@ -1484,7 +1484,7 @@ describe("App", () => {
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Configure health" }),
+        screen.queryByRole("dialog", { name: "Configure health check" }),
       ).not.toBeInTheDocument(),
     );
     const call = vi

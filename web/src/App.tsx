@@ -39,10 +39,14 @@ import { RuntimeTopology } from "./components/RuntimeTopology";
 import { HealthWorkspace } from "./views/HealthWorkspace";
 import { HealthResultsPage } from "./components/HealthResultsPage";
 import { ServicesWorkspace } from "./components/ServicesWorkspace";
+import { CategoriesWorkspace, type CategoryPermissions } from "./components/CategoriesWorkspace";
 import { OperationalWorkspace } from "./components/OperationalWorkspace";
 import {
   AlertPolicy,
   APIError,
+  assignServiceCategories,
+  listServiceCategories,
+  type ServiceCategoryCatalog,
   changePassword,
   createAlertPolicy,
   createEndpoint,
@@ -100,19 +104,23 @@ import {
 const emptyServicePage: Service[] = [];
 
 function mergeDiscoveryInsights(services: Service[], updates: Service[]) {
-  const byId = new Map(updates.map((service) => [service.id, service.discoveryInsights]));
+  const byId = new Map(updates.map((service) => [service.id, service]));
   let changed = false;
   const next = services.map((service) => {
-    const incoming = byId.get(service.id);
+    const updated = byId.get(service.id);
+    const incoming = updated?.discoveryInsights;
     const current = service.discoveryInsights;
-    if (!incoming || (
+    const categoryChanged = updated?.category &&
+      JSON.stringify(updated.category) !== JSON.stringify(service.category);
+    if (!categoryChanged && (!incoming || (
       current?.lastDiscoveredAt === incoming.lastDiscoveredAt &&
       current?.discoveryCount === incoming.discoveryCount &&
       current?.trackingEnabled === incoming.trackingEnabled &&
       current?.activityStatus === incoming.activityStatus
-    )) return service;
+    ))) return service;
     changed = true;
-    return { ...service, discoveryInsights: incoming };
+    return { ...service, discoveryInsights: incoming ?? current,
+      category: updated?.category ?? service.category, categoryId: updated?.categoryId ?? service.categoryId };
   });
   return changed ? next : services;
 }
@@ -156,11 +164,13 @@ function AuthenticatedApp({
   canAdmin,
   canWriteCatalog,
   canReadCatalog,
+  categoryPermissions,
 }: {
   onLogout: () => Promise<void>;
   canAdmin: boolean;
   canWriteCatalog: boolean;
   canReadCatalog: boolean;
+  categoryPermissions: CategoryPermissions;
 }) {
   const initialPath = parseApplicationPath(window.location.pathname);
   const [activeView, setActiveView] = useState<ActiveView>(
@@ -202,6 +212,22 @@ function AuthenticatedApp({
     initialPath.serviceId,
   );
   const [serviceSearch, setServiceSearch] = useState("");
+  const [categoryIds,setCategoryIds]=useState(()=>readCategoryFilters());
+  const [groupByCategory,setGroupByCategory]=useState(()=>localStorage.getItem("alauda.service-grouping")!=="all");
+  const [categoryOrder,setCategoryOrder]=useState<"asc"|"desc">(()=>localStorage.getItem("alauda.category-order")==="desc"?"desc":"asc");
+  const [categoryCatalogue,setCategoryCatalogue]=useState<ServiceCategoryCatalog>();
+  const [categoryError,setCategoryError]=useState("");
+  const [categoryReload,setCategoryReload]=useState(0);
+  useEffect(()=>{
+    if (!categoryPermissions.read) return;
+    const controller=new AbortController();
+    listServiceCategories(controller.signal).then((catalogue)=>{
+      if (!controller.signal.aborted) {setCategoryCatalogue(catalogue);setCategoryError("");}
+    }).catch((error: unknown)=>{
+      if (!controller.signal.aborted) setCategoryError(error instanceof Error ? error.message : "Unable to load categories.");
+    });
+    return ()=>controller.abort();
+  },[categoryPermissions.read,categoryReload]);
   const [serviceHealthFilter, setServiceHealthFilter] = useState("all");
   const [discoveryActivity, setDiscoveryActivity] = useState<DiscoveryActivity | "all">("all");
   const [discoveryNow, setDiscoveryNow] = useState(Date.now);
@@ -301,11 +327,13 @@ function AuthenticatedApp({
     name: "",
     displayName: "",
     description: "",
+    categoryId: undefined as string | undefined,
   });
   const [serviceEditForm, setServiceEditForm] = useState({
     name: "",
     displayName: "",
     description: "",
+    categoryId: undefined as string | undefined,
   });
   const [registrationStep, setRegistrationStep] = useState(0);
   const [registrationForm, setRegistrationForm] = useState({
@@ -411,7 +439,8 @@ function AuthenticatedApp({
     !canSortByInstances && preferredServiceSort.startsWith("instances-")
       ? "name-asc"
       : preferredServiceSort;
-  const serverDiscoveryCatalog = discoveryActivity !== "all" || isDiscoverySort(serviceSort);
+  const groupedCatalog = groupByCategory && (Boolean(categoryCatalogue?.categories.length) || services.some(({category})=>Boolean(category)));
+  const serverDiscoveryCatalog = groupedCatalog || categoryIds.length>0 || discoveryActivity !== "all" || isDiscoverySort(serviceSort);
   const environmentKey = environments.find(({ id }) => id === selectedEnvironmentId)?.key;
   const discoveryPageParams = useMemo(() => ({
     ...(environmentKey ? { environment: environmentKey } : {}),
@@ -420,7 +449,9 @@ function AuthenticatedApp({
     ...(serviceSearch.trim() ? { search: serviceSearch.trim() } : {}),
     ...(serviceTagFilter.trim() ? { tag: serviceTagFilter.trim() } : {}),
     ...(serviceHealthFilter === "all" ? {} : { health: serviceHealthFilter }),
-  }), [environmentKey, serviceSort, discoveryActivity, serviceSearch, serviceTagFilter, serviceHealthFilter]);
+    ...(categoryIds.length ? { categoryIds:categoryIds.join(",") } : {}),
+    ...(groupedCatalog ? { groupBy:"category",categoryOrder } : {}),
+  }), [environmentKey, serviceSort, discoveryActivity, serviceSearch, serviceTagFilter, serviceHealthFilter,categoryIds,groupedCatalog,categoryOrder]);
   const discoveryQueryKey = JSON.stringify(discoveryPageParams);
   const filteredServices = useMemo(() => {
     const query = serviceSearch.trim().toLowerCase();
@@ -432,6 +463,7 @@ function AuthenticatedApp({
           service.name,
           service.displayName,
           service.description,
+          service.category?.name,
           formatMap(service.tags),
           formatMap(service.metadata),
         ]
@@ -784,6 +816,9 @@ function AuthenticatedApp({
     serviceSearch,
     preferredServiceSort,
     serviceTagFilter,
+    categoryIds,
+    groupByCategory,
+    categoryOrder,
   ]);
 
   useEffect(() => {
@@ -801,6 +836,9 @@ function AuthenticatedApp({
     preferredServiceSort,
     serviceSort,
     serviceTagFilter,
+    categoryIds,
+    groupByCategory,
+    categoryOrder,
     currentServicePage,
   ]);
 
@@ -821,6 +859,7 @@ function AuthenticatedApp({
           : path.view,
       );
       setHealthRoute(healthRouteFor(window.location.pathname));
+      if (path.view==="services") setCategoryIds(readCategoryFilters());
       setServiceDetailOpen(Boolean(path.serviceId));
       if (path.serviceId) setSelectedServiceId(path.serviceId);
       setServiceTab(path.serviceTab);
@@ -838,7 +877,13 @@ function AuthenticatedApp({
             serviceDetailOpen ? selectedServiceId : "",
             serviceTab,
           );
-    if (window.location.pathname !== nextPath) {
+    if (activeView==="services") {
+      const query=new URLSearchParams(window.location.search);
+      if (categoryIds.length) query.set("categoryIds",categoryIds.join(","));
+      else query.delete("categoryIds");
+      const href=nextPath+(query.size ? "?" + query.toString() : "");
+      if (window.location.pathname+window.location.search!==href) window.history.replaceState({},"",href);
+    } else if (window.location.pathname !== nextPath) {
       window.history.replaceState({}, "", nextPath);
     }
   }, [
@@ -847,6 +892,7 @@ function AuthenticatedApp({
     serviceDetailOpen,
     serviceTab,
     healthRoute,
+    categoryIds,
   ]);
 
   function navigateHealthResults(
@@ -870,6 +916,7 @@ function AuthenticatedApp({
   }
   function navigateTo(view: ActiveView) {
     if (!canAdmin && (view === "alerts" || view === "security")) return;
+    if (view==="categories" && !categoryPermissions.read) return;
     setHealthRoute("overview");
     setActiveView(view);
     setServiceDetailOpen(false);
@@ -1011,7 +1058,7 @@ function AuthenticatedApp({
     setError("");
     try {
       const service = await createService(serviceForm);
-      setServiceForm({ name: "", displayName: "", description: "" });
+      setServiceForm({ name: "", displayName: "", description: "", categoryId:undefined });
       setShowCreateService(false);
       notify.success("Service created", service.displayName || service.name);
       await refreshCatalog();
@@ -1039,6 +1086,8 @@ function AuthenticatedApp({
         description: serviceEditForm.description,
         tags: current.tags ?? {},
         metadata: current.metadata ?? {},
+        ...(categoryPermissions.assign && serviceEditForm.categoryId && serviceEditForm.categoryId !== current.categoryId
+          ? {categoryId:serviceEditForm.categoryId} : {}),
       });
       setSelectedServiceId(service.id);
       setEditingServiceId("");
@@ -1731,6 +1780,8 @@ function AuthenticatedApp({
     availability,
     healthChecksCount: healthChecks.length,
     healthChecks,
+    healthStates,
+    instanceCounts,
     alertPolicies,
     notificationChannels,
     selectedEnvironmentId,
@@ -1799,11 +1850,13 @@ function AuthenticatedApp({
     (loading || catalogUnavailable) &&
     activeView !== "services" &&
     activeView !== "security" &&
+    activeView !== "categories" &&
     !healthResultsRoute;
 
   return (
     <AppShell
       canAdmin={canAdmin}
+      canReadCategories={categoryPermissions.read}
       activeView={activeView}
       contextualActionsEnabled={!hideWorkspace}
       context={
@@ -1822,7 +1875,10 @@ function AuthenticatedApp({
       refreshing={refreshing}
       selectedEnvironmentId={selectedEnvironmentId}
       onEnvironmentChange={handleEnvironmentChange}
-      onRefresh={() => void refreshCatalog()}
+      onRefresh={() => {
+        if (activeView==="categories") setCategoryReload((value)=>value+1);
+        else void refreshCatalog();
+      }}
       onLogout={() => {
         void handleLogout();
       }}
@@ -1844,6 +1900,7 @@ function AuthenticatedApp({
       ) : null}
       {error &&
       !healthResultsRoute &&
+      activeView !== "categories" &&
       !(activeView === "services" && error === catalogError) ? (
         <Alert tone="danger" title={error}>
           {!services.length || error.includes("unavailable") ? (
@@ -1890,6 +1947,9 @@ function AuthenticatedApp({
             onSelectService={openService}
             detailOpen={serviceDetailOpen}
             onBackToServices={() => navigateTo("services")}
+            categories={categoryCatalogue?.categories ?? []}
+            categoriesError={categoryError}
+            canAssignCategory={categoryPermissions.assign}
             explorer={{
               services: visibleServices,
               total: catalogReady ? serviceTotal : undefined,
@@ -1926,6 +1986,9 @@ function AuthenticatedApp({
                 serviceTagFilter,
                 preferredServiceSort,
                 currentServicePage,
+                categoryIds,
+                groupByCategory,
+                categoryOrder,
               ]),
               page: currentServicePage,
               pageCount: servicePageCount,
@@ -1937,6 +2000,36 @@ function AuthenticatedApp({
               onCopyBulk: () => void handleCopySelectedServiceIds(),
               onDeleteBulk: () => void handleDeleteSelectedServices(),
               deleting: bulkActionRunning,
+              categories:categoryCatalogue?.categories ?? [],
+              categoryIds,
+              onCategories:setCategoryIds,
+              categoryCounts:currentServerPage?.categoryCounts,
+              categoryGroups:currentServerPage?.categoryGroups,
+              grouped:groupByCategory,
+              categoryOrder,
+              onGrouping:(grouped)=>{
+                setGroupByCategory(grouped);
+                localStorage.setItem("alauda.service-grouping",grouped?"category":"all");
+              },
+              onCategoryOrder:(order)=>{
+                setCategoryOrder(order);
+                localStorage.setItem("alauda.category-order",order);
+              },
+              canCategorize:categoryPermissions.bulk,
+              onCategorize:async (categoryId, allResults)=>{
+                const selection = allResults ? {
+                  filter:{environment:environmentKey,search:serviceSearch.trim(),tag:serviceTagFilter.trim(),
+                    health:serviceHealthFilter==="all"?undefined:serviceHealthFilter,
+                    discoveryActivity:discoveryActivity==="all"?undefined:discoveryActivity,categoryIds},
+                  expectedCount:serviceTotal ?? 0,
+                } : {serviceIds:visibleBulkServiceIds};
+                const result=await assignServiceCategories(categoryId,selection);
+                setSelectedBulkServiceIds([]);
+                setCategoryReload((value)=>value+1);
+                setCatalogRevision((value)=>value+1);
+                void refreshCatalog();
+                return result.updated;
+              },
             }}
             serviceTab={serviceTab}
             setServiceTab={(value) => {
@@ -2077,6 +2170,26 @@ function AuthenticatedApp({
           <OperationalWorkspace {...operationalProps} view="alerts" />
         ) : activeView === "security" ? (
           <SecurityWorkspace environments={environments} />
+        ) : activeView === "categories" ? (
+          categoryPermissions.read ? <CategoriesWorkspace
+            catalogue={categoryCatalogue} error={categoryError} permissions={categoryPermissions}
+            canOpenServices={canReadCatalog}
+            onRetry={()=>setCategoryReload((value)=>value+1)}
+            onChanged={async ()=>{
+              setCategoryReload((value)=>value+1);
+              setCatalogRevision((value)=>value+1);
+              if (canReadCatalog) await refreshCatalog();
+            }}
+            onServices={(id)=>{
+              if (selectedEnvironmentId) handleEnvironmentChange("");
+              setServiceSearch("");
+              setServiceHealthFilter("all");
+              setServiceTagFilter("");
+              setDiscoveryActivity("all");
+              setCategoryIds([id]);
+              navigateTo("services");
+            }}
+          /> : <Alert tone="danger" title="Permission denied">This credential cannot read categories.</Alert>
         ) : (
           <OperationalWorkspace {...operationalProps} view="events" />
         )}
@@ -2199,6 +2312,7 @@ function parseApplicationPath(pathname: string): {
         "incidents",
         "alerts",
         "security",
+        "categories",
         "events",
       ].includes(view)
         ? view
@@ -2206,6 +2320,11 @@ function parseApplicationPath(pathname: string): {
     serviceId: "",
     serviceTab: "overview",
   };
+}
+
+function readCategoryFilters() {
+  return (new URLSearchParams(window.location.search).get("categoryIds") ?? "")
+    .split(",").filter((id)=>/^[A-Za-z0-9._-]{1,128}$/.test(id)).slice(0,200);
 }
 
 function applicationPath(
@@ -2375,6 +2494,7 @@ function App() {
   const [canAdmin, setCanAdmin] = useState(false);
   const [canWriteCatalog, setCanWriteCatalog] = useState(false);
   const [canReadCatalog, setCanReadCatalog] = useState(false);
+  const [categoryPermissions,setCategoryPermissions]=useState(()=>categoryCapabilities([]));
   const [authState, setAuthState] = useState<
     "loading" | "anonymous" | "authenticated" | "must-change"
   >("loading");
@@ -2387,6 +2507,7 @@ function App() {
       .then((response) => {
         if (!response.user) throw new Error("Session returned no user");
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
+        setCategoryPermissions(categoryCapabilities(response.scopes ?? []));
         setCanReadCatalog(
           Boolean(
             response.scopes?.some(
@@ -2434,6 +2555,8 @@ function App() {
       <LoginPage
         onAuthenticated={(nextUser, mustChange) => {
           setCanAdmin(nextUser.role === "Administrator");
+          setCategoryPermissions(categoryCapabilities(nextUser.role==="Administrator" ? ["admin"] :
+            nextUser.role==="Operator" ? ["read","services.assign-category","services.bulk-assign-category"] : ["read"]));
           setCanReadCatalog(
             ["Administrator", "Operator", "Automation", "Viewer"].includes(
               nextUser.role,
@@ -2460,8 +2583,15 @@ function App() {
       canAdmin={canAdmin}
       canWriteCatalog={canWriteCatalog}
       canReadCatalog={canReadCatalog}
+      categoryPermissions={categoryPermissions}
     />
   );
+}
+
+function categoryCapabilities(scopes: string[]): CategoryPermissions {
+  const has=(scope:string)=>scopes.includes("admin") || scopes.includes(scope);
+  return {read:has("categories.read")||has("read"),create:has("categories.create"),update:has("categories.update"),
+    delete:has("categories.delete"),assign:has("services.assign-category"),bulk:has("services.bulk-assign-category")};
 }
 
 export default App;

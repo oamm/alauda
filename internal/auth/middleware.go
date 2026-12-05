@@ -97,8 +97,34 @@ func RequiredScope(method, path string) Scope {
 	if strings.HasPrefix(path, "/api/v1/discovery/") {
 		return ScopeDiscoveryRead
 	}
+	if path == "/api/v1/service-categories/assign" {
+		return ScopeBulkAssignCategory
+	}
+	if strings.HasPrefix(path, "/api/v1/services/") && strings.HasSuffix(path, "/category") {
+		return ScopeAssignCategory
+	}
+	if path == "/api/v1/service-categories" || strings.HasPrefix(path, "/api/v1/service-categories/") {
+		switch method {
+		case http.MethodGet:
+			return ScopeCategoriesRead
+		case http.MethodPost:
+			return ScopeCategoriesCreate
+		case http.MethodPatch:
+			return ScopeCategoriesUpdate
+		case http.MethodDelete:
+			return ScopeCategoriesDelete
+		default:
+			return ScopeCategoriesRead
+		}
+	}
 	read := method == http.MethodGet || strings.Contains(path, "/Get") || strings.Contains(path, "/List") || strings.Contains(path, "/Watch")
-	if strings.Contains(path, "HealthService/") || strings.HasPrefix(path, "/api/v1/health/") || strings.Contains(path, "/health-checks") || strings.Contains(path, "/health-results") {
+	switch path {
+	case "/api/v1/health/reports":
+		return ScopeHealthReport
+	case "/api/v1/health/reporter-bindings":
+		return ScopeAdmin
+	}
+	if strings.Contains(path, "HealthService/") || strings.HasPrefix(path, "/api/v1/health/") || strings.Contains(path, "/health-checks") || strings.Contains(path, "/health-results") || strings.Contains(path, "/health-observations") || strings.Contains(path, "/health-policies") {
 		if strings.Contains(path, "/Run") || strings.HasSuffix(path, "/run") {
 			return ScopeHealthExecute
 		}

@@ -17,11 +17,13 @@ export function FilterChip({
   value,
   onRemove,
   status,
+  removeLabel,
 }: {
   label: string;
   value: string;
   onRemove: () => void;
   status?: StatusDefinition;
+  removeLabel?: string;
 }) {
   const Icon = status ? status.icon ?? semanticIcons[status.role] : undefined;
   return (
@@ -32,7 +34,7 @@ export function FilterChip({
       </span>
       <button
         type="button"
-        aria-label={`Remove ${label} filter`}
+        aria-label={removeLabel ?? `Remove ${label} filter`}
         onClick={onRemove}
       >
         <X size={13} aria-hidden="true" />

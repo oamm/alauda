@@ -14,6 +14,8 @@ import { listHealthResults, queryHealthChecks } from "../api";
 import { healthOverviewRows } from "../lib/health-overview";
 import { formatTimestamp, pluralize } from "../utils/format";
 import { HealthCheckForm } from "../components/HealthCheckForm";
+import { ServiceIdentity } from "../components/ServiceCategoryIcon";
+import { ServiceIdentityPicker } from "../components/ServiceCategoryPicker";
 import {
   ActionMenu,
   Alert,
@@ -370,20 +372,12 @@ export function HealthWorkspace(props: Props) {
                 </Select>
               </FormField>
               <FormField label="Service">
-                <Select
-                  value={service}
-                  onChange={(e) => {
-                    setService(e.target.value);
+                <ServiceIdentityPicker services={props.services} value={service}
+                  onChange={(id) => {
+                    setService(id);
                     setPage(1);
                   }}
-                >
-                  <option value="">All services</option>
-                  {props.services.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.displayName || s.name}
-                    </option>
-                  ))}
-                </Select>
+                />
               </FormField>
               <FormField label="Search">
                 <SearchInput
@@ -449,9 +443,7 @@ export function HealthWorkspace(props: Props) {
                             </div>
                           </TableCell>
                           <TableCell>
-                            {row.service?.displayName ||
-                              row.service?.name ||
-                              "Service unavailable"}
+                            <ServiceIdentity service={row.service} fallback="Service unavailable" />
                           </TableCell>
                           <TableCell>
                             {row.environment?.name || "Environment unavailable"}
@@ -482,9 +474,7 @@ export function HealthWorkspace(props: Props) {
                         description={
                           <>
                             <span>
-                              {row.service?.displayName ||
-                                row.service?.name ||
-                                "Service unavailable"}{" "}
+                              <ServiceIdentity service={row.service} fallback="Service unavailable" />{" "}
                               ·{" "}
                               {row.environment?.name ||
                                 "Environment unavailable"}
@@ -572,7 +562,7 @@ export function HealthWorkspace(props: Props) {
           if (!open) setEditor(undefined);
         }}
       >
-        <DialogContent size="lg">
+        <DialogContent size="lg" className="health-check-dialog">
           <DialogHeader>
             <DialogTitle>
               {editor === "new" ? "Create health check" : "Edit health check"}
@@ -729,17 +719,7 @@ function CheckCatalog(props: {
           </Select>
         </FormField>
         <FormField label="Service">
-          <Select
-            value={props.service}
-            onChange={(e) => props.onService(e.target.value)}
-          >
-            <option value="">All services</option>
-            {props.services.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.displayName || s.name}
-              </option>
-            ))}
-          </Select>
+          <ServiceIdentityPicker services={props.services} value={props.service} onChange={props.onService} />
         </FormField>
         {!props.scopedEnvironment ? (
           <FormField label="Environment">

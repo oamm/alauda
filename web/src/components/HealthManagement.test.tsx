@@ -88,6 +88,8 @@ const response = (value: unknown, status = 200) =>
     status,
     headers: { "Content-Type": "application/json" },
   });
+const mutations = () =>
+  vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
 
 beforeEach(() => {
   window.history.replaceState({}, "", "/health/results");
@@ -261,6 +263,87 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it("renders provider-specific controls and tests settings without saving a check", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = input.toString();
+      if (url.endsWith("/health/providers")) {
+        const base = {
+          intervalSeconds: 30,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+          recoveryThreshold: 2,
+        };
+        return response({
+          providers: [
+            {
+              ...base,
+              id: "http",
+              type: "HEALTH_CHECK_TYPE_HTTP",
+              name: "REST API",
+              category: "Applications",
+              fields: [],
+            },
+            {
+              ...base,
+              id: "tcp",
+              type: "HEALTH_CHECK_TYPE_TCP",
+              name: "Custom TCP",
+              category: "Network & Security",
+              suggestedName: "tcp-ready",
+              fields: [],
+            },
+            {
+              ...base,
+              id: "redis",
+              type: "HEALTH_CHECK_TYPE_REDIS",
+              name: "Redis",
+              category: "Databases",
+              suggestedName: "redis-ready",
+              fields: [
+                {
+                  key: "tls",
+                  label: "Transport security",
+                  options: ["true", "false"],
+                  default: "true",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return response({
+        status: "Unknown",
+        reasonCode: "AuthenticationRequired",
+        executionSource: "Core",
+        verificationLevel: "Protocol",
+        durationMs: 3,
+        message: "The server requires authentication.",
+      });
+    });
+    const onSaved = vi.fn();
+    render(
+      <HealthCheckForm
+        {...context}
+        initialInstanceId="i1"
+        onSaved={onSaved}
+        onCancel={vi.fn()}
+      />,
+    );
+    await screen.findByRole("option", { name: "Redis" });
+    const type = screen.getByLabelText("Type");
+    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_TCP" } });
+    expect(screen.queryByLabelText("Path")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Expected status")).not.toBeInTheDocument();
+    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_REDIS" } });
+    expect(screen.getByLabelText("Transport security")).toHaveValue("true");
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    await screen.findByText(/Unknown · AuthenticationRequired/);
+    expect(mutations()).toHaveLength(1);
+    expect(mutations()[0][0].toString()).toContain("/health/test/run");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it("edits mutable settings on an existing unsupported-executor type without rewriting its configuration", async () => {
     const onSaved = vi.fn();
     render(
@@ -276,9 +359,9 @@ describe("Canonical health-check editor", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(
-      JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)),
-    ).not.toHaveProperty("type");
+    expect(JSON.parse(String(mutations()[0][1]?.body))).not.toHaveProperty(
+      "type",
+    );
   });
   it("keeps the shared form labeled and accessible in a scoped surface", async () => {
     const { container } = render(
@@ -327,9 +410,7 @@ describe("Canonical health-check editor", () => {
         screen.getByRole("button", { name: "Create health check" }),
       );
       await waitFor(() => expect(onSaved).toHaveBeenCalled());
-      expect(
-        JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)),
-      ).toMatchObject({
+      expect(JSON.parse(String(mutations()[0][1]?.body))).toMatchObject({
         instanceId: "i1",
         endpointId: "e1",
         name: "readiness",
@@ -359,7 +440,7 @@ describe("Canonical health-check editor", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    const payload = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const payload = JSON.parse(String(mutations()[0][1]?.body));
     expect(payload).toMatchObject({ id: "c1", intervalSeconds: 30 });
     expect(payload).not.toHaveProperty("instanceId");
     expect(payload).not.toHaveProperty("metadata");
@@ -385,7 +466,7 @@ describe("Canonical health-check editor", () => {
         .closest("form")!,
     );
     expect(screen.getByText("Check name is required.")).toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(mutations()).toHaveLength(0);
     fireEvent.change(screen.getByLabelText("Check name"), {
       target: { value: "ready" },
     });
@@ -396,7 +477,7 @@ describe("Canonical health-check editor", () => {
       "A check with this name already exists on this instance.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mutations()).toHaveLength(2));
     expect(
       healthCheckSchema.safeParse(
         healthCheckDefaults({ instanceId: "i1", expectedStatus: "599-200" }),
@@ -426,15 +507,16 @@ describe("Canonical health-check editor", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Create health check" }),
     );
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mutations()).toHaveLength(1);
   });
   it("disables target selection while saving", async () => {
     let resolve!: (value: Response) => void;
-    vi.mocked(fetch).mockImplementation(
-      () =>
-        new Promise((r) => {
-          resolve = r;
-        }),
+    vi.mocked(fetch).mockImplementation((input) =>
+      input.toString().endsWith("/health/providers")
+        ? Promise.resolve(response({ providers: [] }))
+        : new Promise((r) => {
+            resolve = r;
+          }),
     );
     render(
       <HealthCheckForm

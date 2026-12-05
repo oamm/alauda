@@ -9,6 +9,7 @@ import (
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -23,7 +24,7 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 }
 
 // RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
-func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker) {
+func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
 	insights := config.DefaultDiscoveryInsights()
 	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
 		insights = cfg.DiscoveryInsights
@@ -49,7 +50,14 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	secure := func(handler http.Handler) http.Handler {
 		return publicErrors(hardeningMiddleware(rateLimit(auth.MiddlewareWithCookieName(authEnabled, authService, cookieName, environmentAuthorization(db, auth.AuditMiddleware(auditRepo, handler))))))
 	}
-	registerConnectHandlers(mux, db, secure, insights)
+	executor := health.NewExecutor(nil)
+	if cfg != nil {
+		executor = health.NewPolicyExecutor(health.TargetPolicy{Networks: cfg.Health.AllowedNetworks, Ports: cfg.Health.AllowedPorts, Concurrency: cfg.Health.WorkerCount, PerDestination: cfg.Health.PerDestination})
+	}
+	if len(executors) > 0 && executors[0] != nil {
+		executor = executors[0]
+	}
+	registerConnectHandlers(mux, db, secure, insights, executor)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
 	registerHealthResultsREST(apiMux, storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
@@ -57,7 +65,13 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerAuthREST(apiMux, authHandler{service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
 	registerRESTResources(apiMux, db, insights)
-	registerPublicContractREST(apiMux, db, insights, tracker)
+	topology := config.DefaultServiceTopology()
+	if cfg != nil && cfg.ServiceTopology.MaxDepth != 0 {
+		topology = cfg.ServiceTopology
+	}
+	registerPublicContractREST(apiMux, db, insights, tracker, topology, executor)
+	registerHealthMonitoring(apiMux, db, executor)
+	registerReportedHealth(apiMux, db)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

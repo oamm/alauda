@@ -35,7 +35,8 @@ export function AvailabilityCard({
   label: string;
   summary?: AvailabilitySummary;
 }) {
-  const severity = availabilitySeverity(summary?.availabilityPercent);
+  const observedAvailability = summary?.observedAvailabilityPercent;
+  const severity = availabilitySeverity(observedAvailability);
   const severityLabel =
     severity === "critical"
       ? "Critical availability"
@@ -48,14 +49,14 @@ export function AvailabilityCard({
   return (
     <div className={`availability-card availability-card-${severity}`}>
       <span>{label}</span>
-      <strong>{formatAvailability(summary?.availabilityPercent)}</strong>
+      <strong>{formatAvailability(observedAvailability)}</strong>
       <em>{severityLabel}</em>
       <div className="availability-bar" aria-hidden="true">
         <span
           style={{
             width: `${Math.max(
               0,
-              Math.min(100, summary?.availabilityPercent ?? 0),
+              Math.min(100, observedAvailability ?? 0),
             )}%`,
           }}
         />

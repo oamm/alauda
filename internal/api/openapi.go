@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/problem"
 	"github.com/company/service-registry/internal/storage"
 	"net/http"
@@ -104,7 +105,7 @@ func buildPublicOpenAPI() schemaMap {
 	}
 	registration := schemas["Registration"].(schemaMap)
 	checkProps := schemas["HealthCheck"].(schemaMap)["properties"].(schemaMap)
-	checkProps["type"] = schemaMap{"type": "string", "enum": []string{"http", "tcp", "dns"}}
+	checkProps["type"] = schemaMap{"type": "string", "enum": []string{"http", "https", "tcp", "dns", "grpc", "grpc_health", "redis", "postgres", "mysql", "tls", "sql_server", "mongodb", "rabbitmq"}}
 	checkProps["intervalSeconds"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 86400, "default": 30}
 	checkProps["timeoutSeconds"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 300, "default": 5}
 	checkProps["failuresBeforeUnhealthy"] = schemaMap{"type": "integer", "minimum": 1, "default": 3, "deprecated": true, "description": "Compatibility field; current health follows the latest completed result."}
@@ -162,9 +163,43 @@ func buildPublicOpenAPI() schemaMap {
 			"pagination": objectSchema(schemaMap{"page": schemaMap{"type": "integer"}, "pageSize": schemaMap{"type": "integer"}, "total": schemaMap{"type": "integer"}}, "page", "pageSize", "total"),
 		}, "items", "pagination", "discoveryInsights")
 	}
-	schemas["Service"] = objectSchema(schemaMap{"id": stringSchema(), "name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "healthStatus": healthStatus, "discoveryInsights": schemaRef("DiscoveryInsights")}, "id", "name", "displayName", "description", "tags", "metadata", "healthStatus", "discoveryInsights")
+	categoryIdentity := schemaMap{"id": key, "key": key, "name": stringSchema(), "iconKey": schemaMap{"type": "string", "enum": storage.CategoryIcons}, "colorKey": schemaMap{"type": "string", "enum": storage.CategoryColors}}
+	schemas["ServiceCategoryIdentity"] = objectSchema(categoryIdentity, "id", "key", "name", "iconKey", "colorKey")
+	categoryGroup := schemaMap{"count": schemaMap{"type": "integer", "minimum": 1}}
+	for k, v := range categoryIdentity {
+		categoryGroup[k] = v
+	}
+	schemas["ServiceCategoryGroup"] = objectSchema(categoryGroup, "id", "key", "name", "iconKey", "colorKey", "count")
+	categoryProperties := schemaMap{}
+	for k, v := range categoryIdentity {
+		categoryProperties[k] = v
+	}
+	categoryProperties["description"] = stringSchema()
+	categoryProperties["isSystem"] = schemaMap{"type": "boolean"}
+	categoryProperties["serviceCount"] = schemaMap{"type": "integer", "minimum": 0}
+	categoryProperties["createdAt"], categoryProperties["updatedAt"] = dateTime, dateTime
+	schemas["ServiceCategory"] = objectSchema(categoryProperties, "id", "key", "name", "iconKey", "colorKey", "description", "isSystem", "serviceCount", "createdAt", "updatedAt")
+	schemas["ServiceCategoryList"] = objectSchema(schemaMap{"categories": arraySchema(schemaRef("ServiceCategory")), "nextPageToken": stringSchema(),
+		"iconKeys": arraySchema(categoryIdentity["iconKey"].(schemaMap)), "colorKeys": arraySchema(categoryIdentity["colorKey"].(schemaMap))}, "categories", "nextPageToken", "iconKeys", "colorKeys")
+	categoryDraft := func() schemaMap {
+		return schemaMap{"name": schemaMap{"type": "string", "minLength": 1, "maxLength": 80},
+			"description": schemaMap{"type": "string", "maxLength": 500}, "iconKey": categoryIdentity["iconKey"], "colorKey": categoryIdentity["colorKey"]}
+	}
+	createCategory := categoryDraft()
+	createCategory["key"] = key
+	updateCategory := categoryDraft()
+	updateCategory["expectedUpdatedAt"] = dateTime
+	schemas["ServiceCategoryCreate"] = objectSchema(createCategory, "name", "iconKey", "colorKey")
+	schemas["ServiceCategoryUpdate"] = objectSchema(updateCategory, "name", "iconKey", "colorKey")
+	schemas["AssignCategory"] = objectSchema(schemaMap{"categoryId": key}, "categoryId")
+	bulkFilter := objectSchema(schemaMap{"environment": key, "search": stringSchema(), "tag": stringSchema(), "health": stringSchema(),
+		"discoveryActivity": stringSchema(), "categoryIds": arraySchema(key)})
+	schemas["BulkAssignCategory"] = objectSchema(schemaMap{"categoryId": key, "serviceIds": arraySchema(key), "filter": bulkFilter, "expectedCount": schemaMap{"type": "integer", "minimum": 1, "maximum": 10000}}, "categoryId")
+	schemas["CategoryAssignmentResult"] = objectSchema(schemaMap{"updated": schemaMap{"type": "integer", "minimum": 0}}, "updated")
+	schemas["CategoryDeletionResult"] = objectSchema(schemaMap{"reassigned": schemaMap{"type": "integer", "minimum": 0}}, "reassigned")
+	schemas["Service"] = objectSchema(schemaMap{"id": stringSchema(), "name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "healthStatus": healthStatus, "discoveryInsights": schemaRef("DiscoveryInsights"), "categoryId": key, "category": schemaRef("ServiceCategoryIdentity")}, "id", "name", "displayName", "description", "tags", "metadata", "healthStatus", "discoveryInsights", "categoryId", "category")
 	schemas["HealthStatusSnapshot"] = objectSchema(schemaMap{"services": schemaMap{"type": "object", "additionalProperties": healthStatus}, "instances": schemaMap{"type": "object", "additionalProperties": healthStatus}, "monitored": schemaMap{"type": "object", "additionalProperties": schemaMap{"type": "boolean"}}}, "services", "instances", "monitored")
-	schemas["ServiceCreate"] = objectSchema(schemaMap{"name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap}, "name")
+	schemas["ServiceCreate"] = objectSchema(schemaMap{"name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "categoryId": key}, "name")
 	schemas["EnvironmentCreate"] = objectSchema(schemaMap{"key": key, "name": stringSchema(), "description": stringSchema(), "tags": stringMap}, "key")
 	schemas["Environment"] = objectSchema(schemaMap{"id": stringSchema(), "key": key, "name": stringSchema(), "description": stringSchema(), "enabled": schemaMap{"type": "boolean"}, "tier": stringSchema(), "tags": stringMap, "createdAt": schemaMap{"type": "string", "format": "date-time"}, "updatedAt": schemaMap{"type": "string", "format": "date-time"}}, "id", "key", "name", "enabled")
 	schemas["Pagination"] = objectSchema(schemaMap{"nextPageToken": stringSchema(), "totalSize": schemaMap{"type": "integer"}})
@@ -173,6 +208,8 @@ func buildPublicOpenAPI() schemaMap {
 		props := schemaMap{field: arraySchema(schemaRef(item)), "nextPageToken": stringSchema()}
 		if name == "Services" {
 			props["totalSize"] = schemaMap{"type": "integer", "minimum": 0}
+			props["categoryCounts"] = schemaMap{"type": "object", "additionalProperties": schemaMap{"type": "integer", "minimum": 0}}
+			props["categoryGroups"] = arraySchema(schemaRef("ServiceCategoryGroup"))
 			props["pagination"] = schemaRef("Pagination")
 		}
 		if name == "Instances" || name == "Endpoints" {
@@ -217,6 +254,36 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/services", "get", "List Services", "registry.read", "Services", "200", "", false, true)
 	add("/api/v1/health/status", "get", "Read current Service and Instance health snapshot", "health.read", "HealthStatusSnapshot", "200", "", false, false)
 	paths["/api/v1/health/status"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{queryParameter("environment", false, key)}
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{})))}, "providers")
+	schemas["HealthPreview"] = objectSchema(schemaMap{"status": healthStatus, "reasonCode": stringSchema(), "message": stringSchema(),
+		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime},
+		"status", "reasonCode", "message", "durationMs", "executionSource", "verificationLevel", "checkedAt")
+	schemas["HealthPreviewInput"] = dtoSchema(reflect.TypeOf(healthPreviewInput{}))
+	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key}, "applicationKeyId", "instanceId")
+	observation := dtoSchema(reflect.TypeOf(storage.Observation{}))
+	schemas["HealthReport"] = objectSchema(schemaMap{"reporterService": key, "reporterInstance": key, "environment": key, "observedAt": dateTime, "checks": arraySchema(observation)},
+		"reporterService", "reporterInstance", "environment", "observedAt", "checks")
+	schemas["HealthReportReceipt"] = objectSchema(schemaMap{"accepted": schemaMap{"type": "integer"}, "ignored": schemaMap{"type": "integer"}}, "accepted", "ignored")
+	observedRecord := dtoSchema(reflect.TypeOf(storage.Observation{}))
+	observed := observedRecord["properties"].(schemaMap)
+	for _, field := range []string{"observedAt", "receivedAt", "expiresAt"} {
+		observed[field] = dateTime
+	}
+	for _, field := range []string{"reporterService", "reporterInstance", "environment", "executionSource"} {
+		observed[field] = stringSchema()
+	}
+	observed["expired"] = schemaMap{"type": "boolean"}
+	schemas["HealthObservations"] = objectSchema(schemaMap{"items": arraySchema(observedRecord)}, "items")
+	policy := dtoSchema(reflect.TypeOf(storage.HealthPolicy{}))
+	policyProps := policy["properties"].(schemaMap)
+	delete(policyProps, "id")
+	policyProps["instanceId"] = key
+	schemas["HealthPolicyInput"] = objectSchema(policyProps, "instanceId", "name", "type", "enabled", "intervalSeconds", "timeoutSeconds", "failuresBeforeUnhealthy", "successesBeforeHealthy")
+	schemas["HealthPolicyReceipt"] = objectSchema(schemaMap{"policy": dtoSchema(reflect.TypeOf(storage.HealthPolicy{})), "healthCheck": schemaMap{"type": "object", "description": "Materialized health check in the Connect JSON representation."}}, "policy", "healthCheck")
+	add("/api/v1/health/providers", "get", "List configured health provider definitions", "health.read", "HealthProviderCatalogue", "200", "", false, false)
+	add("/api/v1/health/test/run", "post", "Test a registered target without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
+	add("/api/v1/health/reporter-bindings", "post", "Bind an application key to its reporting instance", "admin", "", "204", "HealthReporterBinding", false, false)
+	add("/api/v1/health/reports", "post", "Submit sanitized reported health observations", "health.report", "HealthReportReceipt", "202", "HealthReport", false, false)
 	paths["/api/v1/services"].(schemaMap)["get"].(schemaMap)["parameters"] = append(paths["/api/v1/services"].(schemaMap)["get"].(schemaMap)["parameters"].([]any), queryParameter("environment", false, key))
 	add("/api/v1/services", "post", "Explicit Service bootstrap", "registry.write", "Service", "201", "ServiceCreate", false, false)
 	add("/api/v1/environments", "get", "List Environments, including disabled", "registry.read", "Environments", "200", "", false, true)
@@ -233,10 +300,60 @@ func buildPublicOpenAPI() schemaMap {
 			queryParameter("search", false, stringSchema()),
 			queryParameter("tag", false, stringSchema()),
 			queryParameter("ids", false, schemaMap{"type": "string", "description": "Comma-separated list of up to 200 service IDs."}),
+			queryParameter("categoryIds", false, schemaMap{"type": "string", "description": "Comma-separated list of up to 200 category IDs."}),
+			queryParameter("groupBy", false, schemaMap{"type": "string", "enum": []string{"category"}}),
+			queryParameter("categoryOrder", false, schemaMap{"type": "string", "enum": []string{"asc", "desc"}}),
+			queryParameter("categoryCounts", false, schemaMap{"type": "boolean"}),
 		)
 	}
 	base := "/api/v1/services/{serviceKey}"
+	const categoriesPath = "/api/v1/service-categories"
+	add(categoriesPath, "get", "List service categories and visible service counts", "categories.read", "ServiceCategoryList", "200", "", false, true)
+	categoriesGet := paths[categoriesPath].(schemaMap)["get"].(schemaMap)
+	categoriesGet["parameters"] = append(categoriesGet["parameters"].([]any), queryParameter("environment", false, key),
+		queryParameter("search", false, stringSchema()), queryParameter("type", false, schemaMap{"type": "string", "enum": []string{"system", "custom"}}))
+	add(categoriesPath, "post", "Create a custom service category", "categories.create", "ServiceCategory", "201", "ServiceCategoryCreate", false, false)
+	categoryPath := categoriesPath + "/{categoryId}"
+	add(categoryPath, "get", "Get service category", "categories.read", "ServiceCategory", "200", "", false, false)
+	categoryGet := paths[categoryPath].(schemaMap)["get"].(schemaMap)
+	categoryGet["parameters"] = append(categoryGet["parameters"].([]any), queryParameter("environment", false, key))
+	add(categoryPath, "patch", "Update a custom service category", "categories.update", "ServiceCategory", "200", "ServiceCategoryUpdate", false, false)
+	add(categoryPath, "delete", "Delete a custom category and reassign its services atomically", "categories.delete", "CategoryDeletionResult", "200", "", false, false)
+	categoryDelete := paths[categoryPath].(schemaMap)["delete"].(schemaMap)
+	categoryDelete["parameters"] = append(categoryDelete["parameters"].([]any), queryParameter("destinationCategoryId", false, key), queryParameter("expectedUpdatedAt", false, dateTime))
+	add(base+"/category", "post", "Assign the service category", "services.assign-category", "CategoryAssignmentResult", "200", "AssignCategory", false, false)
+	add(categoriesPath+"/assign", "post", "Assign a category to explicit IDs or all matching services", "services.bulk-assign-category", "CategoryAssignmentResult", "200", "BulkAssignCategory", false, false)
 	add(base, "get", "Get Service", "registry.read", "Service", "200", "", true, false)
+	schemas["TopologyNode"] = objectSchema(schemaMap{
+		"id": stringSchema(), "serviceId": stringSchema(), "name": stringSchema(), "displayName": stringSchema(),
+		"namespace": stringSchema(), "type": schemaMap{"type": "string", "enum": []string{"REGISTERED", "EXTERNAL"}},
+		"healthStatus": healthStatus, "instanceCount": schemaMap{"type": "integer", "minimum": 0},
+		"category": schemaRef("ServiceCategoryIdentity"),
+		"layer":    schemaMap{"type": "integer", "minimum": -3, "maximum": 3}, "canExpand": schemaMap{"type": "boolean"},
+	}, "id", "name", "type", "layer", "canExpand")
+	schemas["TopologyEdge"] = objectSchema(schemaMap{
+		"id": stringSchema(), "source": stringSchema(), "target": stringSchema(), "environment": stringSchema(),
+		"firstDiscoveredAt": dateTime, "lastDiscoveredAt": dateTime, "discoveryCount": counter, "identityTrust": trust,
+		"reportedHealth": objectSchema(schemaMap{"status": healthStatus, "check": key, "reporterInstance": key, "observedAt": dateTime,
+			"expiresAt": dateTime, "durationMs": schemaMap{"type": "integer"}, "conflicting": schemaMap{"type": "boolean"}},
+			"status", "check", "reporterInstance", "observedAt", "expiresAt", "durationMs", "conflicting"),
+	}, "id", "source", "target", "environment", "firstDiscoveredAt", "lastDiscoveredAt", "discoveryCount", "identityTrust")
+	schemas["ServiceTopology"] = objectSchema(schemaMap{
+		"rootNodeId": stringSchema(), "nodes": arraySchema(schemaRef("TopologyNode")),
+		"edges": arraySchema(schemaRef("TopologyEdge")), "metadata": dtoSchema(reflect.TypeOf(topologyMetadata{})),
+	}, "rootNodeId", "nodes", "edges", "metadata")
+	add(base+"/topology", "get", "Read observed service discovery topology", "registry.read", "ServiceTopology", "200", "", false, false)
+	topologyOp := paths[base+"/topology"].(schemaMap)["get"].(schemaMap)
+	topologyOp["description"] = "Read an authorized, bounded graph of self-reported discovery observations. Recency filters on last observation. Counters remain cumulative. Use metadata.truncated to identify a partial graph."
+	topologyOp["parameters"] = append(topologyOp["parameters"].([]any),
+		queryParameter("environment", false, key),
+		queryParameter("direction", false, schemaMap{"type": "string", "enum": []string{"both", "incoming", "outgoing"}, "default": "both"}),
+		queryParameter("depth", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 3, "description": "Defaults to serviceTopology.defaultDepth. The configured maximum may be lower."}),
+		queryParameter("lastObservedWithin", false, schemaMap{"type": "string", "enum": []string{"24h", "7d", "30d"}}),
+		queryParameter("includeExternal", false, schemaMap{"type": "boolean", "default": true}),
+		queryParameter("maxNodes", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 250, "description": "Defaults to serviceTopology.defaultMaxNodes. The configured maximum may be lower."}),
+		queryParameter("expand", false, schemaMap{"type": "string", "description": "Up to 50 comma-separated IDs of reachable registered services to expand. Configured graph limits apply."}),
+	)
 	for suffix, model := range map[string]string{"consumers": "IncomingConsumerPage", "dependencies": "OutgoingConsumerPage"} {
 		path := base + "/" + suffix
 		add(path, "get", "List observed discovery relationships", "registry.read", model, "200", "", false, false)
@@ -259,6 +376,10 @@ func buildPublicOpenAPI() schemaMap {
 	add(base+"/instances/{instanceName}", "delete", "Idempotent deregistration preserving history and retained endpoints/checks", "registry.write", "", "204", "", true, false)
 	add(base+"/instances/{instanceName}/endpoints", "get", "List registered Endpoints including disabled", "registry.read", "Endpoints", "200", "", true, true)
 	hb := base + "/instances/{instanceName}/health-checks"
+	add(base+"/health-policies", "post", "Save a service or environment health policy", "health.write", "HealthPolicyReceipt", "201", "HealthPolicyInput", false, false)
+	add(base+"/health-observations", "get", "List latest reported observations for a service", "health.read", "HealthObservations", "200", "", false, false)
+	observationsOp := paths[base+"/health-observations"].(schemaMap)["get"].(schemaMap)
+	observationsOp["parameters"] = append(observationsOp["parameters"].([]any), queryParameter("environment", false, key))
 	add(hb, "get", "List Health Checks", "health.read", "Checks", "200", "", true, true)
 	add(hb, "post", "Create named Health Check bound to Endpoint", "health.write", "HealthCheck", "201", "HealthCheckCreate", true, false)
 	add(hb+"/{checkName}/run", "post", "Execute active Health Check", "health.execute", "HealthRun", "200", "", true, false)

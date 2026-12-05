@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/problem"
 	"io"
 	"net/http"
@@ -100,21 +102,25 @@ type publicResolveResponse struct {
 	ResolvedValue string                `json:"resolvedValue,omitempty"`
 }
 
-func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker) {
-	api := &publicContractAPI{db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker}
+func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker, limits config.ServiceTopologyConfig, executor *health.Executor) {
+	api := &publicContractAPI{db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker, topologyLimits: limits, healthExecutor: executor}
 	mux.HandleFunc("/api/v1/services", api.servicesList)
 	mux.HandleFunc("/api/v1/services/", api.serviceResource)
+	mux.HandleFunc("/api/v1/service-categories", api.serviceCategories)
+	mux.HandleFunc("/api/v1/service-categories/", api.serviceCategories)
 	mux.HandleFunc("/api/v1/discovery/", api.discovery)
 	mux.HandleFunc("/api/v1/health/status", api.healthStatus)
 }
 
 type publicContractAPI struct {
-	db           *storage.Database
-	runtime      *storage.RuntimeRepository
-	services     *storage.ServiceRepository
-	environments *storage.EnvironmentRepository
-	insights     insightsOptions
-	tracker      *discovery.Tracker
+	db             *storage.Database
+	runtime        *storage.RuntimeRepository
+	services       *storage.ServiceRepository
+	environments   *storage.EnvironmentRepository
+	insights       insightsOptions
+	tracker        *discovery.Tracker
+	topologyLimits config.ServiceTopologyConfig
+	healthExecutor *health.Executor
 }
 
 func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request) {
@@ -154,6 +160,10 @@ func (a *publicContractAPI) serviceResource(w http.ResponseWriter, r *http.Reque
 		publicError(w, http.StatusBadRequest, "validation_failed", "Service key is invalid.", nil)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "category" {
+		a.assignServiceCategory(w, r, serviceKey)
+		return
+	}
 	if len(parts) >= 4 && parts[1] == "instances" && parts[3] == "health-checks" {
 		a.healthResource(w, r, parts)
 		return
@@ -164,6 +174,18 @@ func (a *publicContractAPI) serviceResource(w http.ResponseWriter, r *http.Reque
 	}
 	if len(parts) == 2 && (parts[1] == "consumers" || parts[1] == "dependencies") {
 		a.relationships(w, r, serviceKey, parts[1] == "dependencies")
+		return
+	}
+	if len(parts) == 2 && parts[1] == "topology" {
+		a.serviceTopology(w, r, serviceKey)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "health-observations" {
+		a.reportedHealth(w, r, serviceKey)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "health-policies" {
+		a.healthPolicy(w, r, serviceKey)
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
