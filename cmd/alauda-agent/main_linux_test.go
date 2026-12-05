@@ -57,7 +57,8 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 	invitation := "sr_" + strings.Repeat("i", 43)
 	id := agentwire.Identity{ID: uuid.NewString(), Environment: uuid.NewString(), Name: "fixture", Credential: cred}
 	var revokedAtCore atomic.Bool
-	var heartbeat, poll atomic.Int32
+	var heartbeat, poll, completed atomic.Int32
+	jobID := uuid.NewString()
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Alauda-Protocol") != "1" {
 			t.Error("missing protocol version")
@@ -88,7 +89,20 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 			heartbeat.Add(1)
 			w.WriteHeader(204)
 		case "/agent/v1/jobs/poll":
-			poll.Add(1)
+			if poll.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(agentwire.Job{
+					Agent: id.ID, Environment: id.Environment, Issued: time.Now(),
+					Request: health.LocalRequest{ID: jobID, Deadline: time.Now().Add(time.Second)},
+				})
+				return
+			}
+			w.WriteHeader(204)
+		case "/agent/v1/jobs/complete":
+			var report agentwire.Report
+			if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.ID != jobID || report.Code != "AgentLocalPolicyDenied" || report.Outcome != "Blocked" {
+				t.Error("worker did not report the missing local policy")
+			}
+			completed.Add(1)
 			w.WriteHeader(204)
 		case "/agent/v1/leave":
 			revokedAtCore.Store(true)
@@ -131,11 +145,11 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- run(runctx) }()
 		deadline := time.Now().Add(3 * time.Second)
-		for poll.Load() < next && time.Now().Before(deadline) {
+		for (poll.Load() < next || completed.Load() == 0) && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		cancel()
-		if e := <-done; e != nil || poll.Load() < next {
+		if e := <-done; e != nil || poll.Load() < next || completed.Load() != 1 {
 			t.Fatal("worker failed to poll", e)
 		}
 	}

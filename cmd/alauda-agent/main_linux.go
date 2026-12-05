@@ -107,11 +107,15 @@ func save(path string, v any, exclusive bool) error {
 }
 func local() (health.LocalPolicy, agentwire.Beat) { return readPolicy(policy) }
 func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
+	if readFile(path, true, &p) != nil {
+		return p, agentwire.Beat{Version: agentwire.Version, Readiness: "Invalid policy"}
+	}
+	return p, policyReadiness(p)
+}
+
+func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 	b.Version = agentwire.Version
 	b.Readiness = "Invalid policy"
-	if readFile(path, true, &p) != nil {
-		return
-	}
 	if p.Identity == "" && len(p.Networks) == 0 {
 		b.Readiness = "Restricted"
 		return
@@ -209,8 +213,12 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 func execute(ctx context.Context, id agentwire.Identity, j agentwire.Job) agentwire.Report {
-	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
 	p, b := local()
+	return executeLocal(ctx, id, j, p, b)
+}
+
+func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p health.LocalPolicy, b agentwire.Beat) agentwire.Report {
+	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
 	now := time.Now()
 	if id.ID != j.Agent || id.Environment != j.Environment || p.Definition.Environment != id.Environment || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID || j.Request.ConfigurationID != b.Check || j.Request.LocalRevisions != b.LocalRevisions || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) || !j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
 		return r

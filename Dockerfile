@@ -62,7 +62,7 @@ FROM alpine:3.23 AS core
 WORKDIR /app
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates sqlite
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates sqlite
 
 # Create non-root user
 RUN addgroup -g 1000 registry && \

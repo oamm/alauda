@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -121,6 +123,49 @@ func TestSQLitePersistentRuntime(t *testing.T) {
 		var got int
 		if err := db.QueryRow(ctx, q).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s after reopen = %d, want %d: %v", q, got, want, err)
+		}
+	}
+}
+
+func TestSQLiteFileURIAndReadOnlyReopen(t *testing.T) {
+	ctx := t.Context()
+	filename := filepath.Join(filepath.Dir(testutil.DatabasePath(t)), "uri fixture", "state.db")
+	path := filepath.ToSlash(filename)
+	if !filepath.IsAbs(filename) {
+		t.Fatal("fixture requires an absolute path")
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	dsn := (&url.URL{Scheme: "file", Path: path}).String()
+	db, err := NewDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE fixture (id INTEGER PRIMARY KEY)"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly, err := NewDatabase(ctx, dsn+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	var count int
+	if err := readOnly.QueryRow(ctx, "SELECT count(*) FROM fixture").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readOnly.Exec(ctx, "INSERT INTO fixture VALUES (1)"); err == nil {
+		t.Fatal("read-only URI allowed a write")
+	}
+	for _, malformed := range []string{"", dsn + "?invalid=%", "file://not-local/fixture"} {
+		if x, err := NewDatabase(ctx, malformed); err == nil {
+			_ = x.Close()
+			t.Fatal("invalid database configuration accepted")
 		}
 	}
 }

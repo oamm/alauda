@@ -10,7 +10,7 @@ For storage provider configuration, local development, migration, and backup gui
 
 For web console components, tokens, and validation, see the [UI design system](ui-design-system.md).
 
-For upgrade guidance, see the [v0.6.0 release notes](releases/v0.6.0.md) and the [changelog](../CHANGELOG.md).
+For upgrade guidance, see the [v0.6.1 release notes](releases/v0.6.1.md) and the [changelog](../CHANGELOG.md).
 
 [Service Cockpit](SERVICE_COCKPIT.md) documents the Overview, Relationships and Topology tabs, and the sources of their metrics.
 

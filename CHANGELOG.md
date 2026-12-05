@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.6.1](docs/releases/v0.6.1.md) (2026-12-05)
+
+### Fixed
+
+- Apply Alpine security updates when building the Core image, including patched BusyBox and OpenSSL packages.
+- Cover Linux agent lease validation, sanitized executor evidence, and control-channel failures. Verify file URI persistence and read-only SQLite connections.
+
 ## [0.6.0](docs/releases/v0.6.0.md) (2026-12-05)
 
 ### Added
