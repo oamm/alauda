@@ -2,7 +2,7 @@
 
 Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
 
-[Release notes for v0.4.0](docs/releases/v0.4.0.md) · [Changelog](CHANGELOG.md)
+[Release notes for v0.4.1](docs/releases/v0.4.1.md) · [Changelog](CHANGELOG.md)
 
 Run Alauda with the public container image:
 
@@ -10,7 +10,7 @@ Run Alauda with the public container image:
 docker pull oamm/alauda:latest
 ```
 
-To build v0.4.0 from its source tag, run `docker build -t alauda:0.4.0 .`.
+To build v0.4.1 from its source tag, run `docker build -t alauda:0.4.1 .`.
 
 ## Features
 

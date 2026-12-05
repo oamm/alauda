@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.4.1](docs/releases/v0.4.1.md) — 2026-12-04
+
+### Fixed
+
+- Normalize IPv4-mapped resolver results before matching expected DNS A records on Linux. AAAA record matching retains IPv6 literals.
+
 ## [0.4.0](docs/releases/v0.4.0.md) — 2026-12-04
 
 ### Added
