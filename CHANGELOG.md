@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.8.2](docs/releases/v0.8.2.md) (2026-12-06)
+
+- Publish `install.sh` and its Sigstore bundle as public release assets.
+- Download Agent packages over HTTPS and verify them with Cosign without requiring GitHub CLI or a GitHub login.
+- Test installation from the public downloads in the protected release workflow.
+
 ## [0.8.1](docs/releases/v0.8.1.md) (2026-12-06)
 
 - Build and validate Linux AMD64 and ARM64 Agent bundles from the product release tag. Publish the versioned Agent, companion executor, installation scripts and attested checksums with the Core release.
