@@ -2,11 +2,8 @@ name: Publish Alauda
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*.*.*"
-  workflow_dispatch:
 
 env:
   IMAGE_REPOSITORY: alauda
@@ -15,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'alauda-product-tags' || github.ref }}
+  group: alauda-product-tags
   cancel-in-progress: false
 
 jobs:
@@ -159,10 +156,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          fi
+          version="${GITHUB_REF_NAME#v}"
           modified=false
           if [[ -n "$(git status --porcelain)" ]]; then modified=true; fi
           {
@@ -183,7 +177,6 @@ jobs:
             type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=ref,event=branch
             type=sha
 
       - name: Build candidate image
