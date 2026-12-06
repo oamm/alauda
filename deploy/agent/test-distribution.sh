@@ -8,6 +8,7 @@ if getent passwd alauda-agent >/dev/null; then echo 'Existing service account' >
 
 arch=$1
 scripts=$2
+gh_path=$(PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin command -v gh)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 archive=alauda-agent-linux-$arch.tar.gz
@@ -57,21 +58,25 @@ run_with() {
     sudo unshare --mount --propagation private bash "$fixture/run" "$@"
 }
 run_installer() {
-    run_with "$fixture/gh" "$(command -v gh)" "$@"
+    run_with "$fixture/gh" "$gh_path" "$@"
 }
 reject() {
     local expected=$1 log=$fixture/rejected.log
     shift
     if "$@" > "$log" 2>&1; then echo "Expected installer rejection." >&2; return 1; fi
-    grep -F "$expected" "$log"
+    if ! grep -F "$expected" "$log"; then
+        printf 'Expected rejection containing %s\n' "$expected" >&2
+        cat "$log" >&2
+        return 1
+    fi
 }
 
 make_bundle "$base" "$fixture/base"
 make_bundle "$next" "$fixture/next"
 reject "Unsupported architecture" run_with "$fixture/uname" "$(command -v uname)" "$installer" --version "$base"
 # Hide the verifier only within this namespace; another tool must never be used as fallback.
-reject "Missing dependency: gh" run_with /dev/null "$(command -v gh)" "$installer" --version "$base"
-reject "Could not verify the publisher" run_with "$fixture/gh-deny" "$(command -v gh)" \
+reject "Missing dependency: gh" run_with /dev/null "$gh_path" "$installer" --version "$base"
+reject "Could not verify the publisher" run_with "$fixture/gh-deny" "$gh_path" \
     "$installer" --version "$base" --assets-dir "$fixture/base"
 
 cp -a -- "$fixture/base" "$fixture/bad-checksum"
@@ -104,9 +109,9 @@ sudo /usr/local/bin/alauda-agent version | grep -Fx "alauda-agent $base protocol
 systemctl is-active --quiet alauda-agent
 
 printf 'sudo unshare --mount --propagation private bash %q %q %q %q --version %q --assets-dir %q\n' \
-    "$fixture/run" "$fixture/gh" "$(command -v gh)" "$upgrader" "$next" "$fixture/next" > "$fixture/upgrade"
+    "$fixture/run" "$fixture/gh" "$gh_path" "$upgrader" "$next" "$fixture/next" > "$fixture/upgrade"
 printf 'sudo unshare --mount --propagation private bash %q %q %q %q --version %q --assets-dir %q --token-stdin "$@"\n' \
-    "$fixture/run" "$fixture/gh" "$(command -v gh)" "$installer" "$base" "$fixture/base" > "$fixture/enroll"
+    "$fixture/run" "$fixture/gh" "$gh_path" "$installer" "$base" "$fixture/base" > "$fixture/enroll"
 ALAUDA_FIXTURE_ENROLL=$fixture/enroll ALAUDA_FIXTURE_UPGRADE=$fixture/upgrade bash deploy/agent/test-systemd.sh
 sudo /usr/local/bin/alauda-agent version | grep -Fx "alauda-agent $next protocol 1"
 reject "Downgrades are not supported" run_installer "$upgrader" --version "$base" --assets-dir "$fixture/base"

@@ -58,7 +58,8 @@ case $(uname -m) in
 esac
 [[ $(id -u) == 0 && -d /run/systemd/system ]] || die "Linux systemd and administrator privileges are required."
 for tool in gh python3 systemctl systemd-analyze runuser sha256sum flock getent groupadd useradd install stat sort; do
-    command -v "$tool" >/dev/null || die "Missing dependency: $tool."
+    dependency=$(command -v "$tool") || die "Missing dependency: $tool."
+    [[ -f $dependency && -x $dependency ]] || die "Missing dependency: $tool."
 done
 read -r _ systemd_version _ <<< "$(systemctl --version)"
 if [[ ! $systemd_version =~ ^[0-9]+$ ]] || (( systemd_version < 240 )); then
