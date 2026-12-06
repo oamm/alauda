@@ -65,7 +65,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	}
 	resp, err := x.client(false).Do(req)
 	if err != nil {
-		networkFailure(result, err)
+		httpNetworkFailure(ctx, result, err)
 		return
 	}
 	defer resp.Body.Close()
@@ -101,7 +101,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 		const maxBody = 64 << 10
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 		if err != nil {
-			networkFailure(result, err)
+			httpNetworkFailure(ctx, result, err)
 			return
 		}
 		if len(body) > maxBody || !bytes.Contains(body, []byte(marker)) {
@@ -114,6 +114,17 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 		x.diag.operational("Healthy")
 	}
 	result.Success = true
+}
+
+func httpNetworkFailure(ctx context.Context, result *v1.HealthResult, err error) {
+	// The transport can close the socket at its deadline before the context
+	// timer is dispatched. Keep deadline failures distinct from network faults.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	} else if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	networkFailure(result, err)
 }
 
 func matchHTTPStatus(raw string, code int) bool {
