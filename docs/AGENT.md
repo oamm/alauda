@@ -4,6 +4,8 @@ The Linux agent initiates HTTPS connections to one enrolled Core. Core authorize
 
 Protocol 1 supports one assigned check per agent, one execution at a time, and two objectives. TCP uses Network reachability. TLS uses Secure connectivity with a certificate valid for the literal IP. Hostnames, custom certificate warning thresholds, application protocols, service credentials and secret resolution are outside this version. An explicitly configured private IP is supported. Loopback and protected addresses are rejected for distributed assignments.
 
+
+[Agent certificate enrollment and custody](AGENT_IDENTITY.md) covers managed and external client certificates. Existing individual-credential agents continue to use the flow below.
 ## Deploy Core
 
 Apply the additive migration `035_monitoring_agents.sql` through normal Core startup. All Core replicas must run the upgraded code before assigning any check. Older schedulers do not understand an agent assignment. Before rolling a replica back, stop the schedulers and explicitly review or remove assignments.
@@ -21,24 +23,26 @@ agents:
 
 The deployment default disables distribution. Synchronize clocks. Verify ingress trust and firewall rules from the dedicated agent host. Allow only its Core and the intended dependency ports. The systemd unit limits capabilities, writable paths, tasks, file descriptors and memory. Agent and its child share the same OS identity. Root or compromise of that account can compromise the machine identity and falsify its observations. The unit does not implement an egress firewall.
 
+For a source checkout, the [local PowerShell launcher](DEVELOPMENT.md#enable-agents-for-local-development) accepts a trusted certificate, private key, and Agent origin for an opt-in HTTPS launch.
+
 ## Install an authorized release
 
-The repository is `oamm/alauda`. The expected tag is `agent-v0.1.0`. These commands require an actual release from the protected tag. Install GitHub CLI from a trusted, signed OS package before downloading the installer. The CLI must support workflow and source-ref attestation verification. Linux with systemd, bash, Python 3, util-linux, coreutils, a CA trust store and an AMD64 or ARM64 CPU are required. GitHub may require authenticated read access for attestation verification. Provision it to the verifying account through the supported GitHub CLI credential mechanism.
+The repository is `oamm/alauda`. The expected tag is `agent-v0.2.0`. These commands require an actual release from the protected tag. Install GitHub CLI from a trusted, signed OS package before downloading the installer. The CLI must support workflow and source-ref attestation verification. Linux with systemd, bash, Python 3, util-linux, coreutils, a CA trust store and an AMD64 or ARM64 CPU are required. GitHub may require authenticated read access for attestation verification. Provision it to the verifying account through the supported GitHub CLI credential mechanism.
 
 ```sh
-gh release download agent-v0.1.0 --repo oamm/alauda -p install.sh -p uninstall.sh
+gh release download agent-v0.2.0 --repo oamm/alauda -p install.sh -p uninstall.sh
 for f in install.sh uninstall.sh; do
   gh attestation verify "$f" --repo oamm/alauda \
     --signer-workflow oamm/alauda/.github/workflows/agent-release.yml \
-    --source-ref refs/tags/agent-v0.1.0 --deny-self-hosted-runners || exit 1
+    --source-ref refs/tags/agent-v0.2.0 --deny-self-hosted-runners || exit 1
 done
-sudo bash install.sh --version 0.1.0
+sudo bash install.sh --version 0.2.0
 sudo alauda-agent status
 ```
 
 The installer verifies the attested release manifest, hashes the archive and extracts exactly two regular executables and one unit into a temporary directory. The service starts unprivileged with an empty local policy. Root owns the binaries, unit and `/etc/alauda-agent/security-policy.json`. Separate private directories under `/var/lib/alauda-agent` hold the individual identity and runtime state. The CLI wrapper drops root privileges. Reinstalling preserves identity and policy. Manual updates require an explicit, verified version. Use only the published artifacts from a trusted tag.
 
-## Join, authorize and observe
+## Join with an existing individual credential, authorize and observe
 
 1. In **Agents → Add agent**, select a name, environment and lifetime. Generate the enrollment token in the last step. The default and maximum lifetime are fifteen minutes. Copy it before closing the modal.
 2. Run `sudo alauda-agent join --core https://alauda.example.com`. Enter the token at the hidden prompt. For automation, pipe the value from a protected input into `sudo alauda-agent join --core https://alauda.example.com --token-stdin`. Avoid arguments, shell history and environment dumps. The daemon picks up the new identity without a restart. An enrolled agent can be online while its execution policy is restricted.
@@ -67,7 +71,7 @@ The installer verifies the attested release manifest, hashes the archive and ext
 
 Use a canonical `/128` for a single IPv6 address. For TCP change both protocol and objective to `tcp` and `NetworkReachability`. With TLS the peer certificate needs the registered IP in a subject alternative name. A change to the local network ceiling, definition or Core target forces reevaluation. Other definitions on the same service remain independent.
 
-## Transport, authorization and recovery
+## Legacy transport, authorization and recovery
 
 Machine API commands use `POST /agent/v1/` with a fixed suffix, `Alauda-Protocol: 1` and a bearer specific to the operation. The invitation authorizes `enroll` once. The identity authorizes `auth/token` and the read-only `auth/status`. Two-minute access tokens authorize `heartbeat`, `jobs/poll`, `jobs/complete` and `leave`. Access requests supply a strictly increasing `Alauda-Sequence`. A renewal invalidates the previous access token. The database stores SHA-256 verifiers of random 256-bit secrets. Protect the individual machine credential on disk. A party holding it can exchange it until revocation.
 
@@ -102,6 +106,6 @@ go test ./... -count=1
 (cd web && npm ci && npm test && npm run build)
 ```
 
-The Agent workflow builds and scans both Linux targets, emits SPDX inventories and computes checksums. On a disposable GitHub-hosted Linux VM it exercises a real service, HTTPS enrollment, a permitted TCP socket, a denied local destination, restart and revocation. The protected release job attests all assets, verifies the signer and tag, exercises the verified installer and uninstaller on a fresh runner, then creates the release. An administrator must protect `agent-v*` tags and workflow changes, configure the `agent-release` environment and reviewers, and allow artifact attestations. Only a manual dispatch from the protected `agent-v0.1.0` tag in the official repository can publish this version. Pull requests build candidates only.
+The Agent workflow builds and scans both Linux targets, emits SPDX inventories and computes checksums. On a disposable GitHub-hosted Linux VM it exercises a real service, HTTPS enrollment, a permitted TCP socket, a denied local destination, restart and revocation. The protected release job attests all assets, verifies the signer and tag, exercises the verified installer and uninstaller on a fresh runner, then creates the release. An administrator must protect `agent-v*` tags and workflow changes, configure the `agent-release` environment and reviewers, and allow artifact attestations. Publication requires a manual dispatch from a protected agent tag whose version matches the binary in the official repository. Pull requests build candidates only.
 
 Production activation additionally requires accepted CI results, verified release artifacts, verified ingress and independent egress controls, a trusted OS account and review of the local definition. Container and operational backup restoration gates remain tracked separately in the production runbook.

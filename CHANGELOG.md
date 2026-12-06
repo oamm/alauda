@@ -1,5 +1,53 @@
 # Alauda changelog
 
+## [0.7.0](docs/releases/v0.7.0.md) (2026-12-06)
+
+### Highlights
+
+- Separate service exploration from operational details and add internal and optional public Service Status views.
+- Add certificate enrollment and renewal for distributed agents while preserving existing individual credentials.
+
+### Added
+
+- Agent identity settings, managed and external client certificates, temporary enrollment tokens, and per-request revocation enforcement.
+- A deployment-authorized Infisical direct credential workflow with encrypted custody, Universal Auth and Token Auth.
+- Independent Core and Web build metadata in General settings.
+
+### Improved
+
+- Share grouped navigation across Settings and Security and give public status configuration its own page.
+- Improve agent inventory, relationships, topology, and availability presentation.
+
+### Security
+
+- Verify Core trust before sending agent invitations. Bind client certificate fingerprints and current authorization to agent sessions.
+- Apply explicit PostgreSQL storage and monitoring transport modes independently of Infisical and agent HTTPS.
+- Keep public status disabled by default with server-side publication approval and an allowlisted response.
+
+### Fixed
+
+- Represent insufficient monitoring coverage separately from failed evidence. Use the browser origin for the public status link.
+- Restore frontend linting and report running build identity without optional infrastructure.
+
+### Changed
+
+- Service details and administration use direct, refreshable URLs. Existing service links and registry contracts are preserved.
+
+### Deployment and configuration
+
+- SQLite remains the single-instance default. PostgreSQL deployments explicitly select the provider, connection and TLS mode.
+- Standalone containers use persistent storage at /data. The development launcher can opt into Agents with a trusted TLS certificate and key.
+
+### Upgrade notes
+
+- Back up and verify recovery before startup applies migrations 036 and 037. Review the intervening tagged releases when upgrading from v0.2.0.
+- Certificate-capable agents require the updated Agent build and managed CA custody requires a separately provisioned key.
+
+### Known limitations
+
+- Distributed checks are limited to credentialless TCP and TLS. External renewal and managed CA retirement follow the documented operator procedures.
+- Public history reports check success and data coverage. Published historical evidence begins at approval.
+
 ## [0.6.1](docs/releases/v0.6.1.md) (2026-12-05)
 
 ### Fixed
@@ -27,7 +75,6 @@
 
 - Back up and rehearse the upgrade before applying migrations 031 through 035.
 - Review PostgreSQL TLS, writer grants, and deployment network ceilings before starting the new Core. The migration runner applies changes to the selected database.
-
 
 ## [0.5.0](docs/releases/v0.5.0.md) — 2026-12-05
 

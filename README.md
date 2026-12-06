@@ -1,126 +1,52 @@
-# Alauda Service Registry
+# Alauda
 
-Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
+**Know your services. Understand their health. See their dependencies.**
 
-[Release notes for v0.6.1](docs/releases/v0.6.1.md) · [Changelog](CHANGELOG.md)
+Alauda is a lightweight, self-hosted service registry and health monitoring platform. Teams use it to find services across environments, track endpoints and availability, and understand which applications discover their services. Alauda runs alongside application traffic. Clients resolve endpoints through the registry and connect to them directly.
 
-Run Alauda with the public container image:
+[Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-```sh
-docker pull oamm/alauda:0.6.1
-```
+## Service visibility
 
-To build v0.6.1 from its source tag, run `docker build -t alauda:0.6.1 .`.
+![Alauda Service Explorer showing a categorized catalog, discovery counts, inventory, and monitoring coverage](docs/assets/screenshots/alauda-service-inventory.png)
 
-## Features
+[Service Details](docs/assets/screenshots/alauda-service-cockpit.png) · [Dependency topology](docs/assets/screenshots/alauda-service-topology.png) · [Agents](docs/assets/screenshots/alauda-agents.png) · [Agent identity settings](docs/assets/screenshots/alauda-agent-identity.png)
 
-- Service, environment, instance, and endpoint registration
-- Protocol-specific health checks, scoped monitoring policies, execution history, incidents, and recovery workflows
-- REST and ConnectRPC APIs with OpenAPI documentation
-- Web console for day-to-day operations
-- `alauda` CLI for automation and public management workflows
-- PostgreSQL and SQLite-backed persistence
-- Runtime registration and service discovery workflows
-- Discovery Insights with persisted lookup counts, last discovery timestamps, and activity filters
-- Consumer Insights with optional caller identity, incoming and outgoing discovery relationships, and attribution coverage
-- Service Cockpit with ranked discovery relationships, monitoring coverage, and recent activity
-- Interactive service topology with fullscreen and optional direction animations
-- System and custom service categories with grouping, filtering, and bulk assignment
+Screenshots use isolated demo data.
 
-## Web Console
+- **Registry and discovery** The catalog tracks services, environments, instances, and protocol-aware endpoints. Discovery insights show lookup activity and observed dependencies. [Discovery and consumer attribution](docs/SERVICE_DISCOVERY.md)
+- **Health and availability** Core runs scheduled and manual checks, records protocol evidence and monitoring coverage, and supports incident and notification rules. [Health Monitoring](docs/HEALTH_MONITORING.md)
+- **Distributed monitoring** Linux agents initiate connections to Core and run locally authorized, credentialless TCP or TLS checks. [Agent operations](docs/AGENT.md)
+- **Service Status** Select health checks for a scoped internal view, with optional anonymous publication of explicitly approved evidence. [Status page configuration](docs/SERVICE_STATUS.md)
 
-These screenshots show the v0.5.0 console against isolated demo registries.
+## Quick start
 
-**Service Cockpit** combines discovery totals, ranked relationships, consumer identification, and observed monitoring data. [Metrics and data sources](docs/SERVICE_COCKPIT.md)
-
-![Service Cockpit showing discovery metrics, ranked relationships, availability, and monitoring](docs/assets/screenshots/alauda-service-cockpit.png)
-
-[Service Cockpit in dark mode](docs/assets/screenshots/alauda-consumer-insights.png)
-
-**Dashboard** with service and instance counts, health, active incidents, and recent events.
-
-![Dashboard with health summary, incident status, and recent events](docs/assets/screenshots/alauda-dashboard.png)
-
-**Service Explorer** grouped by category, with compact health indicators, last discovery times, and instances grouped by environment.
-
-![Service Explorer beside the Workflow.Grpc instance list, grouped by environment](docs/assets/screenshots/alauda-service-inventory.png)
-
-**Category administration** with protected system categories, custom categories, and service counts. [Service Categories](docs/SERVICE_CATEGORIES.md)
-
-![Category administration showing protected system categories and service counts](docs/assets/screenshots/alauda-service-categories.png)
-
-**Health check configuration** with protocol-specific fields and a diagnostics panel showing execution stages and policy decisions. [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
-
-![Health check dialog showing PostgreSQL configuration beside a blocked connectivity test](docs/assets/screenshots/alauda-health-check-editor.png)
-
-**Health execution history** with filters and results from real check executions.
-
-![Health execution history showing successful and failed checks](docs/assets/screenshots/alauda-health-results.png)
-
-## Discovery and Consumer Insights
-
-In Services, open a service's Overview to see its last recorded discovery, total discoveries, and known consumers. The Relationships tab provides searchable, paginated incoming and outgoing relationships. The Service Explorer can sort and filter by discovery activity independently of health.
-
-Clients can send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on discovery requests. Use the calling application's stable name across replicas. .NET applications using the companion Lynx SDK can set `ConsumerName` and `ConsumerNamespace` in `AddAlaudaClient`, or use `ALAUDA_CONSUMER_NAME` and `ALAUDA_CONSUMER_NAMESPACE`.
-
-Consumer identities are self-reported. A relationship records successful resolution through Alauda. It does not establish subsequent application traffic. See [Service Discovery](docs/SERVICE_DISCOVERY.md#consumer-insights) and [configuration](docs/CONFIGURATION.md#discovery-insights).
-
-![Relationships tab with consumer classification, time filter, and discovery counts](docs/assets/screenshots/alauda-service-relationships.png)
-
-Open the **Topology** tab to explore observed discovery as a directed graph. Follow arrows from consumers to discovered services, adjust the traversal scope, and inspect individual relationships. [Service Topology](docs/SERVICE_TOPOLOGY.md)
-
-![Topology tab showing a focused service, discovered services, and directed relationships](docs/assets/screenshots/alauda-service-topology.png)
-
-## Choose a Storage Provider
-
-SQLite is the default for local development, evaluations and single-node installations.
-
-```powershell
-.\scripts\run-app.ps1
-```
+Run a single Core instance with SQLite and a persistent volume. Set `ALAUDA_IMAGE` to the image version listed in the [latest official release](https://github.com/oamm/alauda/releases/latest).
 
 ```sh
-docker compose up --build
+docker volume create alauda-data
+docker run --name alauda -d \
+  -p 127.0.0.1:9700:9700 \
+  -v alauda-data:/data \
+  "$ALAUDA_IMAGE"
 ```
 
-Compose stores the SQLite file in the `registry_data` volume. With the standalone container image, mount a volume at `/data`. Use one Core instance per SQLite file.
+Open `http://127.0.0.1:9700`. On first startup, Core writes a temporary `root` administrator credential to `/data/bootstrap-admin-credential`. Retrieve it through authorized container access and change the password on first sign-in. [Docker and bootstrap instructions](docs/DOCKER.md)
 
-PostgreSQL is supported for higher write concurrency and multiple Core replicas. Select `ALAUDA_STORAGE_PROVIDER=postgres` and provide a database URL through `ALAUDA_DATABASE_URL`. The development launcher also accepts `-Database PostgreSQL`. Each engine retains its own data when you change the selection. [Storage configuration](docs/STORAGE.md) ? [Compose options](docs/DEVELOPMENT.md#docker-compose)
+For development from a source checkout, run `.\scripts\run-app.ps1` on Windows or `docker compose up --build`. The base Compose file starts Core with SQLite. [Development setup](docs/DEVELOPMENT.md)
 
-## Command-Line Interface
+## Deployment and security
 
-The `alauda` CLI provides automation-friendly access to service registration, discovery, health checks, and results:
+Core serves the web console and authenticated REST and ConnectRPC APIs. It stores registry records, check definitions, results, and audit history in SQLite or PostgreSQL. The shared health executor enforces the deployment’s outbound policy. Distributed agents also enforce their own local execution policy before checking a service.
 
-```sh
-alauda services list
-alauda services resolve Authentication.Grpc --environment production --output value
-alauda health checks list --service Authentication.Grpc --environment production
-```
+Use SQLite on a local filesystem with one Core instance. Select PostgreSQL explicitly for multiple Core replicas or higher write concurrency. Persist `/data` when running SQLite in a container. Review TLS verification, backup restoration and migration compatibility before upgrading an existing deployment. [Deployment guide](docs/DEPLOYMENT.md) · [Storage](docs/STORAGE.md)
 
-Set `ALAUDA_URL` and `ALAUDA_TOKEN` for scripts and CI jobs. The CLI uses the server API and does not require direct database access. See the [CLI guide](docs/CLI.md).
+Keep authentication enabled and configure trusted HTTPS for remote access. Review environment permissions and outbound destination rules before enabling checks. Agent certificate enrollment uses direct HTTPS or TLS passthrough. Its optional managed CA has separate key custody. Infisical is optional and credential resolution is limited to explicitly enabled authenticated development deployments. [Security architecture](docs/SECURITY_ARCHITECTURE.md) · [Agent enrollment and certificate recovery](docs/AGENT_IDENTITY.md) · [Infisical](docs/EXTERNAL_SECRET_PROVIDERS.md)
 
-## API and Documentation
+## Integration and development
 
-- [API overview](docs/API.md)
-- [Public API](docs/PUBLIC_API.md)
-- [UI API reference](docs/UI_API.md)
-- [CLI guide](docs/CLI.md)
-- [Configuration](docs/CONFIGURATION.md)
-- [Docker usage](docs/DOCKER.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Service discovery](docs/SERVICE_DISCOVERY.md)
-- [Service topology](docs/SERVICE_TOPOLOGY.md)
-- [Service categories](docs/SERVICE_CATEGORIES.md)
-- [Health Monitoring Engine](docs/HEALTH_MONITORING.md)
-- [Health model](docs/HEALTH.md)
-- [Development guide](docs/DEVELOPMENT.md)
+- [REST and ConnectRPC APIs](docs/API.md) · [CLI](docs/CLI.md) · [Runtime configuration](docs/CONFIGURATION.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Production checks and incident procedures](docs/SECURITY_OPERATIONS.md)
+- [Development workflow](docs/DEVELOPMENT.md) · [Issue tracker](https://github.com/oamm/alauda/issues)
 
-The web console is served by the registry binary. The default server port is `9700`; use `registry server --help` or the configuration documentation for available options.
-
-## Contributing
-
-Read the project documentation and run the Go and frontend test suites before opening a pull request. Keep API contracts and migration behavior documented when changing server or UI workflows.
-
-## License
-
-Alauda is licensed under the [Apache License 2.0](LICENSE).
+Alauda is licensed under the [Apache License, Version 2.0](LICENSE).

@@ -18,23 +18,13 @@ Service Registry
 └── Registry API (service lookup, audit trail)
 ```
 
-### Key Non-Responsibilities
+### Traffic and trust boundaries
 
-This system is **NOT**:
+Applications discover endpoint information through Core and connect to services directly. The web console and SDK use the authenticated REST or ConnectRPC APIs. Core stores catalog data, configuration, execution evidence, and audit history in SQLite or PostgreSQL.
 
-- A service mesh
-- A reverse proxy or API gateway
-- A load balancer
-- A traffic router or interceptor
-- A DNS or network manager
-- A distributed configuration system
-- A secret manager
-- A Kubernetes networking component
-- A general monitoring or metrics platform
+Core runs scheduled and manual checks through the shared health executor. Distributed agents initiate direct HTTPS connections to Core and use their independently configured local policy for fixed TCP and TLS operations. Agent certificate authentication is separate from the HTTPS server certificate and from check authorization. Optional Infisical resolution stays in the authorized Core development runtime. Public Service Status projects explicitly approved evidence and does not schedule checks.
 
-**Core principle**: The registry provides information about where services run. It never proxies, routes, or redirects traffic to those endpoints.
-
----
+See [security architecture](SECURITY_ARCHITECTURE.md), [agent identity](AGENT_IDENTITY.md), and [Service Status](SERVICE_STATUS.md).
 
 ## 2. High-Level Architecture
 
@@ -66,7 +56,7 @@ This system is **NOT**:
                        └────────────┬────────────┘
                                     │
                                     ▼
-                              SQLite Database
+                         SQLite or PostgreSQL
 ```
 
 ### Module Boundaries
