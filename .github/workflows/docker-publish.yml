@@ -293,6 +293,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          bash deploy/agent/prepare-systemd-fixture.sh
           for file in dist/*; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml" \

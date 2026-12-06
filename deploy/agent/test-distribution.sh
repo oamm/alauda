@@ -5,6 +5,7 @@ set -euo pipefail
 [[ $# == 2 && ( $1 == amd64 || $1 == arm64 ) ]]
 [[ ! -e /etc/alauda-agent && ! -e /var/lib/alauda-agent && ! -e /etc/systemd/system/alauda-agent.service ]]
 if getent passwd alauda-agent >/dev/null; then echo 'Existing service account' >&2; exit 1; fi
+bash deploy/agent/prepare-systemd-fixture.sh
 
 arch=$1
 scripts=$2

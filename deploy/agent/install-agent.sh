@@ -84,11 +84,11 @@ policy=$etc/security-policy.json
 
 # Require root-owned, non-writable parents before touching the installed files.
 for path in /usr/local /usr/local/lib /usr/local/bin /etc/systemd/system "$lib" "$etc" "$data"; do
-    [[ ! -L $path ]] || die "Unsafe installation directory."
+    [[ ! -L $path ]] || die "Unsafe installation directory: $path."
     if [[ -e $path ]]; then
-        [[ -d $path && $(stat -c %u "$path") == 0 ]] || die "Unsafe installation directory."
+        [[ -d $path && $(stat -c %u "$path") == 0 ]] || die "Unsafe installation directory: $path."
         permissions=$(stat -c %a "$path")
-        (( (8#$permissions & 022) == 0 )) || die "Unsafe installation directory permissions."
+        (( (8#$permissions & 022) == 0 )) || die "Unsafe installation directory permissions: $path."
     fi
 done
 for target in "$lib/alauda-agent" "$lib/alauda-executor" "$lib/version" "$unit" "$cli" "$policy"; do
