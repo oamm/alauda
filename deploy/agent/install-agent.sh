@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin LC_ALL=C GH_HOST=github.com
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin LC_ALL=C
 umask 077
 
 die() { echo "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: install-agent.sh [--version vX.Y.Z] [--server HTTPS_ORIGIN] [--ca-file PATH]
+Usage: install.sh [--version vX.Y.Z] [--server HTTPS_ORIGIN] [--ca-file PATH]
                         [--token-stdin] [--config POLICY_JSON] [--no-start] [--assets-dir DIR]
        upgrade-agent.sh [--version vX.Y.Z] [--assets-dir DIR]
-Uses the latest stable Alauda product release by default. Verify this script's
-GitHub attestation before running it. --assets-dir still requires provenance.
+Uses the latest stable Alauda product release by default. Verify this script
+with Cosign and the release's public Sigstore bundle before running it.
+--assets-dir requires the archive, manifest and Sigstore bundle.
 --server enrolls a new managed identity using the existing Agent CLI.
 Agent name and permissions are assigned in Core. --config supplies an initial
 root-owned execution policy. Existing configuration and identity are preserved.
@@ -57,7 +58,7 @@ case $(uname -m) in
     *) die "Unsupported architecture. Use Linux AMD64 or ARM64." ;;
 esac
 [[ $(id -u) == 0 && -d /run/systemd/system ]] || die "Linux systemd and administrator privileges are required."
-for tool in gh python3 systemctl systemd-analyze runuser sha256sum flock getent groupadd useradd install stat sort; do
+for tool in curl cosign python3 systemctl systemd-analyze runuser sha256sum flock getent groupadd useradd install stat sort; do
     dependency=$(command -v "$tool") || die "Missing dependency: $tool."
     [[ -f $dependency && -x $dependency ]] || die "Missing dependency: $tool."
 done
@@ -69,9 +70,17 @@ exec 9>/run/alauda-agent-install.lock
 flock -n 9 || die "Another Agent install, upgrade or uninstall is active."
 
 repo=oamm/alauda
+releases=https://github.com/$repo/releases
 version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+fetch() {
+    curl -q --fail --silent --show-error --location --max-redirs 5 \
+        --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 "$@"
+}
 if [[ -z $tag ]]; then
-    tag=$(gh api "/repos/$repo/releases/latest" --jq .tag_name) || die "Cannot resolve the latest stable Alauda release."
+    release=$(fetch --head --output /dev/null --write-out '%{url_effective}' "$releases/latest") ||
+        die "Cannot resolve the latest stable Alauda release."
+    [[ $release == "$releases/tag/"* ]] || die "Unexpected latest release URL."
+    tag=${release#"$releases/tag/"}
 fi
 [[ $tag =~ ^v$version_pattern$ ]] || die "Expected a stable Alauda product release tag such as vX.Y.Z."
 version=${tag#v}
@@ -151,15 +160,23 @@ trap 'exit 143' TERM
 
 archive="alauda-agent-linux-$arch.tar.gz"
 if [[ -n $assets ]]; then
-    cp -- "$assets/$archive" "$assets/checksums.txt" "$tmp/"
+    cp -- "$assets/$archive" "$assets/checksums.txt" "$assets/provenance.sigstore.json" "$tmp/"
 else
-    gh release download "$tag" --repo "$repo" --pattern "$archive" --pattern checksums.txt --dir "$tmp" ||
-        die "This version has no downloadable Agent package or GitHub is unavailable."
+    url="$releases/download/$tag"
+    fetch --max-filesize 16384 --output "$tmp/checksums.txt" "$url/checksums.txt"
+    fetch --max-filesize 1048576 --output "$tmp/provenance.sigstore.json" "$url/provenance.sigstore.json" ||
+        die "This release has no public verification bundle or GitHub is unavailable."
 fi
-gh attestation verify "$tmp/checksums.txt" --repo "$repo" \
-    --signer-workflow "$repo/.github/workflows/docker-publish.yml" \
-    --source-ref "refs/tags/$tag" --deny-self-hosted-runners >/dev/null ||
+[[ $(stat -c %s "$tmp/checksums.txt") -le 16384 && $(stat -c %s "$tmp/provenance.sigstore.json") -le 1048576 ]] ||
+    die "Oversized release verification files."
+cosign verify-blob-attestation --bundle "$tmp/provenance.sigstore.json" --type slsaprovenance1 \
+    --certificate-identity "https://github.com/$repo/.github/workflows/docker-publish.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$tmp/checksums.txt" >/dev/null ||
     die "Could not verify the publisher and product tag for the checksum manifest."
+if [[ -z $assets ]]; then
+    fetch --max-filesize 100000000 --output "$tmp/$archive" "$url/$archive" ||
+        die "This release has no downloadable Agent package or GitHub is unavailable."
+fi
 
 mkdir "$tmp/package"
 python3 - "$tmp/$archive" "$tmp/checksums.txt" "$tmp/package" <<'PY'

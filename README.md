@@ -45,7 +45,7 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 ### Install an Agent
 
-Official product releases with Agent assets provide Linux AMD64 and ARM64 packages for systemd. Download and verify `install-agent.sh` for your selected release, install the Agent, and enroll it against Core over trusted HTTPS. The package includes its credentialless executor. Upgrades and uninstallation preserve local policy and identity by default. [Agent installation, verification, and service management](docs/AGENT.md#install-an-official-release)
+Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download install.sh](https://github.com/oamm/alauda/releases/latest/download/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
 
 ## Integration and development
 

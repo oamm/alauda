@@ -288,24 +288,36 @@ jobs:
           set -euo pipefail
           bash deploy/agent/stage-scripts.sh dist
           cd dist
-          sha256sum alauda-agent-linux-{amd64,arm64}.tar.gz {install,upgrade,uninstall}-agent.sh \
+          sha256sum alauda-agent-linux-{amd64,arm64}.tar.gz install.sh {install,upgrade,uninstall}-agent.sh \
             sbom-linux-{amd64,arm64}.spdx.json alauda.cdx.json > checksums.txt
           sha256sum --strict -c checksums.txt
       - uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
+        id: provenance
         with:
           subject-path: 'dist/*'
-      - name: Verify release assets and install the signed AMD64 package
+      - name: Verify hosted release provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash deploy/agent/prepare-systemd-fixture.sh
           for file in dist/*; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml" \
               --source-ref "$GITHUB_REF" --deny-self-hosted-runners
           done
-          sudo --preserve-env=GH_TOKEN bash dist/install-agent.sh --version "$GITHUB_REF_NAME" --assets-dir "$PWD/dist"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+          install-dir: ${{ runner.temp }}/alauda-verifier
+      - name: Install the signed AMD64 package with Cosign
+        env:
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp -- "$PROVENANCE" dist/provenance.sigstore.json
+          bash deploy/agent/prepare-systemd-fixture.sh
+          sudo install -m 0755 "$RUNNER_TEMP/alauda-verifier/cosign" /usr/local/bin/cosign
+          sudo bash dist/install.sh --version "$GITHUB_REF_NAME" --assets-dir "$PWD/dist"
           sudo /usr/local/bin/alauda-agent status | grep -Fx 'Not enrolled'
           sudo bash dist/uninstall-agent.sh --purge --yes
       - name: Publish verified release and check the remote assets
@@ -313,6 +325,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CORE_IMAGE: ${{ github.repository }}@${{ needs.publish.outputs.digest }}
         run: bash deploy/agent/publish-release.sh dist
+      - name: Verify public download and install without GitHub authentication
+        run: |
+          set -euo pipefail
+          downloads=$(mktemp -d)
+          trap 'rm -rf -- "$downloads"' EXIT
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          for name in install.sh provenance.sigstore.json; do
+            curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 120 --output "$downloads/$name" "$base/$name"
+          done
+          cosign verify-blob-attestation --bundle "$downloads/provenance.sigstore.json" --type slsaprovenance1 \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$downloads/install.sh"
+          sudo bash "$downloads/install.sh"
+          sudo /usr/local/bin/alauda-agent version | grep -Fx "alauda-agent ${GITHUB_REF_NAME#v} protocol 1"
+          sudo bash dist/uninstall-agent.sh --purge --yes
 
   promote-stable-image:
     name: Promote the verified Core image to latest
