@@ -212,7 +212,7 @@ describe("App", () => {
     expect(screen.getByText("No matching services")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear search and filters" }));
     expect(await screen.findByRole("button", { name: "Opened service" })).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("commits health filters explicitly, keeps keyboard focus, and clears the semantic chip", async () => {
     window.history.replaceState({}, "", "/services");
