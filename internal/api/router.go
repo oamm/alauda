@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/company/service-registry/internal/alerts"
@@ -56,17 +57,18 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	if executor == nil {
 		executor = health.NewPolicyExecutor(cfg.Health.CorePolicy(db))
 	}
-	credentials := &health.CredentialRuntime{Store: db, Profiles: map[string]secrets.Profile{}, Adapters: map[string]secrets.Adapter{}}
-	if cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution {
-		for _, p := range cfg.SecretProviders.AuthenticationProfiles {
-			if p.Valid() {
-				credentials.Profiles[p.ID] = p
-				credentials.Adapters[p.ID] = secrets.NewInfisical(p, executor.ProviderClient)
-			}
-		}
+	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
+	var custody *secrets.Custody
+	if resolution && cfg.Server.TLSCert != "" && cfg.Server.TLSKey != "" {
+		custody = secrets.NewCustody(os.Getenv("ALAUDA_INFISICAL_CUSTODY_KEY"))
+	}
+	catalog, profiles := deploymentProfiles(cfg.SecretProviders.AuthenticationProfiles, resolution, custody != nil)
+	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
+	for id, profile := range profiles {
+		credentials.Adapters[id] = secrets.NewInfisical(profile, executor.ProviderClient).UseCustody(custody)
 	}
 	executor.SetCredentialRuntime(credentials)
-	registerSecretAdministration(apiMux, db, credentials)
+	registerSecretAdministration(apiMux, db, credentials, catalog, executor, resolution, custody)
 	sender := alerts.NewDeploymentSender(cfg.Alerts.WebhookTargets)
 	registerConnectHandlers(mux, db, secure, insights, executor, sender)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
@@ -74,7 +76,7 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
 	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), sender))
-	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode, service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
+	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode || cfg.Server.TLSCert != "", service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
 	registerRESTResources(apiMux, db, insights)
 	topology := config.DefaultServiceTopology()
@@ -86,6 +88,7 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerReportedHealth(apiMux, db)
 	registerAgents(mux, apiMux, db, cfg, executor)
 	registerAdministration(apiMux, db, cfg, executor)
+	registerServiceStatus(mux, apiMux, db)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

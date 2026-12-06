@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -19,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
+var errPostgresTLSUnsupported = errors.New("PostgreSQL server declined TLS")
+
 func postgresTLSRequest(c net.Conn) error {
 	var b [8]byte
 	binary.BigEndian.PutUint32(b[:4], 8)
@@ -29,8 +30,11 @@ func postgresTLSRequest(c net.Conn) error {
 	if _, err := io.ReadFull(c, b[:1]); err != nil {
 		return err
 	}
+	if b[0] == 'N' {
+		return errPostgresTLSUnsupported
+	}
 	if b[0] != 'S' {
-		return secrets.Code("InsecureTransportDenied")
+		return errProtocol
 	}
 	return nil
 }
@@ -58,7 +62,7 @@ type limitedConn struct {
 }
 
 func (c limitedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
-func runCredentialOperation(ctx context.Context, x execution, c *tls.Conn, d secrets.Destination, user, key []byte, authenticated func()) error {
+func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secrets.Destination, user, key []byte, authenticated func()) error {
 	switch d.Protocol {
 	case "redis":
 		reader := bufio.NewReaderSize(c, 2048)
@@ -107,9 +111,9 @@ func runCredentialOperation(ctx context.Context, x execution, c *tls.Conn, d sec
 		}
 		return nil
 	case "postgres":
-		// The driver receives an already verified TLS stream. No alternate address,
-		// connection pool, clear-text fallback or ambient startup parameters are used.
-		cfg, err := pgconn.ParseConfig("host=127.0.0.1 port=5432 user=monitor database=postgres sslmode=disable target_session_attrs=any password=unused")
+		// The driver receives the already authorized stream. No alternate address,
+		// connection pool, transport fallback or ambient startup parameters are used.
+		cfg, err := pgconn.ParseConfig("host=127.0.0.1 port=5432 user=monitor database=postgres sslmode=disable sslrootcert='' sslcert='' sslkey='' sslnegotiation='' target_session_attrs=any password=unused")
 		if err != nil {
 			return secrets.Code("SecretProviderConfigurationInvalid")
 		}
@@ -118,6 +122,7 @@ func runCredentialOperation(ctx context.Context, x execution, c *tls.Conn, d sec
 		cfg.Database = d.Database
 		cfg.User = string(user)
 		cfg.Password = string(key)
+		cfg.TLSConfig = nil
 		cfg.Fallbacks = nil
 		cfg.RuntimeParams = map[string]string{}
 		cfg.ValidateConnect = nil

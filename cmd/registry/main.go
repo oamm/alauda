@@ -46,7 +46,8 @@ func main() {
 		Use:   "version",
 		Short: "Print version information",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("registry version %s (commit: %s, date: %s)\n", buildinfo.Version, buildinfo.Commit, buildinfo.Date)
+			info := buildinfo.Current()
+			fmt.Printf("registry version %s (commit: %s, date: %s)\n", info.Version, info.Commit, info.BuildDate)
 		},
 	}
 	rootCmd.AddCommand(versionCmd)

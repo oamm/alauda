@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	healthsvc "github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/storage"
 )
 
 func (h *healthHandler) CreateHealthCheck(ctx context.Context, req *connect.Request[registryv1.CreateHealthCheckRequest]) (*connect.Response[registryv1.CreateHealthCheckResponse], error) {
@@ -21,11 +22,33 @@ func (h *healthHandler) CreateHealthCheck(ctx context.Context, req *connect.Requ
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	req.Msg.Metadata = healthsvc.ConfigureNewCheck(req.Msg.GetType(), req.Msg.Metadata)
+	check := &registryv1.HealthCheck{Type: req.Msg.GetType(), InstanceId: req.Msg.GetInstanceId(), EndpointId: req.Msg.GetEndpointId(), Metadata: req.Msg.GetMetadata()}
+	if err := validateHealthTransport(ctx, h.repo, h.executor, check); err != nil {
+		return nil, connect.NewError(connect.CodePermissionDenied, err)
+	}
 	item, err := h.repo.CreateHealthCheck(ctx, req.Msg)
 	if err != nil {
 		return nil, safeConnectError(codeForStorageError(err), err)
 	}
 	return connect.NewResponse(&registryv1.CreateHealthCheckResponse{HealthCheck: item}), nil
+}
+
+func validateHealthTransport(ctx context.Context, repo *storage.HealthRepository, executor *healthsvc.Executor, check *registryv1.HealthCheck) error {
+	if err := executor.ValidateTransport(check.GetType(), check.GetMetadata()); err != nil {
+		return err
+	}
+	if check.Metadata[healthsvc.TLSModeKey] != healthsvc.TLSDisabled ||
+		check.Metadata["authenticationMode"] != "ExternalSecretProvider" ||
+		check.Metadata[healthsvc.ObjectiveKey] != healthsvc.OperationalObjective {
+		return nil
+	}
+	target, serviceID, err := repo.PreviewHealthTarget(ctx, check.GetInstanceId(), check.GetEndpointId())
+	if err != nil {
+		return errors.New("The approved cleartext destination is unavailable.")
+	}
+	return executor.ValidateCleartextCredentialTarget(healthsvc.Target{
+		Check: check, Address: target.Address, Port: target.Port, EnvironmentID: target.EnvironmentID, ServiceID: serviceID,
+	})
 }
 
 func (h *healthHandler) GetHealthCheck(ctx context.Context, req *connect.Request[registryv1.GetHealthCheckRequest]) (*connect.Response[registryv1.GetHealthCheckResponse], error) {
@@ -77,6 +100,10 @@ func (h *healthHandler) UpdateHealthCheck(ctx context.Context, req *connect.Requ
 		}
 		if err := healthsvc.ValidateConfiguration(current.GetType(), req.Msg.GetMetadata()); err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		current.Metadata = req.Msg.GetMetadata()
+		if err := validateHealthTransport(ctx, h.repo, h.executor, current); err != nil {
+			return nil, connect.NewError(connect.CodePermissionDenied, err)
 		}
 	}
 	item, err := h.repo.UpdateHealthCheck(ctx, req.Msg)

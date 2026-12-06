@@ -117,7 +117,9 @@ func (r *HealthRepository) restoreDeletedHealthCheck(ctx context.Context, req *r
 		UPDATE health_checks
 		SET endpoint_id = ?, type = ?, enabled = ?, interval_seconds = ?, timeout_seconds = ?,
 		    failures_before_unhealthy = ?, successes_before_healthy = ?, description = ?,
-		    tags = ?, metadata = ?, deleted_at = NULL, updated_at = ?
+		    tags = ?, metadata = ?, deleted_at = NULL, updated_at = ?,
+		    status_visibility='hidden', status_name='', status_description='', status_public_category='',
+		    status_affects_overall=TRUE, status_revision=status_revision+1, status_published_at=NULL, status_published_revision=NULL
 		WHERE id = ?
 	`,
 		nullIfEmpty(req.GetEndpointId()),

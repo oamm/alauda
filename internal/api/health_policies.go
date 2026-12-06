@@ -40,6 +40,10 @@ func (a *publicContractAPI) healthPolicy(w http.ResponseWriter, r *http.Request,
 		publicError(w, 400, "validation_failed", err.Error(), nil)
 		return
 	}
+	if err := a.healthExecutor.ValidateTransport(typ, policy.Metadata); err != nil {
+		publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
+		return
+	}
 	if err := health.ValidateAnnotations(policy.Description, nil); err != nil {
 		publicError(w, 400, "validation_failed", err.Error(), nil)
 		return

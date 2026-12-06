@@ -6,7 +6,7 @@ import (
 )
 
 func addSecretContracts(schemas schemaMap, add func(string, string, string, string, string, string, string, bool, bool)) {
-	for name, v := range map[string]any{"SecretProvider": secrets.Provider{}, "SecretReference": secrets.Reference{}, "CredentialBinding": secrets.Binding{}, "AuthenticationProfile": secrets.Profile{}, "CredentialChoice": referenceChoice{}, "CredentialPreview": healthPreviewInput{}} {
+	for name, v := range map[string]any{"SecretProvider": secrets.Provider{}, "SecretReference": secrets.Reference{}, "CredentialBinding": secrets.Binding{}, "AuthenticationProfile": deploymentProfile{}, "ProviderConnectionTest": secrets.ConnectionTest{}, "ConnectionStage": secrets.ConnectionStage{}, "CredentialChoice": referenceChoice{}, "CredentialPreview": healthPreviewInput{}} {
 		schemas[name] = dtoSchema(reflect.TypeOf(v))
 	}
 	lifecycle := dtoSchema(reflect.TypeOf(secrets.Lifecycle{}))["properties"].(schemaMap)
@@ -22,7 +22,13 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		schemas[name+"Input"] = input
 		schemas[name+"Page"] = objectSchema(schemaMap{"items": arraySchema(schemaRef(name)), "nextPageToken": stringSchema()}, "items", "nextPageToken")
 	}
-	schemas["CredentialProfiles"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("AuthenticationProfile")), "capabilities": arraySchema(stringSchema()), "providerCapabilities": dtoSchema(reflect.TypeOf(map[string]secrets.Capabilities{}))}, "items", "capabilities", "providerCapabilities")
+	providerInput := schemas["SecretProviderInput"].(schemaMap)["properties"].(schemaMap)
+	credentialFields := schemaMap{}
+	for _, field := range []string{"clientId", "clientSecret", "accessToken"} {
+		credentialFields[field] = schemaMap{"type": "string", "writeOnly": true}
+	}
+	providerInput["credentials"] = objectSchema(credentialFields)
+	schemas["CredentialProfiles"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("AuthenticationProfile")), "directProfiles": arraySchema(schemaRef("AuthenticationProfile")), "profiles": arraySchema(schemaRef("AuthenticationProfile")), "status": stringSchema(), "resolutionEnabled": schemaMap{"type": "boolean"}, "capabilities": arraySchema(stringSchema()), "providerCapabilities": dtoSchema(reflect.TypeOf(map[string]secrets.Capabilities{}))}, "items", "profiles", "status", "resolutionEnabled", "capabilities", "providerCapabilities")
 	schemas["CredentialChoices"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("CredentialChoice"))}, "items")
 	schemas["CredentialBindingState"] = objectSchema(schemaMap{"binding": schemaRef("CredentialBinding"), "stale": schemaMap{"type": "boolean"}, "choices": arraySchema(schemaRef("CredentialChoice")), "configurationRevision": stringSchema(), "checkUpdatedAt": stringSchema()}, "binding", "stale", "choices", "configurationRevision", "checkUpdatedAt")
 	schemas["SecretTestResult"] = objectSchema(schemaMap{"result": stringSchema()}, "result")
@@ -36,13 +42,15 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		add(s.path+"/{id}", "put", "Replace metadata at the supplied revision", s.manage, s.name, "200", s.name+"Input", false, false)
 		add(s.path+"/{id}", "delete", "Remove unused metadata", s.manage, s.name, "200", "SecretRevision", false, false)
 		testScope := s.manage
+		testResult := "ProviderConnectionTest"
 		if s.path == referencesPath {
 			testScope += " and secrets.use"
+			testResult = "SecretTestResult"
 		}
-		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, "SecretTestResult", "200", "SecretRevision", false, false)
+		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, testResult, "200", "SecretRevision", false, false)
 	}
 	add(providersPath+"/profiles", "get", "List deployment profiles and capabilities", "secrets.read", "CredentialProfiles", "200", "", false, false)
-	add(providersPath+"/test", "post", "Verify a proposed provider profile", "secrets.providers.manage", "SecretTestResult", "200", "SecretProviderInput", false, false)
+	add(providersPath+"/test", "post", "Verify a proposed provider profile", "secrets.providers.manage", "ProviderConnectionTest", "200", "SecretProviderInput", false, false)
 	add(referencesPath+"/{id}/approve", "post", "Approve the current reference and provider revisions", "secrets.bindings.approve", "SecretReference", "200", "SecretRevision", false, false)
 	for _, base := range []string{providersPath, referencesPath} {
 		add(base+"/{id}/usages", "get", "List referencing checks", "secrets.read", "SecretUsages", "200", "", false, false)

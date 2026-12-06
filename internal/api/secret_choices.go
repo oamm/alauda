@@ -56,7 +56,7 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 	}
 	items := []referenceChoice{}
 	for _, entry := range entries {
-		dest, err := health.CredentialDestination(t, entry.Reference)
+		dest, err := a.runtime.CredentialDestination(t, entry.Reference)
 		if err == nil && entry.Authorize(a.runtime.Profiles[entry.Provider.Profile], dest) == nil {
 			ref := entry.Reference
 			items = append(items, referenceChoice{ref.ID, ref.Name, ref.Role, ref.Approval, dest.Operation, entry.Provider.Name, dest})
@@ -65,30 +65,36 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 	return items, nil
 }
 func (a secretAdmin) testDraft(w http.ResponseWriter, r *http.Request) {
-	var p secrets.Provider
-	if !adminDecode(w, r, &p) {
+	var input providerInput
+	if !adminDecode(w, r, &input) {
 		return
 	}
+	p := input.Provider
 	profile := a.runtime.Profiles[p.Profile]
-	if !p.Valid(profile) {
-		adminError(w, storage.ErrAdminInvalid)
+	if !a.prepareProvider(w, r, &p, profile, input.Credentials) {
 		return
 	}
-	if err := a.db.ValidateNetworkScope(r.Context(), p.Environment, health.All); adminError(w, err) {
-		return
+	ctx := r.Context()
+	if profile.Direct && p.ID != "" {
+		ctx = secrets.WithGuard(ctx, func() error {
+			live, err := a.db.SecretProvider(r.Context(), p.ID)
+			if err != nil || live.Revision != p.Revision {
+				return secrets.Code("SecretBindingRevisionMismatch")
+			}
+			return nil
+		})
 	}
-	p.ID = "draft"
+	if input.Credentials != nil {
+		ctx = secrets.WithDraftCredentials(ctx, *input.Credentials)
+	}
 	actor := adminActor(r)
 	event := secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: "draft", Environment: p.Environment, Source: "Core", Action: "secret.provider.test", Outcome: "Attempted"}
 	if adminError(w, a.db.SecretEvent(r.Context(), event)) {
 		return
 	}
-	err := a.runtime.Adapters[p.Profile].Verify(r.Context(), p, profile)
-	event.Outcome = "Passed"
-	if err != nil {
-		event.Outcome = string(secrets.Diagnostic(err))
-	}
+	result := a.verifyProvider(ctx, p)
+	event.Outcome = result.Result
 	if !adminError(w, a.db.SecretEvent(r.Context(), event)) {
-		writeJSON(w, 200, map[string]string{"result": event.Outcome})
+		writeJSON(w, 200, result)
 	}
 }

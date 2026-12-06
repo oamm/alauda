@@ -12,6 +12,10 @@ func Explain(code string) *DiagnosticDetail {
 	switch code {
 	case "SecretProviderUnavailable", "SecretProviderTimeout":
 		d = DiagnosticDetail{"SecretResolution", "Provider", "Check the provider availability and outbound HTTPS policy.", true}
+	case "ProviderCredentialsUnavailable":
+		d = DiagnosticDetail{"Authentication", "Provider", "Check the custody key and replace credentials for the approved scope if necessary.", false}
+	case "ProviderAuthenticationNotVerified":
+		d = DiagnosticDetail{"Authentication", "Information", "Token authentication and scope are not verified here. Test an approved individual reference to verify access.", false}
 	case "SecretProviderTlsInvalid":
 		d = DiagnosticDetail{"SecretResolution", "Transport", "Review the provider hostname, certificate chain and executor trust roots.", false}
 	case "SecretProviderDisabled", "SecretProviderConfigurationInvalid", "AuthenticationProfileUnavailable", "SecretProviderAuthenticationFailed":

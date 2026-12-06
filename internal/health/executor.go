@@ -36,14 +36,17 @@ type Target struct {
 }
 
 type TargetPolicy struct {
-	DNSNames       []string
-	TrustedRoots   *x509.CertPool // nil uses the executor's system trust store.
-	BoundaryOnly   bool
-	Provider       NetworkPolicyProvider
-	Networks       []string
-	Ports          []int
-	Concurrency    int
-	PerDestination int
+	CleartextCredentialGrants []CleartextCredentialGrant
+	MinimumTLSMode            string
+	MonitoringRoots           *x509.CertPool
+	DNSNames                  []string
+	TrustedRoots              *x509.CertPool // nil uses the executor's system trust store.
+	BoundaryOnly              bool
+	Provider                  NetworkPolicyProvider
+	Networks                  []string
+	Ports                     []int
+	Concurrency               int
+	PerDestination            int
 }
 
 type Executor struct {
@@ -52,6 +55,9 @@ type Executor struct {
 	dnsNames              map[string]bool
 	credentials           *CredentialRuntime
 	tlsRoots              *x509.CertPool
+	monitoringRoots       *x509.CertPool
+	minimumTLSMode        string
+	cleartextGrants       []CleartextCredentialGrant
 	boundaryOnly          bool
 	provider              NetworkPolicyProvider
 	deploymentFingerprint string
@@ -70,6 +76,7 @@ type Executor struct {
 }
 
 type execution struct {
+	tlsMode  string
 	tlsRoots *x509.CertPool
 	Target
 	ip          netip.Addr
@@ -84,6 +91,22 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 	e := &Executor{source: "Core", observer: "core", tlsRoots: policy.TrustedRoots, boundaryOnly: policy.BoundaryOnly, provider: policy.Provider, resolver: net.DefaultResolver, active: make(map[string]int), ports: make(map[int]bool), available: make(chan struct{}),
 		dialContext: (&net.Dialer{}).DialContext,
 		global:      make(chan struct{}, max(policy.Concurrency, 16)), perDestination: policy.PerDestination}
+	e.minimumTLSMode = policy.MinimumTLSMode
+	if e.minimumTLSMode == "" {
+		e.minimumTLSMode = TLSDisabled
+	}
+	e.invalidPolicy = TLSModeRank(e.minimumTLSMode) < 0
+	for _, grant := range policy.CleartextCredentialGrants {
+		if !grant.Valid() {
+			e.invalidPolicy = true
+			continue
+		}
+		e.cleartextGrants = append(e.cleartextGrants, grant)
+	}
+	e.monitoringRoots = policy.MonitoringRoots
+	if e.monitoringRoots == nil {
+		e.monitoringRoots = e.tlsRoots
+	}
 	if policy.Concurrency > 0 {
 		e.global = make(chan struct{}, policy.Concurrency)
 	}
@@ -248,6 +271,12 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	}
 	d.identify(target, config)
 	d.stage(stageConfig, "Passed", "", start)
+	if p.ID != "dns" {
+		d.tlsMode = effectiveTLSMode(p, config)
+		if d.objective == NetworkObjective {
+			d.tlsMode = TLSDisabled
+		}
+	}
 	if target.Source != "" && target.Source != e.source {
 		d.ExecutionSource = DiagnosticSource{Type: "Agent", Name: "Alauda Agent"}
 		result.Metadata["executionSource"], result.Metadata["observer"] = "Agent", ""
@@ -273,6 +302,20 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		d.stage(stage, "Denied", decision.ReasonCode, started)
 		fail(result, "policy_denied", "PolicyDenied", decision.Message, "Unknown")
 		return result
+	}
+	if d.tlsMode == TLSDisabled && d.objective == OperationalObjective && d.AuthenticationMode == "ExternalSecretProvider" {
+		if err := e.ValidateCleartextCredentialTarget(target); err != nil {
+			return deny(stageDestination, NetworkDecision{
+				DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: "health.cleartextCredentialGrants"},
+				Message:          err.Error(),
+			}, policyStart)
+		}
+	}
+	if err := e.ValidateTransport(check.Type, config); err != nil {
+		return deny(stageDestination, NetworkDecision{
+			DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: "health.minimumTLSMode"},
+			Message:          err.Error(),
+		}, policyStart)
 	}
 	unavailable := NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "PolicyUnavailable", Origin: "System"}, Message: "Current outbound policies are unavailable."}
 	snapshot, err := e.snapshot(ctx)
@@ -382,7 +425,11 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			original := target
 			// Preserve the configured port for revision comparison when a check overrides it.
 			original.Port = registeredPort
-			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: e.tlsRoots}
+			roots := e.monitoringRoots
+			if roots == nil {
+				roots = e.tlsRoots
+			}
+			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}
 			secrets.Metrics.Checks.Add(1)
 			e.authenticated(ctx, x, original, scope, candidates, binding, result)
 			if d.protocolDetected {
@@ -418,7 +465,11 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			d.stage(stageTLS, "NotApplicable", "", time.Time{})
 		}
 	}
-	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: e.tlsRoots}, result)
+	roots := e.monitoringRoots
+	if roots == nil {
+		roots = e.tlsRoots
+	}
+	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}, result)
 	d.protocolResult(p, result, started)
 	return result
 }
@@ -442,10 +493,6 @@ func (x execution) dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (x execution) tlsConfig() *tls.Config {
-	return &tls.Config{ServerName: strings.TrimSuffix(x.Address, "."), MinVersion: tls.VersionTLS12, RootCAs: x.tlsRoots}
-}
-
 func (x execution) traceTLS(ctx context.Context) context.Context {
 	var started time.Time
 	var handshake sync.Mutex
@@ -462,6 +509,12 @@ func (x execution) traceTLS(ctx context.Context) context.Context {
 
 func (x execution) secure(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
 	start := time.Now()
+	if x.Check.GetType() == v1.HealthCheckType_HEALTH_CHECK_TYPE_POSTGRES {
+		if err := postgresTLSRequest(conn); err != nil {
+			x.diag.tlsResult(start, err)
+			return nil, err
+		}
+	}
 	stream := tls.Client(conn, x.tlsConfig())
 	err := stream.HandshakeContext(ctx)
 	x.diag.tlsResult(start, err)
@@ -504,6 +557,8 @@ func networkError(err error, dns bool) (legacy, reason, message, state string) {
 	var record tls.RecordHeaderError
 	var alert tls.AlertError
 	switch {
+	case errors.Is(err, errPostgresTLSUnsupported):
+		return "tls_error", "TlsNotSupported", "The PostgreSQL server declined required TLS.", "Unknown"
 	case errors.Is(err, context.Canceled):
 		return "canceled", "ExecutionCancelled", "The check was canceled.", "Unknown"
 	case errors.Is(err, context.DeadlineExceeded) || socketErrorIs(err, syscall.ETIMEDOUT, 10060) || errors.As(err, &ne) && ne.Timeout():

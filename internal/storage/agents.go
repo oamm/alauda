@@ -14,34 +14,43 @@ import (
 )
 
 type AgentView struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Environment  string `json:"environmentId"`
-	Status       string `json:"administrativeStatus"`
-	Enrollment   string `json:"enrollment"`
-	Expires      int64  `json:"enrollmentExpires"`
-	Registered   int64  `json:"registeredAt"`
-	Heartbeat    int64  `json:"lastHeartbeat"`
-	Connectivity string `json:"connectivity"`
-	Readiness    string `json:"readiness"`
-	Host         string `json:"hostname"`
-	Arch         string `json:"architecture"`
-	Version      string `json:"version"`
-	Policy       string `json:"policyRevision"`
-	Revision     string `json:"configurationRevision"`
-	Executor     string `json:"executorId"`
-	LocalCheck   string `json:"localCheck"`
-	Check        string `json:"assignedCheck"`
+	ID                string                         `json:"id"`
+	Name              string                         `json:"name"`
+	Environment       string                         `json:"environmentId"`
+	Status            string                         `json:"administrativeStatus"`
+	Enrollment        string                         `json:"enrollment"`
+	Expires           int64                          `json:"enrollmentExpires"`
+	Registered        int64                          `json:"registeredAt"`
+	Heartbeat         int64                          `json:"lastHeartbeat"`
+	Connectivity      string                         `json:"connectivity"`
+	Readiness         string                         `json:"readiness"`
+	Host              string                         `json:"hostname"`
+	Arch              string                         `json:"architecture"`
+	Version           string                         `json:"version"`
+	Policy            string                         `json:"policyRevision"`
+	Revision          string                         `json:"configurationRevision"`
+	Executor          string                         `json:"executorId"`
+	LocalCheck        string                         `json:"localCheck"`
+	Check             string                         `json:"assignedCheck"`
+	IdentityMode      string                         `json:"identityMode"`
+	CertificateStatus string                         `json:"certificateStatus"`
+	Certificate       *agentwire.CertificateMetadata `json:"certificate,omitempty"`
+	RenewedAt         int64                          `json:"renewedAt,omitempty"`
+	RenewalOutcome    string                         `json:"renewalOutcome,omitempty"`
 }
 
-const agentColumns = "id,name,environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,'')"
+const agentColumns = "id,name,environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome"
 
 func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	var a AgentView
-	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check)
+	var pem, invitationResult string
+	var expires int64
+	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome)
 	a.Enrollment = "Pending"
 	now := time.Now().Unix()
 	switch {
+	case invitationResult == "EnrollmentTokenRevoked":
+		a.Enrollment = "Revoked"
 	case a.Registered != 0:
 		a.Enrollment = "Consumed"
 	case a.Status == "Revoked":
@@ -49,10 +58,29 @@ func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	case a.Expires <= now:
 		a.Enrollment = "Expired"
 	}
+	a.CertificateStatus = "Unknown"
+	if certs, e := agentwire.Certificates(pem, 1); e == nil {
+		metadata := agentwire.Metadata(certs[0])
+		a.Certificate = &metadata
+	}
+	switch {
+	case a.IdentityMode == agentwire.Legacy:
+		break
+	case a.Status == "Revoked":
+		a.CertificateStatus = "Revoked"
+	case a.Certificate != nil && expires <= now:
+		a.CertificateStatus = "Expired"
+	case a.Certificate != nil && expires <= now+7*86400:
+		a.CertificateStatus = "Expiring soon"
+	case a.Certificate != nil:
+		a.CertificateStatus = "Valid"
+	case a.Enrollment == "Pending":
+		a.CertificateStatus = "Pending enrollment"
+	}
 	a.Connectivity = "Never connected"
 	if a.Heartbeat != 0 {
 		a.Connectivity = "Offline"
-		if a.Heartbeat > now-60 && a.Status == "Enabled" {
+		if a.Heartbeat > now-60 && a.Status == "Enabled" && (a.IdentityMode == agentwire.Legacy || expires > now) {
 			a.Connectivity = "Online"
 		}
 	}
@@ -75,7 +103,7 @@ type AgentCounts struct {
 
 func (d *Database) AgentCounts(ctx context.Context) (c AgentCounts, e error) {
 	now := time.Now().Unix() - 60
-	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(*),COUNT(CASE WHEN status='Enabled' AND heartbeat>? THEN 1 END),COUNT(CASE WHEN heartbeat>0 AND (heartbeat<=? OR status<>'Enabled') THEN 1 END),COUNT(CASE WHEN heartbeat<=? OR readiness<>'Ready' OR status<>'Enabled' THEN 1 END) FROM monitoring_agents WHERE 1=1", "environment_id", []any{now, now, now})
+	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(*),COUNT(CASE WHEN status='Enabled' AND heartbeat>? AND (identity_mode='Legacy' OR certificate_expires>"+strconv.FormatInt(time.Now().Unix(), 10)+") THEN 1 END),COUNT(CASE WHEN heartbeat>0 AND heartbeat<=? THEN 1 END),COUNT(CASE WHEN heartbeat<=? OR readiness<>'Ready' OR status<>'Enabled' THEN 1 END) FROM monitoring_agents WHERE 1=1", "environment_id", []any{now, now, now})
 	e = d.QueryRow(ctx, q, args...).Scan(&c.Total, &c.Online, &c.Offline, &c.Restricted)
 	return
 }
@@ -152,8 +180,11 @@ func exactlyOne(res sql.Result, e error) error {
 	return e
 }
 func (d *Database) InviteAgent(ctx context.Context, actor AdminActor, id, name, env, hash string, expires int64) error {
+	return d.InviteAgentMode(ctx, actor, id, name, env, hash, expires, agentwire.Legacy)
+}
+func (d *Database) InviteAgentMode(ctx context.Context, actor AdminActor, id, name, env, hash string, expires int64, mode string) error {
 	return agentChange(ctx, d, actor, "AgentEnrollmentCreated", id, func(tx *Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_hash,enrollment_expires) SELECT ?,?,id,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL", id, name, hash, expires, env))
+		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_hash,enrollment_expires,identity_mode) SELECT ?,?,id,?,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL", id, name, hash, expires, mode, env))
 	})
 }
 func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in agentwire.Enrollment) (out agentwire.Identity, e error) {
@@ -162,7 +193,7 @@ func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in 
 		return
 	}
 	defer tx.Rollback()
-	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET enrollment_hash=NULL,registered=?,identity_hash=?,hostname=?,architecture=?,version=? WHERE enrollment_hash=? AND enrollment_expires>? AND status='Enabled' AND registered=0 RETURNING id,name,environment_id", time.Now().Unix(), identity, in.Host, in.Architecture, in.Version, invite, time.Now().Unix()).Scan(&out.ID, &out.Name, &out.Environment)
+	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET enrollment_hash=NULL,registered=?,identity_hash=?,hostname=?,architecture=?,version=? WHERE enrollment_hash=? AND enrollment_expires>? AND status='Enabled' AND registered=0 AND identity_mode='Legacy'"+activeAgentEnvironment+" RETURNING id,name,environment_id", time.Now().Unix(), identity, in.Host, in.Architecture, in.Version, invite, time.Now().Unix()).Scan(&out.ID, &out.Name, &out.Environment)
 	if e != nil {
 		return
 	}
@@ -173,13 +204,18 @@ func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in 
 	return
 }
 func (d *Database) AgentToken(ctx context.Context, identity, access string, expires int64) error {
-	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET access_hash=?,access_expires=?,sequence_no=0 WHERE identity_hash=? AND status='Enabled' AND EXISTS(SELECT 1 FROM environments WHERE id=monitoring_agents.environment_id AND enabled=TRUE AND deleted_at IS NULL)", access, expires, identity))
+	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET access_hash=?,access_expires=?,sequence_no=0 WHERE identity_hash=? AND identity_mode='Legacy' AND status='Enabled' AND EXISTS(SELECT 1 FROM environments WHERE id=monitoring_agents.environment_id AND enabled=TRUE AND deleted_at IS NULL)", access, expires, identity))
 }
 func (d *Database) AgentSession(ctx context.Context, hash string, seq int64) (AgentView, error) {
-	return scanAgent(d.QueryRow(ctx, "UPDATE monitoring_agents SET sequence_no=? WHERE access_hash=? AND sequence_no<? AND access_expires>? AND status='Enabled' AND EXISTS(SELECT 1 FROM environments WHERE id=monitoring_agents.environment_id AND enabled=TRUE AND deleted_at IS NULL) RETURNING "+agentColumns, seq, hash, seq, time.Now().Unix()))
+	return d.AgentSessionForCertificate(ctx, hash, seq, "")
+}
+
+func (d *Database) AgentSessionForCertificate(ctx context.Context, hash string, seq int64, fingerprint string) (AgentView, error) {
+	now := time.Now().Unix()
+	return scanAgent(d.QueryRow(ctx, "UPDATE monitoring_agents SET sequence_no=? WHERE access_hash=? AND sequence_no<? AND access_expires>? AND status='Enabled'"+activeAgentCertificate+activeAgentEnvironment+" RETURNING "+agentColumns, seq, hash, seq, now, fingerprint, fingerprint, now))
 }
 func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agentwire.Beat) error {
-	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=?,readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=? WHERE id=? AND access_hash=? AND status='Enabled'", time.Now().Unix(), b.Version, b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, id, access))
+	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=?,readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=? WHERE id=? AND access_hash=? AND status='Enabled'"+activeAgentEnvironment, time.Now().Unix(), b.Version, b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, id, access))
 }
 func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, status string) error {
 	if status != "Enabled" && status != "Disabled" && status != "Revoked" {
@@ -188,7 +224,7 @@ func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, sta
 	return agentChange(ctx, d, actor, "Agent"+status, id, func(tx *Tx) error {
 		q := "UPDATE monitoring_agents SET status=?,access_hash=NULL,readiness='Restricted'"
 		if status == "Revoked" {
-			q += ", enrollment_hash=NULL,revoked=" + strconv.FormatInt(time.Now().Unix(), 10)
+			q += ", enrollment_receipt=COALESCE(enrollment_hash,enrollment_receipt),invitation_result=CASE WHEN enrollment_hash IS NOT NULL THEN 'EnrollmentTokenRevoked' ELSE invitation_result END, enrollment_hash=NULL,staged_fingerprint=NULL,staged_key_fingerprint=NULL,staged_pem='',staged_until=0,revoked=" + strconv.FormatInt(time.Now().Unix(), 10)
 		}
 		if e := exactlyOne(tx.ExecContext(ctx, q+" WHERE id=? AND status<>'Revoked'", status, id)); e != nil {
 			return e
@@ -319,7 +355,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 	}
 	defer tx.Rollback()
 	var timeout int
-	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET next_due=? WHERE id=? AND status='Enabled' AND access_hash=? AND readiness='Ready' AND heartbeat>? AND local_check=? AND assigned_check=? AND config_rev=? AND policy_rev=? AND next_due<=? AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state='Leased' AND deadline>?) RETURNING local_timeout", now.Unix()+int64(c.Interval), a.ID, access, now.Unix()-60, def.ID, def.ID, rev, a.Policy, now.Unix(), a.ID, now.UnixMilli()).Scan(&timeout)
+	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET next_due=? WHERE id=? AND status='Enabled' AND access_hash=? AND readiness='Ready' AND heartbeat>? AND local_check=? AND assigned_check=? AND config_rev=? AND policy_rev=? AND next_due<=? AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state='Leased' AND deadline>?)"+activeAgentEnvironment+" RETURNING local_timeout", now.Unix()+int64(c.Interval), a.ID, access, now.Unix()-60, def.ID, def.ID, rev, a.Policy, now.Unix(), a.ID, now.UnixMilli()).Scan(&timeout)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -367,7 +403,7 @@ func (d *Database) CompleteAgent(ctx context.Context, a AgentView, access string
 	}
 	defer tx.Rollback()
 	// Serialize with revocation and assignment changes before accepting evidence.
-	if e = exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND access_hash=? AND assigned_check=? AND config_rev=? AND policy_rev=?", a.ID, access, c.Definition.ID, c.Definition.Revision(), a.Policy)); e != nil {
+	if e = exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND access_hash=? AND assigned_check=? AND config_rev=? AND policy_rev=?"+activeAgentEnvironment, a.ID, access, c.Definition.ID, c.Definition.Revision(), a.Policy)); e != nil {
 		return e
 	}
 	if e = validateAgentGrant(ctx, tx, c); e != nil {

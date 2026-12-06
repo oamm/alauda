@@ -4,9 +4,22 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestInvalidDeploymentYAMLDoesNotExposeScalarValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REGISTRY_CONFIG", path)
+	data := []byte("secretProviders:\n  authenticationProfiles:\n    - disabled: sensitive-canary\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil || strings.Contains(err.Error(), "sensitive-canary") {
+		t.Fatal("malformed YAML must fail without including its scalar values")
+	}
+}
 
 func TestDiscoveryInsightsConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -83,6 +96,50 @@ func TestValidateRejectsDisabledAuthOutsideDev(t *testing.T) {
 	cfg.Auth.Enabled = false
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("expected disabled auth to be rejected outside dev mode")
+	}
+}
+
+func TestAgentEnvironmentRequiresAuthenticatedTLS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("health:\n  allowedPorts: [6379]\nagents:\n  enabled: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REGISTRY_CONFIG", path)
+	t.Setenv("REGISTRY_DEV_MODE", "true")
+	t.Setenv("REGISTRY_AUTH_ENABLED", "true")
+	t.Setenv("REGISTRY_AGENTS_ENABLED", "true")
+	t.Setenv("REGISTRY_AGENTS_CORE_URL", "https://core.example.test:9700")
+	t.Setenv("REGISTRY_TLS_CERT", "core.pem")
+	t.Setenv("REGISTRY_TLS_KEY", "core-key.pem")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Agents.Enabled || cfg.Agents.CoreURL != "https://core.example.test:9700" ||
+		cfg.Server.TLSCert != "core.pem" || cfg.Server.TLSKey != "core-key.pem" {
+		t.Fatal("agent environment did not override launcher settings")
+	}
+	if len(cfg.Health.AllowedPorts) != 1 || cfg.Health.AllowedPorts[0] != 6379 {
+		t.Fatal("agent environment changed the configured network policy")
+	}
+
+	for _, tc := range []struct {
+		name, variable, value string
+	}{
+		{"plaintext origin", "REGISTRY_AGENTS_CORE_URL", "http://core.example.test:9700"},
+		{"missing origin", "REGISTRY_AGENTS_CORE_URL", ""},
+		{"missing certificate", "REGISTRY_TLS_CERT", ""},
+		{"missing key", "REGISTRY_TLS_KEY", ""},
+		{"authentication disabled", "REGISTRY_AUTH_ENABLED", "false"},
+		{"invalid activation flag", "REGISTRY_AGENTS_ENABLED", "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.variable, tc.value)
+			if _, err := Load(); err == nil {
+				t.Fatal("invalid agent configuration was accepted")
+			}
+		})
 	}
 }
 

@@ -82,6 +82,7 @@ const (
 )
 
 type diagnosticRun struct {
+	tlsMode                                 string
 	objective, providerID, operationalState string
 	protocolDetected, networkOnly           bool
 	Diagnostic
@@ -173,11 +174,11 @@ func (d *diagnosticRun) recordDNS(start time.Time, result *v1.HealthResult) {
 func (d *diagnosticRun) protocolResult(p provider, result *v1.HealthResult, start time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if p.VerificationLevel == "Network" {
+	if p.VerificationLevel == "Network" || d.objective == NetworkObjective || d.objective == SecureObjective {
 		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
 		return
 	}
-	if d.Stages[stageTCP].Status != "Passed" {
+	if d.Stages[stageTCP].Status != "Passed" || d.Stages[stageTLS].ReasonCode != "" {
 		return
 	}
 	if !d.protocolStarted.IsZero() {
@@ -248,7 +249,7 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 		d.RecommendedActionCode = "ReviewDns"
 	case "AuthenticationRequired":
 		d.RecommendedActionCode = "ReviewAuthenticationRequirements"
-	case "ProtocolMismatch", "ProtocolTimeout", "InvalidProtocolResponse", "UnsupportedHealthProtocol", "UnexpectedHttpStatus", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "CertificateExpiring":
+	case "ProtocolMismatch", "ProtocolTimeout", "InvalidProtocolResponse", "UnsupportedHealthProtocol", "UnexpectedHttpStatus", "TlsNotSupported", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "CertificateExpiring":
 		d.RecommendedActionCode = "ReviewProtocol"
 	case "InvalidConfiguration":
 		d.RecommendedActionCode = "ReviewConfiguration"

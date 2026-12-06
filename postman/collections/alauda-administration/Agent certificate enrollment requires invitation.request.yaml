@@ -1,0 +1,18 @@
+$kind: http-request
+name: Reject certificate enrollment without an invitation
+order: 2720
+method: POST
+url: '{{baseUrl}}/agent/v1/certificates/enroll'
+auth:
+  type: noauth
+headers:
+  - key: Alauda-Protocol
+    value: '1'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Configured HTTPS machine API rejects anonymous enrollment", () => {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.text()).to.include("EnrollmentTokenInvalid");
+      });

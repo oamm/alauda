@@ -181,7 +181,14 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 		t.Fatal("provider leaked across executor filter")
 	}
 	req("GET", providersPath+"/profiles", nil, 200, nil)
-	req("POST", providersPath+"/test", provider, 200, nil)
+	var verification secrets.ConnectionTest
+	req("POST", providersPath+"/test", provider, 200, &verification)
+	if verification.Result != "Passed" || verification.VerifiedAt.IsZero() || len(verification.Stages) != 7 ||
+		verification.Stages[1].Status != "Passed" || verification.Stages[3].Status != "Passed" ||
+		verification.Stages[4].Status != "Passed" || verification.Stages[5].Status != "Passed" ||
+		verification.Stages[6].Status != "Not executed" || gets.Load() != 1 {
+		t.Fatalf("connection verification did not preserve transport evidence or performed a secret read: %+v", verification)
+	}
 	req("POST", providersPath+"/"+provider.ID+"/test", map[string]any{"revision": provider.Revision - 1}, 409, nil)
 	req("POST", providersPath+"/"+provider.ID+"/test", map[string]any{"revision": provider.Revision}, 200, nil)
 	req("GET", providersPath+"/"+provider.ID+"/usages", nil, 200, nil)

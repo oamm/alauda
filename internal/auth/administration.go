@@ -20,7 +20,7 @@ func administrationScope(method, path string) Scope {
 			return "agents.read"
 		case strings.HasSuffix(path, "/assignment") || strings.HasSuffix(path, "/test"):
 			return "agents.assign"
-		case strings.HasSuffix(path, "/enrollments"):
+		case strings.HasSuffix(path, "/enrollments") || strings.HasSuffix(path, "/enrollment"):
 			return "agents.enroll"
 		case strings.HasSuffix(path, "/revoke"):
 			return "agents.revoke"

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -149,4 +150,46 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	}
 	f.want(t, 200, "POST", agentsAPI+"/"+invitation.ID+"/revoke", f.token, 0, nil, nil)
 	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
+
+	managed := newCertificateFixture(t, config.AgentCertificatesConfig{Managed: true}, fixtureCustodyKey)
+	managed.initialize(t)
+	put("fixture-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: managed.server.Certificate().Raw}))
+	managedInvitation := managed.inviteManaged(t)
+	cli(managedInvitation.EnrollmentToken+"\n", "enroll", "--core", managed.server.URL, "--token-stdin")
+	managedInfo := func() storage.AgentView {
+		t.Helper()
+		a, err := managed.db.Agent(ctx, managedInvitation.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	until(func() bool { a := managedInfo(); return a.Connectivity == "Online" && a.Certificate != nil })
+	original := managedInfo().Certificate.Fingerprint
+	// Open the renewal window in this disposable fixture while keeping the
+	// signed certificates valid and exercising the real daemon path.
+	if _, err := managed.db.Exec(ctx, "UPDATE monitoring_agents SET renewal_at=1 WHERE id=?", managedInvitation.ID); err != nil {
+		t.Fatal(err)
+	}
+	sudo("", "systemctl", "stop", "alauda-agent")
+	sudo("", "-u", "alauda-agent", "python3", "-c", `
+import json, os, pathlib, tempfile
+path = pathlib.Path("/var/lib/alauda-agent/identity/core.json")
+with path.open() as file:
+    identity = json.load(file)
+identity["renewalAt"] = 1
+with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as replacement:
+    json.dump(identity, replacement)
+    replacement.flush()
+    os.fsync(replacement.fileno())
+os.replace(replacement.name, path)
+`)
+	sudo("", "systemctl", "start", "alauda-agent")
+	until(func() bool {
+		a := managedInfo()
+		return a.Certificate != nil && a.Certificate.Fingerprint != original && a.RenewedAt > 0 && a.Connectivity == "Online"
+	})
+	managed.want(t, 200, "POST", agentsAPI+"/"+managedInvitation.ID+"/revoke", managed.token, 0, nil, nil)
+	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
+
 }

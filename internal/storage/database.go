@@ -19,7 +19,8 @@ import (
 
 	"github.com/company/service-registry/internal/config"
 	"github.com/google/uuid"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -43,7 +44,49 @@ func NewDatabase(ctx context.Context, dbPath string) (*Database, error) {
 }
 
 func Open(ctx context.Context, cfg config.StorageConfig) (*Database, error) {
+	if cfg.Provider == "postgres" {
+		return openPostgres(ctx, cfg.Connection)
+	}
 	return newStorage(ctx, cfg.Provider, cfg.Connection, cfg.BusyTimeout)
+}
+
+func openPostgres(ctx context.Context, connection string) (*Database, error) {
+	u, err := url.Parse(connection)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return nil, errors.New("invalid PostgreSQL connection URL")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	mode := q.Get("sslmode")
+	if err != nil || len(q["sslmode"]) != 1 || (mode != "disable" && mode != "require" && mode != "verify-ca" && mode != "verify-full") {
+		return nil, errors.New("PostgreSQL requires an explicit, non-opportunistic sslmode")
+	}
+	if mode == "disable" {
+		// pgx processes CA options even when sslmode is disable. An explicit
+		// empty value prevents ambient PGSSL* settings from loading files.
+		for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslnegotiation"} {
+			q.Set(key, "")
+		}
+		u.RawQuery = q.Encode()
+	}
+	options, err := pgx.ParseConfig(u.String())
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL connection or certificate configuration")
+	}
+	encrypted := mode != "disable"
+	if (options.TLSConfig != nil) != encrypted {
+		return nil, errors.New("PostgreSQL driver transport does not match sslmode")
+	}
+	for _, fallback := range options.Fallbacks {
+		if (fallback.TLSConfig != nil) != encrypted {
+			return nil, errors.New("PostgreSQL fallback violates sslmode")
+		}
+	}
+	db := stdlib.OpenDB(*options)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, errors.New("PostgreSQL connection failed; verify the server, certificates and identity")
+	}
+	return &Database{db: db, provider: "postgres"}, nil
 }
 
 func NewStorage(ctx context.Context, provider, connection string) (*Database, error) {

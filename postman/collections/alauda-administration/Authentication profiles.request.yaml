@@ -1,0 +1,25 @@
+$kind: http-request
+name: Read deployment authentication profiles
+order: 2500
+method: GET
+url: '{{baseUrl}}/api/v1/settings/secret-providers/profiles'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Authorized inventory read succeeds", () => pm.response.to.have.status(200));
+      pm.test("Deployment metadata is separate from profiles available to Core", () => {
+        const reply = pm.response.json();
+        pm.expect(reply.profiles).to.be.an("array");
+        pm.expect(reply.items).to.be.an("array");
+        pm.expect(reply.directProfiles).to.be.an("array");
+        pm.expect(reply.directProfiles).to.be.empty;
+        const allowed = new Set(["id", "name", "type", "authenticationMethod", "endpoint",
+          "allowedEnvironments", "allowedProjects", "allowedProviderEnvironments", "allowedSecretPaths",
+          "source", "executionScope", "status", "reason", "usable", "direct"]);
+        for (const meta of reply.profiles) {
+          for (const key of Object.keys(meta)) pm.expect(allowed.has(key), key).to.be.true;
+          pm.expect(meta.executionScope).to.equal("Core");
+        }
+        for (const item of reply.items) pm.expect(item.usable).to.be.true;
+      });

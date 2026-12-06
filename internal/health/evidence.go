@@ -27,6 +27,7 @@ type Evidence struct {
 	Code                   string   `json:"diagnosticCode"`
 	AuthenticationRequired bool     `json:"authenticationRequired"`
 	TLSValidation          string   `json:"tlsValidation"`
+	TLSMode                string   `json:"tlsMode,omitempty"`
 }
 
 // Definition advertises capabilities of the actual probe, not the endpoint kind.
@@ -38,7 +39,7 @@ func objectives(p provider) []string {
 		return []string{NetworkObjective, SecureObjective}
 	}
 	out := []string{NetworkObjective}
-	if p.ID == "http" || p.ID == "https" || p.ID == "redis" || p.ID == "grpc" {
+	if p.ID == "http" || p.ID == "https" || configurableTLS(p.ID) {
 		out = append(out, SecureObjective)
 	}
 	if p.VerificationLevel != "Network" {
@@ -64,15 +65,7 @@ func defaultObjective(p provider) string {
 }
 
 func tlsEnabled(p provider, config map[string]string) bool {
-	switch p.ID {
-	case "tls", "https":
-		return true
-	case "http":
-		return config["scheme"] == "https"
-	case "redis", "grpc":
-		return config["tls"] != "false"
-	}
-	return false
+	return effectiveTLSMode(p, config) != TLSDisabled
 }
 
 func validateObjective(p provider, data map[string]string) error {
@@ -123,7 +116,7 @@ func (d *diagnosticRun) evidence(result *v1.HealthResult) Evidence {
 	if objective == "" {
 		objective = LegacyObjective
 	}
-	e := Evidence{Objective: objective, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: "Unknown", Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status}
+	e := Evidence{Objective: objective, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: "Unknown", Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status, TLSMode: d.tlsMode}
 	add := func(level string) { e.Capabilities = append(e.Capabilities, level); e.Level = level }
 	if d.Stages[stageDNS].Status == "Passed" {
 		add("DNS")

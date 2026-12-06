@@ -31,7 +31,7 @@ func TestCredentialUseIsBoundToTheOperation(t *testing.T) {
 			}
 			target := Target{ServiceID: "svc", EnvironmentID: "dev", Address: "service.example", Port: 8443, Path: tc.path, Check: &v1.HealthCheck{Type: ParseProviderType(tc.provider), Metadata: metadata}}
 			dest := secrets.Destination{Service: target.ServiceID, Environment: target.EnvironmentID, Source: "Core", Host: target.Address, Port: 8443, Protocol: tc.protocol, Operation: tc.operation, Database: tc.database, Path: tc.path}
-			_, err := CredentialDestination(target, secrets.Reference{Destination: dest})
+			_, err := (&CredentialRuntime{}).CredentialDestination(target, secrets.Reference{Destination: dest})
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)

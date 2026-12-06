@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -19,14 +20,18 @@ import (
 )
 
 type Profile struct {
+	Direct               bool     `yaml:"direct,omitempty" json:"-"`
 	Environments         []string `yaml:"allowedEnvironments,omitempty" json:"-"`
 	Projects             []string `yaml:"allowedProjects,omitempty" json:"-"`
 	Paths                []string `yaml:"allowedSecretPaths,omitempty" json:"-"`
 	ProviderEnvironments []string `yaml:"allowedProviderEnvironments,omitempty" json:"-"`
 	ID                   string   `yaml:"id" json:"id"`
+	Name                 string   `yaml:"name,omitempty" json:"-"`
+	Disabled             bool     `yaml:"disabled,omitempty" json:"-"`
 	Type                 string   `yaml:"type" json:"type"`
 	Method               string   `yaml:"authenticationMethod" json:"authenticationMethod"`
 	Endpoint             string   `yaml:"allowedProviderUrl" json:"endpoint"`
+	AccessTokenEnv       string   `yaml:"accessTokenEnvironmentVariable,omitempty" json:"-"`
 	ClientIDEnv          string   `yaml:"clientIdEnvironmentVariable" json:"-"`
 	ClientSecretEnv      string   `yaml:"clientSecretEnvironmentVariable" json:"-"`
 }
@@ -35,6 +40,9 @@ var nameRE = regexp.MustCompile("^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
 var envRE = regexp.MustCompile("^ALAUDA_INFISICAL_[A-Z0-9_]{1,80}$")
 
 func (p Profile) Valid() bool {
+	if len(p.Name) > 100 || strings.ContainsAny(p.Name, "\r\n\t\x00") {
+		return false
+	}
 	u, e := url.Parse(p.Endpoint)
 	if e != nil || u.Host == "" || strings.HasSuffix(u.Host, ":") || strings.HasSuffix(u.Hostname(), ".") {
 		return false
@@ -57,10 +65,37 @@ func (p Profile) Valid() bool {
 			return false
 		}
 	}
-	return e == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && address.ValidateHost(u.Hostname()) == nil && p.Endpoint == "https://"+u.Host && nameRE.MatchString(p.ID) && p.Method == "UniversalAuth" && p.Type == "Infisical" && envRE.MatchString(p.ClientIDEnv) && envRE.MatchString(p.ClientSecretEnv) && p.ClientIDEnv != p.ClientSecretEnv
+	validOrigin := u.Scheme == "https" && u.User == nil && u.Hostname() != "" && address.ValidateHost(u.Hostname()) == nil && p.Endpoint == "https://"+u.Host && nameRE.MatchString(p.ID) && p.Type == "Infisical"
+	if !validOrigin {
+		return false
+	}
+	if p.Direct {
+		return (p.Method == "UniversalAuth" || p.Method == "TokenAuth") && p.ClientIDEnv == "" && p.ClientSecretEnv == "" && p.AccessTokenEnv == "" &&
+			len(p.Environments) > 0 && len(p.Projects) > 0 && len(p.ProviderEnvironments) > 0 && len(p.Paths) > 0
+	}
+	if p.Method == "TokenAuth" {
+		return envRE.MatchString(p.AccessTokenEnv) && p.ClientIDEnv == "" && p.ClientSecretEnv == ""
+	}
+	return p.Method == "UniversalAuth" && p.AccessTokenEnv == "" && envRE.MatchString(p.ClientIDEnv) && envRE.MatchString(p.ClientSecretEnv) && p.ClientIDEnv != p.ClientSecretEnv
+}
+func (p Profile) CredentialsConfigured() bool {
+	if p.Method == "TokenAuth" {
+		return (Credentials{AccessToken: os.Getenv(p.AccessTokenEnv)}).Valid(p.Method)
+	}
+	return strings.TrimSpace(os.Getenv(p.ClientIDEnv)) != "" && strings.TrimSpace(os.Getenv(p.ClientSecretEnv)) != ""
+}
+func (p Profile) AllowsProviderEnvironment(environment string) bool {
+	return nameRE.MatchString(environment) && (len(p.ProviderEnvironments) == 0 || slices.Contains(p.ProviderEnvironments, environment))
 }
 func (p Profile) Stamp() string {
-	return Digest([]any{p.ID, p.Type, p.Method, p.Endpoint, p.ClientIDEnv, p.ClientSecretEnv, p.Environments, p.Projects, p.Paths, p.ProviderEnvironments})
+	fields := []any{p.ID, p.Type, p.Method, p.Endpoint, p.ClientIDEnv, p.ClientSecretEnv, p.Environments, p.Projects, p.Paths, p.ProviderEnvironments}
+	if p.Direct {
+		fields = append(fields, "direct")
+	}
+	if p.Method == "TokenAuth" && !p.Direct {
+		fields = append(fields, p.AccessTokenEnv)
+	}
+	return Digest(fields)
 }
 func Digest(v any) string {
 	b, _ := json.Marshal(v)
@@ -76,24 +111,28 @@ type Lifecycle struct {
 }
 type Provider struct {
 	Lifecycle
-	Type         string     `json:"providerType"`
-	Method       string     `json:"authenticationMethod"`
-	LastSuccess  *time.Time `json:"lastSuccessfulAt,omitempty"`
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	Description  string     `json:"description"`
-	Profile      string     `json:"profileId"`
-	Endpoint     string     `json:"endpoint"`
-	Environment  string     `json:"environmentId"`
-	Project      string     `json:"projectId"`
-	Path         string     `json:"pathScope"`
-	Source       string     `json:"executionSource"`
-	Enabled      bool       `json:"enabled"`
-	Timeout      int        `json:"timeoutSeconds"`
-	Retries      int        `json:"maxRetries"`
-	Revision     int64      `json:"revision"`
-	VerifiedAt   *time.Time `json:"lastVerifiedAt,omitempty"`
-	Verification string     `json:"verification,omitempty"`
+	CredentialSource    string     `json:"credentialSource,omitempty"`
+	CredentialEnvelope  string     `json:"-"`
+	ReferenceCount      int        `json:"referenceCount"`
+	Type                string     `json:"providerType"`
+	Method              string     `json:"authenticationMethod"`
+	LastSuccess         *time.Time `json:"lastSuccessfulAt,omitempty"`
+	ID                  string     `json:"id"`
+	Name                string     `json:"name"`
+	Description         string     `json:"description"`
+	Profile             string     `json:"profileId"`
+	Endpoint            string     `json:"endpoint"`
+	Environment         string     `json:"environmentId"`
+	Project             string     `json:"projectId"`
+	ProviderEnvironment string     `json:"providerEnvironment,omitempty"`
+	Path                string     `json:"pathScope"`
+	Source              string     `json:"executionSource"`
+	Enabled             bool       `json:"enabled"`
+	Timeout             int        `json:"timeoutSeconds"`
+	Retries             int        `json:"maxRetries"`
+	Revision            int64      `json:"revision"`
+	VerifiedAt          *time.Time `json:"lastVerifiedAt,omitempty"`
+	Verification        string     `json:"verification,omitempty"`
 }
 
 func validPath(s string) bool {
@@ -111,6 +150,19 @@ func validPath(s string) bool {
 	return true
 }
 func (p Provider) Valid(profile Profile) bool {
+	if profile.Direct {
+		if p.CredentialSource != "Direct" || !profile.AllowsProviderEnvironment(p.ProviderEnvironment) {
+			return false
+		}
+	} else if p.CredentialSource != "" && p.CredentialSource != "Deployment" {
+		return false
+	}
+	if (p.Type != "" && p.Type != profile.Type) || (p.Method != "" && p.Method != profile.Method) {
+		return false
+	}
+	if profile.Disabled || p.ProviderEnvironment != "" && !profile.AllowsProviderEnvironment(p.ProviderEnvironment) {
+		return false
+	}
 	if len(profile.Environments) > 0 && !slices.Contains(profile.Environments, p.Environment) || len(profile.Projects) > 0 && !slices.Contains(profile.Projects, p.Project) {
 		return false
 	}
@@ -165,6 +217,9 @@ type Reference struct {
 }
 
 func (r Reference) Valid(p Provider) bool {
+	if p.ProviderEnvironment != "" && r.ProviderEnvironment != p.ProviderEnvironment {
+		return false
+	}
 	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Environment == p.Environment && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (r.Destination.Protocol != "https" || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
 }
 
@@ -188,7 +243,7 @@ func (e Entry) Authorize(profile Profile, dest Destination) error {
 		return Code("SecretReferenceDisabled")
 	case !e.Provider.Valid(profile):
 		return Code("AuthenticationProfileUnavailable")
-	case len(profile.ProviderEnvironments) > 0 && !slices.Contains(profile.ProviderEnvironments, e.Reference.ProviderEnvironment):
+	case !profile.AllowsProviderEnvironment(e.Reference.ProviderEnvironment):
 		return Code("SecretBindingDenied")
 	case !e.Reference.Valid(e.Provider) || e.Reference.Destination != dest:
 		return Code("SecretBindingDenied")

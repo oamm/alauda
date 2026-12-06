@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,15 @@ import (
 const agentsAPI = settingsAPI + "/agents"
 
 func agentBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	return boundedAgentBody(w, r, v, 4096)
+}
+
+func agentCertificateBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	return boundedAgentBody(w, r, v, 24576)
+}
+
+func boundedAgentBody(w http.ResponseWriter, r *http.Request, v any, maximum int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maximum))
 	dec.DisallowUnknownFields()
 	if dec.Decode(v) != nil || dec.Decode(new(any)) != io.EOF {
 		publicError(w, 400, "invalid_payload", "Invalid agent protocol message.", nil)
@@ -44,6 +53,15 @@ func agentPermissions(r *http.Request) map[string]bool {
 func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor) {
 	origin, originErr := agentwire.Origin(cfg.Agents.CoreURL)
 	enabled := cfg.Agents.Enabled && originErr == nil && cfg.Auth.Enabled
+	certificates := newAgentCertificates(db, cfg.Agents.Certificates)
+	if cfg.Agents.Enabled {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := db.RecordAgentCertificateDeployment(ctx, certificates.config.Managed, certificates.config.ExternalCAFile != "", certificates.externalFingerprints,
+			int(certificates.lifetime.Hours()), int(certificates.renewal.Hours()), certificates.minutes); err != nil {
+			slog.Warn("Agent certificate deployment audit unavailable")
+		}
+		cancel()
+	}
 	manage := func(pattern string, handler http.HandlerFunc) {
 		admin.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -64,6 +82,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			handler(w, r)
 		})
 	}
+	certificates.registerAdmin(manage, enabled)
 	manage("GET "+agentsAPI, func(w http.ResponseWriter, r *http.Request) {
 		size, offset, ok := adminPage(w, r)
 		if !ok {
@@ -80,7 +99,16 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			next = strconv.Itoa(offset + size)
 		}
 		if !adminError(w, e) {
-			writeJSON(w, 200, map[string]any{"agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "permissions": agentPermissions(r)})
+			modes := []string{agentwire.Legacy}
+			if enabled && r.TLS != nil && agentPermissions(r)["enroll"] {
+				if status, _ := certificates.canIssue(r, time.Now()); status == "Active" || status == "Expiring soon" {
+					modes = append(modes, agentwire.Managed)
+				}
+				if certificates.externalRoots != nil {
+					modes = append(modes, agentwire.External)
+				}
+			}
+			writeJSON(w, 200, map[string]any{"certificateModes": modes, "enrollmentMinutes": certificates.minutes, "agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "permissions": agentPermissions(r)})
 		}
 	})
 	manage("POST "+agentsAPI+"/enrollments", func(w http.ResponseWriter, r *http.Request) {
@@ -88,14 +116,16 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			Name          string
 			EnvironmentID string
 			Minutes       int
+			Mode          string
+			Certificate   string
 		}
-		if !agentBody(w, r, &in) {
+		if !agentCertificateBody(w, r, &in) {
 			return
 		}
-		if in.Minutes == 0 {
-			in.Minutes = 15
+		if in.Mode == "" {
+			in.Mode = agentwire.Legacy
 		}
-		if !agentwire.Label.MatchString(in.Name) || !agentwire.ID(in.EnvironmentID) || in.Minutes < 1 || in.Minutes > 15 {
+		if !agentwire.Label.MatchString(in.Name) || !agentwire.ID(in.EnvironmentID) {
 			adminError(w, storage.ErrAdminInvalid)
 			return
 		}
@@ -104,13 +134,42 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			adminError(w, storage.ErrAdminPermission)
 			return
 		}
+		id := uuid.NewString()
+		now := time.Now()
+		maximum := 15
+		switch in.Mode {
+		case agentwire.Managed:
+			if !certificates.issuanceReady(w, r, now) {
+				return
+			}
+			maximum = certificates.minutes
+		case agentwire.External:
+			cert, err := certificates.externalCertificate(in.Certificate, now)
+			if certificateError(w, err) {
+				return
+			}
+			if !adminError(w, db.RegisterExternalAgent(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, cert, now.Unix())) {
+				writeJSON(w, 201, map[string]string{"id": id})
+			}
+			return
+		case agentwire.Legacy:
+		default:
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
+		if in.Minutes == 0 {
+			in.Minutes = maximum
+		}
+		if in.Minutes < 1 || in.Minutes > maximum || in.Certificate != "" {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
 		token, hash, e := auth.NewToken()
 		if adminError(w, e) {
 			return
 		}
-		id := uuid.NewString()
-		expires := time.Now().Add(time.Duration(in.Minutes) * time.Minute).Unix()
-		if !adminError(w, db.InviteAgent(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, hash, expires)) {
+		expires := now.Add(time.Duration(in.Minutes) * time.Minute).Unix()
+		if !adminError(w, db.InviteAgentMode(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, hash, expires, in.Mode)) {
 			writeJSON(w, 201, map[string]any{"id": id, "enrollmentToken": token, "expiresAt": expires})
 		}
 	})
@@ -222,6 +281,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	if !enabled {
 		return
 	}
+	certificateSlots := make(chan struct{}, 8)
 	limit := newRateLimitMiddleware(config.RateLimitConfig{Enabled: true, RequestsPerMinute: 120, Burst: 30})
 	root.Handle(agentwire.Prefix, limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -234,13 +294,60 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			return
 		}
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || len(token) != 46 {
+		hasToken := ok && len(token) == 46
+		ctx := r.Context()
+		path := strings.TrimPrefix(r.URL.Path, agentwire.Prefix)
+		now := time.Now()
+
+		certificateOperation := strings.HasPrefix(path, "certificates/")
+		if certificateOperation {
+			select {
+			case certificateSlots <- struct{}{}:
+				defer func() { <-certificateSlots }()
+			default:
+				w.WriteHeader(429)
+				return
+			}
+		}
+		if path == "certificates/enroll" {
+			if !hasToken {
+				rejectAgentEnrollment(w, r, http.StatusUnauthorized, "EnrollmentTokenInvalid", "")
+				return
+			}
+			certificates.enroll(w, r, auth.HashToken(token), now)
+			return
+		}
+		var peer storage.AgentCertificatePeer
+		var fingerprint string
+		if certificateOperation || len(r.TLS.PeerCertificates) != 0 {
+			var e error
+			peer, fingerprint, e = certificates.peer(r, now)
+			if e != nil {
+				http.Error(w, "Invalid agent certificate", 401)
+				return
+			}
+			if peer.Status == "Revoked" {
+				http.Error(w, "AgentIdentityRevoked", 410)
+				return
+			}
+			if peer.Status != "Enabled" {
+				http.Error(w, "AgentDisabled", 403)
+				return
+			}
+			if certificateOperation {
+				certificates.certificateOperation(w, r, path, peer, fingerprint, now)
+				return
+			}
+			if !peer.Active {
+				http.Error(w, "Invalid agent certificate", 401)
+				return
+			}
+		}
+		if !hasToken && !(fingerprint != "" && (path == "auth/status" || path == "auth/token")) {
 			http.Error(w, "Invalid identity", 401)
 			return
 		}
 		hash := auth.HashToken(token)
-		ctx := r.Context()
-		path := strings.TrimPrefix(r.URL.Path, agentwire.Prefix)
 		reject := func(e error) bool {
 			if errors.Is(e, sql.ErrNoRows) {
 				slog.WarnContext(ctx, "Agent authentication or replay rejected", "operation", "agent protocol")
@@ -251,11 +358,15 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		}
 		switch path {
 		case "enroll":
+			if fingerprint != "" {
+				w.WriteHeader(401)
+				return
+			}
 			var in agentwire.Enrollment
 			if !agentBody(w, r, &in) {
 				return
 			}
-			if !agentwire.Label.MatchString(in.Host) || in.Architecture != "amd64" && in.Architecture != "arm64" || !agentwire.Label.MatchString(in.Version) {
+			if !validAgentEnrollment(in) {
 				adminError(w, storage.ErrAdminInvalid)
 				return
 			}
@@ -271,8 +382,12 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			writeJSON(w, 201, id)
 			return
 		case "auth/status":
+			if fingerprint != "" {
+				w.WriteHeader(204)
+				return
+			}
 			var id string
-			e := db.QueryRow(ctx, "SELECT a.id FROM monitoring_agents a JOIN environments e ON e.id=a.environment_id WHERE a.identity_hash=? AND a.status='Enabled' AND e.enabled=TRUE AND e.deleted_at IS NULL", hash).Scan(&id)
+			e := db.QueryRow(ctx, "SELECT a.id FROM monitoring_agents a JOIN environments e ON e.id=a.environment_id WHERE a.identity_hash=? AND a.identity_mode='Legacy' AND a.status='Enabled' AND e.enabled=TRUE AND e.deleted_at IS NULL", hash).Scan(&id)
 			if !reject(e) {
 				w.WriteHeader(204)
 			}
@@ -283,8 +398,12 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				return
 			}
 			expires := time.Now().Add(2 * time.Minute).Unix()
-			e = db.AgentToken(ctx, hash, verifier, expires)
-			if errors.Is(e, sql.ErrNoRows) {
+			if fingerprint != "" {
+				e = db.AgentCertificateToken(ctx, peer.ID, fingerprint, verifier, expires, now.Unix())
+			} else {
+				e = db.AgentToken(ctx, hash, verifier, expires)
+			}
+			if fingerprint == "" && errors.Is(e, sql.ErrNoRows) {
 				var status string
 				if db.QueryRow(ctx, "SELECT status FROM monitoring_agents WHERE identity_hash=?", hash).Scan(&status) == nil && status == "Revoked" {
 					http.Error(w, "AgentIdentityRevoked", 410)
@@ -301,7 +420,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			http.Error(w, "Invalid sequence", 401)
 			return
 		}
-		a, e := db.AgentSession(ctx, hash, seq)
+		a, e := db.AgentSessionForCertificate(ctx, hash, seq, fingerprint)
 		if reject(e) {
 			return
 		}

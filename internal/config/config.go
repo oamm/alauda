@@ -1,11 +1,14 @@
 package config
 
 import (
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/company/service-registry/internal/agentwire"
 	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
@@ -22,8 +26,9 @@ import (
 // Config represents the registry configuration
 type Config struct {
 	Agents struct {
-		Enabled bool   `yaml:"enabled"`
-		CoreURL string `yaml:"coreUrl"`
+		Enabled      bool                    `yaml:"enabled"`
+		CoreURL      string                  `yaml:"coreUrl"`
+		Certificates AgentCertificatesConfig `yaml:"certificates"`
 	} `yaml:"agents"`
 	SecretProviders struct {
 		EnableDevelopmentResolution bool              `yaml:"enableDevelopmentResolution"`
@@ -82,14 +87,19 @@ type ServerConfig struct {
 
 // StorageConfig represents storage configuration
 type StorageConfig struct {
-	Provider    string        `yaml:"provider"`
-	Connection  string        `yaml:"connectionString"`
-	Path        string        `yaml:"path"`
-	BusyTimeout time.Duration `yaml:"busyTimeout"`
+	PostgresMinimumTLSMode string        `yaml:"postgresMinimumTLSMode"`
+	Provider               string        `yaml:"provider"`
+	Connection             string        `yaml:"connectionString"`
+	Path                   string        `yaml:"path"`
+	BusyTimeout            time.Duration `yaml:"busyTimeout"`
 }
 
 // HealthConfig represents health check configuration
 type HealthConfig struct {
+	MinimumTLSMode            string                            `yaml:"minimumTLSMode"`
+	TLSRootCAFile             string                            `yaml:"tlsRootCAFile"`
+	CleartextCredentialGrants []health.CleartextCredentialGrant `yaml:"cleartextCredentialGrants"`
+	monitoringRoots           *x509.CertPool
 	AllowedDNSNames           []string      `yaml:"allowedDnsNames"`
 	AllowedNetworksAsBoundary bool          `yaml:"allowedNetworksAsBoundary"`
 	AllowedNetworks           []string      `yaml:"allowedNetworks"`
@@ -161,7 +171,7 @@ func Load() (*Config, error) {
 			return nil, err
 		}
 		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, err
+			return nil, errors.New("invalid deployment YAML; check its syntax and field types")
 		}
 		var legacyStorage struct {
 			Health struct {
@@ -169,7 +179,7 @@ func Load() (*Config, error) {
 			} `yaml:"health"`
 		}
 		if err := yaml.Unmarshal(data, &legacyStorage); err != nil {
-			return nil, err
+			return nil, errors.New("invalid health retention configuration in deployment YAML")
 		}
 		cfg.Health.ResultRetentionExplicit = legacyStorage.Health.RetentionHours != nil
 	}
@@ -182,6 +192,22 @@ func Load() (*Config, error) {
 	}
 	if addr := os.Getenv("REGISTRY_ADDRESS"); addr != "" {
 		cfg.Server.Address = addr
+	}
+	if cert := os.Getenv("REGISTRY_TLS_CERT"); cert != "" {
+		cfg.Server.TLSCert = cert
+	}
+	if key := os.Getenv("REGISTRY_TLS_KEY"); key != "" {
+		cfg.Server.TLSKey = key
+	}
+	if enabled := os.Getenv("REGISTRY_AGENTS_ENABLED"); enabled != "" {
+		parsed, err := strconv.ParseBool(enabled)
+		if err != nil {
+			return nil, errors.New("REGISTRY_AGENTS_ENABLED must be a boolean")
+		}
+		cfg.Agents.Enabled = parsed
+	}
+	if origin := os.Getenv("REGISTRY_AGENTS_CORE_URL"); origin != "" {
+		cfg.Agents.CoreURL = origin
 	}
 	if logLevel := os.Getenv("REGISTRY_LOG_LEVEL"); logLevel != "" {
 		cfg.Server.LogLevel = logLevel
@@ -196,6 +222,9 @@ func Load() (*Config, error) {
 	}
 	if provider := os.Getenv("ALAUDA_STORAGE_PROVIDER"); provider != "" {
 		cfg.Storage.Provider = provider
+	}
+	if mode := os.Getenv("ALAUDA_POSTGRES_MINIMUM_TLS_MODE"); mode != "" {
+		cfg.Storage.PostgresMinimumTLSMode = mode
 	}
 	if connection := os.Getenv("ALAUDA_DATABASE_URL"); connection != "" {
 		cfg.Storage.Connection = unwrapEnvValue(connection)
@@ -288,10 +317,14 @@ func postgresConnectionFromEnvironment(fallback string) string {
 	host := "localhost"
 	port := "5432"
 	database := "registry"
-	sslmode := "disable"
+	sslmode := "verify-full"
 
 	if parsed != nil && isPostgresURL(fallback) {
-		query = parsed.Query()
+		var err error
+		query, err = url.ParseQuery(parsed.RawQuery)
+		if err != nil {
+			return fallback
+		}
 		if parsed.User != nil {
 			user = parsed.User.Username()
 			if value, ok := parsed.User.Password(); ok {
@@ -306,9 +339,6 @@ func postgresConnectionFromEnvironment(fallback string) string {
 		}
 		if path := strings.TrimPrefix(parsed.Path, "/"); path != "" {
 			database = path
-		}
-		if value := parsed.Query().Get("sslmode"); value != "" {
-			sslmode = value
 		}
 	}
 
@@ -328,7 +358,9 @@ func postgresConnectionFromEnvironment(fallback string) string {
 		database = value
 	}
 	if value := os.Getenv("ALAUDA_POSTGRES_SSLMODE"); value != "" {
-		sslmode = value
+		query.Set("sslmode", value)
+	} else if !query.Has("sslmode") {
+		query.Set("sslmode", sslmode)
 	}
 
 	connection := &url.URL{
@@ -340,7 +372,6 @@ func postgresConnectionFromEnvironment(fallback string) string {
 	if password != "" {
 		connection.User = url.UserPassword(user, password)
 	}
-	query.Set("sslmode", sslmode)
 	connection.RawQuery = query.Encode()
 	return connection.String()
 }
@@ -357,6 +388,11 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	if c.Agents.Certificates.Managed {
+		if _, _, _, err := c.Agents.Certificates.Policy(); err != nil {
+			return err
+		}
+	}
 	if c.Agents.Enabled {
 		if _, e := agentwire.Origin(c.Agents.CoreURL); e != nil || c.Server.TLSKey == "" || c.Server.TLSCert == "" || !c.Auth.Enabled {
 			return fmt.Errorf("agents require a trusted HTTPS origin, server TLS key and certificate, and authentication")
@@ -382,16 +418,6 @@ func (c *Config) Validate() error {
 	}
 	if c.SecretProviders.EnableDevelopmentResolution && (!c.Server.DevMode || !c.Auth.Enabled) {
 		return fmt.Errorf("Core credential resolution requires authenticated development mode")
-	}
-	seenProfiles := map[string]bool{}
-	for _, p := range c.SecretProviders.AuthenticationProfiles {
-		if !p.Valid() || seenProfiles[p.ID] {
-			return fmt.Errorf("invalid or duplicate deployment secret authentication profile")
-		}
-		seenProfiles[p.ID] = true
-	}
-	if len(seenProfiles) > 0 && !c.Auth.Enabled && c.Server.DevMode {
-		return fmt.Errorf("secret authentication profiles require authenticated API access")
 	}
 	for _, name := range c.Health.AllowedDNSNames {
 		host, err := address.NormalizeHost(name)
@@ -461,6 +487,25 @@ func (c *Config) Validate() error {
 	if c.Health.WorkerCount <= 0 {
 		return fmt.Errorf("health.workerCount must be positive")
 	}
+	if c.Health.MinimumTLSMode != "" && health.TLSModeRank(c.Health.MinimumTLSMode) < 0 {
+		return errors.New("health.minimumTLSMode must be disable, require, verify-ca or verify-full")
+	}
+	for _, grant := range c.Health.CleartextCredentialGrants {
+		if !grant.Valid() {
+			return errors.New("health.cleartextCredentialGrants requires an exact Redis or PostgreSQL target and reference")
+		}
+	}
+	if c.Health.TLSRootCAFile != "" {
+		certs, err := os.ReadFile(c.Health.TLSRootCAFile)
+		if err != nil {
+			return errors.New("cannot read the deployment CA for Health Checks")
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(certs) {
+			return errors.New("Health Check deployment CA must contain PEM certificates")
+		}
+		c.Health.monitoringRoots = roots
+	}
 	if c.Health.CheckInterval <= 0 {
 		return fmt.Errorf("health.checkInterval must be positive")
 	}
@@ -526,7 +571,7 @@ func defaultConfig() *Config {
 			Enabled:        true,
 			OTLPEndpoint:   "http://localhost:4317",
 			ServiceName:    "registry",
-			ServiceVersion: buildinfo.Version,
+			ServiceVersion: buildinfo.Current().Version,
 		},
 		Alerts: AlertsConfig{
 			Enabled:    true,
@@ -551,19 +596,45 @@ func defaultConfig() *Config {
 
 // ValidateStorageTransport is applied by server and administrative database entry points.
 func (c *Config) ValidateStorageTransport() error {
-	if c.Server.DevMode || c.Storage.Provider != "postgres" {
+	if c.Storage.Provider != "postgres" {
 		return nil
 	}
 	u, err := url.Parse(c.Storage.Connection)
 	if err != nil || u == nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Hostname() == "" {
-		return fmt.Errorf("production PostgreSQL requires an explicit connection URL")
+		return errors.New("PostgreSQL requires an explicit TCP connection URL")
 	}
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q["sslmode"]) != 1 || q.Get("sslmode") != "verify-full" {
-		return fmt.Errorf("production PostgreSQL requires sslmode=verify-full")
+	levels := []string{"disable", "require", "verify-ca", "verify-full"}
+	minimum := c.Storage.PostgresMinimumTLSMode
+	if minimum == "" {
+		minimum = "verify-full"
+		if c.Server.DevMode {
+			minimum = "disable"
+		}
+	}
+	floor := slices.Index(levels, minimum)
+	if floor < 0 {
+		return errors.New("storage.postgresMinimumTLSMode must be disable, require, verify-ca or verify-full")
+	}
+	mode := q.Get("sslmode")
+	if err != nil || len(q["sslmode"]) != 1 || slices.Index(levels, mode) < 0 {
+		return errors.New("PostgreSQL requires exactly one explicit sslmode: disable, require, verify-ca or verify-full")
+	}
+	if slices.Index(levels, mode) < floor {
+		return fmt.Errorf("PostgreSQL sslmode is below the deployment minimum of %s", minimum)
+	}
+	if q.Get("sslrootcert") == "system" && mode != "verify-full" {
+		return errors.New("PostgreSQL sslrootcert=system requires sslmode=verify-full")
+	}
+	if mode == "disable" {
+		for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslnegotiation"} {
+			if q.Get(key) != "" {
+				return errors.New("PostgreSQL certificate and TLS negotiation options require an encrypted sslmode")
+			}
+		}
 	}
 	password, _ := u.User.Password()
-	if password == "change-me" || password == "dev_password" {
+	if !c.Server.DevMode && (password == "change-me" || password == "dev_password" || q.Get("password") == "change-me" || q.Get("password") == "dev_password") {
 		return fmt.Errorf("production database credentials must be provisioned by the deployment")
 	}
 	return nil

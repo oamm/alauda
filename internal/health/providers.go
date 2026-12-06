@@ -49,6 +49,7 @@ var httpFields = []Field{
 	{Key: "expectedStatus", Label: "Expected status", Default: "200-299"},
 	{Key: "expectedBody", Label: "Expected body fragment"},
 }
+var tlsModeField = Field{Key: TLSModeKey, Label: "TLS mode", Options: tlsModes, Default: TLSVerifyFull}
 var tlsField = Field{Key: "tls", Label: "Transport security", Options: []string{"true", "false"}, Default: "true"}
 
 func definition(id, typ, name, category, level, description string, interval int, run func(context.Context, execution, *v1.HealthResult), fields ...Field) provider {
@@ -62,9 +63,9 @@ func definition(id, typ, name, category, level, description string, interval int
 var providers = []provider{
 	definition("http", "HTTP", "REST API (HTTP)", "Applications", "Functional", "Checks an HTTP health endpoint and optional response marker.", 15, probeHTTP, httpFields...),
 	definition("https", "HTTPS", "REST API (HTTPS)", "Applications", "Functional", "Checks an HTTPS health endpoint with verified TLS.", 15, probeHTTP, httpFields...),
-	definition("grpc", "GRPC_HEALTH", "gRPC Service", "Applications", "Functional", "Calls the standard gRPC Health Check and expects SERVING.", 15, probeGRPC, Field{Key: "serviceName", Label: "Health service name"}, tlsField),
-	definition("redis", "REDIS", "Redis", "Databases", "Protocol", "Sends PING and expects PONG. An authentication challenge confirms a response, without validating PING.", 30, probeRedis, tlsField),
-	definition("postgres", "POSTGRES", "PostgreSQL", "Databases", "Protocol", "Validates the native SSL negotiation response before authentication.", 30, probePostgres),
+	definition("grpc", "GRPC_HEALTH", "gRPC Service", "Applications", "Functional", "Calls the standard gRPC Health Check and expects SERVING.", 15, probeGRPC, Field{Key: "serviceName", Label: "Health service name"}, tlsField, tlsModeField),
+	definition("redis", "REDIS", "Redis", "Databases", "Protocol", "Sends PING and expects PONG. An authentication challenge confirms a response, without validating PING.", 30, probeRedis, tlsField, tlsModeField),
+	definition("postgres", "POSTGRES", "PostgreSQL", "Databases", "Protocol", "Validates the PostgreSQL protocol or TLS without sending credentials.", 30, probePostgres, tlsModeField),
 	definition("sql-server", "SQL_SERVER", "SQL Server", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
 	definition("mysql", "MYSQL", "MySQL / MariaDB", "Databases", "Protocol", "Inspects the initial server handshake. No credentials or queries are sent.", 30, probeMySQL),
 	definition("mongodb", "MONGODB", "MongoDB", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
@@ -132,6 +133,10 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	p, ok := providerFor(typ)
 	if !ok {
 		return &ConfigurationError{"type", "unsupported health check provider"}
+	}
+	if mode, present := data[TLSModeKey]; present &&
+		(!configurableTLS(p.ID) || TLSModeRank(mode) < 0 || data["tls"] != "") {
+		return &ConfigurationError{TLSModeKey, "Select one supported TLS mode."}
 	}
 	if err := validateObjective(p, data); err != nil {
 		return err

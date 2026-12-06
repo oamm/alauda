@@ -17,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/address"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -135,7 +136,7 @@ func matchHTTPStatus(raw string, code int) bool {
 
 func probeGRPC(ctx context.Context, x execution, result *v1.HealthResult) {
 	scheme := "https"
-	if x.Check.Metadata["tls"] == "false" {
+	if x.tlsMode == TLSDisabled {
 		scheme = "http"
 	}
 	host := net.JoinHostPort(x.Address, strconv.Itoa(int(x.Port)))
@@ -228,7 +229,7 @@ var errProtocol = errors.New("unexpected protocol response")
 var errAuthentication = errors.New("server authentication required")
 
 func probeRedis(ctx context.Context, x execution, result *v1.HealthResult) {
-	readProtocol(ctx, x, result, x.Check.Metadata["tls"] != "false", func(conn net.Conn) error {
+	readProtocol(ctx, x, result, x.tlsMode != TLSDisabled, func(conn net.Conn) error {
 		if _, err := io.WriteString(conn, "*1\r\n$4\r\nPING\r\n"); err != nil {
 			return err
 		}
@@ -253,6 +254,18 @@ func probeRedis(ctx context.Context, x execution, result *v1.HealthResult) {
 }
 
 func probePostgres(ctx context.Context, x execution, result *v1.HealthResult) {
+	if x.tlsMode != TLSDisabled {
+		readProtocol(ctx, x, result, true, func(net.Conn) error {
+			x.diag.detected()
+			return nil
+		})
+		return
+	}
+	if x.Check.Metadata[TLSModeKey] == TLSDisabled {
+		readProtocol(ctx, x, result, false, probePostgresStartup)
+		return
+	}
+	// Preserve the legacy PostgreSQL SSL capability check when no mode exists.
 	readProtocol(ctx, x, result, false, func(conn net.Conn) error {
 		var request [8]byte
 		binary.BigEndian.PutUint32(request[:4], 8)
@@ -270,6 +283,36 @@ func probePostgres(ctx context.Context, x execution, result *v1.HealthResult) {
 		x.diag.detected()
 		return nil
 	})
+}
+
+func probePostgresStartup(conn net.Conn) error {
+	client := pgproto3.NewFrontend(conn, conn)
+	client.SetMaxBodyLen(4096)
+	// This fixed identifier is never a credential. Stop at the first startup
+	// response and never send a password or execute a query.
+	client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber,
+		Parameters: map[string]string{"user": "alauda_health_probe", "database": "postgres"}})
+	if err := client.Flush(); err != nil {
+		return err
+	}
+	msg, err := client.Receive()
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return err
+		}
+		return errProtocol
+	}
+	switch msg := msg.(type) {
+	case *pgproto3.AuthenticationOk:
+		return nil
+	case *pgproto3.AuthenticationCleartextPassword, *pgproto3.AuthenticationMD5Password, *pgproto3.AuthenticationSASL, *pgproto3.AuthenticationGSS:
+		return errAuthentication
+	case *pgproto3.ErrorResponse:
+		if len(msg.Code) == 5 && msg.Message != "" && (msg.Severity == "FATAL" || msg.SeverityUnlocalized == "FATAL") {
+			return nil
+		}
+	}
+	return errProtocol
 }
 
 func probeMySQL(ctx context.Context, x execution, result *v1.HealthResult) {

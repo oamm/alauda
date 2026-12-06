@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
@@ -261,6 +262,42 @@ func buildPublicOpenAPI() schemaMap {
 		paths[path].(schemaMap)[method] = op
 	}
 	addSecretContracts(schemas, add)
+	mergeStatusSchema := func(base, extension schemaMap) schemaMap {
+		properties := base["properties"].(schemaMap)
+		for key, value := range extension["properties"].(schemaMap) {
+			properties[key] = value
+		}
+		required, _ := base["required"].([]string)
+		extra, _ := extension["required"].([]string)
+		return objectSchema(properties, append(required, extra...)...)
+	}
+	schemas["PublicServiceStatus"] = mergeStatusSchema(dtoSchema(reflect.TypeOf(statusOverview{})), dtoSchema(reflect.TypeOf(publicStatusDTO{})))
+	internalSchema := mergeStatusSchema(dtoSchema(reflect.TypeOf(statusOverview{})), dtoSchema(reflect.TypeOf(internalStatusDTO{})))
+	internalItem := mergeStatusSchema(dtoSchema(reflect.TypeOf(storage.StatusItem{})), dtoSchema(reflect.TypeOf(storage.InternalStatusItem{})))
+	internalSchema["properties"].(schemaMap)["items"] = arraySchema(internalItem)
+	schemas["InternalServiceStatus"] = internalSchema
+	schemas["PublicStatusSettings"] = dtoSchema(reflect.TypeOf(storage.PublicStatusSettings{}))
+	schemas["StatusVisibility"] = dtoSchema(reflect.TypeOf(storage.StatusVisibility{}))
+	add(publicStatusPath, "get", "Read the explicitly published Service Status", "", "PublicServiceStatus", "200", "", false, false)
+	publicStatusOp := paths[publicStatusPath].(schemaMap)["get"].(schemaMap)
+	publicStatusOp["security"] = []any{}
+	delete(publicStatusOp, "x-capability")
+	publicStatusOp["description"] = "Available anonymously when enabled. Uses the configured history range and accepts no query parameters. Responses are not cacheable."
+	add(internalStatusPath, "get", "Read Service Status within the authenticated scope", "health.read", "InternalServiceStatus", "200", "", false, false)
+	paths[internalStatusPath].(schemaMap)["get"].(schemaMap)["parameters"] = []any{
+		queryParameter("days", false, schemaMap{"type": "integer", "enum": []int{7, 30, 90}}),
+		queryParameter("environmentId", false, stringSchema()), queryParameter("categoryId", false, stringSchema()),
+		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 160}),
+	}
+	add(statusSettingsPath, "get", "Read Public Status Page settings", "admin", "PublicStatusSettings", "200", "", false, false)
+	add(statusSettingsPath, "put", "Update Public Status Page settings with revision control", "admin", "PublicStatusSettings", "200", "PublicStatusSettings", false, false)
+	add(statusSettingsPath+"/preview", "get", "Preview the published projection as an administrator", "admin", "PublicServiceStatus", "200", "", false, false)
+	add(statusSettingsPath+"/checks/{id}", "get", "Read an existing check's status visibility", "admin", "StatusVisibility", "200", "", false, false)
+	add(statusSettingsPath+"/checks/{id}", "put", "Change visibility or approve public publication at the current check revision", "admin", "StatusVisibility", "200", "StatusVisibility", false, false)
+
+	schemas["ApplicationBuild"] = dtoSchema(reflect.TypeOf(buildinfo.Info{}))
+	add("/version", "get", "Read the running Core build identity", "read", "ApplicationBuild", "200", "", false, false)
+	paths["/version"].(schemaMap)["get"].(schemaMap)["description"] = "Requires authentication and read scope. Returns build metadata only."
 	add("/api/v1/services", "get", "List Services", "registry.read", "Services", "200", "", false, true)
 	add("/api/v1/health/status", "get", "Read current Service and Instance health snapshot", "health.read", "HealthStatusSnapshot", "200", "", false, false)
 	paths["/api/v1/health/status"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{queryParameter("environment", false, key)}
@@ -268,7 +305,7 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
 	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
 	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
-	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "minimumTLSMode": stringSchema(), "cleartextAuthenticationProtocols": arraySchema(stringSchema()), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
 	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
 	schemas["HealthEvidence"] = dtoSchema(reflect.TypeOf(health.Evidence{}))
 	schemas["HealthEvidence"].(schemaMap)["description"] = "Evidence obtained during execution. Check outcome evaluates the requested objective. Operational health is assessed independently. Legacy results without evidence omit this object."

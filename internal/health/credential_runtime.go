@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,14 +19,43 @@ import (
 )
 
 type CredentialRuntime struct {
-	Store    secrets.Store
-	Profiles map[string]secrets.Profile
-	Adapters map[string]secrets.Adapter
+	cleartextGrants []CleartextCredentialGrant
+	minimumTLSMode  string
+	Store           secrets.Store
+	Profiles        map[string]secrets.Profile
+	Adapters        map[string]secrets.Adapter
 }
 
-func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) { e.credentials = r }
+func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
+	if r != nil {
+		r.cleartextGrants = e.cleartextGrants
+		r.minimumTLSMode = e.minimumTLSMode
+	}
+	e.credentials = r
+}
 func (e *Executor) SupportsCredentials() bool {
 	return e.credentials != nil && len(e.credentials.Adapters) > 0
+}
+
+func secretProviderScope(p secrets.Provider, origin *url.URL) ConnectionScope {
+	port := 443
+	if origin.Port() != "" {
+		port, _ = strconv.Atoi(origin.Port())
+	}
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.Environment, ServiceID: "secret-provider:" + p.ID, Source: "Core"}
+}
+
+// CheckProviderPolicy validates the known destination without resolving DNS or dialing.
+func (e *Executor) CheckProviderPolicy(ctx context.Context, p secrets.Provider) error {
+	u, err := url.Parse(p.Endpoint)
+	if err != nil || e.provider == nil || u.Scheme != "https" || u.Hostname() == "" {
+		return secrets.Code("SecretBindingDenied")
+	}
+	d, err := e.EvaluatePolicy(ctx, secretProviderScope(p, u))
+	if err != nil || d.Decision == "Denied" {
+		return secrets.Code("SecretBindingDenied")
+	}
+	return nil
 }
 
 // Provider traffic has its own HTTPS policy scope. Every request obtains a fresh
@@ -42,18 +72,21 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		if err != nil || host != u.Hostname() || portText != u.Port() && !(u.Port() == "" && port == 443) || e.provider == nil {
 			return nil, secrets.Code("SecretBindingDenied")
 		}
-		scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(host), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.Environment, ServiceID: "secret-provider:" + p.ID, Source: "Core"}
+		scope := secretProviderScope(p, u)
 		ip, _ := netip.ParseAddr(host)
 		snapshot, err := e.snapshot(ctx)
 		if err != nil || e.evaluate(scope, ip, snapshot, time.Now()).Decision == "Denied" {
+			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			return nil, secrets.Code("SecretBindingDenied")
 		}
 		ips := []netip.Addr{ip}
 		if !ip.IsValid() {
 			ips, err = e.resolver.LookupNetIP(ctx, "ip", host+".")
 			if err != nil || len(ips) == 0 {
+				secrets.MarkConnectionStage(ctx, secrets.TestDNS, "Failed")
 				return nil, secrets.Code("SecretProviderUnavailable")
 			}
+			secrets.MarkConnectionStage(ctx, secrets.TestDNS, "Passed")
 		}
 		authorize := func() error {
 			if err := ctx.Err(); err != nil {
@@ -71,18 +104,25 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 			return secrets.Revalidate(ctx)
 		}
 		if err := authorize(); err != nil {
+			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			return nil, err
 		}
+		secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Passed")
 		raw, err := address.DialPinned(ctx, e.dialContext, net.JoinHostPort(ips[0].Unmap().String(), portText))
 		if err != nil {
+			secrets.MarkConnectionStage(ctx, secrets.TestTCP, "Failed")
 			return nil, err
 		}
+		secrets.MarkConnectionStage(ctx, secrets.TestTCP, "Passed")
 		conn := tls.Client(raw, transport.TLSClientConfig)
 		if err := conn.HandshakeContext(ctx); err != nil {
+			secrets.MarkConnectionStage(ctx, secrets.TestTLS, "Failed")
 			raw.Close()
 			return nil, err
 		}
+		secrets.MarkConnectionStage(ctx, secrets.TestTLS, "Passed")
 		if err := authorize(); err != nil {
+			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			conn.Close()
 			return nil, err
 		}
@@ -95,10 +135,10 @@ func CredentialFingerprint(t Target) string {
 }
 
 // Verify the full scope derived from the registered target and fixed operation.
-func CredentialDestination(t Target, ref secrets.Reference) (secrets.Destination, error) {
+func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Reference) (secrets.Destination, error) {
 	d := ref.Destination
 	p, ok := providerFor(t.Check.GetType())
-	if !ok || t.Check.Metadata[ObjectiveKey] != OperationalObjective || t.Check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
+	if !ok || (p.ID != "redis" && p.ID != "postgres" && p.ID != "http" && p.ID != "https") || t.Check.Metadata[ObjectiveKey] != OperationalObjective || t.Check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
 		return d, secrets.Code("SecretBindingDenied")
 	}
 	source := t.Source
@@ -109,9 +149,16 @@ func CredentialDestination(t Target, ref secrets.Reference) (secrets.Destination
 	if source != "Core" || source != d.Source || t.ServiceID != d.Service || t.EnvironmentID != d.Environment || strings.ToLower(t.Address) != d.Host || port != d.Port || !d.Valid() {
 		return d, secrets.Code("SecretBindingDenied")
 	}
+	mode := effectiveTLSMode(p, t.Check.Metadata)
+	if mode != TLSVerifyFull && (mode != TLSDisabled || t.Check.Metadata[TLSModeKey] != TLSDisabled || TLSModeRank(r.minimumTLSMode) > TLSModeRank(TLSDisabled) ||
+		!slices.ContainsFunc(r.cleartextGrants, func(g CleartextCredentialGrant) bool {
+			return g.matches(t, p.ID, int32(port)) && g.ReferenceID == ref.ID && g.ReferenceRevision == ref.Revision
+		})) {
+		return d, secrets.Code("InsecureTransportDenied")
+	}
 	switch p.ID {
 	case "redis":
-		if !tlsEnabled(p, t.Check.Metadata) || d.Protocol != "redis" {
+		if d.Protocol != "redis" {
 			return d, secrets.Code("InsecureTransportDenied")
 		}
 	case "postgres":
@@ -151,7 +198,7 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		if err != nil {
 			return entry, secrets.Code("SecretAccessDenied")
 		}
-		dest, err := CredentialDestination(t, entry.Reference)
+		dest, err := r.CredentialDestination(t, entry.Reference)
 		if err != nil {
 			return entry, err
 		}
@@ -301,16 +348,15 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if d.Protocol == "postgres" {
-		if err = postgresTLSRequest(conn); err != nil {
-			credentialFail(result, secrets.Code("InsecureTransportDenied"))
+	var stream net.Conn = conn
+	if x.tlsMode != TLSDisabled {
+		stream, err = x.secure(ctx, conn)
+		if err != nil {
+			networkFailure(result, err)
 			return
 		}
-	}
-	stream, err := x.secure(ctx, conn)
-	if err != nil {
-		networkFailure(result, err)
-		return
+	} else {
+		x.diag.stage(stageTLS, "NotApplicable", "", time.Time{})
 	}
 	started = time.Now()
 	key, err := resolve(entries.credential)

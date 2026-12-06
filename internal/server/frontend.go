@@ -44,6 +44,10 @@ func isFrontendRoute(urlPath string) bool {
 	if path.Ext(urlPath) != "" {
 		return false
 	}
+	switch urlPath {
+	case "/status", "/status/", "/service-status", "/service-status/", "/agents", "/agents/":
+		return true
+	}
 	root := strings.Split(strings.Trim(urlPath, "/"), "/")[0]
 	switch root {
 	case "dashboard", "services", "environments", "health", "incidents", "alerts", "security", "settings", "events":

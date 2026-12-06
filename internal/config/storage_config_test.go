@@ -30,7 +30,7 @@ func TestStorageSelection(t *testing.T) {
 		{name: "invalid provider takes precedence", provider: "invalid", host: "pg.example", wantError: "unsupported storage provider"},
 		{name: "missing explicit PostgreSQL configuration", provider: "postgres", wantError: "requires an explicit connection"},
 		{name: "incompatible URL", provider: "sqlite", connection: "postgres://db.example/registry", wantError: "SQLite requires a database file path"},
-		{name: "external authentication without inline password", provider: "postgres", host: "pg.example", wantProvider: "postgres", wantConnection: "postgres://registry@pg.example:5432/registry?sslmode=disable"},
+		{name: "external authentication without inline password", provider: "postgres", host: "pg.example", wantProvider: "postgres", wantConnection: "postgres://registry@pg.example:5432/registry?sslmode=verify-full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configPath := filepath.Join(t.TempDir(), "config.yaml")

@@ -160,7 +160,9 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 		return 0, unavailable
 	}
 	c.seq++
-	r.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	r.Header.Set("Alauda-Protocol", agentwire.Protocol)
 	r.Header.Set("Alauda-Sequence", strconv.FormatInt(c.seq, 10))
 	r.Header.Set("Content-Type", "application/json")
@@ -169,12 +171,25 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 		return 0, unavailable
 	}
 	defer resp.Body.Close()
-	if path == "auth/token" && resp.StatusCode == 410 {
+	if resp.StatusCode == 410 {
 		return 410, revoked
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == 401 {
 			c.expires = 0
+		}
+		if path == "certificates/enroll" {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+			switch strings.TrimSpace(string(body)) {
+			case "EnrollmentTokenInvalid", "EnrollmentTokenExpired", "EnrollmentTokenRevoked", "EnrollmentTokenConsumed", "EnrollmentTokenUnavailable", "AgentDisabled":
+				return resp.StatusCode, errors.New(strings.TrimSpace(string(body)))
+			}
+			if resp.StatusCode == 503 {
+				return 503, errors.New("Managed certificate authority unavailable")
+			}
+			if resp.StatusCode == 400 {
+				return 400, errors.New("Certificate signing request or enrollment metadata rejected")
+			}
 		}
 		return resp.StatusCode, unavailable
 	}
@@ -321,34 +336,64 @@ func run(ctx context.Context) error {
 	}
 	defer lock.Close()
 	var c *channel
-	var current string
+	var current localIdentity
+	var retryRenewal time.Time
+	renewalDelay := time.Second
 	var beat time.Time
 	delay := time.Second
 	for ctx.Err() == nil {
-		var id agentwire.Identity
-		if readFile(identity, false, &id) != nil {
-			c = nil
-			current = ""
-			sleep(ctx, 3*time.Second)
-			continue
-		}
-		if current != id.ID || c == nil {
+		var id localIdentity
+		if err := readFile(identity, false, &id); err != nil {
 			if c != nil {
 				c.client.CloseIdleConnections()
 			}
-			c, e = newChannel(id.Core)
-			if e != nil {
-				return e
+			if !os.IsNotExist(err) {
+				fmt.Fprintln(os.Stderr, "Agent local identity is unreadable")
 			}
-			current = id.ID
-			beat = time.Time{}
+			c = nil
+			current = localIdentity{}
+			sleep(ctx, 3*time.Second)
+			continue
 		}
-		e = c.auth(ctx, id)
+		if current != id || c == nil {
+			if c != nil {
+				c.client.CloseIdleConnections()
+			}
+			c, e = id.channel()
+			if e != nil {
+				fmt.Fprintln(os.Stderr, "Agent local identity or Core trust is unavailable")
+				sleep(ctx, 10*time.Second)
+				continue
+			}
+			current = id
+			e = nil
+			beat = time.Time{}
+			retryRenewal = time.Time{}
+			renewalDelay = time.Second
+		}
+		if id.Mode == agentwire.Managed && id.RenewalAt > 0 && time.Now().Unix() >= id.RenewalAt && time.Now().After(retryRenewal) {
+			_, err := renewIdentity(ctx, c, id)
+			switch {
+			case err == nil:
+				fmt.Println("Agent certificate renewed")
+				continue
+			case errors.Is(err, revoked):
+				e = revoked
+			default:
+				fmt.Fprintln(os.Stderr, "Agent certificate renewal unavailable; keeping the installed identity")
+				renewalDelay = min(5*time.Minute, max(5*time.Second, renewalDelay*2))
+				retryRenewal = time.Now().Add(renewalDelay + time.Duration(rand.Int64N(int64(renewalDelay/4))))
+			}
+		}
+		if !errors.Is(e, revoked) {
+			e = c.auth(ctx, id.Identity)
+		}
 		if errors.Is(e, revoked) {
 			if lock, err := lockFile(state + "/identity.lock"); err == nil {
-				var active agentwire.Identity
-				if readFile(identity, false, &active) == nil && active.ID == id.ID {
+				var active localIdentity
+				if readFile(identity, false, &active) == nil && active == id {
 					_ = save(state+"/revoked.json", id.ID, false)
+					_ = os.Remove(identity + ".pending")
 					if err = os.Remove(identity); err != nil {
 						lock.Close()
 						return errors.New("Unable to invalidate revoked identity")
@@ -357,6 +402,7 @@ func run(ctx context.Context) error {
 				lock.Close()
 			}
 			fmt.Fprintln(os.Stderr, "AgentIdentityRevoked")
+			sleep(ctx, 3*time.Second)
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
@@ -399,13 +445,13 @@ func run(ctx context.Context) error {
 						}
 					}
 				}()
-				report := execute(jobctx, id, job)
+				report := execute(jobctx, id.Identity, job)
 				stop()
 				<-done
 				if _, err := os.Stat(identity); err == nil {
 					_, e = c.send(ctx, "jobs/complete", c.token, report, nil)
 					if e != nil && ctx.Err() == nil {
-						if c.auth(ctx, id) == nil {
+						if c.auth(ctx, id.Identity) == nil {
 							_, e = c.send(ctx, "jobs/complete", c.token, report, nil)
 						}
 					}
@@ -510,7 +556,7 @@ func cli(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	var id agentwire.Identity
+	var id localIdentity
 	if len(args) == 1 && (args[0] == "status" || args[0] == "doctor") {
 		if args[0] == "doctor" {
 			if err := verifyInstallation(); err != nil {
@@ -539,8 +585,14 @@ func cli(ctx context.Context, args []string) error {
 		if s.ID == id.ID {
 			fmt.Println("Last heartbeat:", time.Unix(s.Heartbeat, 0).UTC())
 		}
+		if id.Mode == agentwire.Managed || id.Mode == agentwire.External {
+			fmt.Println("Client certificate mode:", id.Mode)
+			if certs, err := agentwire.Certificates(id.Certificate, 8); err == nil {
+				fmt.Println("Client certificate expires:", certs[0].NotAfter.UTC())
+			}
+		}
 		if args[0] == "doctor" {
-			c, e := newChannel(id.Core)
+			c, e := id.channel()
 			if e != nil {
 				return e
 			}
@@ -559,6 +611,9 @@ func cli(ctx context.Context, args []string) error {
 		return e
 	}
 	defer lock.Close()
+	if len(args) > 0 && (args[0] == "enroll" || args[0] == "enroll-external") {
+		return enrollCertificate(ctx, args[1:], args[0] == "enroll-external")
+	}
 	if len(args) >= 3 && len(args) <= 4 && args[0] == "join" && args[1] == "--core" && (len(args) == 3 || args[3] == "--token-stdin") {
 		if _, e = os.Lstat(identity); !os.IsNotExist(e) {
 			return errors.New("Leave the existing identity before joining")
@@ -596,14 +651,15 @@ func cli(ctx context.Context, args []string) error {
 		if readFile(identity, false, &id) != nil {
 			return errors.New("Cannot read enrolled identity")
 		}
-		c, e := newChannel(id.Core)
-		if e != nil {
-			return e
-		}
+		c, channelErr := id.channel()
 		if e = os.Remove(identity); e != nil {
 			return e
 		}
-		if e = c.auth(ctx, id); e == nil {
+		_ = os.Remove(identity + ".pending")
+		if channelErr != nil {
+			return errors.New("Local identity removed. Remote revocation pending in Core")
+		}
+		if e = c.auth(ctx, id.Identity); e == nil {
 			_, e = c.send(ctx, "leave", c.token, nil, nil)
 		}
 		if e != nil && !errors.Is(e, revoked) {
@@ -612,7 +668,7 @@ func cli(ctx context.Context, args []string) error {
 		fmt.Println("Identity revoked")
 		return nil
 	}
-	return errors.New("Use run, join --core HTTPS_ORIGIN [--token-stdin], status, doctor, version, policy validate|show, or leave")
+	return errors.New("Use run, join --core HTTPS_ORIGIN [--token-stdin], enroll, enroll-external, status, doctor, version, policy validate|show, or leave")
 }
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

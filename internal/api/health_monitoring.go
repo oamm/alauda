@@ -50,7 +50,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				}
 			}
 		}
-		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute})
+		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "minimumTLSMode": executor.MinimumTLSMode(), "cleartextAuthenticationProtocols": executor.CleartextAuthenticationProtocols(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute})
 	})
 	mux.HandleFunc("/api/v1/health/test/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

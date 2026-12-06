@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +18,32 @@ import (
 	"github.com/company/service-registry/internal/storage"
 )
 
+func TestVersionHandlerIsReadOnlyAndIndependentOfStorage(t *testing.T) {
+	s := &Server{}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		rec := httptest.NewRecorder()
+		s.version(rec, httptest.NewRequest(method, "/version", nil))
+		if method == http.MethodPost {
+			if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+				t.Fatal("version endpoint accepted a write")
+			}
+			continue
+		}
+		var fields map[string]any
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(rec.Body.Bytes(), &fields) != nil || fields["application"] != "Alauda" || fields["version"] != buildinfo.Current().Version {
+			t.Fatal("missing or cacheable build metadata")
+		}
+		for key := range fields {
+			switch key {
+			case "application", "version", "channel", "commit", "buildDate", "modified":
+			default:
+				t.Fatalf("unexpected field %s", key)
+			}
+		}
+	}
+}
+
 func TestHealthzVersionAndMetricsHandlers(t *testing.T) {
 	s := newTestServer(t)
 	defer s.db.Close()
@@ -28,7 +55,7 @@ func TestHealthzVersionAndMetricsHandlers(t *testing.T) {
 		body        string
 	}{
 		{name: "healthz", handler: s.healthz, contentType: "application/json", body: `"status":"ok"`},
-		{name: "version", handler: s.version, contentType: "application/json", body: `"version":"` + buildinfo.Version + `"`},
+		{name: "version", handler: s.version, contentType: "application/json", body: `"version":"` + buildinfo.Current().Version + `"`},
 		{name: "metrics", handler: s.metrics, contentType: "text/plain; version=0.0.4", body: "registry_database_up 1"},
 	}
 	for _, tc := range tests {

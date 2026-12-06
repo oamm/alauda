@@ -1,0 +1,21 @@
+$kind: http-request
+name: Read agent certificate authority and policy
+order: 2710
+method: GET
+url: '{{baseUrl}}/api/v1/settings/agents/certificate-authority'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The response contains only public authority metadata", () => {
+        pm.response.to.have.status(200);
+        const state = pm.response.json();
+        pm.expect(state.managed).to.be.a("boolean");
+        pm.expect(state.status).to.be.a("string");
+        pm.expect(state.summary).to.be.an("object");
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+        pm.expect(pm.response.text()).not.to.match(/PRIVATE KEY|keyEnvelope|enrollmentToken/);
+        if (state.certificate) {
+          pm.expect(state.certificate.fingerprint).to.match(/^[a-f0-9]{64}$/);
+        }
+      });

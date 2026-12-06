@@ -17,6 +17,7 @@ import (
 
 // Each deployment profile has one isolated renewal gate, circuit and concurrency limit.
 type Infisical struct {
+	custody                 *Custody
 	profile                 Profile
 	client                  func(context.Context, Provider) *http.Client
 	slots                   chan struct{}
@@ -28,13 +29,22 @@ type Infisical struct {
 	requests, failures      int
 }
 
-func (*Infisical) Capabilities() Capabilities {
-	return Capabilities{AuthenticationMethods: []string{"UniversalAuth"}, IndividualRead: true, VerifyAuthentication: true}
+func (i *Infisical) Capabilities() Capabilities {
+	method := i.profile.Method
+	if method == "" {
+		method = "UniversalAuth"
+	}
+	return Capabilities{AuthenticationMethods: []string{method}, IndividualRead: true, VerifyAuthentication: method != "TokenAuth"}
 }
 
 func NewInfisical(profile Profile, client func(context.Context, Provider) *http.Client) *Infisical {
 	return &Infisical{profile: profile, client: client, slots: make(chan struct{}, 4), renewal: make(chan struct{}, 1)}
 }
+func (i *Infisical) UseCustody(custody *Custody) *Infisical {
+	i.custody = custody
+	return i
+}
+
 func (i *Infisical) request(ctx context.Context, p Provider, method, route, token string, body []byte, out any) error {
 	for attempt := 0; attempt <= p.Retries; attempt++ {
 		if attempt > 0 {
@@ -74,6 +84,9 @@ func (i *Infisical) request(ctx context.Context, p Provider, method, route, toke
 		resp, err := client.Do(req)
 		code := Code("SecretProviderUnavailable")
 		if err == nil {
+			if method == http.MethodPost && (resp.StatusCode == 200 || resp.StatusCode == 401 || resp.StatusCode == 403) {
+				MarkConnectionStage(ctx, TestAuth, "Failed")
+			}
 			switch {
 			case resp.StatusCode == 200:
 				data, readErr := io.ReadAll(io.LimitReader(resp.Body, 65537))
@@ -89,7 +102,7 @@ func (i *Infisical) request(ctx context.Context, p Provider, method, route, toke
 				return nil
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				resp.Body.Close()
-				if token == "" {
+				if token == "" || i.profile.Method == "TokenAuth" && resp.StatusCode == http.StatusUnauthorized {
 					Metrics.AuthFailures.Add(1)
 					return Code("SecretProviderAuthenticationFailed")
 				}
@@ -143,15 +156,40 @@ func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, 
 	case <-ctx.Done():
 		return "", Code("SecretProviderTimeout")
 	}
+	var id, secret string
+	if i.profile.Direct {
+		credentials, draft := ctx.Value(draftCredentialsKey{}).(Credentials)
+		if !draft {
+			var err error
+			credentials, err = i.custody.Open(p, i.profile)
+			if err != nil {
+				return "", err
+			}
+		}
+		if !credentials.Valid(i.profile.Method) {
+			return "", Code("SecretProviderConfigurationInvalid")
+		}
+		if i.profile.Method == "TokenAuth" {
+			return credentials.AccessToken, nil
+		}
+		id, secret = credentials.ClientID, credentials.ClientSecret
+	} else if i.profile.Method == "TokenAuth" {
+		credentials := Credentials{AccessToken: os.Getenv(i.profile.AccessTokenEnv)}
+		if !credentials.Valid(i.profile.Method) {
+			return "", Code("AuthenticationProfileUnavailable")
+		}
+		return credentials.AccessToken, nil
+	} else {
+		id, secret = os.Getenv(i.profile.ClientIDEnv), os.Getenv(i.profile.ClientSecretEnv)
+	}
+	if id == "" || secret == "" {
+		return "", Code("AuthenticationProfileUnavailable")
+	}
 	i.mu.Lock()
 	cached, expiry := i.token, i.expiry
 	i.mu.Unlock()
-	if !force && time.Now().Before(expiry) {
+	if !i.profile.Direct && !force && time.Now().Before(expiry) {
 		return cached, nil
-	}
-	id, secret := os.Getenv(i.profile.ClientIDEnv), os.Getenv(i.profile.ClientSecretEnv)
-	if id == "" || secret == "" {
-		return "", Code("AuthenticationProfileUnavailable")
 	}
 	data, _ := json.Marshal(map[string]string{"clientId": id, "clientSecret": secret})
 	defer clear(data)
@@ -165,6 +203,10 @@ func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, 
 	}
 	if len(res.AccessToken) == 0 || len(res.AccessToken) > 16384 || res.TokenType != "Bearer" || res.ExpiresIn <= 0 {
 		return "", Code("SecretProviderAuthenticationFailed")
+	}
+	MarkConnectionStage(ctx, TestAuth, "Passed")
+	if i.profile.Direct {
+		return res.AccessToken, nil
 	}
 	i.mu.Lock()
 	i.token = res.AccessToken
@@ -206,6 +248,14 @@ func (i *Infisical) Verify(ctx context.Context, p Provider, profile Profile) err
 	}
 	defer done()
 	_, err = i.login(ctx, p, true)
+	if err == nil && profile.Method == "TokenAuth" {
+		// Infisical publishes an unauthenticated readiness endpoint. Verify
+		// transport without disclosing the token or reading a secret.
+		var status struct{}
+		if err = i.request(ctx, p, http.MethodGet, "/api/status", "", nil, &status); err == nil {
+			return Code("ProviderAuthenticationNotVerified")
+		}
+	}
 	return err
 }
 func (i *Infisical) Resolve(ctx context.Context, e Entry, profile Profile) (value []byte, resolveErr error) {

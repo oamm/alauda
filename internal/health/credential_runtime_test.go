@@ -51,6 +51,34 @@ func TestProviderRejectsUntrustedTLSAndMixedResolution(t *testing.T) {
 	}
 }
 
+func TestProviderDoesNotFollowRedirects(t *testing.T) {
+	var redirected atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+	}))
+	defer other.Close()
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer fixture.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}, TrustedRoots: roots})
+	profile := secrets.Profile{ID: "probe", Type: "Infisical", Method: "UniversalAuth",
+		Endpoint: fixture.URL, ClientIDEnv: "ALAUDA_INFISICAL_REDIRECT_ID", ClientSecretEnv: "ALAUDA_INFISICAL_REDIRECT_SECRET"}
+	t.Setenv(profile.ClientIDEnv, "client-canary")
+	t.Setenv(profile.ClientSecretEnv, "secret-canary")
+	p := secrets.Provider{Profile: profile.ID, Endpoint: profile.Endpoint, Name: "Probe", Source: "Core",
+		Enabled: true, Environment: "dev", Project: "infra", Path: "/monitoring", Timeout: 2}
+	ctx, trace := secrets.NewConnectionTrace(t.Context())
+	err := secrets.NewInfisical(profile, e.ProviderClient).Verify(ctx, p, profile)
+	stages := trace.Stages()
+	if !errors.Is(err, secrets.Code("SecretProviderConfigurationInvalid")) || redirected.Load() != 0 ||
+		stages[4].Status != "Passed" || stages[5].Status != "Not executed" {
+		t.Fatalf("redirect was not blocked: %v, %+v", err, stages)
+	}
+}
+
 func (s *credentialFixtureStore) ValidateCredentialTarget(context.Context, secrets.RegisteredTarget) error {
 	return nil
 }
@@ -86,7 +114,7 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 		fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/checks","secretKey":"MONITOR","secretValue":"%s","type":"shared"}}`, canary)
 	}))
 	defer inf.Close()
-	addr := evidenceListener(t, &tls.Config{Certificates: inf.TLS.Certificates}, func(c net.Conn) {
+	serveRedis := func(c net.Conn) {
 		reader := bufio.NewReader(c)
 		first, err := reader.ReadString('\n')
 		if err != nil {
@@ -117,7 +145,8 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 			return
 		}
 		io.WriteString(c, "+PONG\r\n")
-	})
+	}
+	addr := evidenceListener(t, &tls.Config{Certificates: inf.TLS.Certificates}, serveRedis)
 	host, port, _ := net.SplitHostPort(addr)
 	n, _ := strconv.Atoi(port)
 	policy := &testPolicyProvider{}
@@ -179,6 +208,46 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 	if reads.Load() != before {
 		t.Fatal("untrusted service retrieved credentials")
 	}
+	t.Run("explicit cleartext grant", func(t *testing.T) {
+		securePort, originalEntry, originalBinding := target.Port, store.entry, store.binding
+		t.Cleanup(func() {
+			target.Port, store.entry, store.binding = securePort, originalEntry, originalBinding
+			delete(target.Check.Metadata, TLSModeKey)
+			e.cleartextGrants = nil
+			e.SetCredentialRuntime(e.credentials)
+		})
+		clearAddr := evidenceListener(t, nil, serveRedis)
+		_, clearPort, err := net.SplitHostPort(clearAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, _ := strconv.Atoi(clearPort)
+		target.Port = int32(port)
+		target.Check.Metadata[TLSModeKey] = TLSDisabled
+		store.entry.Reference.Destination.Port = port
+		store.entry.Reference.Approval = store.entry.Stamp(p)
+		store.binding.CredentialStamp = store.entry.Reference.Approval
+		store.binding.Configuration = CredentialFingerprint(target)
+		readsBefore := reads.Load()
+		run(ctx, "PolicyDenied", "Unknown")
+		if reads.Load() != readsBefore {
+			t.Fatal("transport denial allowed secret resolution")
+		}
+
+		e.cleartextGrants = []CleartextCredentialGrant{{
+			EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID, Host: target.Address,
+			Port: target.Port, Protocol: "redis", ReferenceID: store.entry.Reference.ID,
+			ReferenceRevision: store.entry.Reference.Revision,
+		}}
+		e.SetCredentialRuntime(e.credentials)
+		e.tlsRoots.AddCert(inf.Certificate())
+		mode.Store(0)
+		run(ctx, "AuthenticationSucceeded", "Healthy")
+		if reads.Load() != readsBefore+1 {
+			t.Fatal("an explicitly granted check should read exactly one credential")
+		}
+	})
+	before = reads.Load()
 	target.Check.Metadata[ObjectiveKey] = NetworkObjective
 	result := e.Execute(ctx, target)
 	if !result.Success || reads.Load() != before {

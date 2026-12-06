@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -104,6 +105,12 @@ func (s *Server) Start() error {
 		MaxHeaderBytes: 1 << 20, // 1MB
 	}
 
+	if s.cfg.Agents.Enabled && s.cfg.Agents.Certificates.Enabled() {
+		// Enrollment needs server-authenticated TLS before an agent has a key.
+		// Agent handlers validate the actual client certificate and current authorization.
+		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+	}
+
 	// Listen
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
@@ -185,9 +192,14 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 
 // version returns version information
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"version": buildinfo.Version, "commit": buildinfo.Commit})
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(buildinfo.Current())
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {

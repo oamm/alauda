@@ -12,13 +12,28 @@ import (
 	"github.com/google/uuid"
 )
 
+type providerDocument struct {
+	secrets.Provider
+	Ciphertext string `json:"credentialEnvelope,omitempty"`
+}
+
+func decodeProvider(raw string, out *secrets.Provider) error {
+	var document providerDocument
+	if err := json.Unmarshal([]byte(raw), &document); err != nil {
+		return err
+	}
+	*out = document.Provider
+	out.CredentialEnvelope = document.Ciphertext
+	return nil
+}
+
 func (d *Database) SecretProvider(ctx context.Context, id string) (secrets.Provider, error) {
 	var p secrets.Provider
 	var raw, status string
 	var at, success sql.NullString
 	err := d.QueryRow(ctx, `SELECT document,verified_at,verification,(SELECT MAX(timestamp) FROM audit_logs WHERE resource_type='secret_provider' AND resource_id=p.id AND action='secret_provider.verify.Connected') FROM secret_providers p WHERE id=?`, id).Scan(&raw, &at, &status, &success)
 	if err == nil {
-		err = json.Unmarshal([]byte(raw), &p)
+		err = decodeProvider(raw, &p)
 		p.Verification = status
 		if success.Valid {
 			t, err := time.Parse(time.RFC3339Nano, success.String)
@@ -38,7 +53,7 @@ func (d *Database) SecretEntry(ctx context.Context, id string) (secrets.Entry, e
 	var p, r string
 	err := d.QueryRow(ctx, "SELECT p.document,r.document FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id WHERE r.id=?", id).Scan(&p, &r)
 	if err == nil {
-		err = json.Unmarshal([]byte(p), &e.Provider)
+		err = decodeProvider(p, &e.Provider)
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(r), &e.Reference)
@@ -82,7 +97,7 @@ func (d *Database) CandidateSecretEntries(ctx context.Context, environment, serv
 		if err = rows.Scan(&p, &r); err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal([]byte(p), &e.Provider); err != nil {
+		if err = decodeProvider(p, &e.Provider); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(r), &e.Reference); err != nil {
@@ -148,8 +163,20 @@ func (d *Database) SecretUsages(ctx context.Context, id string) ([]string, error
 	return out, rows.Err()
 }
 func (d *Database) SaveSecretProvider(ctx context.Context, actor AdminActor, p secrets.Provider, profile secrets.Profile, remove bool) (secrets.Provider, error) {
+	return d.SaveSecretProviderWithCredentials(ctx, actor, p, profile, remove, nil)
+}
+
+func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor AdminActor, p secrets.Provider, profile secrets.Profile, remove bool, seal func(secrets.Provider) (string, error)) (secrets.Provider, error) {
 	if !remove && !p.Valid(profile) {
-		return p, ErrAdminInvalid
+		if p.ID == "" || p.Enabled {
+			return p, ErrAdminInvalid
+		}
+		existing, err := d.SecretProvider(ctx, p.ID)
+		if err != nil || existing.Revision != p.Revision {
+			return p, ErrAdminConflict
+		}
+		existing.Enabled = false
+		p = existing
 	}
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
@@ -157,10 +184,9 @@ func (d *Database) SaveSecretProvider(ctx context.Context, actor AdminActor, p s
 	}
 	defer tx.Rollback()
 	if !remove {
-		if p.Type != "" && p.Type != profile.Type || p.Method != "" && p.Method != profile.Method {
-			return p, ErrAdminInvalid
+		if p.Valid(profile) {
+			p.Type, p.Method = profile.Type, profile.Method
 		}
-		p.Type, p.Method = profile.Type, profile.Method
 		p.Lifecycle, err = secretLifecycle(ctx, tx, actor, p.ID, false)
 		if err != nil {
 			return p, err
@@ -170,17 +196,29 @@ func (d *Database) SaveSecretProvider(ctx context.Context, actor AdminActor, p s
 	p.Revision++
 	p.VerifiedAt = nil
 	p.LastSuccess = nil
+	p.ReferenceCount = 0
 	p.Verification = ""
-	raw, _ := json.Marshal(p)
+	create := !remove && p.ID == "" && prior == 0
+	if create {
+		p.ID = uuid.NewString()
+	}
+	if !remove && seal != nil {
+		p.CredentialEnvelope, err = seal(p)
+		if err != nil {
+			return p, err
+		}
+	}
+	if !remove && p.Enabled && profile.Direct && p.CredentialEnvelope == "" {
+		return p, ErrAdminInvalid
+	}
+	raw, _ := json.Marshal(providerDocument{Provider: p, Ciphertext: p.CredentialEnvelope})
 	var result sql.Result
 	action := "update"
 	switch {
 	case remove:
 		action = "delete"
 		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?)", p.ID, prior, p.ID)
-	case p.ID == "" && prior == 0:
-		p.ID = uuid.NewString()
-		raw, _ = json.Marshal(p)
+	case create:
 		action = "create"
 		result, err = tx.ExecContext(ctx, "INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled) VALUES(?,?,?,?,?,?)", p.ID, p.Revision, string(raw), p.Name, p.Environment, secretEnabled(p.Enabled))
 	default:
@@ -213,10 +251,10 @@ func (d *Database) SaveSecretReference(ctx context.Context, actor AdminActor, r 
 		if err = tx.QueryRowContext(ctx, "SELECT document FROM secret_providers WHERE id=?", r.ProviderID).Scan(&raw); err != nil {
 			return r, err
 		}
-		if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		if err = decodeProvider(raw, &p); err != nil {
 			return r, err
 		}
-		if !r.Valid(p) || !p.Valid(profile) {
+		if !r.Valid(p) || !p.Valid(profile) || !profile.AllowsProviderEnvironment(r.ProviderEnvironment) || !p.Enabled && (r.Enabled || prior == 0) {
 			return r, ErrAdminInvalid
 		}
 		if err = validateNetworkScope(ctx, tx, r.Destination.Environment, r.Destination.Service); err != nil {

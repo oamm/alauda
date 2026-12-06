@@ -2,9 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -48,6 +48,8 @@ func TestMachineRegistryWriterRequiresDeployedServiceAndEnvironmentBinding(t *te
 func TestProductionRegistersNoSecretAdapters(t *testing.T) {
 	f := newPublicFixture(t)
 	p := secrets.Profile{ID: "fixture-profile", Type: "Infisical", Method: "UniversalAuth", Endpoint: "https://infisical.example", ClientIDEnv: "ALAUDA_INFISICAL_FIXTURE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_FIXTURE_SECRET"}
+	t.Setenv(p.ClientIDEnv, "test-client")
+	t.Setenv(p.ClientSecretEnv, "test-secret")
 	if !p.Valid() {
 		t.Fatal("invalid test profile")
 	}
@@ -59,7 +61,8 @@ func TestProductionRegistersNoSecretAdapters(t *testing.T) {
 		f.mux = http.NewServeMux()
 		RegisterRoutesWithConfig(f.mux, f.db, cfg)
 		w := f.request("GET", providersPath+"/profiles", "")
-		if w.Code != 200 || strings.Contains(w.Body.String(), p.ID) != tc.want {
+		var response struct{ Items, Profiles []deploymentProfile }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || (len(response.Items) == 1) != tc.want || len(response.Profiles) != 1 || response.Profiles[0].Usable != tc.want {
 			t.Fatalf("mode %v result %d %s", tc, w.Code, w.Body)
 		}
 		req := httptest.NewRequest("GET", "/api/v1/services", nil)
