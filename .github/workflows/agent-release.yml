@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.ref_type == 'tag' && github.ref || '' }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
@@ -48,7 +49,10 @@ jobs:
           set -euo pipefail
           args=()
           stable_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ $stable_tag ]]; then args+=("$GITHUB_REF_NAME"); fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ $stable_tag ]]; then
+            [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+            args+=("$GITHUB_REF_NAME")
+          fi
           bash deploy/agent/package.sh "$ARCH" "$RUNNER_TEMP/agent-dist" "${args[@]}"
           mkdir "$RUNNER_TEMP/agent-inventory"
           tar -xzf "$RUNNER_TEMP/agent-dist/alauda-agent-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP/agent-inventory"
