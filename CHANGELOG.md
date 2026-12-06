@@ -1,10 +1,12 @@
 # Alauda changelog
 
-## [0.8.0](docs/releases/v0.8.0.md) (2026-12-06)
+## [0.8.1](docs/releases/v0.8.1.md) (2026-12-06)
 
 - Build and validate Linux AMD64 and ARM64 Agent bundles from the product release tag. Publish the versioned Agent, companion executor, installation scripts and attested checksums with the Core release.
 - Add a manual Agent upgrade path that preserves local policy and enrollment and restores compatible service files on startup failure.
 - Publish Agent assets from the protected product tag workflow alongside the versioned Core image.
+
+The protected v0.8.0 tag was retained after its release job stopped at the annotated-tag check. No GitHub release or versioned image was published for it.
 
 ## [0.7.0](docs/releases/v0.7.0.md) (2026-12-06)
 
