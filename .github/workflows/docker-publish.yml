@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          # A SHA-pinned checkout rewrites the local annotated tag to its commit.
+          ref: ${{ github.ref_type == 'tag' && github.ref || '' }}
           fetch-depth: 0
           persist-credentials: false
       - id: ref
@@ -39,9 +41,13 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             [[ "$GITHUB_REPOSITORY" == oamm/alauda && "$GITHUB_EVENT_NAME" == push && "$REF_PROTECTED" == true ]] ||
               { echo "Official releases require a protected product tag pushed to oamm/alauda." >&2; exit 1; }
-            [[ "${GITHUB_REF_NAME#v}" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]]
-            [[ $(git cat-file -t "$GITHUB_REF") == tag && $(git rev-parse "$GITHUB_REF^{commit}") == "$(git rev-parse HEAD)" ]]
-            git merge-base --is-ancestor HEAD origin/main
+            [[ "${GITHUB_REF_NAME#v}" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]] ||
+              { echo "The protected tag must match the embedded product version." >&2; exit 1; }
+            [[ $(git cat-file -t "$GITHUB_REF") == tag && $(git rev-parse "$GITHUB_REF^{commit}") == "$GITHUB_SHA" &&
+               $(git rev-parse HEAD) == "$GITHUB_SHA" ]] ||
+              { echo "The annotated tag, checkout and triggering commit must agree." >&2; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main ||
+              { echo "The tagged commit must be reachable from main." >&2; exit 1; }
             latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
             [[ "$latest" != "$GITHUB_REF_NAME" ]] ||
               { echo "This product version is already published. Rerun only failed jobs to resume verification." >&2; exit 1; }
