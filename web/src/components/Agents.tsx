@@ -887,52 +887,24 @@ export function Agents({
                 </>
               ) : step === 1 ? (
                 <>
+                  <p>
+                    Install an attested Linux AMD64 or ARM64 Agent from an
+                    Alauda product release. Follow the{" "}
+                    <a
+                      href="https://github.com/oamm/alauda/blob/main/docs/AGENT.md#install-an-official-release"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      installation and verification guide
+                    </a>
+                    .
+                  </p>
                   {mode !== "Legacy" && (
                     <p>
-                      Install an approved Linux AMD64 or ARM64 build that
-                      supports certificate enrollment. If Core uses a private
-                      server CA, provision its trusted certificate before
-                      enrollment and pass <code>--server-ca PATH</code>.
+                      If Core uses a private server CA, provision its trusted
+                      certificate before enrollment and pass{" "}
+                      <code>--server-ca PATH</code>.
                     </p>
-                  )}
-                  {mode === "Legacy" && (
-                    <>
-                      <p>
-                        Linux AMD64 and ARM64 with systemd. Check{" "}
-                        <a
-                          href="https://github.com/oamm/alauda/releases"
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          official releases
-                        </a>{" "}
-                        for an attested agent-v0.2.0 installer. Release
-                        availability is unverified.
-                      </p>
-                      <pre>
-                        gh attestation verify install.sh --repo oamm/alauda
-                        --signer-workflow
-                        oamm/alauda/.github/workflows/agent-release.yml
-                        --source-ref refs/tags/agent-v0.2.0
-                        --deny-self-hosted-runners
-                      </pre>
-                      <code>sudo bash install.sh --version 0.2.0</code>
-                      <Button
-                        onClick={() =>
-                          void navigator.clipboard
-                            .writeText(
-                              "gh attestation verify install.sh --repo oamm/alauda --signer-workflow oamm/alauda/.github/workflows/agent-release.yml --source-ref refs/tags/agent-v0.2.0 --deny-self-hosted-runners && sudo bash install.sh --version 0.2.0",
-                            )
-                            .catch(() =>
-                              setError(
-                                "Select and copy the installation commands.",
-                              ),
-                            )
-                        }
-                      >
-                        Copy instructions
-                      </Button>
-                    </>
                   )}
                 </>
               ) : (
