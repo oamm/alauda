@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
   release:
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'oamm/alauda' && github.ref == 'refs/tags/agent-v0.1.0' && github.ref_protected
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'oamm/alauda' && startsWith(github.ref, 'refs/tags/agent-v') && github.ref_protected
     runs-on: ubuntu-latest
     environment: agent-release
     permissions:
@@ -81,6 +81,7 @@ jobs:
       attestations: write
       id-token: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: agent-release
@@ -93,13 +94,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^agent-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${GITHUB_REF_NAME#agent-v}
+          expected=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' internal/agentwire/protocol.go)
+          [[ "$version" == "$expected" ]]
           cd dist-agent
           sha256sum -c checksums.sha256
           for file in *; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/agent-release.yml" --source-ref "$GITHUB_REF" --deny-self-hosted-runners
           done
-          sudo --preserve-env=GH_TOKEN bash install.sh --version 0.1.0 --assets-dir "$PWD"
+          sudo --preserve-env=GH_TOKEN bash install.sh --version "$version" --assets-dir "$PWD"
           systemctl is-active --quiet alauda-agent
           sudo /usr/local/bin/alauda-agent status | grep -F 'Not enrolled'
           sudo bash uninstall.sh --purge
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Alauda Agent 0.1.0" --notes "Credentialless Linux agent for TCP and TLS checks." *
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Alauda Agent $version" --notes "Credentialless Linux agent for TCP and TLS checks." *

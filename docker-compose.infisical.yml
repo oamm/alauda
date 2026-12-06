@@ -1,0 +1,11 @@
+# Optional source-tree overlay for authenticated Core development fixtures.
+services:
+  registry:
+    environment:
+      REGISTRY_CONFIG: /etc/alauda/config.yaml
+      ALAUDA_INFISICAL_DEV_CLIENT_ID:
+      ALAUDA_INFISICAL_DEV_CLIENT_SECRET:
+      ALAUDA_INFISICAL_DEV_ACCESS_TOKEN:
+      ALAUDA_INFISICAL_CUSTODY_KEY:
+    volumes:
+      - ./config.local.yaml:/etc/alauda/config.yaml:ro

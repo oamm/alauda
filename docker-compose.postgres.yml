@@ -4,6 +4,7 @@ services:
       ALAUDA_STORAGE_PROVIDER: postgres
       ALAUDA_POSTGRES_HOST: postgres
       ALAUDA_POSTGRES_USER: registry
+      ALAUDA_POSTGRES_SSLMODE: disable
       ALAUDA_POSTGRES_PASSWORD: ${ALAUDA_DEV_POSTGRES_PASSWORD:?Set a development-only PostgreSQL password}
     depends_on:
       postgres:

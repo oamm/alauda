@@ -3,4 +3,5 @@ services:
     environment:
       ALAUDA_STORAGE_PROVIDER: postgres
       ALAUDA_DATABASE_URL: ${ALAUDA_DATABASE_URL:?Set a PostgreSQL connection URL reachable from Alauda}
+      ALAUDA_POSTGRES_MINIMUM_TLS_MODE: "${ALAUDA_POSTGRES_MINIMUM_TLS_MODE:-}"
       REGISTRY_DEV_MODE: "${REGISTRY_DEV_MODE:-false}"

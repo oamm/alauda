@@ -9,6 +9,11 @@ COPY web/package*.json ./
 RUN npm ci
 
 COPY web .
+COPY internal/buildinfo/VERSION /app/internal/buildinfo/VERSION
+ARG BUILD_VERSION
+ARG BUILD_COMMIT
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
 RUN npm run build
 
 # Stage 2: Backend build
@@ -33,9 +38,12 @@ COPY gen ./gen
 COPY --from=frontend-builder /app/web/dist ./internal/webstatic/dist
 
 # Build the server and public CLI binaries
-ARG BUILD_COMMIT=dev
-RUN CGO_ENABLED=1 GOOS=linux go build \
-    -ldflags="-w -s -X github.com/company/service-registry/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/company/service-registry/internal/buildinfo.Date=$(date -u +%Y-%m-%d)" \
+ARG BUILD_VERSION
+ARG BUILD_COMMIT
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
+RUN CGO_ENABLED=1 GOOS=linux go build -trimpath \
+    -ldflags="-w -s -X github.com/company/service-registry/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/company/service-registry/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/company/service-registry/internal/buildinfo.Date=${BUILD_DATE} -X github.com/company/service-registry/internal/buildinfo.Modified=${BUILD_MODIFIED}" \
     -o registry ./cmd/registry
 RUN CGO_ENABLED=1 GOOS=linux go build \
     -ldflags="-w -s" \

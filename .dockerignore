@@ -6,6 +6,13 @@
 .cache
 .env
 .env.*
+**/.env
+**/.env.*
+config.local.yaml
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
 test-results
 data
 *.db

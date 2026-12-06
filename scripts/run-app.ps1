@@ -7,10 +7,40 @@ param(
     [string]$DatabaseProvider = $(if ($env:ALAUDA_STORAGE_PROVIDER) { $env:ALAUDA_STORAGE_PROVIDER } else { "sqlite" }),
     [switch]$SkipUiBuild,
     [switch]$OpenBrowser,
-    [switch]$ResetDevPassword
+    [switch]$ResetDevPassword,
+    [switch]$EnableAgents,
+    [string]$AgentCoreUrl,
+    [string]$TlsCert,
+    [string]$TlsKey
 )
 
 $ErrorActionPreference = "Stop"
+
+$agentEnvironment = @{}
+if ($EnableAgents) {
+    $coreUri = $null
+    if ($AgentCoreUrl -cnotmatch '^https://[^/?#@\\]+/?$' -or
+        -not [Uri]::TryCreate($AgentCoreUrl, [UriKind]::Absolute, [ref]$coreUri)) {
+        throw "-EnableAgents requires -AgentCoreUrl with the HTTPS origin that agents will reach, without a path, query, or credentials."
+    }
+    if (-not $TlsCert -or -not $TlsKey) {
+        throw "-EnableAgents requires -TlsCert and -TlsKey. Supply PEM files for a certificate trusted by browsers and agent hosts."
+    }
+    $certificateFile = Get-Item -LiteralPath $TlsCert -ErrorAction SilentlyContinue
+    $privateKeyFile = Get-Item -LiteralPath $TlsKey -ErrorAction SilentlyContinue
+    if ($certificateFile -isnot [System.IO.FileInfo] -or $privateKeyFile -isnot [System.IO.FileInfo]) {
+        throw "-TlsCert and -TlsKey must point to existing PEM files."
+    }
+
+    $agentEnvironment = @{
+        REGISTRY_AGENTS_ENABLED = "true"
+        REGISTRY_AGENTS_CORE_URL = $coreUri.GetLeftPart([UriPartial]::Authority)
+        REGISTRY_TLS_CERT = $certificateFile.FullName
+        REGISTRY_TLS_KEY = $privateKeyFile.FullName
+    }
+} elseif ($AgentCoreUrl -or $TlsCert -or $TlsKey) {
+    throw "Use -EnableAgents with -AgentCoreUrl, -TlsCert, and -TlsKey."
+}
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $repoRoot
@@ -118,6 +148,29 @@ if ($DatabaseProvider -eq "postgres" -and $env:ALAUDA_DATABASE_URL) {
     $databaseUrl = $StoragePath
 }
 
+$buildDate = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
+$buildCommit = $null
+$buildModified = $null
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    try {
+        $revision = git rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $revision -cmatch '^[0-9a-f]{7,64}$') {
+            $buildCommit = $revision
+            $changes = git status --porcelain 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $buildModified = ([bool]$changes).ToString().ToLowerInvariant()
+            }
+        }
+    }
+    catch {
+        # Git metadata is optional, including when starting from an archive.
+    }
+}
+$buildPackage = "github.com/company/service-registry/internal/buildinfo"
+$buildFlags = @("-X $buildPackage.Date=$buildDate")
+if ($buildCommit) { $buildFlags += "-X $buildPackage.Commit=$buildCommit" }
+if ($buildModified) { $buildFlags += "-X $buildPackage.Modified=$buildModified" }
+
 if (-not $SkipUiBuild) {
     $npmCommand = if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") { "npm.cmd" } else { "npm" }
     if (-not (Get-Command $npmCommand -ErrorAction SilentlyContinue)) {
@@ -139,11 +192,26 @@ if (-not $SkipUiBuild) {
         }
     }
 
+    $buildInputs = @{
+        BUILD_VERSION = $null
+        BUILD_COMMIT = $buildCommit
+        BUILD_DATE = $buildDate
+        BUILD_MODIFIED = $buildModified
+    }
+    $previousBuildInputs = @{}
     Push-Location $webRoot
     try {
+        foreach ($name in $buildInputs.Keys) {
+            $previousBuildInputs[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $buildInputs[$name])
+        }
         & $npmCommand run build
+        if ($LASTEXITCODE -ne 0) { throw "UI build failed (exit code $LASTEXITCODE)." }
     }
     finally {
+        foreach ($name in $previousBuildInputs.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previousBuildInputs[$name])
+        }
         Pop-Location
     }
 
@@ -181,27 +249,43 @@ $env:REGISTRY_RESET_DEV_BOOTSTRAP = if ($ResetDevPassword) { "true" } else { "fa
 $env:REGISTRY_TELEMETRY_ENABLED = "false"
 $env:REGISTRY_LOG_LEVEL = "debug"
 
-$url = "http://$Address`:$Port"
+$url = if ($EnableAgents) {
+    $agentEnvironment.REGISTRY_AGENTS_CORE_URL
+} else {
+    "http://$Address`:$Port"
+}
 
 $previousDatabaseUrl = $env:ALAUDA_DATABASE_URL
 $previousStorageProvider = $env:ALAUDA_STORAGE_PROVIDER
+$previousAgentEnvironment = @{}
 try {
     $env:ALAUDA_STORAGE_PROVIDER = $DatabaseProvider
     $env:ALAUDA_DATABASE_URL = $databaseUrl
+    foreach ($name in $agentEnvironment.Keys) {
+        $previousAgentEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $agentEnvironment[$name])
+    }
     Write-Host "Applying database migrations ($DatabaseProvider)..."
     & go run .\cmd\registry migrate up
     if ($LASTEXITCODE -ne 0) { throw "Database migrations failed." }
     $goCommand = Get-Command go -ErrorAction Stop
-    $registryProcess = Start-Process -FilePath $goCommand.Source -ArgumentList @("run", ".\cmd\registry", "--dev") -NoNewWindow -PassThru
+    $linkerArgument = '-ldflags="' + ($buildFlags -join ' ') + '"'
+    $registryProcess = Start-Process -FilePath $goCommand.Source -ArgumentList @("run", "-buildvcs=false", $linkerArgument, ".\cmd\registry", "--dev") -NoNewWindow -PassThru
 } finally {
     $env:ALAUDA_STORAGE_PROVIDER = $previousStorageProvider
     $env:ALAUDA_DATABASE_URL = $previousDatabaseUrl
+    foreach ($name in $previousAgentEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previousAgentEnvironment[$name])
+    }
 }
 
 Write-Host "Starting Service Registry in development mode..."
 Write-Host "UI:      $url"
 Write-Host "Health:  $url/healthz"
 Write-Host "DB:      $DatabaseProvider"
+if ($EnableAgents) {
+    Write-Host "Agents:  Sign in over HTTPS and open Agents to create an enrollment token."
+}
 Write-Host ""
 try {
     $credentialNeedsWait = $ResetDevPassword -or -not $bootstrapCredentialAlreadyExists
@@ -245,7 +329,10 @@ try {
     if ($OpenBrowser) {
         Start-Process $url
     }
-    Wait-Process -Id $registryProcess.Id
+    Wait-Process -InputObject $registryProcess
+    if ($registryProcess.ExitCode -ne 0) {
+        throw "Registry exited with code $($registryProcess.ExitCode)."
+    }
 }
 finally {
     if (-not $registryProcess.HasExited) {
