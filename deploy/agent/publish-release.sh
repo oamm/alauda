@@ -8,8 +8,8 @@ export LC_ALL=C
 [[ $CORE_IMAGE =~ ^[a-z0-9][a-z0-9_-]*/alauda@sha256:[a-f0-9]{64}$ ]]
 
 dist=$(cd -- "$1" && pwd -P)
-assets=(alauda-agent-linux-{amd64,arm64}.tar.gz {install,upgrade,uninstall}-agent.sh
-    sbom-linux-{amd64,arm64}.spdx.json alauda.cdx.json checksums.txt)
+assets=(alauda-agent-linux-{amd64,arm64}.tar.gz install.sh {install,upgrade,uninstall}-agent.sh
+    sbom-linux-{amd64,arm64}.spdx.json alauda.cdx.json checksums.txt provenance.sigstore.json)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 repo=$GITHUB_REPOSITORY
@@ -30,10 +30,15 @@ remote_verify() {
             --jq ".assets[] | select(.name == \"$name\") | .apiUrl | split(\"/\") | last")
         [[ $asset_id =~ ^[0-9]+$ ]]
         gh api "repos/$repo/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$destination/$name"
-        gh attestation verify "$destination/$name" --repo "$repo" \
-            --signer-workflow "$repo/.github/workflows/docker-publish.yml" \
-            --source-ref "$GITHUB_REF" --source-digest "$sha" --deny-self-hosted-runners
+        if [[ $name != provenance.sigstore.json ]]; then
+            gh attestation verify "$destination/$name" --repo "$repo" \
+                --signer-workflow "$repo/.github/workflows/docker-publish.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$sha" --deny-self-hosted-runners
+        fi
     done
+    cosign verify-blob-attestation --bundle "$destination/provenance.sigstore.json" --type slsaprovenance1 \
+        --certificate-identity "https://github.com/$repo/.github/workflows/docker-publish.yml@$GITHUB_REF" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com "$destination/install.sh"
     (cd "$destination" && sha256sum --strict -c checksums.txt)
 }
 

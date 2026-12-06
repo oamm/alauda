@@ -27,30 +27,29 @@ For a source checkout, the [local PowerShell launcher](DEVELOPMENT.md#enable-age
 
 ## Install an official release
 
-Use Linux AMD64 or ARM64 with systemd 240 or newer, Bash, Python 3, GNU coreutils, util-linux, standard account management tools, and the system CA store. Install GitHub CLI from a trusted package source. It must support GitHub artifact attestation verification and have authenticated read access to the public repository. Core and Agent installations are independent.
+Use Linux AMD64 or ARM64 with systemd 240 or newer, Bash, Python 3, curl, GNU coreutils, util-linux, standard account management tools, and the system CA store. Install Cosign 3.1.6 or newer through a trusted package or the [Sigstore verification instructions](https://docs.sigstore.dev/cosign/system_config/installation/). Core and Agent installations are independent.
 
-Choose a stable Alauda product release that lists the Agent assets. Download the scripts and verify their publisher and exact source tag before running them.
+Starting with v0.8.2, product releases provide a [public install.sh download](https://github.com/oamm/alauda/releases/latest/download/install.sh) and a Sigstore bundle. Choose a stable release and verify the script before running it.
 
 ```sh
-tag='<product release tag with Agent assets>'
-gh release download "$tag" --repo oamm/alauda \
-  -p install-agent.sh -p upgrade-agent.sh -p uninstall-agent.sh
-for script in install-agent.sh upgrade-agent.sh uninstall-agent.sh; do
-  gh attestation verify "$script" --repo oamm/alauda \
-    --signer-workflow oamm/alauda/.github/workflows/docker-publish.yml \
-    --source-ref "refs/tags/$tag" --deny-self-hosted-runners || exit 1
-done
+tag=v0.8.2
+base="https://github.com/oamm/alauda/releases/download/$tag"
+curl -fSLO "$base/install.sh"
+curl -fSLO "$base/provenance.sigstore.json"
+cosign verify-blob-attestation --bundle provenance.sigstore.json --type slsaprovenance1 \
+  --certificate-identity "https://github.com/oamm/alauda/.github/workflows/docker-publish.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com install.sh
 ```
 
-Run the verified installer. Provision GitHub read authorization separately under the privileged installing account. If you supply a short-lived read-only GitHub token through the calling environment, preserve only that authorization with `sudo --preserve-env=GH_TOKEN`. This is separate from Agent enrollment.
+After verification succeeds, install and check the service.
 
 ```sh
-sudo bash install-agent.sh --version "$tag"
+sudo bash install.sh --version "$tag"
 sudo alauda-agent version
 sudo alauda-agent status
 ```
 
-Omit `--version` to select the latest stable product release. Older releases without Agent assets cannot be installed this way. With `--version "$tag" --assets-dir /path/to/downloads`, the installer reads the archive and `checksums.txt` from that directory and still verifies GitHub provenance online. Checksums detect content changes. The provenance check verifies the publisher through GitHub's attestation trust roots and the workflow and tag restrictions above.
+Omit `--version` to select the latest stable product release. The installer downloads the public checksum manifest and its Sigstore bundle, verifies the publisher and exact product tag with Cosign, then downloads and hashes the Agent archive. It uses public HTTPS downloads without a GitHub login. For staged downloads, pass `--version "$tag" --assets-dir /path/to/downloads` with the archive, `checksums.txt`, and `provenance.sigstore.json`. Cosign may retrieve updated public trust material from the Sigstore service. Older releases without a Sigstore bundle use their original versioned installer and provenance instructions.
 
 The installer extracts only the declared regular files and installs the companion credentialless executor with the Agent. The unit runs without root and the initial policy denies execution. The binaries and wrapper are root-owned under `/usr/local/lib/alauda-agent/` and `/usr/local/bin/alauda-agent`. The policy lives at `/etc/alauda-agent/security-policy.json` and the unit at `/etc/systemd/system/alauda-agent.service`. The service account owns private identity and state directories under `/var/lib/alauda-agent/`. systemd manages `/run/alauda-agent/` and sends logs to journald. Use `--config /path/to/policy.json` for an initial execution policy or `--no-start` to enable the unit without starting it immediately.
 
@@ -66,7 +65,7 @@ sudo systemctl status alauda-agent
 sudo journalctl -u alauda-agent
 ```
 
-On a fresh installation, `install-agent.sh --server https://alauda.example.com` invokes the same managed enrollment after service validation. It accepts `--ca-file` and `--token-stdin`. For external certificates, follow the [certificate enrollment instructions](AGENT_IDENTITY.md). If enrollment fails after installation, retry the appropriate CLI command explicitly. Verify the authenticated heartbeat in Core before assigning a check.
+On a fresh installation, `install.sh --server https://alauda.example.com` invokes the same managed enrollment after service validation. It accepts `--ca-file` and `--token-stdin`. For external certificates, follow the [certificate enrollment instructions](AGENT_IDENTITY.md). If enrollment fails after installation, retry the appropriate CLI command explicitly. Verify the authenticated heartbeat in Core before assigning a check.
 
 ### Upgrade or remove the Agent
 
@@ -147,6 +146,6 @@ Run `bash deploy/agent/package.sh amd64 .artifacts/agent-dist` or pass `arm64` t
 
 On pull requests and stable product tags, the Agent workflow builds, runs and scans both Linux targets on native GitHub-hosted Ubuntu runners. It generates per-architecture SPDX inventories and exercises installation, systemd, managed and legacy enrollment, TCP policy, restart, upgrade while enrolled, rollback and revocation using isolated fixtures. Ordinary pushes retain the Core image workflow.
 
-The product tag workflow owns the release. It requires a protected, annotated `vX.Y.Z` tag referencing a commit reachable from `main` that matches `internal/buildinfo/VERSION`. Restrict who can create product tags, prevent tag updates and deletion, protect release workflow changes, and configure authorized reviewers for the `agent-release` environment, and enable GitHub attestations before publishing. After validated Core image publication, it attests both Agent archives, the three standalone scripts, the Agent and Core inventories, and `checksums.txt`. It verifies the new assets in a draft before marking the release public and checks the published downloads again. The Core `latest` alias is promoted only after that verification.
+The product tag workflow owns the release. It requires a protected, annotated `vX.Y.Z` tag referencing a commit reachable from `main` that matches `internal/buildinfo/VERSION`. Restrict who can create product tags, prevent tag updates and deletion, protect release workflow changes, and configure authorized reviewers for the `agent-release` environment, and enable GitHub attestations before publishing. After validated Core image publication, it attests both Agent archives, the three standalone scripts, the Agent and Core inventories, and `checksums.txt`. It verifies the new assets in a draft before marking the release public and checks the public downloads and runs the publicly downloaded installer with Cosign. The Core `latest` alias is promoted only after that verification.
 
 Production activation additionally requires accepted CI results, verified release artifacts, verified ingress and independent egress controls, a trusted OS account and review of the local definition. Container and operational backup restoration gates remain tracked separately in the production runbook.
