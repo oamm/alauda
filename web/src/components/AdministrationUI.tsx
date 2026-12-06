@@ -1,14 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   CircleCheck,
+  CircleDashed,
   CircleHelp,
   CircleX,
   LoaderCircle,
   Lock,
   PauseCircle,
   ShieldAlert,
+  TriangleAlert,
 } from "lucide-react";
-import { restRequest } from "../api";
+import { APIError, restRequest } from "../api";
 import {
   Alert,
   Button,
@@ -23,10 +25,6 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
 } from "./ui";
 import "./administration.css";
 
@@ -53,10 +51,11 @@ export function send<T>(
   return restRequest<T>(path, { method, body: JSON.stringify(body), signal });
 }
 
-export function useAdminData<T>(path: string, revision = 0) {
+export function useAdminData<T>(path: string, revision = 0, keepPrevious = false) {
   const [result, setResult] = useState<{
     data?: T;
     error?: string;
+    status?: number;
     path: string;
     revision: number;
   }>();
@@ -67,18 +66,24 @@ export function useAdminData<T>(path: string, revision = 0) {
       (data) => {
         if (!controller.signal.aborted) setResult({ data, path, revision });
       },
-      (error) => {
-        if (!controller.signal.aborted)
-          setResult({ error: errorText(error), path, revision });
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          const status = error instanceof APIError ? error.status : undefined;
+          setResult(previous => ({
+            error: errorText(error), status, path, revision,
+            data: keepPrevious && previous?.path === path && ![401, 403, 404].includes(status ?? 0) ? previous.data : undefined,
+          }));
+        }
       },
     );
     return () => controller.abort();
-  }, [path, revision]);
+  }, [path, revision, keepPrevious]);
   const current =
     result?.path === path && result.revision === revision ? result : undefined;
   return {
-    data: current?.data,
+    data: current?.data ?? (keepPrevious && result?.path === path && !current ? result.data : undefined),
     error: current?.error,
+    status: current?.status,
     loading: Boolean(path && !current),
   };
 }
@@ -98,7 +103,7 @@ export function useAdminPage<T>(
   query.set("pageSize", size);
   if (tokens[tokens.length - 1])
     query.set("pageToken", tokens[tokens.length - 1]);
-  const result = useAdminData<Page<T>>(path + "?" + query, revision);
+  const result = useAdminData<Page<T>>(path ? path + "?" + query : "", revision);
   const pagination = (
     <div className="admin-pagination">
       <Choice
@@ -133,7 +138,7 @@ export function useAdminPage<T>(
       </div>
     </div>
   );
-  return { ...result, pagination };
+  return { ...result, pagination: result.data?.items.length ? pagination : null };
 }
 
 export function Choice({
@@ -232,16 +237,23 @@ export function State({ value }: { value: string }) {
   const [Icon, tone] =
     value === "Protected"
       ? [Lock, "neutral"]
-      : ["Allow", "Allowed", "Completed", "Active","Approved","Connected"].includes(value)
+      : ["Allow", "Allowed", "Completed", "Active","Approved","Connected","Passed"].includes(value)
         ? [CircleCheck, "success"]
-        : ["Deny", "Denied", "Failed","Authentication failed","Unavailable"].includes(value)
+        : ["Deny", "Denied", "Failed","Authentication failed","Connection failed","Unavailable"].includes(value)
           ? [CircleX, "danger"]
-          : value === "Running"
+          : ["Running", "Testing"].includes(value)
             ? [LoaderCircle, "info"]
+            : value === "Not configured"
+              ? [CircleDashed, "neutral"]
+              : ["Access denied", "Credentials unavailable"].includes(value)
+                ? [TriangleAlert, "warning"]
+                : ["Not verified", "Configured"].includes(value)
+                  ? [CircleHelp, "info"]
             : ["Paused", "Disabled", "Skipped"].includes(value)
               ? [PauseCircle, "neutral"]
               : [
                     "Expired",
+                    "Invalid configuration",
                     "Approval required",
                     "Indeterminate",
                     "Blocked",
@@ -270,7 +282,7 @@ export function AdminTable({
   rows: ReactNode[][];
   error?: string;
   loading?: boolean;
-  empty?: string;
+  empty?: ReactNode;
 }) {
   if (error)
     return (
@@ -320,29 +332,12 @@ export function SplitEditor({
   configuration: ReactNode;
   preview: ReactNode;
 }) {
-  const [tab, setTab] = useState("configuration");
   return (
     <DialogBody className="admin-editor-body">
-      <Tabs value={tab} onValueChange={setTab} className="admin-editor">
-        <TabsList className="admin-editor-tabs" aria-label="Editor views">
-          <TabsTrigger value="configuration">Configuration</TabsTrigger>
-          <TabsTrigger value="preview">Preview</TabsTrigger>
-        </TabsList>
-        <TabsContent
-          forceMount
-          value="configuration"
-          className="admin-editor-config"
-        >
-          {configuration}
-        </TabsContent>
-        <TabsContent
-          forceMount
-          value="preview"
-          className="admin-editor-preview"
-        >
-          {preview}
-        </TabsContent>
-      </Tabs>
+      <div className="admin-editor">
+        <div className="admin-editor-config">{configuration}</div>
+        <div className="admin-editor-preview">{preview}</div>
+      </div>
     </DialogBody>
   );
 }

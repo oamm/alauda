@@ -81,6 +81,27 @@
   width: 100%;
 }
 
+.health-transport-section h3,
+.health-transport-section p:has(> svg) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.health-transport-section svg {
+  flex-shrink: 0;
+}
+
+.health-transport-section p > svg,
+.health-transport-warning {
+  color: var(--warning-text);
+}
+
+.health-transport-trust {
+  font: var(--type-meta);
+  overflow-wrap: anywhere;
+}
+
 .health-diagnostic-scroll {
   border-left: var(--border-size) solid var(--border);
   background: var(--surface-muted);

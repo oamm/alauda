@@ -1,8 +1,10 @@
+import { ServiceHistory } from "./ServiceHistory";
+import type { OperationalWorkspaceProps } from "./OperationalWorkspace";
 import { ServiceExplorer, type ServiceExplorerProps } from "./ServiceExplorer";
 import { ServiceCockpit } from "./ServiceCockpit";
 import type { RelationshipDirection } from "./RelationshipIdentity";
 import "./services.css";
-import { FormEvent, lazy, Suspense, useId, useRef, useState, type CSSProperties } from "react";
+import { FormEvent, lazy, Suspense, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { ServiceHealthView } from "./ServiceHealthView";
 import { HealthCheckDialog } from "./HealthCheckForm";
 import { EndpointEditor } from "./EndpointEditor";
@@ -20,6 +22,8 @@ import {
   ArrowLeft,
   Boxes,
   ChevronRight,
+  List,
+  ArrowUpRight,
   Layers,
   Server,
   Plug,
@@ -33,17 +37,13 @@ import {
   AvailabilitySummary,
   Endpoint,
   Environment,
-  EventRecord,
   HealthCheck,
   HealthStateView,
-  Incident,
   Service,
   ServiceDeployment,
   ServiceInstance,
 } from "../api";
 import {
-  formatEventType,
-  formatTimestamp,
   pluralize,
 } from "../utils/format";
 import {
@@ -93,6 +93,17 @@ import {
 const TopologyView = lazy(() => import("./ServiceTopologyDialog").then(({ ServiceTopologyView }) => ({ default: ServiceTopologyView })));
 const RelationshipsPanel = lazy(() => import("./ServiceRelationshipsPanel").then(({ ServiceRelationshipsPanel }) => ({ default: ServiceRelationshipsPanel })));
 
+export const serviceSections = {
+  overview: "Overview",
+  instances: "Instances",
+  relationships: "Relationships",
+  topology: "Topology",
+  health: "Health",
+  incidents: "Incidents",
+  events: "Events",
+};
+export type ServiceSection = keyof typeof serviceSections;
+
 type RegistrationFormState = {
   environmentId: string;
   instanceName: string;
@@ -124,8 +135,9 @@ type ServicesWorkspaceProps = {
   endpoints: Endpoint[];
   healthChecks: HealthCheck[];
   healthStates: HealthStateView[];
-  incidents: Incident[];
-  events: EventRecord[];
+  operationalProps: Omit<OperationalWorkspaceProps, "view">;
+  onVerifyIncident: (id: string) => Promise<void>;
+  canResolveIncidents: boolean;
   availability: {
     availability24h?: AvailabilitySummary;
     availability7d?: AvailabilitySummary;
@@ -136,6 +148,9 @@ type ServicesWorkspaceProps = {
   selectedEnvironmentId: string;
   selectedServiceId: string;
   onSelectService: (id: string) => void;
+  serviceHref: (id?: string, section?: ServiceSection) => string;
+  catalogReady: boolean;
+  catalogError: string;
   onNavigateToService: (id: string) => void;
   canConfigureHealth: boolean;
   refreshVersion: number;
@@ -143,10 +158,10 @@ type ServicesWorkspaceProps = {
   onBackToServices: () => void;
   explorer: Omit<
     ServiceExplorerProps,
-    "id" | "headingRef" | "selectedId" | "onNavigate"
+    "id" | "headingRef" | "selectedId" | "onNavigate" | "scrollState"
   >;
-  serviceTab: string;
-  setServiceTab: (value: string, direction?: RelationshipDirection) => void;
+  serviceTab: ServiceSection;
+  setServiceTab: (value: ServiceSection, direction?: RelationshipDirection) => void;
   relationshipDirection: RelationshipDirection;
   serviceForm: ServiceForm;
   setServiceForm: React.Dispatch<React.SetStateAction<ServiceForm>>;
@@ -214,7 +229,18 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   const [healthInstanceContext, setHealthInstanceContext] = useState<string>();
   const catalogId = useId();
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const scrollState = useRef({ key: "", top: 0, revealedSelection: "" });
+  const [showCatalog, setShowCatalog] = useState(true);
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const catalogToggle = useRef<HTMLButtonElement>(null);
+  const priorDetailService = useRef("");
+  useEffect(() => {
+    const detailService = props.detailOpen ? props.selectedServiceId : "";
+    if (detailService && detailService !== priorDetailService.current) {
+      detailHeading.current?.focus({ preventScroll: true });
+    }
+    priorDetailService.current = detailService;
+  }, [props.detailOpen, props.selectedServiceId]);
   const drag = useRef<{ x: number; width: number }>();
   const [catalogWidth, setCatalogWidth] = useState<number>(
     () =>
@@ -251,7 +277,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   }
 
   function focusOnCompactScreen(target: HTMLHeadingElement | null) {
-    if (window.innerWidth < 1200) requestAnimationFrame(() => target?.focus());
+    if (window.innerWidth < 900) requestAnimationFrame(() => target?.focus());
   }
   const instanceIds = new Set(selectedInstances.map((instance) => instance.id));
   const selectedEndpoints = props.endpoints.filter((endpoint) =>
@@ -260,29 +286,27 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
   const selectedHealthChecks = props.healthChecks.filter((check) =>
     instanceIds.has(check.instanceId),
   );
-  const selectedEvents = props.events.filter(
-    (event) => event.serviceId === props.selectedServiceId,
-  );
   const status = selectedService ? serviceStatus(selectedService) : "unknown";
   const environmentCount = new Set(
     selectedDeployments.map((deployment) => deployment.environmentId),
   ).size;
   const discoveryEnvironment = props.environments.find(({ id }) => id === props.selectedEnvironmentId)?.key;
   const scopeKey = JSON.stringify([props.selectedServiceId, props.selectedEnvironmentId]);
+  const section = props.detailOpen ? props.serviceTab : "overview";
 
   return (
     <section className="services-workspace-new">
-      <ContextualAction
+      {!props.detailOpen && props.explorer.canWrite && <ContextualAction
         label="Create service"
         icon={Plus}
         onClick={() => {
           props.setError("");
           props.setShowCreateService(true);
         }}
-      />
+      />}
       <div
         className="services-layout-new"
-        data-detail-open={props.detailOpen && Boolean(selectedService)}
+        data-detail-open={props.detailOpen}
         data-resizing={resizing || undefined}
         style={
           catalogWidth
@@ -292,18 +316,33 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
             : undefined
         }
       >
+        {!props.detailOpen && <>
+        <Button
+          className="service-catalog-toggle"
+          ref={catalogToggle}
+          variant="secondary"
+          aria-expanded={showCatalog}
+          aria-controls={catalogId}
+          onClick={() => setShowCatalog((visible) => !visible)}
+        >
+          <List size={16} aria-hidden="true" /> Service catalog
+        </Button>
+        <div className="service-explorer-slot" data-compact-open={showCatalog}>
         <ServiceExplorer
           {...props.explorer}
           id={catalogId}
           headingRef={listHeading}
           selectedId={props.selectedServiceId}
+          scrollState={scrollState.current}
           onNavigate={(id) => {
             props.onSelectService(id);
+            if (window.innerWidth < 900) setShowCatalog(false);
             requestAnimationFrame(() =>
               focusOnCompactScreen(detailHeading.current),
             );
           }}
         />
+        </div>
         <div
           className="service-resize"
           role="separator"
@@ -312,12 +351,12 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
           aria-controls={catalogId}
           aria-valuemin={280}
           aria-valuemax={480}
-          aria-valuenow={Math.min(480, Math.max(280, catalogWidth || 360))}
+          aria-valuenow={Math.min(480, Math.max(280, catalogWidth || 320))}
           tabIndex={0}
           onKeyDown={(event) => {
             const current =
               event.currentTarget.previousElementSibling?.getBoundingClientRect()
-                .width || 360;
+                .width || 320;
             const { min, max } = bounds();
             const target = {
               ArrowLeft: current - 8,
@@ -335,7 +374,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
               x: event.clientX,
               width:
                 event.currentTarget.previousElementSibling?.getBoundingClientRect()
-                  .width || 360,
+                  .width || 320,
             };
             event.currentTarget.setPointerCapture(event.pointerId);
             setResizing(true);
@@ -358,22 +397,28 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
             setResizing(false);
           }}
         />
+        </>}
         <Workspace
           className="service-detail-new alauda-entity-details"
-          aria-label="Service details"
+          aria-label={props.detailOpen ? "Service details" : "Service summary"}
         >
+          {props.detailOpen && (
+            <Button
+              className="service-back"
+              variant="ghost"
+              onClick={() => {
+                props.onBackToServices();
+                requestAnimationFrame(() => {
+                  const focus = window.innerWidth < 900 ? catalogToggle.current : listHeading.current;
+                  focus?.focus({ preventScroll: true });
+                });
+              }}
+            >
+              <ArrowLeft size={16} aria-hidden="true" /> Back to services
+            </Button>
+          )}
           {selectedService ? (
             <>
-              <Button
-                className="service-back"
-                variant="ghost"
-                onClick={() => {
-                  props.onBackToServices();
-                  focusOnCompactScreen(listHeading.current);
-                }}
-              >
-                <ArrowLeft size={16} aria-hidden="true" /> Back to services
-              </Button>
               <EntityDetailHeader
                 icon={Boxes}
                 iconElement={<ServiceCategoryIcon category={selectedService.category} size={20} />}
@@ -390,7 +435,12 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                 </span>}
                 actions={
                   <>
-                    <IconButton
+                    {!props.detailOpen && (
+                      <Button variant="primary" size="sm" onClick={() => props.setServiceTab("overview")}>
+                        Open service details <ArrowUpRight size={15} aria-hidden="true" />
+                      </Button>
+                    )}
+                    {props.explorer.canWrite && <IconButton
                       label="Edit service"
                       variant="ghost"
                       onClick={() => {
@@ -406,7 +456,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                       }}
                     >
                       <Pencil size={16} aria-hidden="true" />
-                    </IconButton>
+                    </IconButton>}
                     <ActionMenu
                       label="Service actions"
                       items={[
@@ -420,39 +470,48 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                                 props.setError("Failed to copy service ID."),
                               ),
                         },
-                        {
+                        ...(props.explorer.canWrite ? [{
                           label: "Delete service",
                           onSelect: () =>
                             props.handleDeleteService(selectedService),
                           destructive: true,
-                        },
+                        }] : []),
                       ]}
                     />
                   </>
                 }
               />
-              <Tabs
-                className="service-detail-tabs"
-                value={props.serviceTab}
-                onValueChange={props.setServiceTab}
-              >
-                <TabsList aria-label="Service sections">
-                  <TabsTrigger value="overview">Overview</TabsTrigger>
-                  <TabsTrigger value="instances">Instances</TabsTrigger>
-                  <TabsTrigger value="relationships">Relationships</TabsTrigger>
-                  <TabsTrigger value="topology">Topology</TabsTrigger>
-                  <TabsTrigger value="health">Health</TabsTrigger>
-                  <TabsTrigger value="incidents">Incidents</TabsTrigger>
-                  <TabsTrigger value="events">Events</TabsTrigger>
-                </TabsList>
-                {props.serviceTab === "topology" ? (
-                  <TabsContent value="topology" className="cockpit-topology-tab">
+              {props.detailOpen && (
+                <nav className="service-section-nav" aria-label="Service sections">
+                  {Object.entries(serviceSections).map(([key, name]) => {
+                    const destination = key as ServiceSection;
+                    return (
+                      <a
+                        key={destination}
+                        href={props.serviceHref(selectedService.id, destination)}
+                        aria-current={section === destination ? "page" : undefined}
+                        onClick={(event) => {
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          event.preventDefault();
+                          props.setServiceTab(destination);
+                        }}
+                      >
+                        {name}
+                      </a>
+                    );
+                  })}
+                </nav>
+              )}
+                {section === "topology" ? (
+                  <div className="cockpit-topology-tab">
                     <Suspense fallback={<LoadingState label="Loading topology" />}>
                       <TopologyView key={scopeKey} service={selectedService.name} environment={discoveryEnvironment} onNavigate={props.onNavigateToService} />
                     </Suspense>
-                  </TabsContent>
-                ) : <ScrollArea className="service-detail-scroll" viewportClassName="service-detail-viewport" tabIndex={0}>
-                <TabsContent value="overview">
+                  </div>
+                ) : (
+                  <ScrollArea key={section + scopeKey} className="service-detail-scroll" viewportClassName="service-detail-viewport" tabIndex={0}>
+                  <div className="service-section-content">
+                {section === "overview" && (
                   <ServiceCockpit
                     key={scopeKey}
                     now={props.explorer.discoveryNow}
@@ -460,6 +519,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     environmentKey={discoveryEnvironment}
                     environmentId={props.selectedEnvironmentId}
                     onNavigate={props.onNavigateToService}
+                    serviceHref={props.serviceHref}
                     onRelationships={(direction) => props.setServiceTab("relationships", direction)}
                     onTopology={() => props.setServiceTab("topology")}
                     onHealth={() => props.setServiceTab("health")}
@@ -473,9 +533,13 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     availabilityState={props.availabilityState}
                     onRetryAvailability={props.onRetryAvailability}
                     refreshVersion={props.refreshVersion}
+                    expanded={props.detailOpen}
+                    inventory={{ environments: environmentCount, instances: selectedInstances.length, endpoints: selectedEndpoints.length }}
+                    onInstances={() => props.setServiceTab("instances")}
+                    onIncidents={() => props.setServiceTab("incidents")}
                   />
-                </TabsContent>
-                <TabsContent value="relationships">
+                )}
+                {section === "relationships" && (
                   <Suspense fallback={<LoadingState label="Loading discovery relationships" />}>
                     <RelationshipsPanel
                       key={scopeKey}
@@ -487,11 +551,12 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                       direction={props.relationshipDirection}
                       onDirection={(direction) => props.setServiceTab("relationships", direction)}
                       onNavigate={props.onNavigateToService}
+                    serviceHref={props.serviceHref}
                       onTopology={() => props.setServiceTab("topology")}
                     />
                   </Suspense>
-                </TabsContent>
-                <TabsContent value="instances">
+                )}
+                {section === "instances" && (
                   <ServiceInstances
                     {...props}
                     service={selectedService}
@@ -504,8 +569,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     healthChecks={selectedHealthChecks}
                     environments={props.environments}
                   />
-                </TabsContent>
-                <TabsContent value="health">
+                )}
+                {section === "health" && (
                   <ServiceHealthView
                     status={status}
                     serviceKey={selectedService.name}
@@ -520,6 +585,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     instances={selectedInstances}
                     endpoints={selectedEndpoints}
                     availability={props.availability}
+                    availabilityState={props.availabilityState}
+                    onRetryAvailability={props.onRetryAvailability}
                     error={props.error}
                     saving={props.savingHealthCheck}
                     onInstances={() => props.setServiceTab("instances")}
@@ -534,25 +601,42 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                       props.setHealthTargetInstanceId(instance.id);
                     }}
                   />
-                </TabsContent>
-                <TabsContent value="incidents">
-                  <ServiceIncidents
-                    incidents={props.incidents.filter(
-                      (incident) => incident.serviceId === selectedService.id,
-                    )}
+                )}
+                {(section === "incidents" || section === "events") && (
+                  <ServiceHistory
+                    key={scopeKey}
+                    section={section}
+                    serviceId={selectedService.id}
+                    environmentId={props.selectedEnvironmentId}
+                    refreshVersion={props.refreshVersion}
+                    operationalProps={props.operationalProps}
+                    onVerifyIncident={props.onVerifyIncident}
+                    canResolveIncidents={props.canResolveIncidents}
                   />
-                </TabsContent>
-                <TabsContent value="events">
-                  <ServiceEvents events={selectedEvents} />
-                </TabsContent>
-                </ScrollArea>}
-              </Tabs>
+                )}
+                  </div>
+                </ScrollArea>
+                )}
             </>
+          ) : props.catalogError ? (
+            props.detailOpen ? (
+              <Alert tone="danger" title="Unable to load the service catalog">
+                <Button variant="link" onClick={props.explorer.onRetry}>Retry</Button>
+              </Alert>
+            ) : null
+          ) : !props.catalogReady ? (
+            <LoadingState label="Loading service catalog" />
+          ) : props.detailOpen ? (
+            <EmptyState
+              variant="section"
+              title="Service unavailable"
+              description="The service may have been removed or may be outside your current access or environment."
+            />
           ) : (
             <EmptyState
               variant="section"
               title="Select a service"
-              description="Choose a service from the catalog to inspect its configuration and operational state."
+              description="Choose a service from the catalog to view its summary."
             />
           )}
         </Workspace>
@@ -1197,62 +1281,6 @@ function EndpointForm(
         </Button>
       </DialogFooter>
     </form>
-  );
-}
-
-function ServiceIncidents({ incidents }: { incidents: Incident[] }) {
-  return (
-    <div className="service-section-new">
-      <SectionHeader
-        title="Incidents"
-        description="Operational incidents associated with this service."
-      />
-      {incidents.length ? (
-        <div className="compact-list-new">
-          {incidents.map((incident) => (
-            <div key={incident.id}>
-              <strong>{incident.reason}</strong>
-              <StatusIndicator domain="incident"
-                status={incident.state}
-              />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          variant="section"
-          title="No incidents"
-          description="No incidents have been recorded for this service in the selected scope."
-        />
-      )}
-    </div>
-  );
-}
-function ServiceEvents({ events }: { events: EventRecord[] }) {
-  return (
-    <div className="service-section-new">
-      <SectionHeader
-        title="Events"
-        description="Historical activity for this service."
-      />
-      {events.length ? (
-        <div className="compact-list-new">
-          {events.map((event) => (
-            <div key={event.id}>
-              <span>{formatTimestamp(event.timestamp)}</span>
-              <strong>{formatEventType(event.type)}</strong>
-              <small>{event.message}</small>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          variant="section"
-          title="No events"
-          description="No service events have been recorded in the selected scope."
-        />
-      )}
-    </div>
   );
 }
 

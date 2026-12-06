@@ -6,6 +6,9 @@ import {
   ArrowRight,
   Clock,
   Info,
+  Layers,
+  Plug,
+  Server,
   Network,
   Radar,
   Users,
@@ -14,6 +17,8 @@ import {
   getServiceMonitoringOverview,
   listConsumerRelationships,
   listEvents,
+  listIncidents,
+  type Incident,
   type ConsumerInsights,
   type ConsumerRelationshipPage,
   type AvailabilitySummary,
@@ -25,6 +30,7 @@ import {
   discoveryActivityLabels,
   discoveryRelativeTime,
 } from "../lib/discovery-insights";
+import { displayObservedAvailability } from "../lib/observed-availability";
 import { formatEventType, formatTimestamp, pluralize } from "../utils/format";
 import {
   Alert,
@@ -48,18 +54,28 @@ import { identificationCoverage } from "./ConsumerRelationships";
 import "./service-cockpit.css";
 
 type Resource<T> = { data?: T; error?: boolean };
+type InformationDomain =
+  "discovery" | "relationships" | "identification" | "infrastructure";
 
 function CompactCard({
   title,
   action,
+  domain,
+  className,
   children,
 }: {
   title: string;
   action?: ReactNode;
+  domain?: InformationDomain;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section className="cockpit-card" aria-label={title}>
+    <section
+      className={className ? "cockpit-card " + className : "cockpit-card"}
+      data-domain={domain}
+      aria-label={title}
+    >
       <header>
         <h3>{title}</h3>
         {action}
@@ -73,17 +89,28 @@ function MetricCard({
   title,
   icon,
   value,
+  domain,
   children,
 }: {
   title: string;
   icon: ReactNode;
+  domain: InformationDomain;
   value: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <CompactCard title={title} action={icon}>
+    <CompactCard
+      title={title}
+      domain={domain}
+      className="cockpit-metric"
+      action={
+        <span className="cockpit-metric-icon" aria-hidden="true">
+          {icon}
+        </span>
+      }
+    >
       <div className="cockpit-value">{value}</div>
-      <div className="cockpit-meta">{children}</div>
+      {children && <div className="cockpit-meta">{children}</div>}
     </CompactCard>
   );
 }
@@ -110,6 +137,7 @@ function RankedServices({
   onAll,
   onTopology,
   onNavigate,
+  serviceHref,
   error,
   onRetry,
   available,
@@ -120,26 +148,43 @@ function RankedServices({
   onAll: () => void;
   onTopology?: () => void;
   onNavigate: (id: string) => void;
+  serviceHref?: (id: string) => string;
   error?: boolean;
   onRetry: () => void;
   available: boolean;
 }) {
   const incoming = direction === "consumers";
-  const maximum = BigInt(page?.items[0]?.discoveryCount ?? 0);
+  const items = page?.items.slice(0, 5) ?? [];
+  const counts = items.map((item) => BigInt(item.discoveryCount));
+  const maximum = counts.reduce(
+    (highest, count) => (count > highest ? count : highest),
+    0n,
+  );
   return (
     <CompactCard
       title={incoming ? "Top 5 consumers" : "Discovered services"}
+      className="cockpit-ranking-card"
+      domain="relationships"
       action={
-        <ArrowLink onClick={onAll}>
-          {incoming && page
-            ? `View all ${page.pagination.total.toLocaleString()} consumers`
-            : incoming
-              ? "View all consumers"
-              : "View all"}
-        </ArrowLink>
+        <div className="cockpit-card-actions">
+          <ArrowLink onClick={onAll}>
+            {page && page.pagination.total > 5
+              ? "View all " + page.pagination.total.toLocaleString()
+              : "Relationships"}
+          </ArrowLink>
+          {onTopology && (
+            <Button
+              size="sm"
+              variant="link"
+              className="cockpit-link"
+              onClick={onTopology}
+            >
+              <Network size={16} aria-hidden="true" /> View topology
+            </Button>
+          )}
+        </div>
       }
     >
-      <p className="cockpit-meta">Ranked by discovery count</p>
       {error ? (
         <Alert tone="danger" title="Unable to load relationships">
           <Button size="sm" onClick={onRetry}>
@@ -148,9 +193,9 @@ function RankedServices({
         </Alert>
       ) : !page && available ? (
         <Skeleton className="cockpit-skeleton" aria-label="Loading rankings" />
-      ) : page?.items.length ? (
-        <ol className="cockpit-ranked">
-          {page.items.slice(0, 5).map((item, index) => (
+      ) : items.length ? (
+        <ol className="cockpit-ranked" data-ranked={incoming || undefined}>
+          {items.map((item, index) => (
             <li
               key={JSON.stringify([
                 item.serviceId,
@@ -159,41 +204,52 @@ function RankedServices({
               ])}
             >
               {incoming && (
-                <span className="cockpit-rank" aria-label={`Rank ${index + 1}`}>
+                <span className="cockpit-rank" aria-hidden="true">
                   {index + 1}
                 </span>
               )}
               <div className="cockpit-ranked-body">
-                <div className="cockpit-rank-row">
-                  <RelationshipIdentity
-                    item={item}
-                    direction={direction}
-                    onNavigate={onNavigate}
-                  />
-                  <strong>
-                    {BigInt(item.discoveryCount).toLocaleString()}
-                  </strong>
-                </div>
+                <RelationshipIdentity
+                  item={item}
+                  direction={direction}
+                  onNavigate={onNavigate}
+                  serviceHref={serviceHref}
+                />
                 <small>
-                  {incoming &&
-                    `${item.consumerType === "REGISTERED" ? "Registered" : "External"} · `}
-                  <time
-                    title={formatTimestamp(item.lastDiscoveredAt)}
-                    dateTime={item.lastDiscoveredAt}
-                  >
-                    {discoveryRelativeTime(item.lastDiscoveredAt, now, false)}
-                  </time>
+                  {incoming && (
+                    <span
+                      className="cockpit-classification"
+                      data-external={item.consumerType === "EXTERNAL"}
+                    >
+                      {item.consumerType === "REGISTERED"
+                        ? "Registered"
+                        : "External"}
+                    </span>
+                  )}
+                  {item.lastDiscoveredAt && (
+                    <time
+                      title={formatTimestamp(item.lastDiscoveredAt)}
+                      dateTime={item.lastDiscoveredAt}
+                    >
+                      {discoveryRelativeTime(item.lastDiscoveredAt, now, true)}
+                    </time>
+                  )}
                 </small>
-                {incoming && maximum > 0n && (
-                  <progress
-                    aria-label={`${item.consumerName} discoveries relative to the leading consumer`}
-                    value={Number(
-                      (BigInt(item.discoveryCount) * 10000n) / maximum,
-                    )}
-                    max={10000}
-                  />
-                )}
               </div>
+              {maximum > 0n && (
+                <progress
+                  aria-label={
+                    (item.displayName ||
+                      (incoming ? item.consumerName : item.serviceName)) +
+                    " relative discovery count"
+                  }
+                  value={Number((counts[index] * 10000n) / maximum)}
+                  max={10000}
+                />
+              )}
+              <strong className="cockpit-ranked-count">
+                {counts[index].toLocaleString()}
+              </strong>
             </li>
           ))}
         </ol>
@@ -206,17 +262,6 @@ function RankedServices({
               : "No discovered services recorded."
           }
         />
-      )}
-      {page && page.pagination.total > 5 && (
-        <p className="cockpit-meta">
-          Showing top 5 of {page.pagination.total.toLocaleString()}{" "}
-          {incoming ? "consumers" : "services"}
-        </p>
-      )}
-      {onTopology && (
-        <Button size="sm" variant="link" onClick={onTopology}>
-          <Network size={14} aria-hidden="true" /> View topology
-        </Button>
       )}
     </CompactCard>
   );
@@ -236,17 +281,29 @@ function ConsumerIdentificationChart({
       ]
     : [];
   const total = values.reduce((count, [, value]) => count + BigInt(value), 0n);
+  const roundedToFull =
+    percent === 100 && BigInt(insights?.identifiedDiscoveryCount ?? 0) < total;
+  const percentLabel =
+    percent === undefined
+      ? "No data"
+      : roundedToFull
+        ? ">99.9%"
+        : percent.toLocaleString() + "%";
   const hint =
     "Identified discoveries divided by identified, unidentified, and unattributed discoveries in this scope. Historical unclassified discoveries are excluded.";
-  const label = values
-    .map(
-      ([name, value]) =>
-        `${BigInt(value).toLocaleString()} ${name.toLowerCase()}${total ? ` (${(Number((BigInt(value) * 10000n) / total) / 100).toLocaleString()}%)` : ""}`,
-    )
-    .join(", ");
+  const label =
+    total === 0n
+      ? "No discovery data"
+      : values
+          .map(
+            ([name, value]) =>
+              `${BigInt(value).toLocaleString()} ${name.toLowerCase()}${total ? ` (${(Number((BigInt(value) * 10000n) / total) / 100).toLocaleString()}%)` : ""}`,
+          )
+          .join(", ");
   return (
     <CompactCard
       title="Consumer identification"
+      domain="identification"
       action={
         <IconButton
           label="About identification coverage"
@@ -258,41 +315,46 @@ function ConsumerIdentificationChart({
       }
     >
       <div className="cockpit-donut-layout">
-        <Tooltip label={label || "No data"}>
+        <Tooltip label={label}>
           <div
             className="cockpit-donut"
             tabIndex={0}
             role="img"
-            aria-label={label || "No data"}
+            aria-label={label}
           >
             <svg viewBox="0 0 96 96" aria-hidden="true">
               <circle cx="48" cy="48" r="41" />
-              <circle
-                className="cockpit-donut-value"
-                cx="48"
-                cy="48"
-                r="41"
-                pathLength="100"
-                strokeDasharray={`${percent ?? 0} 100`}
-              />
+              {percent !== undefined && (
+                <circle
+                  className="cockpit-donut-value"
+                  cx="48"
+                  cy="48"
+                  r="41"
+                  pathLength="100"
+                  strokeDasharray={`${percent} 100`}
+                />
+              )}
             </svg>
-            <strong data-empty={percent === undefined}>
-              {percent === undefined
-                ? "No data"
-                : `${percent.toLocaleString()}%`}
-            </strong>
+            <strong data-empty={percent === undefined}>{percentLabel}</strong>
           </div>
         </Tooltip>
-        <ul>
-          {values
-            .filter(([name, value]) => name !== "Unattributed" || value !== "0")
-            .map(([name, value]) => (
-              <li key={name} data-identified={name === "Identified"}>
-                <span />
-                <strong>{BigInt(value).toLocaleString()}</strong> {name}
-              </li>
-            ))}
-        </ul>
+        {total === 0n ? (
+          <p className="cockpit-meta">No attribution recorded.</p>
+        ) : (
+          <ul>
+            {values
+              .filter(
+                ([name, value]) => name !== "Unattributed" || value !== "0",
+              )
+              .map(([name, value]) => (
+                <li key={name} data-identified={name === "Identified"}>
+                  <span className="cockpit-donut-key" aria-hidden="true" />
+                  <span>{name}</span>
+                  <strong>{BigInt(value).toLocaleString()}</strong>
+                </li>
+              ))}
+          </ul>
+        )}
       </div>
       {insights && insights.historicalUnclassifiedDiscoveryCount !== "0" && (
         <p className="cockpit-meta">
@@ -322,7 +384,7 @@ function CoverageTrack({
   coverage: number;
 }) {
   const available = (coverage * observed) / 100;
-  const description = `${label}: ${observed.toFixed(2)}% observed availability, ${coverage.toFixed(2)}% coverage`;
+  const description = `${label}: ${available.toFixed(2)}% covered and available, ${(coverage - available).toFixed(2)}% covered and disrupted, ${(100 - coverage).toFixed(2)}% without observations`;
   return (
     <Tooltip label={description}>
       <span
@@ -352,10 +414,28 @@ function AvailabilityCard({
   onRetry?: () => void;
 }) {
   const windows = [
-    ["24 hours", availability.availability24h],
-    ["7 days", availability.availability7d],
-    ["30 days", availability.availability30d],
-  ] as const;
+    { label: "24 hours", data: availability.availability24h },
+    { label: "7 days", data: availability.availability7d },
+    { label: "30 days", data: availability.availability30d },
+  ].map(({ label, data }) => ({
+    label,
+    data,
+    ...displayObservedAvailability(data),
+  }));
+  const hasGaps = windows.some(({ value }) => value === "N/A");
+  const coverage = windows[0].data?.monitoringCoveragePercent;
+  const sharedCoverage =
+    coverage !== undefined &&
+    windows.every(({ data }) => data?.monitoringCoveragePercent === coverage)
+      ? windows[0].coverageLabel
+      : undefined;
+  const timeline = monitoring?.timeline?.some(
+    (bucket) =>
+      bucket.healthySeconds + bucket.degradedSeconds + bucket.unhealthySeconds >
+      0,
+  )
+    ? monitoring.timeline
+    : undefined;
   return (
     <CompactCard
       title="Availability"
@@ -377,49 +457,44 @@ function AvailabilityCard({
       ) : (
         <>
           <dl className="cockpit-availability">
-            {windows.map(([label, data], index) => (
+            {windows.map(({ label, value, sample, coverageLabel }, index) => (
               <div key={label}>
-                <div className="cockpit-rank-row">
-                  <dt>{label}</dt>
-                  <dd>
-                    {data?.observedAvailabilityPercent == null
-                      ? "No data"
-                      : `${data.observedAvailabilityPercent.toFixed(2)}%`}
+                <dt>{label}</dt>
+                {index === 0 && timeline ? (
+                  <dd className="cockpit-availability-visual">
+                    <AvailabilityTimeline timeline={timeline} />
                   </dd>
-                </div>
-                {index === 0 && monitoring?.timeline?.length ? (
-                  <AvailabilityTimeline timeline={monitoring.timeline} />
+                ) : sample ? (
+                  <dd className="cockpit-availability-visual">
+                    <CoverageTrack label={label} {...sample} />
+                  </dd>
                 ) : null}
-                {index > 0 &&
-                  data?.observedAvailabilityPercent != null &&
-                  data.monitoringCoveragePercent != null && (
-                    <CoverageTrack
-                      label={label}
-                      observed={data.observedAvailabilityPercent}
-                      coverage={data.monitoringCoveragePercent}
-                    />
-                  )}
-                {data?.monitoringCoveragePercent != null && (
-                  <dd className="cockpit-meta">
-                    {data.monitoringCoveragePercent > 0 &&
-                    data.monitoringCoveragePercent < 0.1
-                      ? "<0.1"
-                      : data.monitoringCoveragePercent.toFixed(1)}
-                    % coverage
+                <dd
+                  className="cockpit-availability-value"
+                  data-missing={value === "N/A"}
+                >
+                  {value}
+                </dd>
+                {!sharedCoverage && coverageLabel && (
+                  <dd className="cockpit-meta cockpit-availability-coverage">
+                    {coverageLabel}
                   </dd>
                 )}
               </div>
             ))}
           </dl>
-          {windows.every(
-            ([, data]) => data?.observedAvailabilityPercent == null,
-          ) &&
-            !monitoring?.timeline?.length && (
-              <EmptyState
-                variant="inline"
-                text="No monitoring history available."
-              />
-            )}
+          {(hasGaps || sharedCoverage) && (
+            <p className="cockpit-meta cockpit-availability-note">
+              {hasGaps && (
+                <>
+                  <Info size={14} aria-hidden="true" /> Insufficient monitoring
+                  data
+                </>
+              )}
+              {hasGaps && sharedCoverage && <span aria-hidden="true">/</span>}
+              {sharedCoverage}
+            </p>
+          )}
         </>
       )}
     </CompactCard>
@@ -433,6 +508,7 @@ function MonitoringCard({
   onHealth,
   onConfigure,
   onRetry,
+  expanded,
 }: {
   resource: Resource<ServiceMonitoringOverview>;
   status: string;
@@ -440,17 +516,24 @@ function MonitoringCard({
   onHealth: () => void;
   onConfigure?: () => void;
   onRetry: () => void;
+  expanded: boolean;
 }) {
   const { data, error } = resource;
   const total = Object.values(data?.checks ?? {}).reduce(
     (all, count) => all + count,
     0,
   );
-  const samples = data?.durations ?? [];
+  const samples = expanded ? (data?.durations ?? []) : [];
   return (
     <CompactCard
       title="Monitoring"
-      action={<ArrowLink onClick={onHealth}>View health</ArrowLink>}
+      action={
+        data && total === 0 && onConfigure ? (
+          <ArrowLink onClick={onConfigure}>Configure health checks</ArrowLink>
+        ) : (
+          <ArrowLink onClick={onHealth}>View health</ArrowLink>
+        )
+      }
     >
       {error ? (
         <Alert tone="danger" title="Unable to load monitoring">
@@ -464,14 +547,7 @@ function MonitoringCard({
           aria-label="Loading monitoring"
         />
       ) : !total ? (
-        <>
-          <EmptyState variant="inline" text="No health checks configured." />
-          {onConfigure && (
-            <Button size="sm" onClick={onConfigure}>
-              Configure health checks
-            </Button>
-          )}
-        </>
+        <EmptyState variant="inline" text="No health checks configured." />
       ) : (
         <>
           <div className="cockpit-rank-row">
@@ -548,8 +624,13 @@ export function ServiceCockpit({
   onHealth,
   onEvents,
   onNavigate,
+  serviceHref,
   onConfigure,
   refreshVersion,
+  expanded = true,
+  inventory,
+  onInstances,
+  onIncidents,
 }: {
   service: Service;
   environmentKey?: string;
@@ -563,14 +644,21 @@ export function ServiceCockpit({
   onHealth: () => void;
   onEvents: () => void;
   onNavigate: (id: string) => void;
+  serviceHref?: (id: string) => string;
   onConfigure?: () => void;
   refreshVersion: number;
+  expanded?: boolean;
+  inventory?: { environments: number; instances: number; endpoints: number };
+  onInstances?: () => void;
+  onIncidents?: () => void;
 }) {
   const hasDiscovery = Boolean(service.discoveryInsights);
+  const showIncidents = expanded && Boolean(onIncidents);
   const [rankings, setRankings] = useState<
     Partial<Record<RelationshipDirection, Resource<ConsumerRelationshipPage>>>
   >({});
   const [activity, setActivity] = useState<Resource<EventRecord[]>>({});
+  const [incidents, setIncidents] = useState<Resource<Incident[]>>({});
   const [monitoring, setMonitoring] = useState<
     Resource<ServiceMonitoringOverview>
   >({});
@@ -611,6 +699,7 @@ export function ServiceCockpit({
   ]);
 
   useEffect(() => {
+    if (!expanded) return;
     const controller = new AbortController();
     listEvents(
       { serviceId: service.id, environmentId: environmentId || undefined },
@@ -632,6 +721,37 @@ export function ServiceCockpit({
       .catch(() => {
         if (!controller.signal.aborted) setActivity({ error: true });
       });
+    return () => controller.abort();
+  }, [expanded, service.id, environmentId, refreshVersion, retry]);
+
+  useEffect(() => {
+    if (!showIncidents) return;
+    const controller = new AbortController();
+    listIncidents(
+      { serviceId: service.id, environmentId: environmentId || undefined },
+      controller.signal,
+      5,
+    )
+      .then((items) => {
+        if (!controller.signal.aborted)
+          setIncidents({
+            data: items
+              .filter(
+                (incident) =>
+                  incident.serviceId === service.id &&
+                  (!environmentId || incident.environmentId === environmentId),
+              )
+              .slice(0, 5),
+          });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setIncidents({ error: true });
+      });
+    return () => controller.abort();
+  }, [showIncidents, service.id, environmentId, refreshVersion, retry]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     getServiceMonitoringOverview(service.id, environmentId, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted)
@@ -653,32 +773,30 @@ export function ServiceCockpit({
       <div className="cockpit-kpis">
         <MetricCard
           title="Total discoveries"
+          domain="discovery"
           icon={<Radar size={16} />}
           value={
             discovery ? BigInt(discovery.discoveryCount).toLocaleString() : "—"
           }
         >
           All recorded activity
-          <br />
-          Historical data unavailable
         </MetricCard>
         <MetricCard
           title="Known consumers"
+          domain="relationships"
           icon={<Users size={16} />}
           value={summary ? summary.knownConsumerCount.toLocaleString() : "—"}
         >
-          {incoming?.totals && (
-            <div>
-              {incoming.totals.registered.toLocaleString()} registered ·{" "}
-              {incoming.totals.external.toLocaleString()} external
-            </div>
-          )}
-          <ArrowLink onClick={() => onRelationships("consumers")}>
-            View relationships
-          </ArrowLink>
+          {incoming?.totals &&
+            incoming.pagination.total > 0 &&
+            incoming.totals.registered.toLocaleString() +
+              " registered \u00b7 " +
+              incoming.totals.external.toLocaleString() +
+              " external"}
         </MetricCard>
         <MetricCard
           title="Last discovered"
+          domain="identification"
           icon={<Clock size={16} />}
           value={
             discoveredAt ? (
@@ -687,8 +805,9 @@ export function ServiceCockpit({
                   {discoveryRelativeTime(discoveredAt, now, false)}
                 </time>
               </Tooltip>
-            ) : discovery?.trackingEnabled ? (
-              "Never discovered"
+            ) : discovery?.trackingEnabled &&
+              discovery.discoveryCount === "0" ? (
+              "Never"
             ) : (
               "No data"
             )
@@ -696,34 +815,45 @@ export function ServiceCockpit({
         >
           {discovery?.trackingEnabled === false
             ? "Discovery tracking disabled"
-            : discovery?.activityStatus
+            : discoveredAt &&
+                discovery?.activityStatus &&
+                discovery.activityStatus !== "NEVER_DISCOVERED"
               ? discoveryActivityLabels[discovery.activityStatus]
-              : "Registry discovery activity"}
+              : discovery?.trackingEnabled && discovery.discoveryCount === "0"
+                ? "No discovery activity recorded"
+                : undefined}
         </MetricCard>
       </div>
-      <div className="cockpit-columns">
-        <div className="cockpit-column">
-          <RankedServices
-            page={incoming}
-            direction="consumers"
-            now={now}
-            onAll={() => onRelationships("consumers")}
-            onNavigate={onNavigate}
-            error={rankings.consumers?.error}
-            onRetry={retryLoad}
-            available={hasDiscovery}
-          />
-          <RankedServices
-            page={outgoing}
-            direction="dependencies"
-            now={now}
-            onAll={() => onRelationships("dependencies")}
-            onTopology={onTopology}
-            onNavigate={onNavigate}
-            error={rankings.dependencies?.error}
-            onRetry={retryLoad}
-            available={hasDiscovery}
-          />
+      <section
+        className="cockpit-stack cockpit-discovery"
+        aria-label="Discovery & Relationships"
+      >
+        <h2>Discovery &amp; Relationships</h2>
+        <RankedServices
+          page={incoming}
+          direction="consumers"
+          now={now}
+          onAll={() => onRelationships("consumers")}
+          onNavigate={onNavigate}
+          serviceHref={serviceHref}
+          error={rankings.consumers?.error}
+          onRetry={retryLoad}
+          available={hasDiscovery}
+        />
+        <RankedServices
+          page={outgoing}
+          direction="dependencies"
+          now={now}
+          onAll={() => onRelationships("dependencies")}
+          onTopology={onTopology}
+          onNavigate={onNavigate}
+          serviceHref={serviceHref}
+          error={rankings.dependencies?.error}
+          onRetry={retryLoad}
+          available={hasDiscovery}
+        />
+        <ConsumerIdentificationChart insights={summary} />
+        {expanded && (
           <CompactCard
             title="Recent activity"
             action={<ArrowLink onClick={onEvents}>View all events</ArrowLink>}
@@ -780,26 +910,98 @@ export function ServiceCockpit({
               />
             )}
           </CompactCard>
-        </div>
-        <div className="cockpit-column">
-          <ConsumerIdentificationChart insights={summary} />
-          <AvailabilityCard
-            availability={availability}
-            state={availabilityState}
-            onRetry={onRetryAvailability}
-            monitoring={monitoring.data}
-            onHealth={onHealth}
-          />
-          <MonitoringCard
-            resource={monitoring}
-            status={service.healthStatus ?? "Unknown"}
-            now={now}
-            onHealth={onHealth}
-            onConfigure={onConfigure}
-            onRetry={retryLoad}
-          />
-        </div>
-      </div>
+        )}
+      </section>
+      <section
+        className="cockpit-stack cockpit-infrastructure"
+        aria-label="Infrastructure & Health"
+      >
+        <h2>Infrastructure &amp; Health</h2>
+        {inventory && (
+          <CompactCard
+            title="Service inventory"
+            domain="infrastructure"
+            action={
+              onInstances && (
+                <ArrowLink onClick={onInstances}>View instances</ArrowLink>
+              )
+            }
+          >
+            <dl className="cockpit-inventory">
+              {[
+                {
+                  label: "Environments",
+                  count: inventory.environments,
+                  Icon: Layers,
+                },
+                {
+                  label: "Instances",
+                  count: inventory.instances,
+                  Icon: Server,
+                },
+                { label: "Endpoints", count: inventory.endpoints, Icon: Plug },
+              ].map(({ label, count, Icon }) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>
+                    <Icon size={16} aria-hidden="true" />
+                    {count.toLocaleString()}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </CompactCard>
+        )}
+        <AvailabilityCard
+          availability={availability}
+          state={availabilityState}
+          onRetry={onRetryAvailability}
+          monitoring={expanded ? monitoring.data : undefined}
+          onHealth={onHealth}
+        />
+        <MonitoringCard
+          resource={monitoring}
+          status={service.healthStatus ?? "Unknown"}
+          now={now}
+          onHealth={onHealth}
+          onConfigure={expanded ? onConfigure : undefined}
+          onRetry={retryLoad}
+          expanded={expanded}
+        />
+        {expanded && onIncidents && (
+          <CompactCard
+            title="Recent incidents"
+            action={<ArrowLink onClick={onIncidents}>View incidents</ArrowLink>}
+          >
+            {incidents.error ? (
+              <Alert tone="danger" title="Unable to load recent incidents">
+                <Button size="sm" onClick={retryLoad}>
+                  Retry
+                </Button>
+              </Alert>
+            ) : !incidents.data ? (
+              <Skeleton
+                className="cockpit-skeleton"
+                aria-label="Loading recent incidents"
+              />
+            ) : incidents.data.length ? (
+              <ul className="cockpit-section-list">
+                {incidents.data.map((incident) => (
+                  <li key={incident.id}>
+                    <span>{incident.reason}</span>
+                    <StatusIndicator
+                      domain="incident"
+                      status={incident.state}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState variant="inline" text="No incidents in this scope." />
+            )}
+          </CompactCard>
+        )}
+      </section>
     </div>
   );
 }

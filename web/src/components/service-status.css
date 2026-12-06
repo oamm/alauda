@@ -1,0 +1,249 @@
+.public-service-status {
+  min-height: 100dvh;
+  background: var(--surface);
+  color: var(--text);
+}
+.public-status-frame {
+  width: min(100%, 1120px);
+  margin-inline: auto;
+  padding-inline: clamp(16px, 3vw, 32px);
+}
+.public-status-header {
+  border-bottom: 1px solid var(--border);
+}
+.public-status-header .public-status-frame {
+  min-height: 62px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.public-status-header button {
+  margin-inline-start: auto;
+}
+.public-service-status main {
+  padding-block: 32px 20px;
+}
+.public-service-status footer {
+  color: var(--text-secondary);
+  padding-block: 16px 24px;
+  font-size: 12px;
+}
+.service-status-content,
+.internal-service-status {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.internal-service-status:fullscreen {
+  background: var(--surface);
+  color: var(--text);
+  padding: 24px;
+  overflow-y: auto;
+  align-content: start;
+}
+.service-status-content :is(h1, h2, h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.service-status-content h1 {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 650;
+}
+.service-status-content header p,
+.service-status-item-heading p {
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.service-status-banner,
+.service-status-label,
+.service-status-history button {
+  --status-color: var(--text-muted);
+}
+.service-status-content [data-status="Operational"] {
+  --status-color: var(--success-indicator);
+}
+.service-status-content [data-status="Degraded"] {
+  --status-color: var(--warning-indicator);
+}
+.service-status-content [data-status="Unavailable"] {
+  --status-color: var(--danger-indicator);
+}
+.service-status-banner,
+.service-status-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.service-status-banner {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--status-color);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--status-color) 8%, var(--surface));
+}
+.service-status-banner svg,
+.service-status-label svg {
+  color: var(--status-color);
+  flex: 0 0 auto;
+}
+.service-status-summary {
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.service-status-summary div {
+  display: grid;
+  gap: 2px;
+}
+.service-status-summary dt,
+.service-status-updated,
+.service-status-history-footer,
+.service-status-bucket {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.service-status-summary dd {
+  font-weight: 650;
+  margin: 0;
+}
+.service-status-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.service-status-toolbar > :first-child {
+  flex: 1 1 14rem;
+}
+.service-status-toolbar > :not(:first-child, button) {
+  min-width: 8rem;
+  flex: 0 1 10rem;
+}
+.service-status-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.service-status-group > h2 {
+  font-size: 14px;
+  padding: 10px 16px;
+  background: var(--surface-muted);
+}
+.service-status-item {
+  padding: 14px 16px;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.service-status-item + .service-status-item,
+.service-status-group > h2 + .service-status-item {
+  border-top: 1px solid var(--border);
+}
+.service-status-item h3 {
+  font-size: 15px;
+  font-weight: 650;
+}
+.service-status-item-heading,
+.service-status-history-footer,
+.service-status-bucket,
+.service-status-actions,
+.service-status-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.service-status-item-heading,
+.service-status-history-footer {
+  justify-content: space-between;
+}
+.service-status-item-heading > :first-child {
+  min-width: 0;
+}
+.service-status-history {
+  display: grid;
+  gap: clamp(1px, 0.2vw, 3px);
+  min-width: 0;
+}
+.service-status-history > button {
+  min-width: 0;
+  width: 100%;
+  height: 29px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--status-color);
+}
+.service-status-history > button[data-status="Unknown"] {
+  background: var(--border-control);
+}
+.service-status-history > button:hover,
+.service-status-history > button[aria-pressed="true"] {
+  background: var(--status-color);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+.service-status-history > button:focus-visible {
+  position: relative;
+  outline-offset: 1px;
+  z-index: 1;
+}
+.service-status-empty {
+  border: 1px dashed var(--border);
+  padding: 24px 16px;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 6px;
+}
+.status-publication-section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.status-publication-section :is(h3, p) {
+  margin: 0;
+}
+.status-publication-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.status-publication-preview {
+  display: grid;
+  gap: 4px;
+  border-block: 1px solid var(--border);
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .status-publication-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .service-status-item {
+    padding-inline: 10px;
+  }
+  .service-status-history > button {
+    height: 32px;
+  }
+}
+
+.service-status-touch-history {
+  display: none;
+}
+@media (pointer: coarse), (max-width: 620px) {
+  .service-status-touch-history {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .service-status-touch-history > summary {
+    padding-block: 6px;
+    cursor: pointer;
+  }
+}

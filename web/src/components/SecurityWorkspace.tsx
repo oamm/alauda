@@ -46,7 +46,6 @@ import {
   ResourceList,
   ResourceRow,
   SearchInput,
-  SectionHeader,
   Select,
   Skeleton,
   StatusIndicator,
@@ -56,11 +55,6 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Workspace,
 } from "./ui";
 
 type SecurityTab = "users" | "tokens" | "keys" | "sessions";
@@ -119,8 +113,8 @@ function ScopeChoices({ value, onChange }: { value: string[]; onChange: (value: 
 }
 
 function ResourceView({
-  title, description, columns, rows, emptyTitle, emptyDescription, action,
-  search, onSearchChange, filter, filtered, loading,
+  title, description, columns, rows, emptyTitle, emptyDescription,
+  search, onSearchChange, filter, filtered, onClear, loading,
 }: {
   title: string;
   description: string;
@@ -128,11 +122,11 @@ function ResourceView({
   rows: Resource[];
   emptyTitle: string;
   emptyDescription: string;
-  action?: ReactNode;
   search: string;
   onSearchChange: (value: string) => void;
   filter?: ReactNode;
   filtered: boolean;
+  onClear: () => void;
   loading?: boolean;
 }) {
   const [page, setPage] = useState(1);
@@ -140,8 +134,8 @@ function ResourceView({
   const current = Math.min(page, count);
   const visible = rows.slice((current - 1) * pageSize, current * pageSize);
   return (
-    <Workspace className="min-w-0 !p-0">
-      <SectionHeader title={title} description={description} action={action} />
+    <section className="admin-resource-view">
+      <p className="admin-secondary">{description}</p>
       <FilterBar compact>
         <FormField label="Search">
           <SearchInput value={search} onChange={(event) => { onSearchChange(event.target.value); setPage(1); }} placeholder={`Search ${title.toLowerCase()}`} />
@@ -173,13 +167,13 @@ function ResourceView({
       ) : <EmptyState
         title={filtered ? `No matching ${title.toLowerCase()}` : emptyTitle}
         description={filtered ? "Try a different search or status." : emptyDescription}
+        action={filtered ? <Button variant="link" onClick={onClear}>Clear filters</Button> : undefined}
       />}
-    </Workspace>
+    </section>
   );
 }
 
-export function SecurityWorkspace({ environments }: { environments: Environment[] }) {
-  const [tab, setTab] = useState<SecurityTab>("users");
+export function SecurityWorkspace({ environments, tab = "users" }: { environments: Environment[]; tab?: SecurityTab }) {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [keys, setKeys] = useState<ApplicationKey[]>([]);
@@ -201,29 +195,32 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
   async function refresh() {
     setLoading(true);
     try {
-      const [nextUsers, nextKeys, nextSessions] = await Promise.all([
-        listUsers(), listApplicationKeys(), listSessions(),
-      ]);
-      setUsers(nextUsers);
-      setKeys(nextKeys);
-      setSessions(nextSessions);
-      setOwnerId((current) => current || nextUsers[0]?.id || "");
+      if (tab === "keys") {
+        setKeys(await listApplicationKeys());
+      } else {
+        const [nextUsers, nextSessions] = await Promise.all([
+          listUsers(), tab === "sessions" ? listSessions() : Promise.resolve([]),
+        ]);
+        setUsers(nextUsers);
+        setSessions(nextSessions);
+        if (tab === "tokens") setOwnerId((current) => current || nextUsers[0]?.id || "");
+      }
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
     refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to load Security data")));
-  }, []);
+  }, [tab]);
   useEffect(() => {
-    if (!ownerId) { setTokens([]); setTokensLoading(false); return; }
+    if (tab !== "tokens" || !ownerId) { setTokens([]); setTokensLoading(false); return; }
     let active = true;
     setTokensLoading(true);
     listApiTokens(ownerId).then((items) => { if (active) setTokens(items); }).catch((err: unknown) => {
       if (active) setError(errorMessage(err, "Failed to load API tokens"));
     }).finally(() => { if (active) setTokensLoading(false); });
     return () => { active = false; };
-  }, [ownerId]);
+  }, [ownerId, tab]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -300,11 +297,6 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     setRevokeTarget(undefined);
     setSecret("");
     setError("");
-  }
-  function changeTab(next: string) {
-    setTab(next as SecurityTab);
-    setSearch("");
-    setStatusFilter("all");
   }
   const matches = (parts: Array<string | undefined>) =>
     parts.join(" ").toLowerCase().includes(search.trim().toLowerCase());
@@ -390,45 +382,41 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
       {tab === "keys" ? <ContextualAction label="Create application key" icon={Plus}
         onClick={() => { setError(""); setDialog("key"); }} /> : null}
       {error && !dialog ? <Alert tone="danger" title="Security data unavailable">{error}<div><Button onClick={() => { setError(""); void refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh security data"))); }}>Retry</Button></div></Alert> : null}
-      <Tabs value={tab} onValueChange={changeTab} className="min-w-0">
-        <TabsList aria-label="Security views">
-          <TabsTrigger value="users">Users</TabsTrigger>
-          <TabsTrigger value="tokens">API tokens</TabsTrigger>
-          <TabsTrigger value="keys">Application keys</TabsTrigger>
-          <TabsTrigger value="sessions">Sessions</TabsTrigger>
-        </TabsList>
-        <TabsContent value="users">
+        {tab === "users" && (
           <ResourceView title="Users" description="Manage people who can access Alauda."
             columns={["Username", "Name", "Email", "Role", "Created", "Status", "Actions"]}
-            rows={userRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={userRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No users" emptyDescription="Create a user to grant access."
           />
-        </TabsContent>
-        <TabsContent value="tokens">
+        )}
+        {tab === "tokens" && (<>
           <ResourceView title="API tokens" description="Personal credentials used to access Alauda APIs."
             columns={["Name", "Owner", "Scopes", "Created", "Last used", "Expires", "Status", "Actions"]}
-            rows={tokenRows} search={search} onSearchChange={setSearch} filtered={filtered} loading={loading || tokensLoading}
+            rows={tokenRows} search={search} onSearchChange={setSearch} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading || tokensLoading}
             filter={<><FormField label="Owner"><Select value={ownerId} onChange={(event) => setOwnerId(event.target.value)}>
               {users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
             </Select></FormField>{statusFilterControl}</>}
             emptyTitle="No API tokens" emptyDescription="Create a token for this user to access Alauda APIs."
           />
-        </TabsContent>
-        <TabsContent value="keys">
+        </>)}
+        {tab === "keys" && (
           <ResourceView title="Application keys" description="Credentials used by services and automation."
             columns={["Name", "Scopes", "Environment access", "Created", "Expires", "Status", "Actions"]}
-            rows={keyRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={keyRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No application keys" emptyDescription="Create a key for service-to-service access or automation."
           />
-        </TabsContent>
-        <TabsContent value="sessions">
+        )}
+        {tab === "sessions" && (
+          <>
+          <ContextualAction label="Refresh sessions" icon={RefreshCw} variant="secondary" onClick={() =>
+            refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh sessions")))} />
           <ResourceView title="Sessions" description="Review active sessions and revoke access you do not recognize."
             columns={["User", "Client", "IP", "Last active", "Created", "Expires", "Status", "Actions"]}
-            rows={sessionRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={sessionRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No sessions" emptyDescription="Authenticated sessions will appear here."
-            action={<Button onClick={() => refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh sessions")))}><RefreshCw size={16} />Refresh</Button>} />
-        </TabsContent>
-      </Tabs>
+          />
+          </>
+        )}
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) closeDialog(); }}>
         <DialogContent
           size={dialog === "key" ? "lg" : "md"}

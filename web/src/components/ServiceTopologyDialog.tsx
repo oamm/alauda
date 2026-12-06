@@ -3,6 +3,7 @@ import {
   BackgroundVariant,
   Handle,
   MarkerType,
+  MiniMap,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -708,6 +709,16 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
               onPaneClick={() => setSelection(undefined)}
               proOptions={{ hideAttribution: true }}
             >
+              {inline && nodes.length >= 12 && (
+                <MiniMap
+                  className="service-topology-minimap"
+                  position="bottom-right"
+                  style={{ width: 132, height: 90 }}
+                  ariaLabel="Topology overview"
+                  nodeColor="var(--accent)"
+                  maskColor="color-mix(in srgb, var(--surface) 74%, transparent)"
+                />
+              )}
               <Background
                 variant={BackgroundVariant.Dots}
                 gap={18}

@@ -40,55 +40,88 @@
   color: var(--accent);
   text-decoration: underline;
 }
-.service-detail-tabs > [role="tablist"] {
-  overflow-x: auto;
-  scrollbar-width: thin;
-  white-space: nowrap;
-}
-.service-detail-tabs > .cockpit-topology-tab:not([hidden]) {
+.cockpit-topology-tab {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  min-height: 0;
-  min-width: 0;
 }
 
 .service-cockpit,
-.cockpit-kpis,
-.cockpit-columns,
-.cockpit-column {
+.service-consumer-relationships {
+  --service-discovery: #315fce;
+  --service-discovery-subtle: #eff4ff;
+  --service-relationships: #7652b5;
+  --service-relationships-subtle: #f5f0ff;
+  --service-identification: #167f81;
+  --service-identification-subtle: #eef8f7;
+  --service-infrastructure: #64748b;
+  --service-infrastructure-subtle: #f1f5f9;
+}
+
+:where([data-theme="dark"], .dark) :is(.service-cockpit, .service-consumer-relationships) {
+  --service-discovery: #a1bbff;
+  --service-discovery-subtle: #202e4b;
+  --service-relationships: #cbb3ff;
+  --service-relationships-subtle: #36284d;
+  --service-identification: #80d5d0;
+  --service-identification-subtle: #193c3c;
+  --service-infrastructure: #b0bfd2;
+  --service-infrastructure-subtle: #263443;
+}
+
+.service-cockpit {
+  --cockpit-gap: 12px;
+  --cockpit-section-gap: 20px;
+  --cockpit-card-padding: 16px;
+  --cockpit-card-radius: 8px;
   display: grid;
-  gap: var(--space-3);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--cockpit-section-gap) var(--cockpit-gap);
   min-width: 0;
 }
+
 .cockpit-kpis {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--cockpit-gap);
 }
-.cockpit-kpis .cockpit-card {
-  min-height: 100px;
+
+.cockpit-kpis > .cockpit-metric {
+  grid-column: span 4;
+  min-height: 104px;
   align-content: start;
-  gap: var(--space-1);
+  gap: 2px;
+  background: var(--domain-surface);
 }
-.service-cockpit .cockpit-kpis .cockpit-link.alauda-button[data-size] {
-  min-height: 24px;
-  height: 24px;
-}
-.cockpit-columns {
-  grid-template-columns: minmax(0, 65fr) minmax(0, 35fr);
-  align-items: start;
-}
-.cockpit-column {
+
+.cockpit-stack {
+  display: grid;
   align-content: start;
+  gap: var(--cockpit-gap);
+  min-width: 0;
 }
+
+.cockpit-discovery { grid-column: span 7; }
+.cockpit-infrastructure { grid-column: span 5; }
+
+.cockpit-stack > h2 {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 600 13px/18px var(--font-sans);
+}
+
 .cockpit-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
+  gap: 8px;
   min-width: 0;
-  padding: var(--space-3);
-  border: var(--border-size) solid var(--border);
-  border-radius: var(--radius-panel);
+  padding: var(--cockpit-card-padding);
+  border: 1px solid var(--border);
+  border-radius: var(--cockpit-card-radius);
   background: var(--surface);
-  font: var(--type-table-cell);
+  font: 400 13px/18px var(--font-sans);
 }
 .cockpit-card > * {
   min-inline-size: 0;
@@ -96,29 +129,29 @@
 .cockpit-card header {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-1) var(--space-2);
+  gap: 4px 8px;
 }
+
 .cockpit-card h3 {
-  font: var(--type-detail-summary);
   margin: 0;
+  font: 600 14px/20px var(--font-sans);
 }
-.cockpit-card header > svg {
-  color: var(--text-muted);
-}
+
 .cockpit-value {
-  font: 600 24px/1.2 var(--font-sans);
+  color: var(--domain-ink);
+  font: 600 26px/30px var(--font-sans);
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .cockpit-meta {
   color: var(--text-muted);
-  font: var(--type-meta);
+  font: 400 12px/17px var(--font-sans);
   margin: 0;
 }
-.cockpit-link.alauda-button {
+.service-cockpit .cockpit-card .cockpit-link.alauda-button[data-size] {
   min-width: 0;
   height: auto;
   min-height: 24px;
@@ -139,24 +172,82 @@
 .cockpit-card .cockpit-skeleton {
   min-height: 36px;
 }
-.cockpit-ranked li {
+.cockpit-card-actions {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding-block: var(--space-1);
-  border-bottom: var(--border-size) solid var(--border);
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
 }
+
+.cockpit-card .alauda-empty-state-inline {
+  padding-block: 0;
+  font-size: 13px;
+}
+
+.cockpit-ranking-card {
+  container: cockpit-ranking / inline-size;
+}
+
+.cockpit-ranked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: var(--cockpit-gap);
+}
+
+.cockpit-ranked li {
+  position: relative;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-columns: subgrid;
+  align-items: center;
+  gap: 4px var(--cockpit-gap);
+  padding-block: 6px;
+}
+
+.cockpit-ranked li + li {
+  border-block-start: 1px solid var(--border);
+}
+
 .cockpit-ranked-body {
+  display: grid;
+  grid-area: 1 / 1;
   min-width: 0;
-  flex: 1;
 }
-.cockpit-rank,
-.cockpit-ranked small {
-  color: var(--text-muted);
-  font: var(--type-meta);
+
+.cockpit-ranked[data-ranked="true"] .cockpit-ranked-body {
+  padding-inline-start: 22px;
 }
+
 .cockpit-rank {
-  min-width: var(--space-3);
+  position: absolute;
+  inset: 6px auto auto 0;
+  font: 400 12px/18px var(--font-sans);
+  color: var(--text-muted);
+}
+
+.cockpit-ranked-count {
+  grid-area: 1 / 2;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.cockpit-ranked small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding-inline-start: 24px;
+  color: var(--text-muted);
+  font: 400 12px/16px var(--font-sans);
+}
+
+.cockpit-classification {
+  color: var(--service-relationships);
+}
+
+.cockpit-classification[data-external="true"] {
+  color: var(--service-infrastructure);
 }
 .cockpit-rank-row {
   display: flex;
@@ -168,13 +259,6 @@
 .cockpit-rank-row strong {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
-}
-.cockpit-ranked small {
-  display: block;
-  font: var(--type-explorer-compact);
-}
-.cockpit-ranked .cockpit-rank-row {
-  line-height: 16px;
 }
 .cockpit-identity {
   display: inline-flex;
@@ -197,97 +281,151 @@
 .service-consumer-table .cockpit-identity a {
   color: var(--accent);
 }
-.cockpit-card progress {
+.cockpit-ranked progress {
+  grid-column: 1 / -1;
   display: block;
   width: 100%;
-  height: var(--space-1);
+  height: 5px;
   appearance: none;
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-muted);
 }
-.cockpit-card progress::-webkit-progress-bar {
-  background: var(--surface-muted);
+.cockpit-ranked progress::-webkit-progress-bar {
+  background: var(--border);
   border-radius: var(--radius-pill);
 }
-.cockpit-card progress::-webkit-progress-value {
-  background: var(--accent);
+.cockpit-ranked progress::-webkit-progress-value {
+  background: var(--service-relationships);
   border-radius: var(--radius-pill);
 }
-.cockpit-card progress::-moz-progress-bar {
-  background: var(--accent);
+.cockpit-ranked progress::-moz-progress-bar {
+  background: var(--service-relationships);
   border-radius: var(--radius-pill);
 }
-.cockpit-ranked progress {
-  margin-block: var(--space-1) 0;
+@container cockpit-ranking (width >= 380px) {
+  .cockpit-ranked,
+  .cockpit-ranked li {
+    grid-template-columns: minmax(0, 1fr) minmax(52px, 24%) max-content;
+  }
+
+  .cockpit-ranked li {
+    grid-template-columns: subgrid;
+  }
+
+  .cockpit-ranked progress { grid-area: 1 / 2; }
+  .cockpit-ranked-count { grid-area: 1 / 3; }
 }
 .cockpit-donut-layout {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
+  gap: var(--cockpit-gap);
 }
+
 .cockpit-donut {
-  position: relative;
   display: grid;
   place-items: center;
-  flex: none;
-  width: 96px;
-  height: 96px;
+  width: 72px;
+  height: 72px;
 }
+
 .cockpit-donut svg,
 .cockpit-donut strong {
   grid-area: 1 / 1;
 }
+
+.cockpit-donut svg { width: 100%; }
+
 .cockpit-donut circle {
   fill: none;
   stroke: var(--border-strong);
   stroke-width: 9;
 }
+
 .cockpit-donut circle.cockpit-donut-value {
-  stroke: var(--accent);
+  stroke: var(--service-identification);
   transform: rotate(-90deg);
   transform-origin: center;
 }
+
 .cockpit-donut strong {
-  font: 600 24px/1 var(--font-sans);
+  font: 600 16px/1 var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
+
 .cockpit-donut strong[data-empty="true"] {
   font: var(--type-meta);
   color: var(--text-muted);
 }
+
 .cockpit-donut-layout ul {
   display: grid;
-  gap: var(--space-1);
-  font: var(--type-meta);
+  gap: 4px;
+  max-width: 260px;
+  font: 400 12px/17px var(--font-sans);
   color: var(--text-secondary);
 }
-.cockpit-donut-layout li > span {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-inline-end: var(--space-1);
-  background: var(--border-strong);
-  border-radius: var(--radius-pill);
-}
-.cockpit-donut-layout li[data-identified="true"] > span {
-  background: var(--accent);
-}
-.cockpit-availability {
+
+.cockpit-donut-layout li {
   display: grid;
-  gap: var(--space-2);
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
 }
-.cockpit-availability > div {
-  display: grid;
-  gap: var(--space-1);
-}
-.cockpit-availability dd {
+
+.cockpit-donut-layout li > strong {
+  overflow-wrap: anywhere;
+  text-align: end;
   font-variant-numeric: tabular-nums;
 }
+
+.cockpit-donut-key {
+  width: 7px;
+  height: 7px;
+  align-self: center;
+  background: var(--border-strong);
+  border-radius: 50%;
+}
+
+.cockpit-donut-layout li[data-identified="true"] .cockpit-donut-key {
+  background: var(--service-identification);
+}
+
+.cockpit-availability > div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr) 6.5ch;
+  align-items: center;
+  gap: 2px 8px;
+  padding-block: 5px;
+}
+
+.cockpit-availability > div + div {
+  border-block-start: 1px solid var(--border);
+}
+
+.cockpit-availability dd { font-variant-numeric: tabular-nums; }
+.cockpit-availability-visual { grid-column: 2; }
+.cockpit-availability-coverage { grid-column: 2 / -1; grid-row: 2; }
+.cockpit-availability-value {
+  grid-column: 3;
+  text-align: end;
+  font-weight: 600;
+}
+.cockpit-availability-value[data-missing="true"] {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.cockpit-availability-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.cockpit-availability-note svg { flex: none; }
 .cockpit-availability-track {
   display: flex;
-  height: var(--space-1);
+  height: 6px;
   border-radius: var(--radius-pill);
   overflow: hidden;
   background: var(--border);
@@ -401,32 +539,28 @@
   white-space: nowrap;
 }
 .service-discovery-insights .relationship-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: var(--space-3);
+  margin: 12px 0;
 }
 .relationship-summary > div {
   min-width: 0;
 }
 
-@container service-detail (900px <= width < 1200px) {
-  .cockpit-columns {
-    grid-template-columns: minmax(0, 60fr) minmax(0, 40fr);
-  }
+@container service-detail (width < 740px) {
+  .cockpit-stack { grid-column: 1 / -1; }
 }
-@container service-detail (width < 900px) {
-  .cockpit-columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
+
+@container service-detail (width < 640px) {
+  .cockpit-kpis > .cockpit-metric { grid-column: span 6; }
+  .cockpit-kpis > .cockpit-metric:last-child { grid-column: 1 / -1; }
 }
-@container service-detail (width < 540px) {
-  .cockpit-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .cockpit-kpis > :last-child {
-    grid-column: 1 / -1;
-  }
+
+@container service-detail (width < 375px) {
+  .cockpit-kpis > .cockpit-metric { grid-column: 1 / -1; }
 }
+
 @container service-detail (width < 700px) {
   .topology-inline .topology-workspace[data-inspect="true"] {
     grid-template-columns: minmax(0, 1fr);
@@ -437,8 +571,199 @@
     border-block-start: var(--border-size) solid var(--border);
   }
 }
-@container service-detail (width < 360px) {
-  .cockpit-kpis {
-    grid-template-columns: minmax(0, 1fr);
+.cockpit-card[data-domain="discovery"] {
+  --domain-ink: var(--service-discovery);
+  --domain-surface: var(--service-discovery-subtle);
+}
+
+.cockpit-card[data-domain="relationships"] {
+  --domain-ink: var(--service-relationships);
+  --domain-surface: var(--service-relationships-subtle);
+}
+
+.cockpit-card[data-domain="identification"] {
+  --domain-ink: var(--service-identification);
+  --domain-surface: var(--service-identification-subtle);
+}
+
+.cockpit-metric-icon {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  align-self: center;
+  color: var(--domain-ink);
+}
+
+.cockpit-inventory {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cockpit-inventory > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  text-align: center;
+}
+
+.cockpit-inventory dt {
+  color: var(--text-secondary);
+  font: 400 12px/16px var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.cockpit-inventory dd svg {
+  flex: none;
+  color: var(--service-infrastructure);
+}
+
+.cockpit-inventory dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  grid-row: 1;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cockpit-section-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.cockpit-section-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cockpit-section-list li > :first-child {
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+}
+
+.service-discovery-insights.service-consumer-relationships {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.service-consumer-relationships .relationship-segments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.service-consumer-relationships .relationship-segments button {
+  min-height: 32px;
+  height: auto;
+  border: 0;
+  border-radius: 5px;
+  padding-inline: 10px;
+}
+
+.service-consumer-relationships .relationship-segments button[data-state="active"] {
+  color: var(--accent-strong);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.service-consumer-relationships .service-consumer-filters > .alauda-search {
+  flex: 1 1 240px;
+  min-width: min(180px, 100%);
+}
+
+.relationship-summary > div {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.service-discovery-insights .relationship-summary dd {
+  color: var(--service-relationships);
+  font-size: 24px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.service-consumer-relationships > header .topology-trigger {
+  margin-inline-start: auto;
+}
+
+.service-consumer-relationships .alauda-time-range-label {
+  display: none;
+}
+
+.relationship-classification {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--service-infrastructure-subtle);
+  color: var(--service-infrastructure);
+}
+
+.relationship-classification[data-external="true"] {
+  color: var(--service-relationships);
+  background: var(--service-relationships-subtle);
+}
+
+.service-consumer-table th[aria-sort]::after {
+  content: " \2193";
+}
+
+.service-consumer-table th[aria-sort="ascending"]::after {
+  content: " \2191";
+}
+
+@container service-detail (width < 510px) {
+  .service-consumer-table.alauda-table th:first-child { width: 36%; }
+  .service-consumer-table.alauda-table th:last-child { width: 18%; }
+}
+
+.service-detail-new .alauda-entity-title h2 {
+  font-size: 20px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.service-detail-new .alauda-entity-title {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+@container service-detail (width < 570px) {
+  .service-detail-new > .alauda-entity-header {
+    flex-wrap: wrap;
+  }
+
+  .service-detail-new > .alauda-entity-header .alauda-entity-heading {
+    flex-basis: calc(100% - 44px);
+  }
+
+  .service-detail-new > .alauda-entity-header .alauda-entity-actions {
+    max-width: 100%;
+    padding-inline-start: 28px;
   }
 }

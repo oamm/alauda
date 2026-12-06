@@ -1,0 +1,136 @@
+.alauda-sidebar-build {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.alauda-sidebar-build-text {
+  display: grid;
+  gap: 4px;
+  padding: 8px var(--space-3) 4px;
+  font-size: 12px;
+}
+
+.alauda-sidebar-build-heading,
+.alauda-application-info-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.alauda-sidebar-build-heading > :first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.alauda-sidebar-build-id,
+.alauda-build-badge {
+  font-size: 11px;
+}
+
+.alauda-build-badge {
+  padding: 0 5px;
+  border-radius: var(--radius-control);
+  text-decoration: none;
+}
+
+.alauda-build-badge[data-channel="development"] {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+}
+
+.alauda-build-badge[data-channel="prerelease"] {
+  color: var(--text-secondary);
+  background: var(--surface-muted);
+}
+
+.alauda-sidebar-build-compact {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .alauda-shell[data-sidebar="collapsed"] .alauda-sidebar-build-text {
+    display: none;
+  }
+
+  .alauda-shell[data-sidebar="collapsed"] .alauda-sidebar-build-compact {
+    display: block;
+  }
+}
+
+@media (768px <= width < 1200px) {
+  .alauda-shell .alauda-sidebar-build-text {
+    display: none;
+  }
+
+  .alauda-shell .alauda-sidebar-build-compact {
+    display: block;
+  }
+}
+
+.alauda-application-info {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.alauda-application-info-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.alauda-application-identity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.alauda-application-identity h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.alauda-application-identity p {
+  overflow-wrap: anywhere;
+}
+
+.alauda-application-build-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.alauda-application-info dl {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.alauda-application-info dl > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.alauda-application-info dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.alauda-application-info dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 580px) {
+  .alauda-application-build-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

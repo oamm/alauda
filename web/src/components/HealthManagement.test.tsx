@@ -497,6 +497,33 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it("shows the TLS floor, restricts weak modes, and reveals trust only for verification modes", async () => {
+    vi.mocked(fetch).mockImplementation(async () => response({
+      minimumTLSMode: "require",
+      providers: [{
+        id: "postgres",
+        type: "HEALTH_CHECK_TYPE_POSTGRES",
+        name: "PostgreSQL",
+        category: "Databases",
+        verificationLevel: "Protocol",
+        defaultVerificationObjective: "ProtocolAvailability",
+        verificationObjectives: ["NetworkReachability", "SecureConnectivity", "ProtocolAvailability"],
+        fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }],
+      }],
+    }));
+    render(<HealthCheckForm {...context} initialInstanceId="i1" onSaved={vi.fn()} onCancel={vi.fn()} />);
+    await screen.findByRole("option", { name: "PostgreSQL" });
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
+    const mode = await screen.findByLabelText("TLS mode");
+    expect(mode).toHaveValue("verify-full");
+    expect(screen.getByRole("option", { name: "Disabled (restricted)" })).toBeDisabled();
+    expect(screen.getByText("Effective policy: Required minimum")).toBeVisible();
+    expect(screen.getByText("Certificate authority")).toBeVisible();
+    fireEvent.change(mode, { target: { value: "require" } });
+    expect(screen.queryByText("Certificate authority")).not.toBeInTheDocument();
+    expect(screen.getByText(/Full server identity verification is not guaranteed/)).toBeVisible();
+  });
+
   it("renders provider-specific controls and tests settings without saving a check", async () => {
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = input.toString();

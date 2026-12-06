@@ -66,7 +66,7 @@ import {
 } from "./ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
-type PolicyForm = {
+type PolicyFormValues = {
   environmentId: string;
   deploymentId: string;
   notifyOn: string;
@@ -74,7 +74,7 @@ type PolicyForm = {
   sendRecoveryNotification: boolean;
   channelIds: string;
 };
-type ChannelForm = {
+type ChannelFormValues = {
   type: string;
   name: string;
   description: string;
@@ -85,7 +85,7 @@ type ChannelForm = {
   to: string;
 };
 
-type OperationalWorkspaceProps = {
+export type OperationalWorkspaceProps = {
   view: "dashboard" | "environments" | "incidents" | "alerts" | "events";
   loading: boolean;
   environments: Environment[];
@@ -117,14 +117,16 @@ type OperationalWorkspaceProps = {
   eventTypes: string[];
   eventResourceTypes: string[];
   alertsSection: "policies" | "channels";
-  policyForm: PolicyForm;
-  channelForm: ChannelForm;
+  policyForm: PolicyFormValues;
+  channelForm: ChannelFormValues;
   editingPolicyId: string;
   editingChannelId: string;
   savingPolicy: boolean;
   savingChannel: boolean;
   testingChannelId: string;
   resolvingIncidentId: string;
+  canResolveIncidents?: boolean;
+  serviceScoped?: boolean;
   incidentActionMessage?: string;
   error?: string;
   onIncidentStateFilter: (value: string) => void;
@@ -138,8 +140,8 @@ type OperationalWorkspaceProps = {
     created: boolean,
   ) => Promise<void>;
   onViewEnvironmentServices: (environmentId: string) => void;
-  onPolicyForm: (value: PolicyForm) => void;
-  onChannelForm: (value: ChannelForm) => void;
+  onPolicyForm: (value: PolicyFormValues) => void;
+  onChannelForm: (value: ChannelFormValues) => void;
   onCreatePolicy: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   onCreateChannel: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   onCancelPolicy: () => void;
@@ -336,6 +338,8 @@ function Incidents({
   onVerifyIncident,
   onResolveIncidentManually,
   resolvingIncidentId,
+  canResolveIncidents = true,
+  serviceScoped,
   incidentActionMessage,
   error,
   services,
@@ -391,7 +395,7 @@ function Incidents({
                 <TableHead>Status</TableHead>
                 <TableHead>Severity</TableHead>
                 <TableHead>Reason</TableHead>
-                <TableHead>Service</TableHead>
+                {!serviceScoped && <TableHead>Service</TableHead>}
                 <TableHead>Environment</TableHead>
                 <TableHead>Started</TableHead>
                 <TableHead>Duration</TableHead>
@@ -430,7 +434,7 @@ function Incidents({
                         {incident.impactSummary || "Impact not recorded"}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    {!serviceScoped && <TableCell>
                       <Button
                         variant="link"
                         size="sm"
@@ -441,7 +445,7 @@ function Incidents({
                         <ServiceIdentity service={services.find(({id})=>id===incident.serviceId)}
                           fallback={incident.serviceId || incident.instanceId} />
                       </Button>
-                    </TableCell>
+                    </TableCell>}
                     <TableCell className={muted}>
                       {environments.find(
                         (environment) =>
@@ -465,7 +469,7 @@ function Incidents({
                         >
                           Details
                         </Button>
-                        {incident.state === "INCIDENT_STATE_OPEN" ? (
+                        {canResolveIncidents && incident.state === "INCIDENT_STATE_OPEN" ? (
                           <>
                             {canVerify ? (
                               <Button
@@ -593,7 +597,7 @@ function Incidents({
               </DefinitionList>
             </DialogBody>
           ) : null}
-          {selectedIncident?.state === "INCIDENT_STATE_OPEN" ? (
+          {canResolveIncidents && selectedIncident?.state === "INCIDENT_STATE_OPEN" ? (
             <DialogFooter>
               {selectedIncident.metadata?.health_check_id &&
               healthChecks.some(

@@ -1,9 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Lock, Shield } from "lucide-react";
+import { AdministrationLayout, administrationRoute, useAdministrationLocation } from "./AdministrationLayout";
+import { ApplicationInformation } from "./ApplicationBuild";
+import { AgentIdentitySettings } from "./AgentIdentitySettings";
 import {
   ActionMenu,
   Alert,
   Button,
+  Card,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -13,10 +17,6 @@ import {
   DialogHeader,
   DialogTitle,
   FormField,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   Textarea,
 } from "./ui";
 import {
@@ -40,6 +40,8 @@ import {
 } from "./AdministrationUI";
 import { DetailDrawer } from "./NetworkSecurity";
 import { SecretProviders } from "./SecretProviders";
+import { PublicStatusSettings } from "./StatusPublication";
+import "./settings-workspace.css";
 
 type Policy = {
   datasetKey: string;
@@ -144,6 +146,30 @@ function bytes(value?: number) {
   }).format(value / (value >= 2 ** 30 ? 2 ** 30 : 2 ** 20));
 }
 
+const durationUnits: Record<string, string> = {
+  h: "hour",
+  m: "minute",
+  s: "second",
+  ms: "millisecond",
+  "\u00b5s": "microsecond",
+  ns: "nanosecond",
+};
+
+function deploymentValue(name: string, value: string | number | boolean) {
+  if (typeof value === "boolean") return value ? "Enabled" : "Disabled";
+  if (name !== "Health scheduling interval" || typeof value !== "string")
+    return value;
+  return value.replace(
+    /(\d+(?:\.\d+)?)(ms|\u00b5s|ns|h|m|s)/g,
+    (_, amount: string, unit: string, offset: number) =>
+      (offset ? " " : "") +
+      amount +
+      " " +
+      durationUnits[unit] +
+      (Number(amount) === 1 ? "" : "s"),
+  );
+}
+
 function GeneralSettings() {
   const result =
     useAdminData<
@@ -154,25 +180,33 @@ function GeneralSettings() {
         requiresRestart: boolean;
       }>
     >(settingsURL);
+
   return (
-    <div className="admin-stack">
-      <h2>Deployment configuration</h2>
-      <AdminTable
-        label="Deployment configuration"
-        columns={["Setting", "Value", "Managed by", "Changes"]}
-        error={result.error}
-        loading={result.loading}
-        rows={(result.data?.items ?? []).map((item) => [
-          item.name,
-          typeof item.value === "boolean"
-            ? item.value
-              ? "Enabled"
-              : "Disabled"
-            : item.value,
-          item.origin,
-          item.requiresRestart ? "Requires restart" : "Live",
-        ])}
-      />
+    <div className="settings-content">
+      <ApplicationInformation />
+      <Card
+        className="settings-card shadow-none"
+        aria-labelledby="deployment-configuration-title"
+      >
+        <h2 id="deployment-configuration-title">
+          Effective deployment configuration
+        </h2>
+        <p className="settings-supporting">
+          Your deployment manages these read-only values.
+        </p>
+        <AdminTable
+          label="Deployment configuration"
+          columns={["Setting", "Value", "Managed by", "Changes"]}
+          error={result.error}
+          loading={result.loading}
+          rows={(result.data?.items ?? []).map((item) => [
+            item.name,
+            deploymentValue(item.name, item.value),
+            item.origin,
+            item.requiresRestart ? "Requires restart" : "Live",
+          ])}
+        />
+      </Card>
     </div>
   );
 }
@@ -1218,7 +1252,7 @@ function Maintenance({
 }
 
 export function SettingsWorkspace() {
-  const [tab, setTab] = useState("general");
+  const tab = administrationRoute("settings", useAdministrationLocation()).id;
   const [revision, setRevision] = useState(0);
   const [editing, setEditing] = useState<Schedule>();
   const policies = useAdminData<Page<Policy>>(
@@ -1246,18 +1280,13 @@ export function SettingsWorkspace() {
     if (schedule.data) setEditing(schedule.data);
   };
   return (
-    <Tabs className="admin-workspace" value={tab} onValueChange={setTab}>
-      <TabsList className="admin-top-tabs" aria-label="Settings sections">
-        <TabsTrigger value="general">General</TabsTrigger>
-        <TabsTrigger value="retention">Data retention</TabsTrigger>
-        <TabsTrigger value="maintenance">Storage &amp; maintenance</TabsTrigger>
-        <TabsTrigger value="secrets">Secret Providers</TabsTrigger>
-      </TabsList>
-      <TabsContent value="general">
-        <GeneralSettings />
-      </TabsContent>
-      <TabsContent value="secrets"><SecretProviders /></TabsContent>
-      <TabsContent value="retention">
+    <AdministrationLayout area="settings">
+      {tab === "general" && <GeneralSettings />}
+      {tab === "public-status" && <PublicStatusSettings />}
+      {tab === "agent-identity" && <AgentIdentitySettings />}
+      {tab === "secret-providers" && <SecretProviders key="providers" />}
+      {tab === "secret-references" && <SecretProviders key="references" refs />}
+      {tab === "retention" && (
         <RetentionWorkspace
           policies={policies}
           schedule={schedule.data}
@@ -1265,8 +1294,8 @@ export function SettingsWorkspace() {
           onConfigure={configure}
           onSaved={refresh}
         />
-      </TabsContent>
-      <TabsContent value="maintenance">
+      )}
+      {tab === "maintenance" && (
         <Maintenance
           policies={policies.data?.items ?? []}
           schedule={schedule.data}
@@ -1275,7 +1304,7 @@ export function SettingsWorkspace() {
           refresh={refresh}
           configure={configure}
         />
-      </TabsContent>
+      )}
       {editing && (
         <ScheduleEditor
           initial={editing}
@@ -1286,6 +1315,6 @@ export function SettingsWorkspace() {
           }}
         />
       )}
-    </Tabs>
+    </AdministrationLayout>
   );
 }

@@ -65,6 +65,7 @@ type Props = {
   error: string;
   retry: () => void;
   onNavigate: (id: string) => void;
+  serviceHref?: (id: string) => string;
 };
 
 export function ConsumerRelationships(props: Props) {
@@ -102,37 +103,7 @@ export function ConsumerRelationships(props: Props) {
           Service discovery continues to operate normally.
         </Alert>
       )}
-      {page && (
-        <dl
-          className="relationship-summary"
-          aria-label="Matching relationships"
-        >
-          <div>
-            <dt>{incoming ? "Known consumers" : "Discovered services"}</dt>
-            <dd>{page.total.toLocaleString()}</dd>
-          </div>
-          {totals && incoming && (
-            <>
-              <div>
-                <dt>Registered</dt>
-                <dd>{totals.registered.toLocaleString()}</dd>
-              </div>
-              <div>
-                <dt>External</dt>
-                <dd>{totals.external.toLocaleString()}</dd>
-              </div>
-            </>
-          )}
-          {totals && (
-            <div>
-              <dt>Cumulative discoveries</dt>
-              <dd>{BigInt(totals.discoveries).toLocaleString()}</dd>
-            </div>
-          )}
-        </dl>
-      )}
       <div className="service-consumer-filters">
-        {props.timeRange}
         <SearchInput
           aria-label={
             incoming ? "Search consumers" : "Search discovered services"
@@ -154,6 +125,7 @@ export function ConsumerRelationships(props: Props) {
             <option value="EXTERNAL">External</option>
           </Select>
         )}
+        {props.timeRange}
         <Select
           aria-label="Sort discovery relationships"
           value={props.sort}
@@ -196,10 +168,27 @@ export function ConsumerRelationships(props: Props) {
             <Table aria-label={title} className="service-consumer-table">
               <TableHeader>
                 <TableRow>
-                  <TableHead>{incoming ? "Consumer" : "Service"}</TableHead>
+                  <TableHead
+                    aria-sort={props.sort === "name" ? "ascending" : undefined}
+                  >
+                    {incoming ? "Consumer" : "Service"}
+                  </TableHead>
                   <TableHead>Type</TableHead>
-                  <TableHead>Last discovered</TableHead>
-                  <TableHead numeric>Discoveries</TableHead>
+                  <TableHead
+                    aria-sort={
+                      props.sort === "recent" ? "descending" : undefined
+                    }
+                  >
+                    Last discovered
+                  </TableHead>
+                  <TableHead
+                    numeric
+                    aria-sort={
+                      props.sort === "count" ? "descending" : undefined
+                    }
+                  >
+                    Discoveries
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -216,6 +205,7 @@ export function ConsumerRelationships(props: Props) {
                         item={item}
                         direction={direction}
                         onNavigate={props.onNavigate}
+                        serviceHref={props.serviceHref}
                       />
                       {item.consumerNamespace && (
                         <small title={item.consumerNamespace}>
@@ -224,9 +214,14 @@ export function ConsumerRelationships(props: Props) {
                       )}
                     </TableCell>
                     <TableCell>
-                      {item.consumerType === "EXTERNAL"
-                        ? "External"
-                        : "Registered"}
+                      <span
+                        className="relationship-classification"
+                        data-external={item.consumerType === "EXTERNAL"}
+                      >
+                        {item.consumerType === "EXTERNAL"
+                          ? "External"
+                          : "Registered"}
+                      </span>
                     </TableCell>
                     <TableCell>
                       <Tooltip
@@ -303,13 +298,45 @@ export function ConsumerRelationships(props: Props) {
         </IconButton>
         {props.topology}
       </header>
+      {page && (
+        <dl
+          className="relationship-summary"
+          aria-label="Matching relationships"
+        >
+          <div>
+            <dt>{incoming ? "Known consumers" : "Discovered services"}</dt>
+            <dd>{page.total.toLocaleString()}</dd>
+          </div>
+          {totals && incoming && (
+            <>
+              <div>
+                <dt>Registered consumers</dt>
+                <dd>{totals.registered.toLocaleString()}</dd>
+              </div>
+              <div>
+                <dt>External consumers</dt>
+                <dd>{totals.external.toLocaleString()}</dd>
+              </div>
+            </>
+          )}
+          {totals && (
+            <div>
+              <dt>Cumulative discoveries</dt>
+              <dd>{BigInt(totals.discoveries).toLocaleString()}</dd>
+            </div>
+          )}
+        </dl>
+      )}
       <Tabs
         value={direction}
         onValueChange={(value) =>
           props.onDirection(value === "dependencies" ? value : "consumers")
         }
       >
-        <TabsList aria-label="Discovery relationship direction">
+        <TabsList
+          className="relationship-segments"
+          aria-label="Discovery relationship direction"
+        >
           <TabsTrigger value="consumers">
             {tabLabel("Consumers", "consumers")}
           </TabsTrigger>
@@ -317,10 +344,7 @@ export function ConsumerRelationships(props: Props) {
             {tabLabel("Discovered services", "dependencies")}
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="consumers" className="service-consumer-panel">
-          {content}
-        </TabsContent>
-        <TabsContent value="dependencies" className="service-consumer-panel">
+        <TabsContent value={direction} className="service-consumer-panel">
           {content}
         </TabsContent>
       </Tabs>

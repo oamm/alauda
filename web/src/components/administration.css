@@ -4,9 +4,6 @@
   gap: 20px;
   min-width: 0;
 }
-.admin-workspace > [role="tabpanel"] {
-  min-width: 0;
-}
 .admin-heading,
 .admin-actions,
 .admin-state,
@@ -201,9 +198,6 @@
   padding-left: 24px;
   border-left: 1px solid var(--border);
 }
-.admin-editor .admin-editor-tabs {
-  display: none;
-}
 .admin-editor-config fieldset,
 .admin-editor-preview p,
 .admin-stack p {
@@ -281,19 +275,17 @@
 }
 @media (max-width: 947px) {
   .admin-editor {
-    display: block;
-  }
-  .admin-editor .admin-editor-tabs {
-    display: flex;
-    margin-bottom: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
   }
   .admin-editor-config,
   .admin-editor-preview {
     padding: 0;
     border: 0;
   }
-  .admin-editor [role="tabpanel"][data-state="inactive"] {
-    display: none;
+  .admin-editor-preview {
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
   }
 }
 @media (max-width: 767px) {

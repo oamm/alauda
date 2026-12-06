@@ -485,6 +485,20 @@ export const objectiveLabels: Record<string,string> = {
   Legacy:"Legacy behavior",
 };
 
+function TransportEvidence({ evidence }: { evidence: NonNullable<HealthDiagnostic["evidence"]> }) {
+  const mode = evidence.tlsMode;
+  if (!mode) return null;
+  const passed = evidence.tlsValidation === "Passed";
+  const reducedTrust = mode !== "verify-full";
+  const label = mode === "disable" ? "TLS disabled" :
+    passed ? mode === "verify-full" ? "TLS verified" :
+      mode === "verify-ca" ? "TLS encrypted ? CA verified" : "TLS encrypted ? identity unverified" :
+      "TLS " + (evidence.tlsValidation === "Failed" || evidence.tlsValidation === "Timeout" ? "failed" : "not executed");
+  return <p className={reducedTrust && (passed || mode === "disable") ? "health-transport-warning" : undefined}>
+    {label}
+  </p>;
+}
+
 function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:HealthDiagnostic;target:string;serviceName?:string}){
   const evidence=diagnostic.evidence!;
   const evidenceStages = {
@@ -500,6 +514,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
     </div>
     <code>{target}</code>
     <p>Executed from {diagnostic.executionSource.name} {"\u00b7"} Objective {objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective}</p>
+    <TransportEvidence evidence={evidence} />
     <dl className="health-evidence-grid" aria-label="Observed evidence">
       <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>
       <div><dt>Protocol availability</dt><dd><StatusIndicator domain="evidence" status={evidence.protocolAvailability}/></dd></div>
@@ -513,7 +528,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
       <ul className="health-evidence-levels">
         {Object.entries(evidenceStages).map(([level,name])=>{
           const stage=diagnostic.stages.find(item=>item.name===name);
-          const status=evidence.verifiedCapabilities.includes(level)?"Verified":
+          const status=evidence.verifiedCapabilities.includes(level)?(level === "TLS" && evidence.tlsMode && evidence.tlsMode !== "verify-full" ? "Encrypted" : "Verified"):
             resolveStatus("diagnostic",stage?.status??"NotExecuted").label;
           return <li key={level}><strong>{level}</strong> <span>{status}</span></li>;
         })}
@@ -527,7 +542,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
         : "Use Protocol availability to monitor without credentials, or report operational health from the application that owns the credentials."}</p>
     </div>: diagnostic.message && <div><h4>{resolveStatus("diagnostic",evidence.diagnosticCode).label}</h4><p>{diagnostic.message}</p></div>}
     {diagnostic.credentialDiagnostic?.recommendedAction&&<p>{diagnostic.credentialDiagnostic.recommendedAction}</p>}
-    {evidence.diagnosticCode==="PolicyDenied"&&<HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic}/>}
+    {evidence.diagnosticCode==="PolicyDenied"&&diagnostic.policy?.reasonCode!=="TransportPolicyDenied"&&<HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic}/>}
     <div><h4>Execution stages</h4>
       <DiagnosticStages stages={diagnostic.stages.filter(stage=>stage.status!=="NotApplicable" &&
         (stage.status!=="NotExecuted" || Boolean(stage.reasonCode)))}/>

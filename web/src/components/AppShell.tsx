@@ -20,12 +20,17 @@ import { Environment } from "../api";
 import { ActiveView } from "../types";
 import { ContextualActionsContext, ScrollArea } from "./ui";
 import { UnifiedContextualHeader } from "./UnifiedContextualHeader";
+import { administrationRoute, useAdministrationLocation } from "./AdministrationLayout";
+import { SidebarApplicationBuild } from "./ApplicationBuild";
 
 type AppShellProps = {
   canAdmin: boolean;
   canReadCategories?: boolean;
   activeView: ActiveView;
   context?: string;
+  contextSection?: string;
+  contextHref?: string;
+  onContextNavigate?: () => void;
   contextualActionsEnabled?: boolean;
   children: ReactNode;
   darkMode: boolean;
@@ -60,6 +65,7 @@ const groups: Array<{
     label: "Operations",
     items: [
       { icon: Activity, label: "Health", view: "health" },
+      { icon: Activity, label: "Service Status", view: "service-status" },
       { icon: Monitor, label: "Agents", view: "agents", admin: true },
       { icon: AlertTriangle, label: "Incidents", view: "incidents" },
       { icon: Bell, label: "Alerts", view: "alerts", admin: true },
@@ -84,6 +90,9 @@ export function AppShell({
   canReadCategories,
   children,
   context,
+  contextSection,
+  contextHref,
+  onContextNavigate,
   contextualActionsEnabled = true,
   darkMode,
   environments,
@@ -104,6 +113,7 @@ export function AppShell({
   const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(
     null,
   );
+  const adminLocation = useAdministrationLocation();
   const viewLabel =
     groups
       .flatMap((group) => group.items)
@@ -204,6 +214,7 @@ export function AppShell({
         </nav>
         </ScrollArea>
         <div className="alauda-sidebar-footer">
+          <SidebarApplicationBuild />
           <button
             className="alauda-nav-item"
             onClick={onLogout}
@@ -238,14 +249,17 @@ export function AppShell({
       <div className="alauda-workspace">
         <UnifiedContextualHeader
           breadcrumb={
-            ["categories","security","settings"].includes(activeView) ? [{label:"Administration"},{label:viewLabel}] : context
+            activeView === "security" || activeView === "settings"
+              ? [{ label: "Administration" }, { label: viewLabel }, { label: administrationRoute(activeView, adminLocation).title }]
+              : activeView === "categories" ? [{ label: "Administration" },{ label: viewLabel }] : context
               ? [
                   {
                     label: viewLabel,
                     href: `/${activeView}`,
                     onNavigate: () => navigate(activeView),
                   },
-                  { label: context },
+                  { label: context, href: contextHref, onNavigate: onContextNavigate },
+                  ...(contextSection ? [{ label: contextSection }] : []),
                 ]
               : [{ label: viewLabel }]
           }

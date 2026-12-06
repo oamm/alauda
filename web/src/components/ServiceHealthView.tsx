@@ -14,7 +14,8 @@ import {
   type HealthPreview,
   type HealthObservation,
 } from "../api";
-import { formatTimestamp } from "../utils/format";
+import { displayObservedAvailability } from "../lib/observed-availability";
+import { formatTimestamp, pluralize } from "../utils/format";
 import { getEndpointKindCapabilities } from "../lib/endpoint-form";
 import {
   Alert,
@@ -57,6 +58,8 @@ type Props = {
     availability7d?: AvailabilitySummary;
     availability30d?: AvailabilitySummary;
   };
+  availabilityState?: "loading" | "ready" | "error";
+  onRetryAvailability?: () => void;
   error: string;
   saving: boolean;
   onRun: (id: string) => Promise<void>;
@@ -70,6 +73,12 @@ type Props = {
   showAvailability?: boolean;
   status: string;
 };
+
+function checkInterval(seconds: number) {
+  const units = [[86_400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]] as const;
+  const unit = units.find(([size]) => seconds >= size && seconds % size === 0);
+  return unit ? pluralize(seconds / unit[0], unit[1]) : pluralize(seconds, "second");
+}
 
 function checkType(check: HealthCheck) {
   return check.type.replace("HEALTH_CHECK_TYPE_", "");
@@ -417,32 +426,22 @@ export function ServiceHealthView(props: Props) {
       </Section>
       {props.showAvailability !== false ? (
         <Section title="Availability">
-          <StatGroup label="Availability windows" columns={3}>
-            {windows.map(([label, summary]) => (
-              <Stat
-                key={label}
-                label={label}
-                value={
-                  typeof summary?.observedAvailabilityPercent === "number"
-                    ? `${summary.observedAvailabilityPercent.toFixed(2)}%`
-                    : "No data"
-                }
-                detail={
-                  typeof summary?.monitoringCoveragePercent === "number"
-                    ? `${summary.monitoringCoveragePercent.toFixed(1)}% monitoring coverage`
-                    : undefined
-                }
-              />
-            ))}
-          </StatGroup>
-          {!windows.some(
-            ([, summary]) =>
-              typeof summary?.observedAvailabilityPercent === "number",
-          ) ? (
-            <p className="mt-2 text-xs text-[var(--text-muted)]">
-              Availability data will appear after health results are collected.
-            </p>
-          ) : null}
+          {props.availabilityState === "loading" ? (
+            <Skeleton aria-label="Loading availability" />
+          ) : props.availabilityState === "error" ? (
+            <Alert tone="danger" title="Unable to load availability">
+              <Button size="sm" onClick={props.onRetryAvailability}>Retry</Button>
+            </Alert>
+          ) : (
+            <StatGroup label="Availability windows" columns={3}>
+              {windows.map(([label, summary]) => {
+                const result = displayObservedAvailability(summary);
+                const detail = [result.value === "N/A" && "Insufficient monitoring data", result.coverageLabel]
+                  .filter(Boolean).join(" \u00b7 ");
+                return <Stat key={label} label={label} value={result.value} detail={detail || undefined} />;
+              })}
+            </StatGroup>
+          )}
         </Section>
       ) : null}
       <Section
@@ -671,7 +670,7 @@ export function ServiceHealthView(props: Props) {
                       {selected.metadata?.expectedStatus || "Not specified"}
                     </dd>
                     <dt>Interval</dt>
-                    <dd>{selected.intervalSeconds}s</dd>
+                    <dd>{checkInterval(selected.intervalSeconds)}</dd>
                     <dt>Timeout</dt>
                     <dd>{selected.timeoutSeconds}s</dd>
                     <dt>Failure threshold</dt>

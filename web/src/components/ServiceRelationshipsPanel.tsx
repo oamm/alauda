@@ -26,6 +26,7 @@ export function ServiceRelationshipsPanel({
   direction,
   onDirection,
   onNavigate,
+  serviceHref,
   onTopology,
 }: {
   insights?: DiscoveryInsights;
@@ -36,6 +37,7 @@ export function ServiceRelationshipsPanel({
   direction: RelationshipDirection;
   onDirection: (value: RelationshipDirection) => void;
   onNavigate: (id: string) => void;
+  serviceHref?: (id: string) => string;
   onTopology: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -219,6 +221,7 @@ export function ServiceRelationshipsPanel({
       error={current?.error ?? ""}
       retry={() => setRetry((value) => value + 1)}
       onNavigate={onNavigate}
+      serviceHref={serviceHref}
     />
   );
 }

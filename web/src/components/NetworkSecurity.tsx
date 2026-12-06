@@ -1,3 +1,4 @@
+import { AdministrationLayout, administrationRoute, navigateAdministration, useAdministrationLocation } from "./AdministrationLayout";
 import { createContext, useEffect, useState, type FormEvent } from "react";
 import {
   ArrowDown,
@@ -13,6 +14,7 @@ import {
   ActionMenu,
   Alert,
   Button,
+  ContextualAction,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -24,10 +26,6 @@ import {
   Drawer,
   DrawerContent,
   FormField,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   Textarea,
 } from "./ui";
 import {
@@ -756,12 +754,7 @@ function NetworkPolicies({
           },
         ]}
       />
-      <div className="admin-heading">
-        <h2>Outbound network policies</h2>
-        <Button onClick={() => setEditor({ mode: "create" })}>
-          <Plus size={16} /> Create rule
-        </Button>
-      </div>
+      <ContextualAction label="Create rule" icon={Plus} onClick={() => setEditor({ mode: "create" })} />
       <div className="admin-filters">
         <Field
           label="Search"
@@ -815,6 +808,10 @@ function NetworkPolicies({
       )}
       <AdminTable
         label="Outbound network policies"
+        empty={search || env || source || action || status || origin ?
+          <>No policies match these filters. <Button variant="link" onClick={() => {
+            setSearch(""); setEnv(""); setSource(""); setAction(""); setStatus(""); setOrigin("");
+          }}>Clear filters</Button></> : "No outbound network policies."}
         loading={page.loading}
         error={page.error}
         columns={[
@@ -1032,8 +1029,7 @@ function BlockedDestinations({
   });
   return (
     <div className="admin-stack">
-      <div className="admin-heading">
-        <h2>Blocked destinations</h2>
+      <div className="admin-filters">
         <Choice
           label="Time window"
           value={hours}
@@ -1044,8 +1040,6 @@ function BlockedDestinations({
           ]}
           set={setHours}
         />
-      </div>
-      <div className="admin-filters">
         <Field label="Search" value={search} set={setSearch} />
         <Choice
           label="Environment"
@@ -1079,6 +1073,10 @@ function BlockedDestinations({
       </div>
       <AdminTable
         label="Blocked destinations"
+        empty={search || env || source || reason || hours !== "24" ?
+          <>No blocked destinations match these filters. <Button variant="link" onClick={() => {
+            setSearch(""); setEnv(""); setSource(""); setReason(""); setHours("24");
+          }}>Clear filters</Button></> : "No blocked destinations in the last 24 hours."}
         columns={[
           "Destination",
           "Service",
@@ -1133,14 +1131,8 @@ function BlockedDestinations({
 
 function AuditLog() {
   const base = "/api/v1/security/audit";
-  const [filter, setFilter] = useState({
-    actor: "",
-    action: "",
-    resourceType: "",
-    status: "",
-    from: "",
-    to: "",
-  });
+  const emptyFilter = { actor: "", action: "", resourceType: "", status: "", from: "", to: "" };
+  const [filter, setFilter] = useState(emptyFilter);
   const [selection, setSelection] = useState("");
   const page = useAdminPage<Audit>(base, {
     ...filter,
@@ -1152,7 +1144,6 @@ function AuditLog() {
   );
   return (
     <div className="admin-stack">
-      <h2>Audit log</h2>
       <div className="admin-filters">
         {(
           [
@@ -1175,6 +1166,9 @@ function AuditLog() {
       </div>
       <AdminTable
         label="Audit log"
+        empty={Object.values(filter).some(Boolean) ?
+          <>No audit events match these filters. <Button variant="link" onClick={() => setFilter(emptyFilter)}>Clear filters</Button></> :
+          "No audit events yet."}
         columns={["Time", "Actor", "Action", "Entity", "Result", "Details"]}
         error={page.error}
         loading={page.loading}
@@ -1230,60 +1224,31 @@ function formatChanges(changes: string) {
   }
 }
 
-export function SecurityAdministration({
-  catalog,
-}: {
-  catalog: PolicyContext;
-}) {
-  const params = new URLSearchParams(window.location.search);
-  const [tab, setTab] = useState(
-    params.get("tab") === "network" ? "network" : "overview",
-  );
-  const [search, setSearch] = useState(params.get("destination") ?? "");
-  const [context, setContext] = useState<Connection>();
-  const evaluate = (value: Connection) => {
-    setContext(value);
-    setTab("evaluator");
-  };
+export function SecurityAdministration({ catalog }: { catalog: PolicyContext }) {
+  const location = useAdministrationLocation();
+  const leaf = administrationRoute("security", location).id;
+  const destination = new URLSearchParams(location.split("?")[1]).get("destination") ?? "";
+  const [search, setSearch] = useState(destination);
+  useEffect(() => setSearch(destination), [destination]);
+  const enforcement = useAdminData<{ policyVersion?: string }>(networkURL + "?pageSize=1");
+  const evaluate = (initial: Connection) => navigateAdministration("security", "policy-evaluator", "", { initial });
+  const review = (destination: string) => navigateAdministration("security", destination);
+  const state = window.history.state as { initial?: Connection } | null;
+  const access = leaf === "users" ? "users" : leaf === "api-tokens" ? "tokens" :
+    leaf === "application-keys" ? "keys" : leaf === "sessions" ? "sessions" : undefined;
   return (
-    <Tabs className="admin-workspace" value={tab} onValueChange={setTab}>
-      <div className="admin-heading admin-security-status">
-        <span className="admin-state">
-          <Lock size={16} /> Security enforced
-        </span>
-      </div>
-      <TabsList className="admin-top-tabs" aria-label="Security sections">
-        <TabsTrigger value="overview">Overview</TabsTrigger>
-        <TabsTrigger value="network">Network policies</TabsTrigger>
-        <TabsTrigger value="evaluator">Policy evaluator</TabsTrigger>
-        <TabsTrigger value="blocked">Blocked destinations</TabsTrigger>
-        <TabsTrigger value="audit">Audit log</TabsTrigger>
-      </TabsList>
-      <TabsContent value="overview">
-        <SecurityWorkspace environments={catalog.environments} />
-      </TabsContent>
-      <TabsContent value="network">
-        <NetworkPolicies
-          catalog={catalog}
-          search={search}
-          setSearch={setSearch}
-          review={() => setTab("blocked")}
-          evaluate={evaluate}
-        />
-      </TabsContent>
-      <TabsContent value="evaluator">
-        <PolicyEvaluator
-          catalog={catalog}
-          initial={context}
-          onReview={() => setTab("network")}
-        />
-      </TabsContent>
-      <TabsContent value="blocked">
-        <BlockedDestinations catalog={catalog} evaluate={evaluate} />
-      </TabsContent>
-      <TabsContent value="audit">
-        <AuditLog />
-      </TabsContent>
-    </Tabs>
+    <AdministrationLayout area="security" status={
+      enforcement.data?.policyVersion
+        ? <span className="admin-state"><Lock size={16} aria-hidden="true" /> Security enforced</span>
+        : <span className="admin-secondary">{enforcement.loading ? "Checking policy" : "Policy status unavailable"}</span>
+    }>
+      {access && <SecurityWorkspace key={access} tab={access} environments={catalog.environments} />}
+      {leaf === "network-policies" && <NetworkPolicies catalog={catalog} search={search} setSearch={setSearch}
+        review={() => review("blocked-destinations")} evaluate={evaluate} />}
+      {leaf === "policy-evaluator" && <PolicyEvaluator key={location} catalog={catalog}
+        initial={state?.initial} onReview={() => review("network-policies")} />}
+      {leaf === "blocked-destinations" && <BlockedDestinations catalog={catalog} evaluate={evaluate} />}
+      {leaf === "audit-log" && <AuditLog />}
+    </AdministrationLayout>
   );
 }

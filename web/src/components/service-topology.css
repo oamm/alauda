@@ -530,3 +530,17 @@
     border-top: var(--border-size) solid var(--border);
   }
 }
+
+
+.service-topology-minimap {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  pointer-events: none;
+}
+
+@media (max-width: 720px), (max-height: 560px) {
+  .service-topology-minimap {
+    display: none;
+  }
+}

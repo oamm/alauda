@@ -1,0 +1,90 @@
+.settings-content {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 1024px;
+  min-width: 0;
+}
+
+.settings-card {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+  padding: 16px;
+}
+
+.settings-card h2,
+.settings-card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-card p,
+.settings-supporting {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.public-status-settings-fields {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.public-status-switch-row,
+.public-status-url-row,
+.public-status-settings-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.public-status-switch-row .alauda-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.public-status-saved-state {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.public-status-url-row {
+  align-items: flex-end;
+}
+
+.public-status-url-row > .alauda-field {
+  flex: 1 1 min(100%, 280px);
+  min-width: 0;
+}
+
+.public-status-range {
+  width: min(100%, 240px);
+}
+
+.public-status-settings-footer {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.public-status-settings-footer > div {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+@media (max-width: 480px) {
+  .public-status-settings-footer > div {
+    justify-items: start;
+    margin-inline-start: 0;
+  }
+}

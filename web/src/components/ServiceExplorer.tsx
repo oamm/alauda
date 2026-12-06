@@ -113,6 +113,7 @@ export type ServiceExplorerProps = {
   canSortByInstances: boolean;
   onSort: (value: ServiceSort) => void;
   scrollKey: string;
+  scrollState: { key: string; top: number; revealedSelection: string };
   page: number;
   pageCount: number;
   onPage: (page: number) => void;
@@ -160,7 +161,6 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const selectionButton = useRef<HTMLButtonElement>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
-  const revealedSelection = useRef("");
   const pendingGroup = useRef("");
   const selectedForBatch = new Set(props.bulkIds);
   const healthFilter = healthFilterValues.some(
@@ -207,15 +207,15 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
   useEffect(() => {
     if (!selectedCategoryId || !props.grouped || searchActive) return;
     const selection = props.selectedId + "/" + selectedCategoryId;
-    if (revealedSelection.current === selection) return;
-    revealedSelection.current = selection;
+    if (props.scrollState.revealedSelection === selection) return;
+    props.scrollState.revealedSelection = selection;
     setClosed((current) => {
       if (!current.includes(selectedCategoryId)) return current;
       const next = current.filter((id) => id !== selectedCategoryId);
       localStorage.setItem("alauda.category-collapsed", JSON.stringify(next));
       return next;
     });
-  }, [selectedCategoryId, props.selectedId, props.grouped, searchActive]);
+  }, [selectedCategoryId, props.selectedId, props.grouped, props.scrollState, searchActive]);
 
   useEffect(() => {
     setAllMatching(false);
@@ -223,8 +223,13 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
   }, [props.scrollKey]);
 
   useLayoutEffect(() => {
-    if (scroll.current) scroll.current.scrollTop = 0;
-  }, [props.scrollKey]);
+    const state = props.scrollState;
+    if (state.key !== props.scrollKey) {
+      state.key = props.scrollKey;
+      state.top = 0;
+    }
+    if (scroll.current && !props.loading) scroll.current.scrollTop = state.top;
+  }, [props.loading, props.scrollKey, props.scrollState]);
   useLayoutEffect(() => {
     if (props.loading || !pendingGroup.current) return;
     const button = [
@@ -805,7 +810,12 @@ export function ServiceExplorer(props: ServiceExplorerProps) {
         </Tooltip>
       </div>
 
-      <ScrollArea className="service-explorer-scroll" viewportClassName="service-catalog-results" ref={scroll} tabIndex={0}>
+      <ScrollArea className="service-explorer-scroll" viewportClassName="service-catalog-results" ref={scroll} tabIndex={0}
+        onScroll={(event) => {
+          if (!props.loading && event.currentTarget.clientHeight > 0) {
+            props.scrollState.top = event.currentTarget.scrollTop;
+          }
+        }}>
         {props.error && props.total === undefined ? (
           <EmptyState
             title="Unable to load services"

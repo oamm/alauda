@@ -1,6 +1,7 @@
 import { WorkspaceShell } from "../test/WorkspaceShell";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { AdministrationLayout } from "./AdministrationLayout";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 
 const api = vi.hoisted(() => ({
@@ -20,6 +21,7 @@ const environments = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.history.replaceState({}, "", "/security");
   api.listUsers.mockResolvedValue([{ id: "user-1", username: "root", displayName: "Root Administrator",
     email: "root@example.local", role: "Administrator", enabled: true, createdAt: "2026-10-01T00:00:00Z" }]);
   api.listApiTokens.mockResolvedValue([{ id: "token-1", userId: "user-1", name: "automation",
@@ -38,17 +40,14 @@ beforeEach(() => {
 });
 
 describe("Security workspace", () => {
-  it("uses accessible tabs and canonical resource tables", async () => {
-    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
-    expect(screen.getByRole("heading", { name: "Security" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Users" })).toHaveAttribute("aria-selected", "true");
+  it("uses canonical resource tables and direct navigation links", async () => {
+    render(<WorkspaceShell view="security"><AdministrationLayout area="security"><SecurityWorkspace environments={environments} /></AdministrationLayout></WorkspaceShell>);
+    expect(screen.getByRole("link", { name: "Users" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("table", { name: "Users" })).toBeInTheDocument();
     expect(screen.getByRole("row", { name: /root Root Administrator/ })).toBeInTheDocument();
-    expect(screen.queryByText("—")).not.toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Users" }), { key: "ArrowRight" });
-    expect(screen.getByRole("tab", { name: "API tokens" })).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByRole("table", { name: "API tokens" })).toBeInTheDocument();
-    expect(screen.queryByRole("table", { name: "Users" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "API tokens" }));
+    expect(window.location.pathname).toBe("/security/api-tokens");
   });
 
   it("creates users in a shared dialog and keeps password out of the list", async () => {
@@ -89,8 +88,7 @@ describe("Security workspace", () => {
   });
 
   it("shows an API token only once inside its creation dialog", async () => {
-    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
-    fireEvent.click(screen.getByRole("tab", { name: "API tokens" }));
+    render(<WorkspaceShell view="security"><SecurityWorkspace tab="tokens" environments={environments} /></WorkspaceShell>);
     await screen.findByRole("table", { name: "API tokens" });
     expect(screen.queryByText("one-time-token-secret")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Create API token" }));
@@ -104,8 +102,7 @@ describe("Security workspace", () => {
   });
 
   it("keeps Application Key scope and Environment selection explicit", async () => {
-    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
-    fireEvent.click(screen.getByRole("tab", { name: "Application keys" }));
+    render(<WorkspaceShell view="security"><SecurityWorkspace tab="keys" environments={environments} /></WorkspaceShell>);
     await screen.findByRole("table", { name: "Application keys" });
     expect(screen.getAllByText("stg").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Create application key" }));
@@ -122,8 +119,7 @@ describe("Security workspace", () => {
   });
 
   it("revokes a session through the shared action menu and confirmation dialog", async () => {
-    render(<WorkspaceShell view="security"><SecurityWorkspace environments={environments} /></WorkspaceShell>);
-    fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
+    render(<WorkspaceShell view="security"><SecurityWorkspace tab="sessions" environments={environments} /></WorkspaceShell>);
     await screen.findByRole("table", { name: "Sessions" });
     fireEvent.keyDown(screen.getAllByRole("button", { name: "Actions for root session" })[0], { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Revoke" }));

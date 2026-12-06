@@ -7,10 +7,12 @@ export function RelationshipIdentity({
   item,
   direction,
   onNavigate,
+  serviceHref,
 }: {
   item: ConsumerRelationship;
   direction: RelationshipDirection;
   onNavigate: (id: string) => void;
+  serviceHref?: (id: string) => string;
 }) {
   const incoming = direction === "consumers";
   const id = incoming ? item.registeredServiceId : item.serviceId;
@@ -24,7 +26,9 @@ export function RelationshipIdentity({
       <ServiceCategoryIcon category={item.category} />
       {id ? (
         <a
-          href={`/services/${encodeURIComponent(id)}/overview`}
+          href={
+            serviceHref?.(id) ?? `/services/${encodeURIComponent(id)}/overview`
+          }
           title={fullName}
           onClick={(event) => {
             if (

@@ -86,6 +86,7 @@ const props: ServiceExplorerProps = {
   canSortByInstances: true,
   onSort: vi.fn(),
   scrollKey: "test",
+  scrollState: { key: "", top: 0, revealedSelection: "" },
   page: 1,
   pageCount: 2,
   onPage: vi.fn(),

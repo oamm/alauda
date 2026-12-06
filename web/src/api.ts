@@ -661,6 +661,43 @@ export async function restRequest<T>(
   return response.json() as Promise<T>;
 }
 
+export async function getPublicServiceStatus<T>(signal: AbortSignal): Promise<T> {
+  const response = await fetch(apiBaseUrl + "/api/v1/public/service-status", {
+    signal, credentials: "omit", cache: "no-store",
+  });
+  if (!response.ok) throw Object.assign(new Error("Service status is unavailable."), { status: response.status });
+  return response.json() as Promise<T>;
+}
+
+export type ApplicationBuild = {
+  version: string;
+  channel?: "development" | "prerelease" | "stable";
+  commit?: string;
+  buildDate?: string;
+  modified?: boolean;
+};
+
+export async function getCoreBuild(signal: AbortSignal): Promise<ApplicationBuild> {
+  // Failure of the optional build endpoint does not invalidate the app session.
+  const response = await fetch(`${apiBaseUrl}/version`, {
+    signal,
+    credentials: "include",
+    headers: { Accept: "application/json", ...authHeaders() },
+  });
+  if (!response.ok) throw new Error("Core build information is unavailable.");
+  const data = await response.json();
+  if (typeof data?.version !== "string" || !/^(?:dev|\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)$/.test(data.version)) {
+    throw new Error("Core build information is unavailable.");
+  }
+  return {
+    version: data.version,
+    channel: ["development", "prerelease", "stable"].includes(data.channel) ? data.channel : undefined,
+    commit: typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit.slice(0,7) : undefined,
+    buildDate: typeof data.buildDate === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(data.buildDate) ? data.buildDate : undefined,
+    modified: typeof data.modified === "boolean" ? data.modified : undefined,
+  };
+}
+
 async function listPublicPages<T>(
   path: string,
   field: string,
@@ -1154,7 +1191,7 @@ export type HealthProvider = {
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;agentAdministration?:boolean}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string;cleartextAuthenticationProtocols?:string[]}>("/api/v1/health/providers", {signal});
 }
 
 export type HealthEvidence = {
@@ -1168,6 +1205,7 @@ export type HealthEvidence = {
   diagnosticCode: string;
   authenticationRequired: boolean;
   tlsValidation: string;
+  tlsMode?: string;
 };
 
 export type HealthDiagnostic = {
@@ -1372,13 +1410,14 @@ export async function listIncidents(input: {
   deploymentId?: string;
   instanceId?: string;
   state?: string;
-}): Promise<Incident[]> {
+}, signal?: AbortSignal, pageSize = 100): Promise<Incident[]> {
   const response = await connectRequest<ListIncidentsResponse>(
     "/registry.v1.IncidentService/ListIncidents",
     {
       ...input,
-      pagination: { pageSize: 100 },
+      pagination: { pageSize },
     },
+    signal,
   );
   return response.incidents ?? [];
 }

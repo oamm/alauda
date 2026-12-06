@@ -1,9 +1,11 @@
+import { HealthStatusVisibility } from "./StatusPublication";
 import {agentsURL,testAgent,type Agent} from "./Agents";
 import {useAdminData,send} from "./AdministrationUI";
 import { notify } from "./ui/sonner";
 import {useCheckCredentials,CredentialFields} from "./HealthCredentials";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ShieldCheck } from "lucide-react";
+import { ShieldCheck, TriangleAlert } from "lucide-react";
+import { tlsLabels, tlsDescriptions, tlsModes } from "./health-transport";
 import { diagnosticTarget, objectiveLabels, TestDiagnostics } from "./HealthDiagnostics";
 import "./health-check-dialog.css";
 import { ServiceIdentityPicker } from "./ServiceCategoryPicker";
@@ -159,6 +161,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const [providerError, setProviderError] = useState(false);
   const [agentAdministration,setAgentAdministration]=useState(false);
   const [canAuthenticate,setCanAuthenticate]=useState(false);
+  const [minimumTLSMode, setMinimumTLSMode] = useState("disable");
+  const [cleartextProtocols, setCleartextProtocols] = useState<string[]>([]);
   const [options, setOptions] = useState<Record<string, string>>(
     props.check?.metadata ?? {},
   );
@@ -182,7 +186,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   useEffect(() => {
     const controller = new AbortController();
     listHealthProviders(controller.signal)
-      .then(({ providers, externalAuthenticationAvailable,agentAdministration }) => {
+      .then(({ providers, externalAuthenticationAvailable,agentAdministration,minimumTLSMode,cleartextAuthenticationProtocols }) => {
+        if (!controller.signal.aborted) {
+          setMinimumTLSMode(minimumTLSMode ?? "disable");
+          setCleartextProtocols(cleartextAuthenticationProtocols ?? []);
+        }
         if(!controller.signal.aborted)setAgentAdministration(Boolean(agentAdministration));
         if(!controller.signal.aborted)setCanAuthenticate(Boolean(externalAuthenticationAvailable));
         if (!controller.signal.aborted && Array.isArray(providers))
@@ -204,9 +212,18 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
  const assignedAgent=sources.data?.agents?.find(a=>a.assignedCheck===props.check?.id);
  const [sourceChoice,setSourceChoice]=useState<string>();
   const allowLegacy = editing && !props.check?.metadata?.verificationObjective;
-  const secureTransport = provider?.id === "https" || provider?.id === "tls" ||
-    (provider?.id === "redis" || provider?.id === "grpc") && options.tls !== "false" ||
-    provider?.id === "http" && options.scheme === "https";
+  const tlsChoices = provider?.fields.find(({ key }) => key === "tlsMode")?.options;
+  const legacyPostgres = editing && provider?.id === "postgres" && options.tlsMode === undefined;
+  const authenticationMode = options.authenticationMode || "None";
+  const selectedMode = options.tlsMode ?? (
+    legacyPostgres ? "" : options.tls === "false" ? "disable" : "verify-full"
+  );
+  const authenticated = authenticationMode === "ExternalSecretProvider" &&
+    (options.verificationObjective || provider?.defaultVerificationObjective) === "OperationalHealth";
+  const actualMode = tlsChoices ? selectedMode || (authenticated ? "verify-full" : "disable") :
+    provider?.id === "https" || provider?.id === "tls" || provider?.id === "http" && options.scheme === "https"
+      ? "verify-full" : "disable";
+  const secureTransport = actualMode !== "disable";
   const compatibleObjectives = (provider?.verificationObjectives ?? []).filter(
     (objective) => objective !== "SecureConnectivity" || secureTransport,
   );
@@ -254,7 +271,16 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     intervalSeconds: value.intervalSeconds,
     metadata: configuration(),
   };
-  const authenticationMode=options.authenticationMode||"None";
+  const modePermitted = (mode: string) => tlsModes.indexOf(mode) >= tlsModes.indexOf(minimumTLSMode) &&
+    (!authenticated || mode === "verify-full" || mode === "disable" && cleartextProtocols.includes(provider?.id ?? ""));
+  const transportApplies = !!provider && provider.id !== "dns" && provider.verificationLevel !== "Network" &&
+    verificationObjective !== "NetworkReachability";
+  const transportDenied = transportApplies && !modePermitted(actualMode);
+  const transportError = transportDenied
+    ? authenticated && actualMode === "disable" && !cleartextProtocols.includes(provider.id)
+      ? "Unencrypted authenticated connections are restricted by the deployment security policy."
+      : "The selected transport mode is restricted by the deployment security policy."
+    : errors.tlsMode;
   const authSupported=["http","https","postgres","redis"].includes(provider?.id??"");
   const external=authenticationMode==="ExternalSecretProvider"&&verificationObjective==="OperationalHealth";
   const credentials=useCheckCredentials(props.check?.id??"",testInput,external&&!!value.instanceId,props.check?.metadata?.authenticationMode==="ExternalSecretProvider");
@@ -274,7 +300,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     setTestError("");
   }
   function setConfiguration(key: string, val: string) {
-    setOptions((current) => ({ ...current, [key]: val }));
+    setOptions((current) => ({ ...current, ...(key === "tlsMode" ? { tls: "" } : {}), [key]: val }));
     setChangedOptions(true);
     setErrors({});
     setTestError("");
@@ -299,6 +325,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             : options[key];
       if (fieldValue) data[key] = fieldValue;
     }
+    if (tlsChoices && !editing && !data.tls && !data.tlsMode) data.tlsMode = selectedMode;
     if (options.authenticationMode && ["http","https","postgres","redis"].includes(provider?.id??"")) data.authenticationMode=options.authenticationMode;
     if (verificationObjective) data.verificationObjective = verificationObjective;
     if (props.check?.metadata?.policyVersion || verificationObjective || !editing && (provider || changedOptions))
@@ -411,7 +438,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (savePending.current || testRequest.current || saved) return;
+    if (savePending.current || testRequest.current || saved || transportDenied) return;
     const validation = (
       editing ? healthCheckEditSchema : healthCheckSchema
     ).safeParse(value);
@@ -510,7 +537,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         Cancel
       </DialogCancel>
       <Button
-        disabled={busy || !value.instanceId}
+        disabled={busy || !value.instanceId || transportDenied}
         loading={testing}
         onClick={() => void test()}
       >
@@ -519,7 +546,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       <Button
         type="submit"
         variant="primary"
-        disabled={busy || saved}
+        disabled={busy || saved || transportDenied}
         loading={saving}
       >
         {editing ? "Save changes" : "Create health check"}
@@ -687,7 +714,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             </>
           ) : <Input value={sources.loading ? "Loading execution source" : sources.error ? "See saved assignment in Agents" : "Alauda Core"} readOnly />}
         </FormField>
-        {provider?.fields.some(field=>field.key==="tls")&&<FormField label="Transport security"><Select value={options.tls??"true"} disabled={busy} onChange={e=>setConfiguration("tls",e.target.value)}><option value="true">Verified TLS</option><option value="false">Cleartext</option></Select></FormField>}
+        {!tlsChoices && provider?.fields.some(({key}) => key === "tls") &&
+          <FormField label="Transport security">
+            <Select value={options.tls ?? "true"} disabled={busy} onChange={(event) => setConfiguration("tls", event.target.value)}>
+              <option value="true">Verified TLS</option>
+              <option value="false">Cleartext</option>
+            </Select>
+          </FormField>}
         {effectiveTarget && (
           <p className="health-form-description">
             Target:{" "}
@@ -760,6 +793,40 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </FormField>
         )}
       </section>
+      {transportApplies && (tlsChoices || !provider.fields.some(({ key }) => key === "tls")) && (
+        <section className="health-form-section health-transport-section" aria-label="Transport security">
+          <h3><ShieldCheck size={16} aria-hidden="true" /> Transport security</h3>
+          {tlsChoices ? (
+            <FormField label="TLS mode" error={transportError}>
+              <Select value={selectedMode} disabled={busy} onChange={(event) => setConfiguration("tlsMode", event.target.value)}>
+                {legacyPostgres && <option value="">Legacy PostgreSQL behavior</option>}
+                {tlsChoices.map((mode) => (
+                  <option key={mode} value={mode} disabled={!modePermitted(mode)}>
+                    {tlsLabels[mode]}{modePermitted(mode) ? "" : " (restricted)"}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+          ) : <p>{tlsLabels[actualMode]}</p>}
+          {(actualMode === "verify-ca" || actualMode === "verify-full") && (
+            <div className="health-transport-trust">
+              <span>Certificate authority</span>
+              <p className="health-form-description">The executor uses system trust or its deployment-configured CA.</p>
+              {actualMode === "verify-full" && effectiveHost &&
+                <p className="health-form-description">Server identity: {effectiveHost}</p>}
+            </div>
+          )}
+          <p className="health-form-description">
+            {actualMode === "disable" && <TriangleAlert size={16} aria-hidden="true" />}
+            {tlsDescriptions[actualMode]}
+          </p>
+          {authenticated && actualMode === "disable" && !transportDenied && (
+            <p className="health-form-description">Credentials may be exposed on this connection. An exact deployment grant and approved references are required.</p>
+          )}
+          <p className="health-form-description">Effective policy: {minimumTLSMode === "disable" ? "TLS optional" : tlsLabels[minimumTLSMode] + " minimum"}</p>
+          {!tlsChoices && transportError && <p role="alert">{transportError}</p>}
+        </section>
+      )}
       <section className="health-form-section" aria-label="Verification"><h3>Verification</h3>
         {compatibleObjectives.length > 0 && <>
           <FormField label="Verification objective" error={errors.verificationObjective}>
@@ -821,7 +888,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </>
         )}
         {provider?.fields
-          .filter(({ key }) => key !== "path" && key !== "expectedStatus" && key !== "tls")
+          .filter(({ key }) => !["path", "expectedStatus", "tls", "tlsMode"].includes(key))
           .map((field) => (
             <FormField
               key={field.key}
@@ -876,6 +943,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             <option value="informational">Informational</option>
           </Select>
         </FormField>
+        <HealthStatusVisibility checkId={props.check?.id} name={value.name}
+          locked={busy || currentForm !== initialForm.current || credentials.dirty} />
         <details className="health-form-wide">
           <summary>Advanced settings</summary>
           <div className="health-advanced-fields">

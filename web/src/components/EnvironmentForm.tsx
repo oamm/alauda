@@ -88,7 +88,9 @@ export function EnvironmentForm({
       try {
         const parsed = JSON.parse(message);
         message = parsed.message || parsed.error || message;
-      } catch {}
+      } catch {
+        // Keep the original text when the error is not a JSON response.
+      }
       if (message.includes("UNIQUE") || message.includes("already_exists"))
         setErrors({ key: "An environment with this key already exists." });
       else setError(message);

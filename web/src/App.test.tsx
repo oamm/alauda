@@ -104,9 +104,10 @@ describe("App", () => {
       target: { value: "env-1" },
     });
     await waitFor(() => expect(stageInstance).not.toBeInTheDocument());
-    const list = await screen.findByRole("list", { name: "Services catalog" });
-    expect(within(list).getByRole("button", { name: "Checkout" })).toHaveAccessibleDescription(/1 instance/);
-    expect(screen.getByRole("button", { name: "View details for checkout-a" })).toBeInTheDocument();
+    await screen.findByRole("button", { name: "View details for checkout-a" });
+    expect(screen.queryByRole("list", { name: "Services catalog" })).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Service scope" })).toHaveTextContent("1 instance");
+    expect(window.location.search).toBe("?environmentId=env-1");
   });
 
   it.each([0, 1, 11, 50, 100, 1000, 10000])(
@@ -170,10 +171,10 @@ describe("App", () => {
     ];
     vi.mocked(fetch).mockImplementation(async (input, init) => input.toString().startsWith("/api/v1/services?")
       ? new Response(JSON.stringify({ services })) : original(input, init));
-    window.history.replaceState({}, "", "/services/svc-1/overview");
+    window.history.replaceState({}, "", "/services");
     render(<App />);
     const list = await screen.findByRole("list", { name: "Services catalog" });
-    const detail = screen.getByRole("region", { name: "Service details" });
+    const detail = screen.getByRole("region", { name: "Service summary" });
     const opened = within(list).getByRole("button", { name: "Opened service" });
     expect(opened).toHaveAttribute("aria-current", "true");
     const duplicate = within(list).getByRole("button", { name: /Same service name · node-0 · batch-0/ });
@@ -288,10 +289,10 @@ describe("App", () => {
         totalSize: scope.length,
       });
     });
-    window.history.replaceState({}, "", "/services/svc-1/overview");
+    window.history.replaceState({}, "", "/services");
     const user = userEvent.setup();
     render(<App />);
-    const details = await screen.findByRole("region", { name: "Service details" });
+    const details = await screen.findByRole("region", { name: "Service summary" });
     const discoveries = within(details).getByRole("region", { name: "Total discoveries" });
     expect(within(discoveries).getByText(BigInt("9007199254740993").toLocaleString())).toBeInTheDocument();
     const catalog = screen.getByRole("list", { name: "Services catalog" });
@@ -333,7 +334,7 @@ describe("App", () => {
       ? new Response(JSON.stringify({ services: items.map((item) => updated && item.id === "svc-51"
         ? { ...item, displayName: "Service 50 updated" } : item) }))
       : original(input, init));
-    window.history.replaceState({}, "", "/services/svc-1/overview");
+    window.history.replaceState({}, "", "/services");
     render(<App />);
     await screen.findByRole("list", { name: "Services catalog" });
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
@@ -350,7 +351,7 @@ describe("App", () => {
     expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/ListInstances")))
       .toHaveLength(initialLoads + 1);
     expect(screen.getByText("51–52 of 52")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Service details" })).toHaveTextContent("Service 00");
+    expect(screen.getByRole("region", { name: "Service summary" })).toHaveTextContent("Service 00");
     expect(scroll.scrollTop).toBe(83);
   });
 
@@ -496,14 +497,14 @@ describe("App", () => {
   });
 
   it("persists keyboard resizing without changing the selected service", async () => {
-    window.history.replaceState({}, "", "/services/svc-1/instances");
+    window.history.replaceState({}, "", "/services");
     const { unmount } = render(<App />);
     const divider = await screen.findByRole("separator", { name: "Resize service list" });
-    await screen.findByRole("button", { name: "Add instance" });
+    await screen.findByRole("button", { name: "Open service details" });
     fireEvent.keyDown(divider, { key: "End" });
     expect(divider).toHaveAttribute("aria-valuenow", "480");
     expect(localStorage.getItem("alauda.service-list-width")).toBe("480");
-    expect(window.location.pathname).toBe("/services/svc-1/instances");
+    expect(window.location.pathname).toBe("/services");
     unmount();
     render(<App />);
     expect(await screen.findByRole("separator", { name: "Resize service list" })).toHaveAttribute("aria-valuenow", "480");
@@ -591,7 +592,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Security" }));
-    fireEvent.click(await screen.findByRole("tab", { name: "Application keys" }));
+    fireEvent.click(await screen.findByRole("link", { name: "Application keys" }));
     fireEvent.click(
       screen.getAllByRole("button", { name: "Create application key" })[0],
     );
@@ -662,26 +663,92 @@ describe("App", () => {
     );
     expect(screen.queryByText("Sign in to Alauda")).not.toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Users" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "API tokens" }));
+    fireEvent.click(screen.getByRole("link", { name: "API tokens" }));
     expect((await screen.findAllByText("automation")).length).toBeGreaterThan(0);
     expect(
       screen.getByRole("button", { name: "Create API token" }),
     ).toBeInTheDocument();
   });
 
-  it("uses the shared tab interaction contract", async () => {
+  it("uses route-backed service navigation and restores the Explorer with browser history", async () => {
+    window.history.replaceState({}, "", "/services");
     render(<App />);
+    const catalog = await screen.findByRole("list", { name: "Services catalog" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search services" }), { target: { value: "Checkout" } });
+    fireEvent.click(within(catalog).getByRole("button", { name: "Checkout" }));
+    expect(window.location.pathname).toBe("/services");
+    expect(screen.queryByRole("navigation", { name: "Service sections" })).not.toBeInTheDocument();
+    const topologyRequests = () => vi.mocked(fetch).mock.calls.filter(([path]) => String(path).includes("/topology"));
+    expect(topologyRequests()).toHaveLength(0);
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    const nav = screen.getByRole("navigation", { name: "Service sections" });
+    expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("list", { name: "Services catalog" })).not.toBeInTheDocument();
+    const instances = within(nav).getByRole("link", { name: "Instances" });
+    instances.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(instances).toHaveAttribute("aria-current", "page");
+    expect(window.location.pathname).toBe("/services/svc-1/instances");
+    expect(topologyRequests()).toHaveLength(0);
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.pathname).toBe("/services/svc-1/overview"));
+    act(() => window.history.back());
+    expect(await screen.findByRole("searchbox", { name: "Search services" })).toHaveValue("Checkout");
+    expect(screen.getByRole("button", { name: "Checkout" })).toHaveAttribute("aria-current", "true");
+    act(() => window.history.forward());
+    await waitFor(() => expect(window.location.pathname).toBe("/services/svc-1/overview"));
+    expect(await screen.findByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+  });
 
-    await screen.findByText("Checkout service created");
-    fireEvent.click(screen.getByRole("button", { name: "Services" }));
+  it("keeps inaccessible service URLs without loading service-specific data", async () => {
+    window.history.replaceState({}, "", "/services/unavailable/topology");
+    render(<App />);
+    expect(await screen.findByText("Service unavailable")).toBeVisible();
+    expect(window.location.pathname).toBe("/services/unavailable/topology");
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes("/topology"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Back to services" }));
+    await screen.findByRole("list", { name: "Services catalog" });
+  });
 
-    const overviewTab = screen.getByRole("tab", { name: "Overview" });
-    expect(overviewTab).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(overviewTab, { key: "ArrowRight" });
-    expect(screen.getByRole("tab", { name: "Instances" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+  it("requests only scoped service history and hides incident mutations from viewers", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const historyRequests: Array<[string, Record<string, unknown>]> = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/v1/auth/me")) {
+        const session = mockResponse(url) as { user: Record<string, unknown> };
+        return Response.json({ ...session, user: { ...session.user, role: "Viewer" }, scopes: ["read"] });
+      }
+      if (url.endsWith("/ListIncidents")) {
+        historyRequests.push(["incidents", JSON.parse(String(init?.body))]);
+        return Response.json({ incidents: [
+          { id: "visible", serviceId: "svc-1", environmentId: "env-1", state: "INCIDENT_STATE_OPEN", reason: "Scoped incident" },
+          { id: "outside", serviceId: "svc-1", environmentId: "other", state: "INCIDENT_STATE_OPEN", reason: "Out of scope incident" },
+        ] });
+      }
+      if (url.endsWith("/ListEvents")) {
+        historyRequests.push(["events", JSON.parse(String(init?.body))]);
+        return Response.json({ events: [
+          { id: "visible", serviceId: "svc-1", environmentId: "env-1", type: "service.updated", resourceType: "service", resourceId: "svc-1", message: "Scoped event" },
+          { id: "other", serviceId: "another", environmentId: "env-1", type: "service.updated", resourceType: "service", resourceId: "another", message: "Out of scope event" },
+        ] });
+      }
+      return original(input, init);
+    });
+    window.history.replaceState({}, "", "/services/svc-1/incidents?environmentId=env-1");
+    render(<App />);
+    expect(await screen.findByText("Scoped incident")).toBeVisible();
+    expect(screen.queryByText("Out of scope incident")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve manually" })).not.toBeInTheDocument();
+    expect(historyRequests).toEqual([["incidents", {
+      serviceId: "svc-1", environmentId: "env-1", pagination: { pageSize: 100 },
+    }]]);
+    fireEvent.click(screen.getByRole("link", { name: "Events" }));
+    expect(await screen.findByText("Scoped event")).toBeVisible();
+    expect(screen.queryByText("Out of scope event")).not.toBeInTheDocument();
+    expect(historyRequests[historyRequests.length - 1]).toEqual(["events", {
+      serviceId: "svc-1", environmentId: "env-1", pagination: { pageSize: 100 },
+    }]);
   });
 
   it("adds an instance through the composite API", async () => {
@@ -689,8 +756,9 @@ describe("App", () => {
 
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
     expect(
       screen.getByRole("button", { name: "Close dialog" }),
@@ -737,7 +805,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
     const dialog = screen.getByRole("dialog", { name: "Add instance" });
     expect(within(dialog).getByLabelText("Name")).toHaveValue("default");
@@ -834,7 +903,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
     const dialog = screen.getByRole("dialog", { name: "Add instance" });
     fireEvent.click(
@@ -876,17 +946,18 @@ describe("App", () => {
 
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
 
-    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
     expect(screen.queryByText("Add instance")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Target" }),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     expect(screen.getByText("Endpoints")).toBeInTheDocument();
     expect(screen.getAllByText("Health").length).toBeGreaterThan(0);
 
@@ -929,7 +1000,8 @@ describe("App", () => {
 
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
 
     fireEvent.change(screen.getByLabelText("Instance name"), {
@@ -985,10 +1057,11 @@ describe("App", () => {
 
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
     expect(
-      screen.queryByRole("tab", { name: "Availability" }),
+      screen.queryByRole("link", { name: "Availability" }),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Health" }));
+    fireEvent.click(screen.getByRole("link", { name: "Health" }));
 
     expect(
       screen.queryByRole("button", { name: "Add instance" }),
@@ -1002,7 +1075,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     expect(
       screen.getByRole("table", { name: "Instances in Production" }),
     ).toHaveTextContent("checkout-a");
@@ -1038,7 +1112,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1080,7 +1155,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1111,7 +1187,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     const trigger = screen.getByRole("button", {
       name: "View details for checkout-a",
     });
@@ -1131,7 +1208,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1188,7 +1266,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1254,7 +1333,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1304,7 +1384,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1332,7 +1413,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1364,7 +1446,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
@@ -1421,14 +1504,14 @@ describe("App", () => {
     await waitFor(() =>
       expect(window.location.pathname).toBe("/services/svc-1/health"),
     );
-    expect(screen.getByRole("tab", { name: "Health" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    expect(screen.getByRole("link", { name: "Health" })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
     expect(
-      screen.queryByRole("tab", { name: "Availability" }),
+      screen.queryByRole("link", { name: "Availability" }),
     ).not.toBeInTheDocument();
-    const metrics = screen.getByRole("group", { name: "Availability windows" });
+    const metrics = await screen.findByRole("group", { name: "Availability windows" });
     await waitFor(() => expect(metrics).toHaveTextContent("99.90%"));
     expect(metrics).toHaveTextContent("99.95%");
     expect(metrics).toHaveTextContent("99.98%");
@@ -1454,7 +1537,7 @@ describe("App", () => {
     expect(within(overview.getByRole("heading", { name: "Checkout" }).closest("header")!).getByText("Unknown")).toBeInTheDocument();
 
     const user = userEvent.setup();
-    await user.click(overview.getByRole("tab", { name: "Instances" }));
+    await user.click(overview.getByRole("link", { name: "Instances" }));
     expect(overview.queryByRole("group", { name: "Service summary" })).not.toBeInTheDocument();
     expect(within(scope).getByText("1 environment")).toBeInTheDocument();
   });
@@ -1503,7 +1586,7 @@ describe("App", () => {
       expect(await within(activity).findByText("No events recorded for this service in the selected scope.")).toBeInTheDocument();
       expect(within(monitoring).getAllByRole("heading")).toHaveLength(1);
       expect(within(activity).getAllByRole("heading")).toHaveLength(1);
-      expect(within(overview.getByRole("region", {name:"Availability"})).getAllByText("No data")).toHaveLength(3);
+      expect(within(overview.getByRole("region", {name:"Availability"})).getAllByText("N/A")).toHaveLength(3);
       expect(overview.queryByText("100.00%")).not.toBeInTheDocument();
     },
   );
@@ -1568,11 +1651,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("No health checks configured");
     expect(screen.queryByText("No health results yet")).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Availability data will appear after health results are collected.",
-      ),
-    ).toBeInTheDocument();
+    const availability = await screen.findByRole("group", { name: "Availability windows" });
+    expect(within(availability).getAllByText("Insufficient monitoring data")).toHaveLength(3);
     fireEvent.click(
       screen.getByRole("button", { name: "Configure monitoring" }),
     );
@@ -1665,8 +1745,8 @@ describe("App", () => {
     });
     window.history.replaceState({}, "", "/services/svc-1/health");
     render(<App />);
-    await waitFor(() => expect(screen.getByRole("list", { name: "Services catalog" })).toHaveTextContent("Unhealthy"));
-    const detail = screen.getByRole("region", { name: "Service details" });
+    const detail = await screen.findByRole("region", { name: "Service details" });
+    await within(detail).findByRole("heading", { name: "Checkout" });
     expect(within(detail).getByRole("heading", { name: "Checkout" }).closest("header"))
       .toHaveTextContent("Unhealthy");
     expect(screen.queryByText("All monitored services operational")).not.toBeInTheDocument();

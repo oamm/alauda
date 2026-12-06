@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PolicyEvaluator, SecurityAdministration } from "./NetworkSecurity";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { restRequest } from "../api";
+import { StatusAdministration } from "./StatusPublication";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -71,10 +72,9 @@ it("paginates and filters network policies on the server", async () => {
   );
   render(<SecurityAdministration catalog={catalog} />);
   await screen.findByRole("table", { name: "Outbound network policies" });
-  expect(screen.getByRole("tab", { name: "Network policies" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  expect(
+    screen.getByRole("link", { name: "Network policies" }),
+  ).toHaveAttribute("aria-current", "page");
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   await waitFor(() =>
     expect(
@@ -141,7 +141,7 @@ it("uses a non-destructive preview and independently confirms a retention reduct
     return { items: [], status: "Idle" } as never;
   });
   render(<SettingsWorkspace />);
-  fireEvent.click(screen.getByRole("tab", { name: "Data retention" }));
+  fireEvent.click(screen.getByRole("link", { name: "Data retention" }));
   expect(
     await screen.findByRole("table", { name: "Retention policies" }),
   ).toBeInTheDocument();
@@ -183,4 +183,68 @@ it("uses a non-destructive preview and independently confirms a retention reduct
       ),
     ).toBe(true),
   );
+});
+
+it("keeps General and public status settings on separate history-backed routes", async () => {
+  window.history.replaceState({}, "", "/settings/general");
+  const statusSettings = "/api/v1/settings/service-status";
+  api.mockImplementation(async (path) =>
+    path === statusSettings
+      ? {
+          enabled: false,
+          title: "Saved public page",
+          description: "",
+          days: 30,
+          groupByCategory: false,
+          revision: 2,
+        }
+      : {
+          items: [
+            {
+              name: "Health scheduling interval",
+              value: "10s",
+              origin: "Deployment configuration",
+              requiresRestart: true,
+            },
+          ],
+        },
+  );
+  render(
+    <StatusAdministration.Provider value={true}>
+      <SettingsWorkspace />
+    </StatusAdministration.Provider>,
+  );
+
+  expect(await screen.findByText("10 seconds")).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "Public access" }),
+  ).not.toBeInTheDocument();
+  expect(api.mock.calls.some(([path]) => path === statusSettings)).toBe(false);
+
+  const publication = screen.getByRole("link", { name: "Public status page" });
+  fireEvent.click(publication);
+  expect(window.location.pathname).toBe("/settings/public-status");
+  expect(publication).toHaveAttribute("aria-current", "page");
+  expect(
+    await screen.findByRole("region", { name: "Public access" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("textbox", { name: "Public page title" }),
+  ).toHaveValue("Saved public page");
+  expect(
+    screen.queryByRole("heading", { name: "Application information" }),
+  ).not.toBeInTheDocument();
+
+  window.history.back();
+  expect(
+    await screen.findByRole("heading", { name: "Application information" }),
+  ).toBeVisible();
+  expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  window.history.forward();
+  expect(
+    await screen.findByRole("region", { name: "Public access" }),
+  ).toBeVisible();
 });

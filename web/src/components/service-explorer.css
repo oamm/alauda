@@ -204,13 +204,13 @@
 }
 
 .alauda-catalog-row {
-  --service-row-height: var(--catalog-row-height);
+  --service-row-height: 42px;
   position: relative;
   padding: 0;
   border-bottom: var(--border-size) solid var(--border);
 }
 .alauda-catalog-row[data-discovery="true"] {
-  --service-row-height: calc(var(--catalog-row-height) + var(--space-4));
+  --service-row-height: 46px;
 }
 .alauda-catalog-row:last-child {
   border-bottom: 0;

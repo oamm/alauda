@@ -3,6 +3,7 @@ import {
   CircleHelp,
   CircleMinus,
   CircleX,
+  Clock,
   ClockAlert,
   History,
   Info,
@@ -10,6 +11,7 @@ import {
   Network,
   ShieldAlert,
   TriangleAlert,
+  WifiOff,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
@@ -157,6 +159,34 @@ const statuses = {
     notexecuted: {role:"neutral",label:"Not executed",icon:CircleMinus},
     notapplicable: {role:"neutral",label:"Not applicable",icon:CircleMinus},
     stale: {role:"warning",label:"Stale",icon:History},
+    unknown,
+  },
+  connectivity: {
+    online: { role: "success", label: "Online" },
+    offline: { role: "neutral", label: "Offline", icon: WifiOff },
+    "never connected": { role: "neutral", label: "Never connected" },
+    "not monitored": { role: "neutral", label: "Not monitored", icon: CircleMinus },
+    unknown,
+  },
+  certificate: {
+    valid: { role: "success", label: "Valid" },
+    "expiring soon": { role: "warning", label: "Expiring soon", icon: ClockAlert },
+    expired: { role: "danger", label: "Expired" },
+    revoked: { role: "danger", label: "Revoked" },
+    "pending enrollment": { role: "information", label: "Pending enrollment", icon: Clock },
+    unknown,
+  },
+  readiness: {
+    ready: { role: "success", label: "Ready" },
+    restricted: { role: "warning", label: "Restricted", icon: ShieldAlert },
+    disabled,
+    unknown,
+  },
+  enrollment: {
+    pending: { role: "information", label: "Pending enrollment", icon: Clock },
+    consumed: { role: "information", label: "Enrolled" },
+    expired: { role: "neutral", label: "Enrollment expired", icon: CircleMinus },
+    revoked: { role: "neutral", label: "Revoked", icon: CircleMinus },
     unknown,
   },
   security: {
