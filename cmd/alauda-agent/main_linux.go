@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/company/service-registry/internal/agentwire"
+	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/health"
 	"golang.org/x/sys/unix"
 )
@@ -536,7 +537,19 @@ func verifyInstallation() error {
 
 func cli(ctx context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "version" {
+		info := buildinfo.Current()
 		fmt.Println("alauda-agent", agentwire.Version, "protocol", agentwire.Protocol)
+		// Keep the installer compatibility check in step with localIdentity.
+		fmt.Printf("Platform: %s/%s\nIdentity format: 1\nChannel: %s\n", runtime.GOOS, runtime.GOARCH, info.Channel)
+		if info.Commit != "" {
+			fmt.Println("Commit:", info.Commit)
+		}
+		if info.BuildDate != "" {
+			fmt.Println("Build date:", info.BuildDate)
+		}
+		if info.Modified != nil {
+			fmt.Println("Source modified:", *info.Modified)
+		}
 		return nil
 	}
 	if os.Geteuid() == 0 {

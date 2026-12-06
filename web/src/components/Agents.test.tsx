@@ -70,9 +70,11 @@ it("generates the invitation only on request and clears the one-time value on cl
     target: { value: "fixture" },
   });
   fireEvent.click(modal.getByRole("button", { name: "Continue" }));
-  expect(modal.getByText(/official releases/i)).toHaveAttribute(
+  expect(
+    modal.getByRole("link", { name: "installation and verification guide" }),
+  ).toHaveAttribute(
     "href",
-    "https://github.com/oamm/alauda/releases",
+    "https://github.com/oamm/alauda/blob/main/docs/AGENT.md#install-an-official-release",
   );
   fireEvent.click(modal.getByRole("button", { name: "Continue" }));
   expect(api.mock.calls.some(([p]) => p.endsWith("/enrollments"))).toBe(false);
@@ -285,7 +287,10 @@ it("prefers managed enrollment and sends only the selected public configuration"
     target: { value: "fixture" },
   });
   fireEvent.click(modal.getByRole("button", { name: "Continue" }));
-  expect(modal.getByText(/supports certificate enrollment/)).toBeVisible();
+  expect(
+    modal.getByRole("link", { name: "installation and verification guide" }),
+  ).toBeVisible();
+  expect(modal.getByText("--server-ca PATH")).toBeVisible();
   fireEvent.click(modal.getByRole("button", { name: "Continue" }));
   expect(modal.getByText(/alauda-agent enroll --core/)).toBeVisible();
   fireEvent.click(modal.getByRole("button", { name: "Generate token" }));

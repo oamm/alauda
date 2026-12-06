@@ -1,4 +1,4 @@
-name: Publish Docker image
+name: Publish Alauda
 
 on:
   push:
@@ -14,7 +14,48 @@ env:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'alauda-product-tags' || github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  release-ref:
+    name: Authorize the product release ref
+    runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.ref.outputs.stable }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: ref
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stable=false
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            [[ "$GITHUB_REPOSITORY" == oamm/alauda && "$GITHUB_EVENT_NAME" == push && "$REF_PROTECTED" == true ]] ||
+              { echo "Official releases require a protected product tag pushed to oamm/alauda." >&2; exit 1; }
+            [[ "${GITHUB_REF_NAME#v}" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]]
+            [[ $(git cat-file -t "$GITHUB_REF") == tag && $(git rev-parse "$GITHUB_REF^{commit}") == "$(git rev-parse HEAD)" ]]
+            git merge-base --is-ancestor HEAD origin/main
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ "$latest" != "$GITHUB_REF_NAME" ]] ||
+              { echo "This product version is already published. Rerun only failed jobs to resume verification." >&2; exit 1; }
+            [[ $(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -1) == "$GITHUB_REF_NAME" ]] ||
+              { echo "A newer stable product release already exists." >&2; exit 1; }
+            stable=true
+          fi
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+
+  agent-packages:
+    needs: release-ref
+    if: needs.release-ref.outputs.stable == 'true'
+    uses: ./.github/workflows/agent-release.yml
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -90,9 +131,15 @@ jobs:
   publish:
     name: Build and publish image
     runs-on: ubuntu-latest
-    needs: [test, runtime-images]
+    needs: [release-ref, test, runtime-images, agent-packages]
+    if: >-
+      ${{ !cancelled() && needs.release-ref.result == 'success' && needs.test.result == 'success' &&
+          needs.runtime-images.result == 'success' &&
+          (needs.agent-packages.result == 'success' || needs.release-ref.outputs.stable == 'false') }}
     permissions:
       contents: read
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
 
     steps:
       - name: Check out repository
@@ -107,19 +154,13 @@ jobs:
         run: |
           set -euo pipefail
           version=
-          stable=false
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version="${GITHUB_REF_NAME#v}"
-            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              [[ "$version" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]]
-              stable=true
-            fi
           fi
           modified=false
           if [[ -n "$(git status --porcelain)" ]]; then modified=true; fi
           {
             echo "version=$version"
-            echo "stable=$stable"
             echo "commit=$(git rev-parse HEAD)"
             echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "modified=$modified"
@@ -132,7 +173,6 @@ jobs:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPOSITORY }}
           flavor: latest=false
           tags: |
-            type=raw,value=latest,enable=${{ steps.build-info.outputs.stable }}
             type=semver,pattern={{version}}
             type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -188,19 +228,101 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Publish scanned local image
+        id: push
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
           VERIFIED_ID: ${{ steps.candidate.outputs.imageid }}
+          STABLE: ${{ needs.release-ref.outputs.stable }}
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPOSITORY }}
         run: |
           set -euo pipefail
-          latest=
           while IFS= read -r tag; do
             [[ -n "$tag" ]] || continue
             test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$VERIFIED_ID"
-            if [[ "$tag" == *:latest ]]; then
-              latest=$tag
-            else
-              docker push "$tag"
-            fi
+            docker push "$tag"
           done <<< "$IMAGE_TAGS"
-          if [[ -n "$latest" ]]; then docker push "$latest"; fi
+          if [[ "$STABLE" == true ]]; then
+            [[ "$IMAGE" == "$GITHUB_REPOSITORY" ]]
+            tagged="$IMAGE:$GITHUB_REF_NAME"
+            docker pull "$tagged"
+            [[ $(docker image inspect --format '{{.Id}}' "$tagged") == "$VERIFIED_ID" ]]
+            digest=$(docker buildx imagetools inspect "$tagged" | awk '$1=="Digest:" && !seen++ {print $2}')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    name: Attest and publish the product release
+    needs: [release-ref, publish, agent-packages]
+    if: needs.release-ref.outputs.stable == 'true'
+    runs-on: ubuntu-24.04
+    environment: agent-release
+    concurrency:
+      group: alauda-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: agent-linux-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: alauda-sbom
+          path: dist
+      - name: Assemble the verified release inventory
+        run: |
+          set -euo pipefail
+          bash deploy/agent/stage-scripts.sh dist
+          cd dist
+          sha256sum alauda-agent-linux-{amd64,arm64}.tar.gz {install,upgrade,uninstall}-agent.sh \
+            sbom-linux-{amd64,arm64}.spdx.json alauda.cdx.json > checksums.txt
+          sha256sum --strict -c checksums.txt
+      - uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661
+        with:
+          subject-path: 'dist/*'
+      - name: Verify release assets and install the signed AMD64 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash deploy/agent/prepare-systemd-fixture.sh
+          for file in dist/*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          done
+          sudo --preserve-env=GH_TOKEN bash dist/install-agent.sh --version "$GITHUB_REF_NAME" --assets-dir "$PWD/dist"
+          sudo /usr/local/bin/alauda-agent status | grep -Fx 'Not enrolled'
+          sudo bash dist/uninstall-agent.sh --purge --yes
+      - name: Publish verified release and check the remote assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_IMAGE: ${{ github.repository }}@${{ needs.publish.outputs.digest }}
+        run: bash deploy/agent/publish-release.sh dist
+
+  promote-stable-image:
+    name: Promote the verified Core image to latest
+    needs: [publish, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - env:
+          CORE_IMAGE: ${{ github.repository }}@${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          latest="${CORE_IMAGE%@*}:latest"
+          docker buildx imagetools create --prefer-index=false --tag "$latest" "$CORE_IMAGE"
+          digest=$(docker buildx imagetools inspect "$latest" | awk '$1=="Digest:" && !seen++ {print $2}')
+          [[ "$digest" == "${CORE_IMAGE#*@}" ]]

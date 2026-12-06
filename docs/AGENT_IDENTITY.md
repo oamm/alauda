@@ -48,7 +48,7 @@ Core's native listener requests a client certificate when certificate identity i
 ## Enroll and verify
 
 1. In **Agents / Add agent**, select a name and authorized environment. Select **Alauda Managed** and generate the single-use token. Copy it while the dialog is open.
-2. Use the installed privilege-dropping wrapper or run the Linux binary under the dedicated service account. Enter the token at the hidden prompt or use `--token-stdin` with a protected input.
+2. [Install the verified Agent package](AGENT.md#install-an-official-release) and use its privilege-dropping wrapper, or run the Linux binary under the dedicated service account. Enter the token at the hidden prompt or use `--token-stdin` with a protected input.
 3. If Core uses a private server CA, provision its trust anchor through a separate trusted channel. The managed agent CA signs client certificates.
 4. Wait for an authenticated heartbeat. The `status` and `doctor` commands show identity metadata and verify connectivity. Configure the existing local executor and check assignment using [Agent operations](AGENT.md).
 

@@ -1,4 +1,4 @@
-# Alauda Agent 0.1
+# Alauda Agent
 
 The Linux agent initiates HTTPS connections to one enrolled Core. Core authorizes a saved check, leases one job and records the individual observation. The agent passes a revision-bound request to the installed Go `alauda-executor` subprocess. Its root-owned policy fixes the destination and operation. Both Core and the subprocess use the existing health policy engine. The agent has no Registry database access.
 
@@ -25,22 +25,66 @@ The deployment default disables distribution. Synchronize clocks. Verify ingress
 
 For a source checkout, the [local PowerShell launcher](DEVELOPMENT.md#enable-agents-for-local-development) accepts a trusted certificate, private key, and Agent origin for an opt-in HTTPS launch.
 
-## Install an authorized release
+## Install an official release
 
-The repository is `oamm/alauda`. The expected tag is `agent-v0.2.0`. These commands require an actual release from the protected tag. Install GitHub CLI from a trusted, signed OS package before downloading the installer. The CLI must support workflow and source-ref attestation verification. Linux with systemd, bash, Python 3, util-linux, coreutils, a CA trust store and an AMD64 or ARM64 CPU are required. GitHub may require authenticated read access for attestation verification. Provision it to the verifying account through the supported GitHub CLI credential mechanism.
+Use Linux AMD64 or ARM64 with systemd 240 or newer, Bash, Python 3, GNU coreutils, util-linux, standard account management tools, and the system CA store. Install GitHub CLI from a trusted package source. It must support GitHub artifact attestation verification and have authenticated read access to the public repository. Core and Agent installations are independent.
+
+Choose a stable Alauda product release that lists the Agent assets. Download the scripts and verify their publisher and exact source tag before running them.
 
 ```sh
-gh release download agent-v0.2.0 --repo oamm/alauda -p install.sh -p uninstall.sh
-for f in install.sh uninstall.sh; do
-  gh attestation verify "$f" --repo oamm/alauda \
-    --signer-workflow oamm/alauda/.github/workflows/agent-release.yml \
-    --source-ref refs/tags/agent-v0.2.0 --deny-self-hosted-runners || exit 1
+tag='<product release tag with Agent assets>'
+gh release download "$tag" --repo oamm/alauda \
+  -p install-agent.sh -p upgrade-agent.sh -p uninstall-agent.sh
+for script in install-agent.sh upgrade-agent.sh uninstall-agent.sh; do
+  gh attestation verify "$script" --repo oamm/alauda \
+    --signer-workflow oamm/alauda/.github/workflows/docker-publish.yml \
+    --source-ref "refs/tags/$tag" --deny-self-hosted-runners || exit 1
 done
-sudo bash install.sh --version 0.2.0
+```
+
+Run the verified installer. Provision GitHub read authorization separately under the privileged installing account. If you supply a short-lived read-only GitHub token through the calling environment, preserve only that authorization with `sudo --preserve-env=GH_TOKEN`. This is separate from Agent enrollment.
+
+```sh
+sudo bash install-agent.sh --version "$tag"
+sudo alauda-agent version
 sudo alauda-agent status
 ```
 
-The installer verifies the attested release manifest, hashes the archive and extracts exactly two regular executables and one unit into a temporary directory. The service starts unprivileged with an empty local policy. Root owns the binaries, unit and `/etc/alauda-agent/security-policy.json`. Separate private directories under `/var/lib/alauda-agent` hold the individual identity and runtime state. The CLI wrapper drops root privileges. Reinstalling preserves identity and policy. Manual updates require an explicit, verified version. Use only the published artifacts from a trusted tag.
+Omit `--version` to select the latest stable product release. Older releases without Agent assets cannot be installed this way. With `--version "$tag" --assets-dir /path/to/downloads`, the installer reads the archive and `checksums.txt` from that directory and still verifies GitHub provenance online. Checksums detect content changes. The provenance check verifies the publisher through GitHub's attestation trust roots and the workflow and tag restrictions above.
+
+The installer extracts only the declared regular files and installs the companion credentialless executor with the Agent. The unit runs without root and the initial policy denies execution. The binaries and wrapper are root-owned under `/usr/local/lib/alauda-agent/` and `/usr/local/bin/alauda-agent`. The policy lives at `/etc/alauda-agent/security-policy.json` and the unit at `/etc/systemd/system/alauda-agent.service`. The service account owns private identity and state directories under `/var/lib/alauda-agent/`. systemd manages `/run/alauda-agent/` and sends logs to journald. Use `--config /path/to/policy.json` for an initial execution policy or `--no-start` to enable the unit without starting it immediately.
+
+### Enroll a managed certificate
+
+Create a managed Agent invitation in Core. Core assigns the Agent name, environment and permissions. Enter the one-time token at the CLI prompt, or add `--token-stdin` and redirect a protected input file. When Core uses private server trust, provision its CA file where the Agent account can read it.
+
+```sh
+sudo alauda-agent enroll --core https://alauda.example.com
+# Add --server-ca /path/to/trusted-core-ca.pem for private Core server trust.
+sudo systemctl start alauda-agent
+sudo systemctl status alauda-agent
+sudo journalctl -u alauda-agent
+```
+
+On a fresh installation, `install-agent.sh --server https://alauda.example.com` invokes the same managed enrollment after service validation. It accepts `--ca-file` and `--token-stdin`. For external certificates, follow the [certificate enrollment instructions](AGENT_IDENTITY.md). If enrollment fails after installation, retry the appropriate CLI command explicitly. Verify the authenticated heartbeat in Core before assigning a check.
+
+### Upgrade or remove the Agent
+
+Download and verify the scripts for the target release using the same procedure. No enrollment token is needed for an upgrade.
+
+```sh
+sudo bash upgrade-agent.sh --version "$tag"
+sudo alauda-agent version
+sudo systemctl restart alauda-agent
+# To remove the installed Agent:
+sudo bash uninstall-agent.sh
+# To also erase local configuration and identity, with interactive confirmation:
+sudo bash uninstall-agent.sh --purge
+```
+
+Install, upgrade and uninstall are serialized. Reinstalling the same version preserves policy and identity and leaves an active service running. The upgrade checks the installed and target versions, protocol and local identity format. It refuses downgrades and cross-major upgrades. It retains the previous binaries and unit during replacement and restores compatible service files if verification or startup fails. Service verification checks local startup. Confirm a new heartbeat separately when Core is reachable.
+
+Uninstall stops and disables the unit and removes the executables. It retains the service account to preserve ownership and retains local configuration and state until an explicit `--purge`. For a deliberate noninteractive purge use `--purge --yes`. Unmount filesystems under the Agent directories before purging. Revoke the Agent in Core for permanent decommissioning.
 
 ## Join with an existing individual credential, authorize and observe
 
@@ -93,19 +137,16 @@ Human administration is under `/api/v1/settings/agents`. The existing RBAC scope
 
 **Enrollment interrupted.** If Core consumes an invitation and the client fails to persist its identity, revoke the agent in Core and issue a fresh invitation. Join refuses to overwrite an existing identity. The daemon never enrolls itself.
 
-**Leave and uninstall.** Run `sudo alauda-agent leave` and verify revocation in Core. A disconnected leave erases the local credential and reports pending remote revocation. Run the verified `sudo bash uninstall.sh` to remove the service and executables. Configuration and identity are preserved by default. `--purge` explicitly removes their local directories. Purging or uninstalling a host does not revoke a credential copied elsewhere.
+**Leave and uninstall.** Run `sudo alauda-agent leave` and verify revocation in Core. A disconnected leave erases the local credential and reports pending remote revocation. Run the verified `sudo bash uninstall-agent.sh` to remove the service and executables. Configuration and identity are preserved by default. `--purge` explicitly removes their local directories. Purging or uninstalling a host does not revoke a credential copied elsewhere.
 
 **Troubleshooting.** Use `sudo alauda-agent status`, `sudo alauda-agent doctor`, `systemctl status alauda-agent` and `journalctl -u alauda-agent`. A blocked check needs both the current Core permit and the matching local policy. A changed registered target requires a new local definition. A timeout waiting for an agent produces “Execution source unavailable.” Diagnose TLS with the provisioned CA and actual identity. Do not bypass certificate verification.
 
 ## Release and acceptance
 
-Build candidate archives with `bash deploy/agent/package.sh x64 dist-agent` and `bash deploy/agent/package.sh arm64 dist-agent`. The following tests use synthetic fixtures:
+Run `bash deploy/agent/package.sh amd64 .artifacts/agent-dist` or pass `arm64` to build a development archive from a checkout. Official Linux binaries use the canonical stable product tag, the checkout commit and its UTC timestamp. Core and Agent product versions align at release time. Agent API compatibility still depends on protocol 1 and the credentialless executor shipped in the same bundle.
 
-```sh
-go test ./... -count=1
-(cd web && npm ci && npm test && npm run build)
-```
+On pull requests and stable product tags, the Agent workflow builds, runs and scans both Linux targets on native GitHub-hosted Ubuntu runners. It generates per-architecture SPDX inventories and exercises installation, systemd, managed and legacy enrollment, TCP policy, restart, upgrade while enrolled, rollback and revocation using isolated fixtures. Ordinary pushes retain the Core image workflow.
 
-The Agent workflow builds and scans both Linux targets, emits SPDX inventories and computes checksums. On a disposable GitHub-hosted Linux VM it exercises a real service, HTTPS enrollment, a permitted TCP socket, a denied local destination, restart and revocation. The protected release job attests all assets, verifies the signer and tag, exercises the verified installer and uninstaller on a fresh runner, then creates the release. An administrator must protect `agent-v*` tags and workflow changes, configure the `agent-release` environment and reviewers, and allow artifact attestations. Publication requires a manual dispatch from a protected agent tag whose version matches the binary in the official repository. Pull requests build candidates only.
+The product tag workflow owns the release. It requires a protected, annotated `vX.Y.Z` tag referencing a commit reachable from `main` that matches `internal/buildinfo/VERSION`. Restrict who can create product tags, prevent tag updates and deletion, protect release workflow changes, and configure authorized reviewers for the `agent-release` environment, and enable GitHub attestations before publishing. After validated Core image publication, it attests both Agent archives, the three standalone scripts, the Agent and Core inventories, and `checksums.txt`. It verifies the new assets in a draft before marking the release public and checks the published downloads again. The Core `latest` alias is promoted only after that verification.
 
 Production activation additionally requires accepted CI results, verified release artifacts, verified ingress and independent egress controls, a trusted OS account and review of the local definition. Container and operational backup restoration gates remain tracked separately in the production runbook.

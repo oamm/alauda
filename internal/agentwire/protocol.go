@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 )
 
-const Version = "0.2.0"
+var Version = buildinfo.Current().Version
+
 const Protocol = "1"
 const Prefix = "/agent/v1/"
 

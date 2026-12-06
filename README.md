@@ -43,6 +43,10 @@ Use SQLite on a local filesystem with one Core instance. Select PostgreSQL expli
 
 Keep authentication enabled and configure trusted HTTPS for remote access. Review environment permissions and outbound destination rules before enabling checks. Agent certificate enrollment uses direct HTTPS or TLS passthrough. Its optional managed CA has separate key custody. Infisical is optional and credential resolution is limited to explicitly enabled authenticated development deployments. [Security architecture](docs/SECURITY_ARCHITECTURE.md) · [Agent enrollment and certificate recovery](docs/AGENT_IDENTITY.md) · [Infisical](docs/EXTERNAL_SECRET_PROVIDERS.md)
 
+### Install an Agent
+
+Official product releases with Agent assets provide Linux AMD64 and ARM64 packages for systemd. Download and verify `install-agent.sh` for your selected release, install the Agent, and enroll it against Core over trusted HTTPS. The package includes its credentialless executor. Upgrades and uninstallation preserve local policy and identity by default. [Agent installation, verification, and service management](docs/AGENT.md#install-an-official-release)
+
 ## Integration and development
 
 - [REST and ConnectRPC APIs](docs/API.md) · [CLI](docs/CLI.md) · [Runtime configuration](docs/CONFIGURATION.md)
