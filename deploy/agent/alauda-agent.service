@@ -6,10 +6,15 @@ StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
-Type=simple
+Type=exec
 User=alauda-agent
 Group=alauda-agent
+WorkingDirectory=/var/lib/alauda-agent
 ExecStart=/usr/local/lib/alauda-agent/alauda-agent run
+RuntimeDirectory=alauda-agent
+RuntimeDirectoryMode=0700
+StandardOutput=journal
+StandardError=journal
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15

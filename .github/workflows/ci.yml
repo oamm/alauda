@@ -7,6 +7,8 @@ permissions:
   contents: read
 
 jobs:
+  agent-packages:
+    uses: ./.github/workflows/agent-release.yml
   runtime-images:
     uses: ./.github/workflows/boundary-images.yml
   test:

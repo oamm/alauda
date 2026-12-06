@@ -155,7 +155,19 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	managed.initialize(t)
 	put("fixture-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: managed.server.Certificate().Raw}))
 	managedInvitation := managed.inviteManaged(t)
-	cli(managedInvitation.EnrollmentToken+"\n", "enroll", "--core", managed.server.URL, "--token-stdin")
+	if enroll := os.Getenv("ALAUDA_FIXTURE_ENROLL"); enroll != "" {
+		cmd := exec.CommandContext(ctx, "bash", enroll, "--server", managed.server.URL, "--ca-file", "/etc/alauda-agent/fixture-ca.pem")
+		cmd.Stdin = strings.NewReader(managedInvitation.EnrollmentToken + "\n")
+		output, err := cmd.CombinedOutput()
+		if strings.Contains(string(output), managedInvitation.EnrollmentToken) {
+			t.Fatal("enrollment token exposed in installer output")
+		}
+		if err != nil {
+			t.Fatalf("fixture enrollment: %v\n%s", err, output)
+		}
+	} else {
+		cli(managedInvitation.EnrollmentToken+"\n", "enroll", "--core", managed.server.URL, "--token-stdin")
+	}
 	managedInfo := func() storage.AgentView {
 		t.Helper()
 		a, err := managed.db.Agent(ctx, managedInvitation.ID)
@@ -166,6 +178,25 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	}
 	until(func() bool { a := managedInfo(); return a.Connectivity == "Online" && a.Certificate != nil })
 	original := managedInfo().Certificate.Fingerprint
+	if upgrade := os.Getenv("ALAUDA_FIXTURE_UPGRADE"); upgrade != "" {
+		prior := managedInfo().Heartbeat
+		policy, err := os.ReadFile("/etc/alauda-agent/security-policy.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, "bash", upgrade)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture upgrade: %v\n%s", err, output)
+		}
+		after, err := os.ReadFile("/etc/alauda-agent/security-policy.json")
+		if err != nil || string(after) != string(policy) {
+			t.Fatal("upgrade did not preserve the local policy")
+		}
+		until(func() bool {
+			a := managedInfo()
+			return a.Heartbeat > prior && a.Certificate != nil && a.Certificate.Fingerprint == original
+		})
+	}
 	// Open the renewal window in this disposable fixture while keeping the
 	// signed certificates valid and exercising the real daemon path.
 	if _, err := managed.db.Exec(ctx, "UPDATE monitoring_agents SET renewal_at=1 WHERE id=?", managedInvitation.ID); err != nil {
