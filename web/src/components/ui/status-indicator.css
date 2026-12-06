@@ -1,0 +1,142 @@
+[data-semantic-role="success"] {
+  --semantic-foreground: var(--success-text);
+  --semantic-indicator: var(--success-indicator);
+  --semantic-background: var(--success-bg);
+  --semantic-border: var(--success-border);
+}
+[data-semantic-role="warning"] {
+  --semantic-foreground: var(--warning-text);
+  --semantic-indicator: var(--warning-indicator);
+  --semantic-background: var(--warning-bg);
+  --semantic-border: var(--warning-border);
+}
+[data-semantic-role="danger"] {
+  --semantic-foreground: var(--danger-text);
+  --semantic-indicator: var(--danger-indicator);
+  --semantic-background: var(--danger-bg);
+  --semantic-border: var(--danger-border);
+}
+[data-semantic-role="information"] {
+  --semantic-foreground: var(--info-text);
+  --semantic-indicator: var(--info-indicator);
+  --semantic-background: var(--info-bg);
+  --semantic-border: var(--info-border);
+}
+[data-semantic-role="neutral"] {
+  --semantic-foreground: var(--neutral-text);
+  --semantic-indicator: var(--neutral-indicator);
+  --semantic-background: var(--neutral-bg);
+  --semantic-border: var(--neutral-border);
+}
+
+.alauda-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--status-inline-gap);
+  color: var(--semantic-foreground);
+  font: var(--type-detail-control);
+  overflow-wrap: anywhere;
+}
+.alauda-status > svg {
+  flex-shrink: 0;
+  color: var(--semantic-indicator);
+}
+.alauda-status[data-status-variant="badge"] {
+  min-height: var(--detail-badge-height);
+  padding-inline: var(--space-2);
+  gap: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--semantic-background);
+  font: var(--type-badge);
+}
+.alauda-status[data-status-variant="badge"] > svg {
+  color: inherit;
+}
+
+.alauda-select-list-trigger.alauda-control {
+  display: flex;
+  width: 100%;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--status-trigger-padding);
+  background: var(--surface);
+  text-align: start;
+}
+.alauda-select-list-trigger > svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.alauda-select-list-value {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.alauda-select-list.alauda-options {
+  width: var(--radix-popover-trigger-width);
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  z-index: 65;
+  padding: var(--space-1);
+  border: var(--border-size) solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+.alauda-select-list-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control-sm);
+  padding-inline: var(--space-2);
+  border-radius: var(--space-1);
+  cursor: pointer;
+}
+.alauda-select-list-option .alauda-status {
+  gap: var(--space-2);
+}
+.alauda-select-list-option[aria-selected="true"] {
+  background: var(--selected);
+}
+.alauda-select-list-option:hover,
+.alauda-select-list-option[data-highlighted]:not([aria-selected="true"]) {
+  background: var(--surface-hover);
+}
+.alauda-select-list-option[data-highlighted] {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+.alauda-select-list-check {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.alauda-status-all {
+  color: var(--text-secondary);
+}
+.alauda-status-all > svg {
+  color: var(--neutral-indicator);
+}
+.alauda-filter-chip[data-semantic-role] {
+  padding-inline: var(--status-inline-gap);
+  border-color: var(--semantic-border);
+  background: var(--semantic-background);
+  color: var(--semantic-foreground);
+}
+.alauda-filter-chip[data-semantic-role] > svg {
+  flex-shrink: 0;
+}
+.alauda-filter-chip[data-semantic-role] > button {
+  width: var(--space-5);
+  height: var(--space-5);
+  flex-basis: var(--space-5);
+  color: inherit;
+}
+.alauda-alert[data-semantic-role] {
+  border-color: var(--semantic-border);
+  background: var(--semantic-background);
+  color: var(--semantic-foreground);
+}
+.alauda-toast-content[data-semantic-role] > svg {
+  color: var(--semantic-indicator);
+}

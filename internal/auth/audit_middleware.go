@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/company/service-registry/internal/storage"
+	"github.com/google/uuid"
 )
 
 type AuditLogger interface {
@@ -23,14 +24,32 @@ func AuditMiddleware(logger AuditLogger, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if AdministrationPath(r.URL.Path) {
+			if adminMutation(r.Method, r.URL.Path) {
+				auditAdminMutation(logger, next, w, r)
+			} else {
+				next.ServeHTTP(w, r)
+			}
+			return
+		}
 		required := RequiredScope(r.Method, r.URL.Path)
-		if HasScope([]Scope{ScopeRead}, required) || isPublicPath(r.URL.Path) {
+		if HasScope([]Scope{ScopeRead}, required) || required == ScopeHealthReport || isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		var body []byte
-		if r.Body != nil {
+		// Keep the audit event for health administration while avoiding storage of
+		// arbitrary configuration values, including requests validation rejects.
+		logChanges := required != ScopeHealthWrite && required != ScopeHealthExecute && r.URL.Path != "/api/v1/health/reporter-bindings"
+		if strings.HasPrefix(r.URL.Path, "/registry.v1.AlertService/") || strings.HasPrefix(r.URL.Path, "/api/v1/alerts/") || required == ScopeRegistryWrite {
+			logChanges = false
+		}
+		switch required {
+		case ScopeCategoriesCreate, ScopeCategoriesUpdate, ScopeCategoriesDelete, ScopeAssignCategory, ScopeBulkAssignCategory:
+			logChanges = false
+		}
+		if r.Body != nil && logChanges {
 			var err error
 			body, err = io.ReadAll(r.Body)
 			if err != nil {
@@ -40,11 +59,17 @@ func AuditMiddleware(logger AuditLogger, next http.Handler) http.Handler {
 			r.Body.Close()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
+		principal, _ := PrincipalFromContext(r.Context())
+		correlation, err := uuid.Parse(r.Header.Get("X-Correlation-ID"))
+		if err != nil {
+			correlation = uuid.New()
+		}
+		w.Header().Set("X-Correlation-ID", correlation.String())
+		r = r.WithContext(storage.WithRegistryActor(r.Context(), storage.AdminActor{ID: actorID(principal), Name: actorName(principal), CorrelationID: correlation.String()}))
 		rec := &auditResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 		startedAt := time.Now().UTC()
 		next.ServeHTTP(rec, r)
 
-		principal, _ := PrincipalFromContext(r.Context())
 		entry := storage.AuditLog{
 			Timestamp:         startedAt,
 			Actor:             actorName(principal),
@@ -58,9 +83,10 @@ func AuditMiddleware(logger AuditLogger, next http.Handler) http.Handler {
 			UserAgent:         r.UserAgent(),
 			Status:            auditStatus(rec.statusCode),
 			Metadata: map[string]string{
-				"method":     r.Method,
-				"path":       r.URL.Path,
-				"statusCode": statusCodeText(rec.statusCode),
+				"correlationId": correlation.String(),
+				"method":        r.Method,
+				"path":          r.URL.Path,
+				"statusCode":    statusCodeText(rec.statusCode),
 			},
 		}
 		if rec.statusCode >= 400 {
@@ -189,8 +215,14 @@ func statusCodeText(statusCode int) string {
 }
 
 func actorName(principal *Principal) string {
-	if principal == nil || principal.Username == "" {
+	if principal == nil {
 		return "anonymous"
+	}
+	if principal.ApplicationKeyID != "" {
+		return "application-key"
+	}
+	if principal.Username == "" {
+		return "token"
 	}
 	return principal.Username
 }
@@ -199,17 +231,53 @@ func actorID(principal *Principal) string {
 	if principal == nil {
 		return ""
 	}
-	return principal.UserID
+	if principal.UserID != "" {
+		return principal.UserID
+	}
+	if principal.ApplicationKeyID != "" {
+		return principal.ApplicationKeyID
+	}
+	return principal.TokenID
 }
 
 func clientIP(r *http.Request) string {
-	forwarded := r.Header.Get("X-Forwarded-For")
-	if forwarded != "" {
-		return strings.TrimSpace(strings.Split(forwarded, ",")[0])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+const adminCorrelationKey contextKey = "auth.adminCorrelation"
+
+func AdministrationCorrelationID(ctx context.Context) string {
+	id, _ := ctx.Value(adminCorrelationKey).(string)
+	return id
+}
+
+func adminMutation(method, path string) bool {
+	return (method == http.MethodPost && (strings.HasPrefix(path, settingsPath+"/secret-") || strings.HasPrefix(path, settingsPath+"/agents/"))) || method == http.MethodPut || method == http.MethodDelete ||
+		method == http.MethodPost && (path == networkPath || path == settingsPath+"/maintenance/cleanup")
+}
+
+func auditAdminMutation(logger AuditLogger, next http.Handler, w http.ResponseWriter, r *http.Request) {
+	id := uuid.NewString()
+	ctx := context.WithValue(r.Context(), adminCorrelationKey, id)
+	w.Header().Set("X-Correlation-ID", id)
+	response := &auditResponseWriter{ResponseWriter: w, statusCode: 200}
+	next.ServeHTTP(response, r.WithContext(ctx))
+	if response.statusCode < 400 {
+		return
+	}
+	// Successful changes are written atomically by storage. Validation failures
+	// record the outcome and correlation without persisting the submitted body.
+	principal, _ := PrincipalFromContext(ctx)
+	entry := storage.AuditLog{Actor: actorName(principal), ActorID: actorID(principal), Action: "administration.rejected",
+		ResourceType: "administration", ResourceID: auditResourceID(r.URL.Path), Status: "failure",
+		ChangeDescription: http.StatusText(response.statusCode), Metadata: map[string]string{"correlationId": id, "statusCode": statusCodeText(response.statusCode)}}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if _, err := logger.Create(auditCtx, entry); err != nil {
+		slog.Warn("Failed to record rejected administrative change", "correlationId", id)
+	}
 }

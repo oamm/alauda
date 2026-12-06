@@ -1,4 +1,5 @@
 export function mockResponse(path: string, init?: RequestInit) {
+  if (path.includes("/api/v1/health/service-overview")) return { checks: { unknown: 1 } };
   if (path.includes("/api/v1/health/results"))
     return { results: [], nextPageToken: "" };
   if (
@@ -246,18 +247,24 @@ export function mockResponse(path: string, init?: RequestInit) {
       availability24h: {
         windowHours: 24,
         availabilityPercent: 99.9,
+        observedAvailabilityPercent: 99.9,
+        monitoringCoveragePercent: 92,
         downtimeSeconds: 86,
         incidentCount: 1,
       },
       availability7d: {
         windowHours: 168,
         availabilityPercent: 99.95,
+        observedAvailabilityPercent: 99.95,
+        monitoringCoveragePercent: 80,
         downtimeSeconds: 302,
         incidentCount: 1,
       },
       availability30d: {
         windowHours: 720,
         availabilityPercent: 99.98,
+        observedAvailabilityPercent: 99.98,
+        monitoringCoveragePercent: 65,
         downtimeSeconds: 518,
         incidentCount: 1,
       },

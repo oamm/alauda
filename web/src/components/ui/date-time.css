@@ -1,0 +1,228 @@
+.alauda-temporal-field,
+.alauda-time-range,
+.alauda-time-zone {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-secondary);
+  font: var(--type-label);
+}
+.alauda-temporal-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--field-height);
+  padding-inline: var(--space-3);
+  border: var(--border-size) solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: var(--type-table-cell);
+  transition: border-color var(--transition-menu);
+}
+.alauda-temporal-control:focus-within {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.alauda-date-segments {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.alauda-date-segments [data-placeholder] {
+  color: var(--text-muted);
+}
+.alauda-date-segments [data-type="literal"] {
+  white-space: pre;
+}
+.alauda-date-segments [data-focused] {
+  border-radius: var(--space-1);
+  background: var(--selected);
+  color: var(--accent-strong);
+}
+.alauda-date-trigger,
+.alauda-calendar-button {
+  display: grid;
+  place-items: center;
+  width: var(--calendar-cell);
+  height: var(--calendar-cell);
+  flex: none;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+.alauda-date-trigger {
+  margin-inline-start: auto;
+  margin-inline-end: calc(-1 * var(--space-2));
+}
+:is(.alauda-calendar-button, .alauda-date-trigger):hover {
+  background: var(--surface-hover);
+}
+.alauda-temporal-popover {
+  z-index: 70;
+  max-width: calc(100vw - var(--space-6));
+  max-height: var(--available-height, 85dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--text);
+  background: var(--surface);
+  border: var(--border-size) solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-menu);
+}
+.alauda-calendar-popover {
+  padding: var(--space-3);
+}
+.alauda-calendar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+.alauda-calendar-heading select {
+  height: var(--control-sm);
+  padding-inline: var(--space-1);
+  border: var(--border-size) solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: var(--type-label);
+}
+.alauda-calendar :is(th, td) {
+  padding: 0;
+  text-align: center;
+}
+.alauda-calendar th {
+  height: var(--calendar-cell);
+  font: var(--type-meta);
+  color: var(--text-muted);
+}
+.alauda-calendar [data-rac][role="button"] {
+  display: grid;
+  place-items: center;
+  width: var(--calendar-cell);
+  height: var(--calendar-cell);
+  border-radius: var(--radius-control);
+  font: var(--type-table-cell);
+  cursor: pointer;
+}
+.alauda-calendar [data-outside-month] {
+  visibility: hidden;
+}
+.alauda-calendar :is([data-disabled], [data-unavailable]) {
+  opacity: 0.6;
+  cursor: default;
+}
+.alauda-calendar [data-hovered]:not([data-selected]) {
+  background: var(--surface-hover);
+}
+.alauda-calendar [data-today] {
+  box-shadow: inset 0 0 0 var(--border-size) var(--accent);
+}
+.alauda-calendar [data-selected] {
+  background: var(--selected);
+  color: var(--accent-strong);
+}
+.alauda-calendar :is([data-selection-start], [data-selection-end]),
+.alauda-calendar:not(.alauda-range-calendar) [data-selected] {
+  background: var(--accent-strong);
+  color: var(--surface);
+}
+.alauda-calendar [data-focus-visible] {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.alauda-temporal-error {
+  color: var(--danger-text);
+  font: var(--type-meta);
+}
+.alauda-time-range-trigger {
+  width: 100%;
+}
+.alauda-time-range-trigger svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.alauda-time-range-trigger span {
+  flex: 1;
+  text-align: start;
+}
+.alauda-time-range-popover {
+  width: 552px;
+}
+.alauda-time-range-dialog {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr);
+  min-width: 0;
+  outline: none;
+}
+.alauda-time-range-dialog h3,
+.alauda-time-range-dialog h2 {
+  font: var(--type-card);
+}
+.alauda-quick-ranges,
+.alauda-absolute-range {
+  padding: var(--space-3);
+}
+.alauda-quick-ranges {
+  border-inline-end: var(--border-size) solid var(--border);
+}
+.alauda-quick-ranges > div {
+  display: grid;
+  margin-top: var(--space-2);
+}
+.alauda-quick-ranges .alauda-button {
+  justify-content: start;
+  min-height: 28px;
+  height: 28px;
+  font: var(--type-table-cell);
+}
+.alauda-quick-ranges .alauda-button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--accent-strong);
+}
+.alauda-absolute-range {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.alauda-absolute-range fieldset {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.alauda-absolute-range legend {
+  margin-bottom: var(--space-1);
+  color: var(--text-secondary);
+  font: var(--type-label);
+}
+.alauda-time-boundary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(100px, auto);
+  gap: var(--space-2);
+}
+.alauda-time-boundary > .alauda-button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.alauda-time-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: var(--space-2);
+}
+@media (width < 600px) {
+  .alauda-time-range-dialog {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .alauda-quick-ranges {
+    border-inline-end: 0;
+    border-bottom: var(--border-size) solid var(--border);
+  }
+  .alauda-quick-ranges > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

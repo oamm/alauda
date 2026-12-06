@@ -7,7 +7,8 @@ import {
   ServiceInstance,
 } from "../api";
 import { formatTimestamp } from "../utils/format";
-import { EmptyState, StatusBadge } from "./OperationsUI";
+import { EmptyState } from "./OperationsUI";
+import { StatusIndicator } from "./ui/status-indicator";
 import { getEndpointKindCapabilities } from "../lib/endpoint-form";
 
 type RuntimeTopologyProps = {
@@ -66,9 +67,9 @@ export function RuntimeTopology({
                 <span>Environment</span>
                 <strong>{environmentName(environments, deployment.environmentId)}</strong>
               </div>
-              <StatusBadge
-                status={openIncidents.length > 0 ? "degraded" : "healthy"}
-              />
+              {openIncidents.length > 0 && (
+                <StatusIndicator domain="incident" status="open" variant="badge" />
+              )}
             </div>
             <div className="topology-children">
               {deploymentInstances.length === 0 ? (
@@ -89,11 +90,6 @@ export function RuntimeTopology({
                   const instanceChecks = healthChecks.filter(
                     (check) => check.instanceId === instance.id,
                   );
-                  const instanceIncidents = incidents.filter(
-                    (incident) =>
-                      incident.instanceId === instance.id &&
-                      incident.state === "INCIDENT_STATE_OPEN",
-                  );
 
                   return (
                     <div className="topology-instance" key={instance.id}>
@@ -105,14 +101,8 @@ export function RuntimeTopology({
                             {formatTimestamp(instance.lastSeenAt)}
                           </small>
                         </div>
-                        <StatusBadge
-                          status={
-                            instanceIncidents.length > 0
-                              ? "unhealthy"
-                              : instance.enabled
-                                ? "enabled"
-                                : "disabled"
-                          }
+                        <StatusIndicator domain="configuration"
+                          status={instance.enabled ? "enabled" : "disabled"}
                         />
                       </div>
                       <div className="topology-leaves">
@@ -124,7 +114,7 @@ export function RuntimeTopology({
                               :{endpoint.port}
                               {endpoint.path || ""}
                             </strong>
-                            <StatusBadge
+                            <StatusIndicator domain="configuration"
                               status={endpoint.enabled ? "enabled" : "disabled"}
                               label={endpoint.primary ? "Primary" : undefined}
                             />

@@ -5,10 +5,12 @@ server:
   devMode: true
 
 storage:
-  provider: postgres
-  connectionString: "postgres://alauda:change-me@localhost:5432/alauda?sslmode=disable"
+  provider: sqlite
   path: "./data/alauda.db"
   busyTimeout: 5s
+  # PostgreSQL only. Production defaults to verify-full and development allows
+  # an explicit sslmode=disable. An operator can set a different minimum.
+  # postgresMinimumTLSMode: verify-full
 
 health:
   workerCount: 20
@@ -16,20 +18,64 @@ health:
   defaultTimeout: 5s
   defaultFailureThreshold: 3
   defaultSuccessThreshold: 2
-  resultRetentionHours: 24
+  # Optional: seeds the persistent policy once when migrating a previous installation.
+  # resultRetentionHours: 24
+  # An empty network ceiling blocks all managed outbound connections.
+  allowedDnsNames: []  # Exact names for standalone DNS checks.
+  # Set this to true to require a managed Allow rule within a nonempty boundary.
+  allowedNetworksAsBoundary: false
+  allowedNetworks: []
+  allowedPorts: []
+  # Existing checks keep their transport by default. A stricter floor applies
+  # to Core protocol and certificate probes, independently of socket policy.
+  minimumTLSMode: disable
+  # tlsRootCAFile: /etc/alauda/certs/health-ca.pem
+  cleartextCredentialGrants: [] # Exact development-only grants. See docs/STORAGE.md.
+  perDestination: 2
+
+serviceTopology:
+  defaultDepth: 1
+  maxDepth: 3
+  defaultMaxNodes: 100
+  maxNodes: 250
+  maxEdges: 500
+
+agents:
+  enabled: false
+  # coreUrl: https://alauda.example.com
+  certificates:
+    managed: false
+    # externalCAFile: /run/alauda/agent-client-ca.pem
+    lifetimeHours: 720
+    renewalHours: 168
+    enrollmentMinutes: 15
+
+discoveryInsights:
+  enabled: true
+  flushInterval: 15s
+  recentlyDiscoveredThreshold: 1h
+  inactiveThreshold: 24h
+  consumerTracking:
+    enabled: true
+    maxConsumersPerService: 1000
+    maxConsumerRelationships: 100000
+    maxConsumerNameLength: 128
+    maxConsumerNamespaceLength: 128
 
 telemetry:
   enabled: true
   otlpEndpoint: "http://localhost:4317"
   serviceName: "registry"
-  serviceVersion: "0.1.0"
+  serviceVersion: "0.2.0"
 
 alerts:
+  webhookTargets: {} # Exact HTTPS URL mapped to a deployment-pinned IP.
   enabled: true
   cooldown: 10m
   maxRetries: 5
 
 auth:
+  registryWriters: [] # Each entry binds applicationKeyId, serviceId and environmentId.
   enabled: true
   bootstrapAdminUsername: "root"
   bootstrapAdminEmail: "root@example.local"
@@ -38,6 +84,38 @@ auth:
   tokenTTL: 24h
 
 rateLimit:
-  enabled: false
+  enabled: true
   requestsPerMinute: 600
   burst: 60
+
+# Development fixtures only. Production Core must not receive Infisical credentials.
+# Register a deployment profile before adding its provider under Settings.
+secretProviders:
+  enableDevelopmentResolution: false
+  authenticationProfiles: []
+  # authenticationProfiles:
+  #   - id: infisical-development
+  #     name: Development monitoring
+  #     disabled: false
+  #     type: Infisical
+  #     authenticationMethod: UniversalAuth
+  #     allowedProviderUrl: https://us.infisical.com
+  #     clientIdEnvironmentVariable: ALAUDA_INFISICAL_DEV_CLIENT_ID
+  #     clientSecretEnvironmentVariable: ALAUDA_INFISICAL_DEV_CLIENT_SECRET
+  #     allowedEnvironments: ["<alauda-environment-id>"]
+  #     allowedProjects: ["<infisical-project-id>"]
+  #     allowedProviderEnvironments: ["dev"]
+  #     allowedSecretPaths: ["/monitoring"]
+  # Optional direct credential entry. Append to authenticationProfiles above.
+  # Requires server.tlsCert, server.tlsKey, auth.enabled and a 32-byte base64
+  # ALAUDA_INFISICAL_CUSTODY_KEY supplied separately by the deployment.
+  #   - id: infisical-direct-development
+  #     name: Development monitoring
+  #     direct: true
+  #     type: Infisical
+  #     authenticationMethod: TokenAuth # or UniversalAuth
+  #     allowedProviderUrl: https://app.infisical.com
+  #     allowedEnvironments: ["<alauda-environment-id>"]
+  #     allowedProjects: ["<infisical-project-id>"]
+  #     allowedProviderEnvironments: ["dev"]
+  #     allowedSecretPaths: ["/monitoring"]

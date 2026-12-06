@@ -18,7 +18,7 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 			return
 		}
 		v := r.URL.Query()
-		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), PageSize: 25}
+		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), Outcome: v.Get("outcome"), PageSize: 25}
 		var from, to time.Time
 		for _, bound := range []struct {
 			raw    string
@@ -51,7 +51,13 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 				*field.target = value
 			}
 		}
-		if q.Status != "" && q.Status != "healthy" && q.Status != "unhealthy" {
+		switch q.Outcome {
+		case "", "Passed", "Failed", "Unknown", "Blocked", "NotExecuted":
+		default:
+			writeAPIError(w, 400, "Invalid check outcome")
+			return
+		}
+		if q.Status != "" && q.Status != "healthy" && q.Status != "unhealthy" && q.Status != "unknown" && q.Status != "degraded" {
 			writeAPIError(w, 400, "Invalid result status")
 			return
 		}
@@ -72,10 +78,42 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 			writeAPIError(w, 500, "Failed to query health results")
 			return
 		}
+		for i := range items {
+			sanitizeHealthMetadata(r.Context(), items[i].Metadata)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
 			Results       []storage.HealthResultRecord `json:"results"`
 			NextPageToken string                       `json:"nextPageToken"`
 		}{items, next})
+	})
+}
+
+func registerServiceMonitoringOverview(mux *http.ServeMux, services *storage.ServiceRepository, repo *storage.HealthRepository) {
+	mux.HandleFunc("GET /api/v1/health/service-overview", func(w http.ResponseWriter, r *http.Request) {
+		serviceID, environmentID := r.URL.Query().Get("serviceId"), r.URL.Query().Get("environmentId")
+		if serviceID == "" {
+			publicError(w, 400, "validation_failed", "A service ID is required.", nil)
+			return
+		}
+		if _, err := services.Get(r.Context(), serviceID); err != nil {
+			publicLookupError(w, err, "service_not_found", "Service does not exist in the visible scope.")
+			return
+		}
+		visible, err := services.ServiceVisible(r.Context(), serviceID, environmentID)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		if !visible {
+			publicError(w, 404, "service_not_found", "Service does not exist in the visible scope.", nil)
+			return
+		}
+		result, err := repo.ServiceMonitoringOverview(r.Context(), serviceID, environmentID)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	})
 }

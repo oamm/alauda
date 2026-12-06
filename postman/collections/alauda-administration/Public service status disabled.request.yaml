@@ -1,0 +1,20 @@
+$kind: http-request
+name: Public status is disabled by default
+order: 3000
+method: GET
+url: '{{baseUrl}}/api/v1/public/service-status'
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Unpublished status returns a generic 404", () => {
+        pm.response.to.have.status(404);
+        const body = pm.response.json();
+        pm.expect(body).not.to.have.property("items");
+        pm.expect(body).not.to.have.property("summary");
+      });
+      pm.test("Anonymous status responses disable storage", () => {
+        pm.expect(pm.response.headers.get("Cache-Control")).to.equal("no-store");
+      });

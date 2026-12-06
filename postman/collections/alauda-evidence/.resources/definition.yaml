@@ -1,0 +1,10 @@
+$kind: collection
+name: Alauda health evidence
+description: Run against a local fixture with a bound credentialless Redis instance replying with a RESP NOAUTH challenge.
+variables:
+  baseUrl: http://127.0.0.1:19874
+auth:
+  type: bearer
+  credentials:
+    - key: token
+      value: '{{adminToken}}'

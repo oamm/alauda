@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,7 +28,7 @@ func TestRESTResourcesListsServicesByEnvironmentKey(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, RegisterRoutesWithConfig)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/environments/staging/services", nil)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)

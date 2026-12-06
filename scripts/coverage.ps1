@@ -37,16 +37,19 @@ $html = Join-Path $OutDir "coverage.html"
 $coverPkgArg = $coverPackages -join ","
 
 go test "-coverpkg=$coverPkgArg" "-coverprofile=$profile" @testPackages
+if ($LASTEXITCODE -ne 0) { throw "Coverage tests failed." }
 $coverageOutput = go tool cover "-func=$profile"
+if ($LASTEXITCODE -ne 0) { throw "Could not read the Go coverage profile." }
 $coverageOutput | Tee-Object -FilePath $summary
 go tool cover "-html=$profile" "-o=$html"
+if ($LASTEXITCODE -ne 0) { throw "Could not render the Go coverage report." }
 
 $totalLine = $coverageOutput | Where-Object { $_ -match '^total:\s+\(statements\)\s+([0-9.]+)%' }
 if (-not $totalLine) {
     throw "Unable to parse total coverage from go tool cover output."
 }
 
-$actual = [double]($Matches[1])
+$actual = [double]::Parse(([regex]::Match($totalLine, '([0-9.]+)%')).Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
 if ($actual -lt $Threshold) {
     Write-Error ("Coverage {0:N1}% is below required threshold {1:N1}%." -f $actual, $Threshold)
 }

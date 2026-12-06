@@ -28,7 +28,7 @@ func registerAuditREST(mux *http.ServeMux, repo *storage.AuditRepository) {
 			EnvironmentID: r.URL.Query().Get("environmentId"),
 		}, pageSize, r.URL.Query().Get("pageToken"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			publicStorageError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

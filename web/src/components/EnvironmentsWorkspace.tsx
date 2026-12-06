@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   listEnvironmentTopology,
@@ -12,20 +13,19 @@ import {
   ActionMenu,
   Button,
   Dialog,
-  DialogBody,
   DialogContent,
   DialogHeader,
   DialogTitle,
   EmptyState,
   FilterBar,
   FormField,
-  PageHeader,
-  ResourceList,
-  ResourceRow,
+  ContextualAction,
+  notify,
+  DialogDescription,
   SearchInput,
   Select,
   Skeleton,
-  StatusBadge,
+  StatusIndicator,
   Table,
   TableBody,
   TableCell,
@@ -46,7 +46,6 @@ export function EnvironmentsWorkspace(props: {
   const [editor, setEditor] = useState<Environment | "new">();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
-  const [notice, setNotice] = useState("");
   const [counts, setCounts] = useState<{
     deployments: ServiceDeployment[];
     instances: ServiceInstance[];
@@ -107,27 +106,12 @@ export function EnvironmentsWorkspace(props: {
     />
   );
   return (
-    <div className="grid min-w-0 gap-3">
-      <PageHeader
-        title="Environments"
-        description="Manage the scopes used to organize services and operational data."
-        action={
-          props.environments.length ? (
-            <Button variant="primary" onClick={() => setEditor("new")}>
-              Create environment
-            </Button>
-          ) : undefined
-        }
-      />
+    <div className="grid min-w-0 gap-4">
+      <ContextualAction label="Create environment" icon={Plus} onClick={() => setEditor("new")} />
       {props.error ? (
         <Alert tone="danger" title="Environments unavailable">
           {props.error}
         </Alert>
-      ) : null}
-      {notice ? (
-        <p role="status" className="text-sm text-[var(--text-muted)]">
-          {notice}
-        </p>
       ) : null}
       <Workspace>
         {props.environments.length ? (
@@ -178,11 +162,7 @@ export function EnvironmentsWorkspace(props: {
                 : "Create an environment to organize services and operational data."
             }
             action={
-              !props.environments.length ? (
-                <Button variant="primary" onClick={() => setEditor("new")}>
-                  Create environment
-                </Button>
-              ) : (
+              props.environments.length ? (
                 <Button
                   variant="ghost"
                   onClick={() => {
@@ -192,106 +172,63 @@ export function EnvironmentsWorkspace(props: {
                 >
                   Reset filters
                 </Button>
-              )
+              ) : undefined
             }
           />
         ) : (
-          <>
-            <div className="hidden md:block">
-              <Table aria-label="Environments">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-1/3">Name</TableHead>
-                    <TableHead>Tier</TableHead>
-                    <TableHead>Services</TableHead>
-                    <TableHead>Instances</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="w-16">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((environment) => {
-                    const count = resourceCounts(environment);
-                    return (
-                      <TableRow
-                        key={environment.id}
-                        className={
-                          environment.id === props.selectedEnvironmentId
-                            ? "bg-[var(--surface-muted)]"
-                            : ""
-                        }
+          <Table aria-label="Environments">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-1/3">Name</TableHead>
+                <TableHead>Tier</TableHead>
+                <TableHead numeric>Services</TableHead>
+                <TableHead numeric>Instances</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="w-16">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((environment) => {
+                const count = resourceCounts(environment);
+                return (
+                  <TableRow
+                    key={environment.id}
+                    className={
+                      environment.id === props.selectedEnvironmentId
+                        ? "bg-[var(--surface-muted)]"
+                        : ""
+                    }
+                  >
+                    <TableCell>
+                      <strong
+                        className="font-medium alauda-truncate"
+                        title={environment.name}
                       >
-                        <TableCell>
-                          <strong className="break-all font-medium">
-                            {environment.name}
-                          </strong>
-                          <div className="break-all text-xs text-[var(--text-muted)]">
-                            {environment.key}
-                            {environment.description
-                              ? ` · ${environment.description}`
-                              : ""}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          {environmentTier(environment.tier)}
-                        </TableCell>
-                        <TableCell>{count.services}</TableCell>
-                        <TableCell>{count.instances}</TableCell>
-                        <TableCell>
-                          <StatusBadge
-                            status={
-                              environment.enabled ? "enabled" : "disabled"
-                            }
-                          />
-                        </TableCell>
-                        <TableCell>{actions(environment)}</TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-            <div className="md:hidden">
-              <ResourceList label="Environments">
-                {rows.map((environment) => {
-                  const count = resourceCounts(environment);
-                  return (
-                    <ResourceRow
-                      key={environment.id}
-                      title={
-                        <strong className="break-all font-medium">
-                          {environment.name}
-                        </strong>
-                      }
-                      description={
-                        <>
-                          <span>
-                            {environment.key} ·{" "}
-                            {environmentTier(environment.tier)}
-                          </span>
-                          <span>
-                            {count.services} services · {count.instances}{" "}
-                            instances
-                          </span>
-                          {environment.description ? (
-                            <span>{environment.description}</span>
-                          ) : null}
-                        </>
-                      }
-                      status={
-                        <StatusBadge
-                          status={environment.enabled ? "enabled" : "disabled"}
-                        />
-                      }
-                      action={actions(environment)}
-                    />
-                  );
-                })}
-              </ResourceList>
-            </div>
-          </>
+                        {environment.name}
+                      </strong>
+                      <div className="break-words text-xs text-[var(--text-muted)]">
+                        <code>{environment.key}</code>
+                        {environment.description
+                          ? ` · ${environment.description}`
+                          : ""}
+                      </div>
+                    </TableCell>
+                    <TableCell>{environmentTier(environment.tier)}</TableCell>
+                    <TableCell numeric>{count.services}</TableCell>
+                    <TableCell numeric>{count.instances}</TableCell>
+                    <TableCell>
+                      <StatusIndicator domain="configuration"
+                        status={environment.enabled ? "enabled" : "disabled"}
+                      />
+                    </TableCell>
+                    <TableCell>{actions(environment)}</TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         )}
       </Workspace>
       <Dialog
@@ -305,32 +242,36 @@ export function EnvironmentsWorkspace(props: {
             <DialogTitle>
               {editor === "new" ? "Create environment" : "Edit environment"}
             </DialogTitle>
+            <DialogDescription>
+              Configure the name, scope, and status of the environment.
+            </DialogDescription>
           </DialogHeader>
-          <DialogBody>
-            {editor ? (
-              <EnvironmentForm
-                key={editor === "new" ? "new" : editor.id}
-                environment={editor === "new" ? undefined : editor}
-                environments={props.environments}
-                onCancel={() => setEditor(undefined)}
-                onSaved={async (environment) => {
-                  const created = editor === "new";
-                  setEditor(undefined);
-                  setNotice(
-                    created ? "Environment created." : "Environment updated.",
+          {editor ? (
+            <EnvironmentForm
+              inDialog
+              key={editor === "new" ? "new" : editor.id}
+              environment={editor === "new" ? undefined : editor}
+              environments={props.environments}
+              onCancel={() => setEditor(undefined)}
+              onSaved={async (environment) => {
+                const created = editor === "new";
+                setEditor(undefined);
+                notify.success(
+                  created ? "Environment created" : "Environment updated",
+                  environment.name,
+                );
+                try {
+                  await props.onSaved(environment, created);
+                  setReload((r) => r + 1);
+                } catch {
+                  notify.warning(
+                    "Environment saved",
+                    "Refresh to load the latest environment data.",
                   );
-                  try {
-                    await props.onSaved(environment, created);
-                    setReload((r) => r + 1);
-                  } catch {
-                    setNotice(
-                      "Environment saved, but the list could not refresh. Refresh the page.",
-                    );
-                  }
-                }}
-              />
-            ) : null}
-          </DialogBody>
+                }
+              }}
+            />
+          ) : null}
         </DialogContent>
       </Dialog>
     </div>

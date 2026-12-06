@@ -1,3 +1,4 @@
+import { notify } from "./ui/sonner";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Copy, Plus, RefreshCw } from "lucide-react";
 
@@ -24,8 +25,10 @@ import {
   ActionMenu,
   Alert,
   Button,
+  IconButton,
   Checkbox,
   Dialog,
+  DialogCancel,
   DialogBody,
   DialogContent,
   DialogDescription,
@@ -37,27 +40,21 @@ import {
   FormField,
   FormSection,
   Input,
-  PageHeader,
+  ContextualAction,
   Pagination,
   PasswordInput,
   ResourceList,
   ResourceRow,
   SearchInput,
-  SectionHeader,
   Select,
   Skeleton,
-  StatusBadge,
+  StatusIndicator,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Workspace,
 } from "./ui";
 
 type SecurityTab = "users" | "tokens" | "keys" | "sessions";
@@ -87,10 +84,11 @@ function expiration(hours: string) {
 }
 
 function statusFor(enabled: boolean, expiresAt?: string, revokedAt?: string) {
-  if (revokedAt || !enabled) return <StatusBadge status="revoked" />;
+  if (revokedAt) return <StatusIndicator domain="security" status="revoked" />;
+  if (!enabled) return <StatusIndicator domain="security" status="disabled" />;
   if (expiresAt && Date.parse(expiresAt) <= Date.now())
-    return <StatusBadge status="expired" />;
-  return <StatusBadge status="active" />;
+    return <StatusIndicator domain="security" status="expired" />;
+  return <StatusIndicator domain="security" status="active" />;
 }
 
 function ScopeChoices({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
@@ -115,8 +113,8 @@ function ScopeChoices({ value, onChange }: { value: string[]; onChange: (value: 
 }
 
 function ResourceView({
-  title, description, columns, rows, emptyTitle, emptyDescription, action,
-  search, onSearchChange, filter, filtered, loading,
+  title, description, columns, rows, emptyTitle, emptyDescription,
+  search, onSearchChange, filter, filtered, onClear, loading,
 }: {
   title: string;
   description: string;
@@ -124,11 +122,11 @@ function ResourceView({
   rows: Resource[];
   emptyTitle: string;
   emptyDescription: string;
-  action?: ReactNode;
   search: string;
   onSearchChange: (value: string) => void;
   filter?: ReactNode;
   filtered: boolean;
+  onClear: () => void;
   loading?: boolean;
 }) {
   const [page, setPage] = useState(1);
@@ -136,8 +134,8 @@ function ResourceView({
   const current = Math.min(page, count);
   const visible = rows.slice((current - 1) * pageSize, current * pageSize);
   return (
-    <Workspace className="min-w-0 !p-0">
-      <SectionHeader title={title} description={description} action={action} />
+    <section className="admin-resource-view">
+      <p className="admin-secondary">{description}</p>
       <FilterBar compact>
         <FormField label="Search">
           <SearchInput value={search} onChange={(event) => { onSearchChange(event.target.value); setPage(1); }} placeholder={`Search ${title.toLowerCase()}`} />
@@ -169,13 +167,13 @@ function ResourceView({
       ) : <EmptyState
         title={filtered ? `No matching ${title.toLowerCase()}` : emptyTitle}
         description={filtered ? "Try a different search or status." : emptyDescription}
+        action={filtered ? <Button variant="link" onClick={onClear}>Clear filters</Button> : undefined}
       />}
-    </Workspace>
+    </section>
   );
 }
 
-export function SecurityWorkspace({ environments }: { environments: Environment[] }) {
-  const [tab, setTab] = useState<SecurityTab>("users");
+export function SecurityWorkspace({ environments, tab = "users" }: { environments: Environment[]; tab?: SecurityTab }) {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [keys, setKeys] = useState<ApplicationKey[]>([]);
@@ -193,34 +191,36 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
   const [loading, setLoading] = useState(true);
   const [tokensLoading, setTokensLoading] = useState(false);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
 
   async function refresh() {
     setLoading(true);
     try {
-      const [nextUsers, nextKeys, nextSessions] = await Promise.all([
-        listUsers(), listApplicationKeys(), listSessions(),
-      ]);
-      setUsers(nextUsers);
-      setKeys(nextKeys);
-      setSessions(nextSessions);
-      setOwnerId((current) => current || nextUsers[0]?.id || "");
+      if (tab === "keys") {
+        setKeys(await listApplicationKeys());
+      } else {
+        const [nextUsers, nextSessions] = await Promise.all([
+          listUsers(), tab === "sessions" ? listSessions() : Promise.resolve([]),
+        ]);
+        setUsers(nextUsers);
+        setSessions(nextSessions);
+        if (tab === "tokens") setOwnerId((current) => current || nextUsers[0]?.id || "");
+      }
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
     refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to load Security data")));
-  }, []);
+  }, [tab]);
   useEffect(() => {
-    if (!ownerId) { setTokens([]); setTokensLoading(false); return; }
+    if (tab !== "tokens" || !ownerId) { setTokens([]); setTokensLoading(false); return; }
     let active = true;
     setTokensLoading(true);
     listApiTokens(ownerId).then((items) => { if (active) setTokens(items); }).catch((err: unknown) => {
       if (active) setError(errorMessage(err, "Failed to load API tokens"));
     }).finally(() => { if (active) setTokensLoading(false); });
     return () => { active = false; };
-  }, [ownerId]);
+  }, [ownerId, tab]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -231,7 +231,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         const created = await createUser(userForm);
         setUserForm(initialUser);
         setDialog(null);
-        setMessage(`Created user ${created.username}.`);
+        notify.success(`Created user ${created.username}.`);
         await refresh();
       } else if (dialog === "token") {
         const created = await createApiToken({
@@ -241,7 +241,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         setTokenForm(initialToken);
         setSecret(created.secret || "");
         if (!created.secret) setDialog(null);
-        setMessage("API token created.");
+        notify.success("API token created.");
         setTokens(await listApiTokens(ownerId));
       } else if (dialog === "key") {
         const created = await createApplicationKey({
@@ -252,7 +252,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
         setKeyForm(initialKey);
         setSecret(created.secret || "");
         if (!created.secret) setDialog(null);
-        setMessage("Application key created.");
+        notify.success("Application key created.");
         setKeys(await listApplicationKeys());
       }
     } catch (err) {
@@ -279,7 +279,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
       }
       setDialog(null);
       setRevokeTarget(undefined);
-      setMessage(`${revokeTarget.name} revoked.`);
+      notify.success(`${revokeTarget.name} revoked.`);
     } catch (err) {
       setError(errorMessage(err, "Failed to revoke access"));
     } finally {
@@ -297,12 +297,6 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     setRevokeTarget(undefined);
     setSecret("");
     setError("");
-  }
-  function changeTab(next: string) {
-    setTab(next as SecurityTab);
-    setSearch("");
-    setStatusFilter("all");
-    setMessage("");
   }
   const matches = (parts: Array<string | undefined>) =>
     parts.join(" ").toLowerCase().includes(search.trim().toLowerCase());
@@ -328,7 +322,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
   const filtered = Boolean(search.trim()) || statusFilter !== "all";
   const userRows: Resource[] = users.filter((user) => matches([user.username, user.displayName, user.email, user.role]) &&
     (statusFilter === "all" || (user.enabled ? "active" : "disabled") === statusFilter)).map((user) => {
-    const status = <StatusBadge status={user.enabled ? "active" : "disabled"} />;
+    const status = <StatusIndicator domain="security" status={user.enabled ? "active" : "disabled"} />;
     return { id: user.id, title: <strong>{user.username}</strong>,
       description: <span>{user.displayName || user.email} · {user.role}</span>, status,
       cells: [<strong>{user.username}</strong>, user.displayName || "", user.email, user.role,
@@ -339,7 +333,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     statusMatches(token.enabled, token.expiresAt)).map((token) => {
     const status = statusFor(token.enabled, token.expiresAt);
     const action = token.enabled ? <ActionMenu label={`Actions for ${token.name}`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(token.id, "token", token.name) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(token.id, "token", token.name) },
     ]} /> : null;
     return { id: token.id, title: <strong>{token.name}</strong>,
       description: <span>{users.find((user) => user.id === token.userId)?.username || token.userId} · {token.scopes.join(", ")}</span>,
@@ -354,13 +348,13 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     statusMatches(key.enabled, key.expiresAt)).map((key) => {
     const status = statusFor(key.enabled, key.expiresAt);
     const action = key.enabled ? <ActionMenu label={`Actions for ${key.name}`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(key.id, "key", key.name) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(key.id, "key", key.name) },
     ]} /> : null;
     const access = key.environmentIds?.length ? key.environmentIds.map((id) =>
       environments.find((env) => env.id === id)?.key || id).join(", ") : "All environments";
     return { id: key.id, title: <strong>{key.name}</strong>,
       description: <span>{key.scopes.join(", ")} · {access}</span>, status, action,
-      cells: [<strong>{key.name}</strong>, key.scopes.join(", "), access,
+      cells: [<strong>{key.name}</strong>, <code>{key.scopes.join(", ")}</code>, <code>{access}</code>,
         key.createdAt ? formatTimestamp(key.createdAt) : "",
         key.expiresAt ? formatTimestamp(key.expiresAt) : "Never", status, action] };
   });
@@ -370,61 +364,65 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
     const user = users.find((item) => item.id === session.userId)?.username || session.userId;
     const status = statusFor(!session.revokedAt, session.expiresAt, session.revokedAt);
     const action = !session.revokedAt ? <ActionMenu label={`Actions for ${user} session`} items={[
-      { label: "Revoke", onSelect: () => openRevoke(session.id, "session", `${user} session`) },
+      { label: "Revoke", destructive: true, onSelect: () => openRevoke(session.id, "session", `${user} session`) },
     ]} /> : null;
     return { id: session.id, title: <strong>{user}</strong>,
       description: <span>{session.clientIp || "IP unknown"} · {session.userAgent || "Unknown client"}</span>, status, action,
       cells: [<strong>{user}</strong>, session.userAgent || "Unknown client",
-        session.clientIp || "", formatTimestamp(session.lastActivityAt),
+        <code>{session.clientIp || "—"}</code>, formatTimestamp(session.lastActivityAt),
         formatTimestamp(session.createdAt), formatTimestamp(session.expiresAt), status, action] };
   });
 
   return (
-    <section className="grid min-w-0 gap-3">
-      <PageHeader title="Security" description="Manage users, credentials, and active sessions." />
-      {error && !dialog ? <Alert tone="danger" title="Security data unavailable">{error}</Alert> : null}
-      {message && !dialog ? <Alert tone="success" title={message} /> : null}
-      <Tabs value={tab} onValueChange={changeTab} className="min-w-0">
-        <TabsList aria-label="Security views">
-          <TabsTrigger value="users">Users</TabsTrigger>
-          <TabsTrigger value="tokens">API tokens</TabsTrigger>
-          <TabsTrigger value="keys">Application keys</TabsTrigger>
-          <TabsTrigger value="sessions">Sessions</TabsTrigger>
-        </TabsList>
-        <TabsContent value="users">
+    <section className="grid min-w-0 gap-4">
+      {tab === "users" ? <ContextualAction label="Create user" icon={Plus}
+        onClick={() => { setError(""); setDialog("user"); }} /> : null}
+      {tab === "tokens" ? <ContextualAction label="Create API token" icon={Plus} disabled={!ownerId}
+        onClick={() => { setError(""); setDialog("token"); }} /> : null}
+      {tab === "keys" ? <ContextualAction label="Create application key" icon={Plus}
+        onClick={() => { setError(""); setDialog("key"); }} /> : null}
+      {error && !dialog ? <Alert tone="danger" title="Security data unavailable">{error}<div><Button onClick={() => { setError(""); void refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh security data"))); }}>Retry</Button></div></Alert> : null}
+        {tab === "users" && (
           <ResourceView title="Users" description="Manage people who can access Alauda."
             columns={["Username", "Name", "Email", "Role", "Created", "Status", "Actions"]}
-            rows={userRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={userRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No users" emptyDescription="Create a user to grant access."
-            action={<Button variant="primary" onClick={() => { setError(""); setDialog("user"); }}><Plus size={16} />Create user</Button>} />
-        </TabsContent>
-        <TabsContent value="tokens">
+          />
+        )}
+        {tab === "tokens" && (<>
           <ResourceView title="API tokens" description="Personal credentials used to access Alauda APIs."
             columns={["Name", "Owner", "Scopes", "Created", "Last used", "Expires", "Status", "Actions"]}
-            rows={tokenRows} search={search} onSearchChange={setSearch} filtered={filtered} loading={loading || tokensLoading}
+            rows={tokenRows} search={search} onSearchChange={setSearch} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading || tokensLoading}
             filter={<><FormField label="Owner"><Select value={ownerId} onChange={(event) => setOwnerId(event.target.value)}>
               {users.map((user) => <option key={user.id} value={user.id}>{user.username}</option>)}
             </Select></FormField>{statusFilterControl}</>}
             emptyTitle="No API tokens" emptyDescription="Create a token for this user to access Alauda APIs."
-            action={<Button variant="primary" disabled={!ownerId} onClick={() => { setError(""); setDialog("token"); }}><Plus size={16} />Create API token</Button>} />
-        </TabsContent>
-        <TabsContent value="keys">
+          />
+        </>)}
+        {tab === "keys" && (
           <ResourceView title="Application keys" description="Credentials used by services and automation."
             columns={["Name", "Scopes", "Environment access", "Created", "Expires", "Status", "Actions"]}
-            rows={keyRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={keyRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No application keys" emptyDescription="Create a key for service-to-service access or automation."
-            action={<Button variant="primary" onClick={() => { setError(""); setDialog("key"); }}><Plus size={16} />Create application key</Button>} />
-        </TabsContent>
-        <TabsContent value="sessions">
+          />
+        )}
+        {tab === "sessions" && (
+          <>
+          <ContextualAction label="Refresh sessions" icon={RefreshCw} variant="secondary" onClick={() =>
+            refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh sessions")))} />
           <ResourceView title="Sessions" description="Review active sessions and revoke access you do not recognize."
             columns={["User", "Client", "IP", "Last active", "Created", "Expires", "Status", "Actions"]}
-            rows={sessionRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} loading={loading}
+            rows={sessionRows} search={search} onSearchChange={setSearch} filter={statusFilterControl} filtered={filtered} onClear={() => { setSearch(""); setStatusFilter("all"); }} loading={loading}
             emptyTitle="No sessions" emptyDescription="Authenticated sessions will appear here."
-            action={<Button onClick={() => refresh().catch((err: unknown) => setError(errorMessage(err, "Failed to refresh sessions")))}><RefreshCw size={16} />Refresh</Button>} />
-        </TabsContent>
-      </Tabs>
+          />
+          </>
+        )}
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) closeDialog(); }}>
-        <DialogContent size={dialog === "key" ? "lg" : "md"}>
+        <DialogContent
+          size={dialog === "key" ? "lg" : "md"}
+          density={secret ? "compact" : undefined}
+          dismissLocked={busy}
+        >
           <DialogHeader>
             <DialogTitle>{secret ? `${dialog === "token" ? "API token" : "Application key"} created` :
               dialog === "revoke" ? "Revoke access" : dialog === "user" ? "Create user" :
@@ -440,7 +438,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
             <>
               <DialogBody><div className="flex min-w-0 items-center gap-2">
                 <code className="min-w-0 flex-1 break-all rounded border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-xs">{secret}</code>
-                <Button aria-label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret)}><Copy size={16} /></Button>
+                <IconButton label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret).then(() => notify.success("Copied to clipboard")).catch(() => notify.error("Unable to copy secret"))}><Copy size={16} /></IconButton>
               </div></DialogBody>
               <DialogFooter><Button variant="primary" onClick={closeDialog}>Done</Button></DialogFooter>
             </>
@@ -448,7 +446,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
             <>
               <DialogBody>{error ? <Alert tone="danger" title="Revoke failed">{error}</Alert> : null}
                 The selected {revokeTarget?.kind} will no longer grant access.</DialogBody>
-              <DialogFooter><Button disabled={busy} onClick={closeDialog}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void confirmRevoke()}>Revoke</Button></DialogFooter>
+              <DialogFooter><DialogCancel disabled={busy} onClick={closeDialog}>Cancel</DialogCancel><Button variant="danger" disabled={busy} onClick={() => void confirmRevoke()}>Revoke</Button></DialogFooter>
             </>
           ) : (
             <form onSubmit={(event) => void submit(event)}>
@@ -501,7 +499,7 @@ export function SecurityWorkspace({ environments }: { environments: Environment[
                 </div>
               </DialogBody>
               <DialogFooter>
-                <Button type="button" disabled={busy} onClick={closeDialog}>Cancel</Button>
+                <DialogCancel type="button" disabled={busy} onClick={closeDialog}>Cancel</DialogCancel>
                 <Button variant="primary" type="submit" disabled={busy}>{dialog === "user" ? "Create user" : dialog === "token" ? "Create API token" : "Create application key"}</Button>
               </DialogFooter>
             </form>

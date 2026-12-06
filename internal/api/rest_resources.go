@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/auth"
@@ -12,11 +13,12 @@ import (
 )
 
 // RegisterRESTResources mounts the canonical noun-based, read-only resource API.
-func RegisterRESTResources(mux *http.ServeMux, db *storage.Database) {
+func registerRESTResources(mux *http.ServeMux, db *storage.Database, insights insightsOptions) {
 	api := &restResources{
 		db:              db,
 		environmentRepo: storage.NewEnvironmentRepository(db),
 		services:        storage.NewServiceRepository(db),
+		insights:        insights,
 	}
 	mux.HandleFunc("/api/v1/environments", api.listEnvironments)
 	mux.HandleFunc("/api/v1/environments/", api.environmentResource)
@@ -26,6 +28,7 @@ type restResources struct {
 	db              *storage.Database
 	environmentRepo *storage.EnvironmentRepository
 	services        *storage.ServiceRepository
+	insights        insightsOptions
 }
 
 func (a *restResources) listEnvironments(w http.ResponseWriter, r *http.Request) {
@@ -94,27 +97,7 @@ func (a *restResources) environmentResource(w http.ResponseWriter, r *http.Reque
 			methodNotAllowed(w)
 			return
 		}
-		size, _, ok := publicPage(w, r)
-		if !ok {
-			return
-		}
-		items, next, err := a.services.List(r.Context(), environment.GetId(), size, r.URL.Query().Get("pageToken"))
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "failed to list services")
-			return
-		}
-		result := make([]map[string]any, 0, len(items))
-		snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), environment.GetId())
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, "failed to load health status")
-			return
-		}
-		for _, item := range items {
-			data := publicServiceData(item)
-			data["healthStatus"] = healthOrUnknown(snapshot.Services[item.Id])
-			result = append(result, data)
-		}
-		writeJSON(w, 200, map[string]any{"services": result, "nextPageToken": next, "pagination": map[string]any{"nextPageToken": next, "totalSize": len(items)}})
+		readServiceCatalog(w, r, a.db, a.insights, environment.GetId(), true)
 		return
 	}
 
@@ -145,6 +128,14 @@ func (a *restResources) environmentResource(w http.ResponseWriter, r *http.Reque
 		}
 		data := publicServiceData(service)
 		data["healthStatus"] = healthOrUnknown(snapshot.Services[service.Id])
+		summary, err := a.services.ConsumerSummary(r.Context(), service.Id, environment.Id)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		insight := insightsJSON(a.insights, summary.Activity, time.Now().UTC())
+		insight.ConsumerInsights = consumerInsights(a.insights, summary)
+		data["discoveryInsights"] = insight
 		writeJSON(w, 200, data)
 		return
 	}

@@ -2,27 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/company/service-registry/internal/auth"
+	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/server"
 	"github.com/company/service-registry/internal/storage"
 	"github.com/company/service-registry/internal/telemetry"
 	"github.com/company/service-registry/internal/webstatic"
 	"github.com/spf13/cobra"
-)
-
-var (
-	version = "0.1.0"
-	commit  = "dev"
-	date    = time.Now().Format("2006-01-02")
 )
 
 func main() {
@@ -51,7 +46,8 @@ func main() {
 		Use:   "version",
 		Short: "Print version information",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("registry version %s (commit: %s, date: %s)\n", version, commit, date)
+			info := buildinfo.Current()
+			fmt.Printf("registry version %s (commit: %s, date: %s)\n", info.Version, info.Commit, info.BuildDate)
 		},
 	}
 	rootCmd.AddCommand(versionCmd)
@@ -66,13 +62,13 @@ func main() {
 		Short: "Run migrations",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			slog.Info("Running migrations...")
-			cfg, err := config.Load()
+			cfg, err := loadCommandConfiguration(cmd)
 			if err != nil {
 				return err
 			}
 			db, err := storage.Open(context.Background(), cfg.Storage)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s database initialization failed; verify connectivity, identity and storage configuration", cfg.Storage.Provider)
 			}
 			defer db.Close()
 			err = storage.RunMigrations(context.Background(), db)
@@ -85,10 +81,53 @@ func main() {
 	}
 	migrateCmd.AddCommand(migrateUpCmd)
 	rootCmd.AddCommand(migrateCmd)
+	rootCmd.AddCommand(categoryCommand())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+func loadCommandConfiguration(cmd *cobra.Command) (*config.Config, error) {
+	path, _ := cmd.Flags().GetString("config")
+	if path != "" {
+		if err := os.Setenv("REGISTRY_CONFIG", path); err != nil {
+			return nil, err
+		}
+	}
+	return loadRuntimeConfig()
+}
+
+func categoryCommand() *cobra.Command {
+	categories := &cobra.Command{Use: "categories", Short: "Manage service category classification"}
+	var apply bool
+	classify := &cobra.Command{
+		Use: "classify", Short: "Preview category assignments for Uncategorized services", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadCommandConfiguration(cmd)
+			if err != nil {
+				return err
+			}
+			db, err := storage.Open(cmd.Context(), cfg.Storage)
+			if err != nil {
+				return fmt.Errorf("%s database initialization failed; verify connectivity, identity and storage configuration", cfg.Storage.Provider)
+			}
+			defer db.Close()
+			report, err := storage.NewServiceRepository(db).ClassifyUncategorized(cmd.Context(), apply)
+			if err != nil {
+				return err
+			}
+			output := json.NewEncoder(cmd.OutOrStdout())
+			output.SetIndent("", "  ")
+			return output.Encode(struct {
+				Mode string `json:"mode"`
+				storage.ClassificationReport
+			}{map[bool]string{false: "dry-run", true: "apply"}[apply], report})
+		},
+	}
+	classify.Flags().BoolVar(&apply, "apply", false, "Persist the proposed category assignments")
+	categories.AddCommand(classify)
+	return categories
 }
 
 func runServer(cmd *cobra.Command, args []string) error {
@@ -103,16 +142,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	// Load configuration
-	cfg, err := config.Load()
+	cfg, err := loadRuntimeConfig()
 	if err != nil {
 		slog.Error("Failed to load config", slog.Any("error", err))
 		return err
-	}
-
-	if cfg.Storage.Provider == "sqlite" {
-		if err := os.MkdirAll(filepath.Dir(cfg.Storage.Connection), 0o755); err != nil {
-			return fmt.Errorf("failed to create data directory: %w", err)
-		}
 	}
 
 	// Initialize telemetry
@@ -126,14 +159,13 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Initialize database
 	db, err := storage.Open(context.Background(), cfg.Storage)
 	if err != nil {
-		slog.Error("Failed to initialize database", slog.Any("error", err))
-		return err
+		return fmt.Errorf("%s database initialization failed; verify connectivity, identity and storage configuration", cfg.Storage.Provider)
 	}
 	defer db.Close()
 	if cfg.Storage.Provider == "postgres" {
 		slog.Info("Storage provider: PostgreSQL")
 	} else {
-		slog.Info("Storage provider: SQLite", slog.String("database", cfg.Storage.Connection))
+		slog.Info("Storage provider: SQLite")
 	}
 
 	// Run migrations
@@ -192,4 +224,15 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+func loadRuntimeConfig() (*config.Config, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateStorageTransport(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }

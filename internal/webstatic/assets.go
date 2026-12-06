@@ -14,7 +14,7 @@ var webDist embed.FS
 func FileSystem() fs.FS {
 	sub, err := fs.Sub(webDist, "dist")
 	if err == nil {
-		if entries, readErr := fs.ReadDir(sub, "."); readErr == nil && len(entries) > 0 {
+		if entries, readErr := fs.ReadDir(sub, "assets"); readErr == nil && len(entries) > 0 {
 			return sub
 		}
 	}

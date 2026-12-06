@@ -1,3 +1,5 @@
+import { WorkspaceShell } from "../test/WorkspaceShell";
+import { Toaster } from "./ui/sonner";
 import { useState } from "react";
 import {
   fireEvent,
@@ -138,13 +140,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 function environmentList(rows = environments) {
   return render(
+    <WorkspaceShell view="environments">
+    <Toaster />
     <EnvironmentsWorkspace
       environments={rows}
       loading={false}
       selectedEnvironmentId="env1"
       onSaved={saved}
       onViewServices={viewServices}
-    />,
+    />
+    </WorkspaceShell>,
   );
 }
 function menu(label: string) {
@@ -275,7 +280,7 @@ describe("Environments management", () => {
       ),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByText("Environment created.")).toBeInTheDocument();
+    expect(await screen.findByText("Environment created")).toBeInTheDocument();
     const call = vi
       .mocked(fetch)
       .mock.calls.find(([url]) =>
@@ -446,14 +451,17 @@ const healthProps = {
   onServiceHealth: vi.fn(),
   onInstanceResults: vi.fn(),
 };
-function Health() {
+function Health({ selectedEnvironmentId = "" }: { selectedEnvironmentId?: string }) {
   const [status, setStatus] = useState("all");
   return (
-    <HealthWorkspace
+    <WorkspaceShell view="health">
+      <HealthWorkspace
       {...healthProps}
+      selectedEnvironmentId={selectedEnvironmentId}
       healthStatusFilter={status}
       setHealthStatusFilter={setStatus}
-    />
+      />
+    </WorkspaceShell>
   );
 }
 describe("Global operational health", () => {
@@ -505,19 +513,17 @@ describe("Global operational health", () => {
     ).toBeInTheDocument();
     expect(within(table).getByText("Monitoring disabled")).toBeInTheDocument();
   });
-  it("combines status, service, environment and search filters", () => {
-    render(<Health />);
+  it("combines status, service and search with the global environment scope", () => {
+    const { rerender } = render(<Health />);
     fireEvent.change(screen.getByLabelText("Status"), {
       target: { value: "unhealthy" },
     });
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
       2,
     );
+    rerender(<Health selectedEnvironmentId="env2" />);
     fireEvent.change(screen.getByLabelText("Service"), {
       target: { value: "s2" },
-    });
-    fireEvent.change(screen.getByLabelText("Environment"), {
-      target: { value: "env2" },
     });
     fireEvent.change(screen.getByLabelText("Search"), {
       target: { value: "host-two" },

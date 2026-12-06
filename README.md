@@ -1,103 +1,52 @@
-# Alauda Service Registry
+# Alauda
 
-Alauda is a self-hosted service registry and service discovery platform for registering services, environments, instances, endpoints, health checks, incidents, and execution results. It gives teams a clear operational view of distributed services without depending on a hosted control plane.
+**Know your services. Understand their health. See their dependencies.**
 
-Run Alauda with the public container image:
+Alauda is a lightweight, self-hosted service registry and health monitoring platform. Teams use it to find services across environments, track endpoints and availability, and understand which applications discover their services. Alauda runs alongside application traffic. Clients resolve endpoints through the registry and connect to them directly.
 
-```sh
-docker pull oamm/alauda:latest
-```
+[Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-## Features
+## Service visibility
 
-- Service, environment, instance, and endpoint registration
-- Health checks, execution history, incidents, and recovery workflows
-- REST and ConnectRPC APIs with OpenAPI documentation
-- Web console for day-to-day operations
-- `alauda` CLI for automation and public management workflows
-- PostgreSQL and SQLite-backed persistence
-- Runtime registration and service discovery workflows
+![Alauda Service Explorer showing a categorized catalog, discovery counts, inventory, and monitoring coverage](docs/assets/screenshots/alauda-service-inventory.png)
 
-## Web Console
+[Service Details](docs/assets/screenshots/alauda-service-cockpit.png) · [Dependency topology](docs/assets/screenshots/alauda-service-topology.png) · [Agents](docs/assets/screenshots/alauda-agents.png) · [Agent identity settings](docs/assets/screenshots/alauda-agent-identity.png)
 
-![Alauda dashboard overview](docs/assets/screenshots/alauda-dashboard.png)
+Screenshots use isolated demo data.
 
-![Service inventory and endpoint detail](docs/assets/screenshots/alauda-service-inventory.png)
+- **Registry and discovery** The catalog tracks services, environments, instances, and protocol-aware endpoints. Discovery insights show lookup activity and observed dependencies. [Discovery and consumer attribution](docs/SERVICE_DISCOVERY.md)
+- **Health and availability** Core runs scheduled and manual checks, records protocol evidence and monitoring coverage, and supports incident and notification rules. [Health Monitoring](docs/HEALTH_MONITORING.md)
+- **Distributed monitoring** Linux agents initiate connections to Core and run locally authorized, credentialless TCP or TLS checks. [Agent operations](docs/AGENT.md)
+- **Service Status** Select health checks for a scoped internal view, with optional anonymous publication of explicitly approved evidence. [Status page configuration](docs/SERVICE_STATUS.md)
 
-![Health check execution history](docs/assets/screenshots/alauda-health-results.png)
+## Quick start
 
-## Choose a Storage Provider
-
-Alauda supports SQLite for a simple single-node installation and PostgreSQL for shared or production deployments. Set both `ALAUDA_STORAGE_PROVIDER` and `ALAUDA_DATABASE_URL` explicitly in production.
-
-### SQLite
-
-SQLite is convenient for local development, evaluation, and a single Alauda instance:
+Run a single Core instance with SQLite and a persistent volume. Set `ALAUDA_IMAGE` to the image version listed in the [latest official release](https://github.com/oamm/alauda/releases/latest).
 
 ```sh
 docker volume create alauda-data
-docker run --name alauda \
-  -p 9700:9700 \
+docker run --name alauda -d \
+  -p 127.0.0.1:9700:9700 \
   -v alauda-data:/data \
-  -e ALAUDA_STORAGE_PROVIDER=sqlite \
-  -e ALAUDA_DATABASE_URL=/data/alauda.db \
-  oamm/alauda:latest
+  "$ALAUDA_IMAGE"
 ```
 
-The database is stored in the `alauda-data` volume. Back up that volume or the database file before upgrading or moving the installation.
+Open `http://127.0.0.1:9700`. On first startup, Core writes a temporary `root` administrator credential to `/data/bootstrap-admin-credential`. Retrieve it through authorized container access and change the password on first sign-in. [Docker and bootstrap instructions](docs/DOCKER.md)
 
-### PostgreSQL
+For development from a source checkout, run `.\scripts\run-app.ps1` on Windows or `docker compose up --build`. The base Compose file starts Core with SQLite. [Development setup](docs/DEVELOPMENT.md)
 
-PostgreSQL is recommended when multiple users, replicas, or shared operational data are expected. The following example starts PostgreSQL and Alauda on the same Docker network:
+## Deployment and security
 
-```sh
-docker network create alauda
+Core serves the web console and authenticated REST and ConnectRPC APIs. It stores registry records, check definitions, results, and audit history in SQLite or PostgreSQL. The shared health executor enforces the deployment’s outbound policy. Distributed agents also enforce their own local execution policy before checking a service.
 
-docker run --name alauda-postgres --network alauda -d \
-  -e POSTGRES_DB=alauda \
-  -e POSTGRES_USER=alauda \
-  -e POSTGRES_PASSWORD=change-me \
-  postgres:16-alpine
+Use SQLite on a local filesystem with one Core instance. Select PostgreSQL explicitly for multiple Core replicas or higher write concurrency. Persist `/data` when running SQLite in a container. Review TLS verification, backup restoration and migration compatibility before upgrading an existing deployment. [Deployment guide](docs/DEPLOYMENT.md) · [Storage](docs/STORAGE.md)
 
-docker run --name alauda --network alauda -p 9700:9700 -d \
-  -e ALAUDA_STORAGE_PROVIDER=postgres \
-  -e ALAUDA_DATABASE_URL='postgres://alauda:change-me@alauda-postgres:5432/alauda?sslmode=disable' \
-  oamm/alauda:latest
-```
+Keep authentication enabled and configure trusted HTTPS for remote access. Review environment permissions and outbound destination rules before enabling checks. Agent certificate enrollment uses direct HTTPS or TLS passthrough. Its optional managed CA has separate key custody. Infisical is optional and credential resolution is limited to explicitly enabled authenticated development deployments. [Security architecture](docs/SECURITY_ARCHITECTURE.md) · [Agent enrollment and certificate recovery](docs/AGENT_IDENTITY.md) · [Infisical](docs/EXTERNAL_SECRET_PROVIDERS.md)
 
-Use a managed PostgreSQL service or a secret manager for real deployments. Do not keep the example password in production configuration.
+## Integration and development
 
-## Command-Line Interface
+- [REST and ConnectRPC APIs](docs/API.md) · [CLI](docs/CLI.md) · [Runtime configuration](docs/CONFIGURATION.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Production checks and incident procedures](docs/SECURITY_OPERATIONS.md)
+- [Development workflow](docs/DEVELOPMENT.md) · [Issue tracker](https://github.com/oamm/alauda/issues)
 
-The `alauda` CLI provides automation-friendly access to service registration, discovery, health checks, and results:
-
-```sh
-alauda services list
-alauda services resolve Authentication.Grpc --environment production --output value
-alauda health checks list --service Authentication.Grpc --environment production
-```
-
-Set `ALAUDA_URL` and `ALAUDA_TOKEN` for scripts and CI jobs. The CLI uses the server API and does not require direct database access. See the [CLI guide](docs/CLI.md).
-
-## API and Documentation
-
-- [API overview](docs/API.md)
-- [Public API](docs/PUBLIC_API.md)
-- [UI API reference](docs/UI_API.md)
-- [CLI guide](docs/CLI.md)
-- [Configuration](docs/CONFIGURATION.md)
-- [Docker usage](docs/DOCKER.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Service discovery](docs/SERVICE_DISCOVERY.md)
-- [Health model](docs/HEALTH.md)
-- [Development guide](docs/DEVELOPMENT.md)
-
-The web console is served by the registry binary. The default server port is `9700`; use `registry server --help` or the configuration documentation for available options.
-
-## Contributing
-
-Read the project documentation and run the Go and frontend test suites before opening a pull request. Keep API contracts and migration behavior documented when changing server or UI workflows.
-
-## License
-
-Alauda is licensed under the [Apache License 2.0](LICENSE).
+Alauda is licensed under the [Apache License, Version 2.0](LICENSE).

@@ -1,0 +1,23 @@
+$kind: http-request
+name: Read health transport policy
+order: 2600
+method: GET
+url: '{{baseUrl}}/api/v1/health/providers'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Returns the effective deployment floor", () => {
+        pm.response.to.have.status(200);
+        const data = pm.response.json();
+        pm.expect(["disable", "require", "verify-ca", "verify-full"]).to.include(data.minimumTLSMode);
+        pm.expect(data.cleartextAuthenticationProtocols).to.be.an("array");
+      });
+      pm.test("Advertises modes only for adaptable protocols", () => {
+        const providers = pm.response.json().providers;
+        const modes = id => providers.find(provider => provider.id === id).fields.find(field => field.key === "tlsMode");
+        pm.expect(modes("redis").options).to.eql(["disable", "require", "verify-ca", "verify-full"]);
+        pm.expect(modes("postgres").options).to.eql(modes("redis").options);
+        pm.expect(modes("https")).to.be.undefined;
+        pm.expect(modes("tcp")).to.be.undefined;
+      });

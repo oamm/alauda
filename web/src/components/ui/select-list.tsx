@@ -1,0 +1,128 @@
+import * as Popover from "@radix-ui/react-popover";
+import { Check, ChevronDown } from "lucide-react";
+import { useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { useFieldControl } from "./form";
+
+export function SelectList({
+  options,
+  value,
+  onChange,
+}: {
+  options: ReadonlyArray<{ value: string; content: ReactNode }>;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  const valueId = `${id}-value`;
+  const field = useFieldControl({ "aria-describedby": valueId });
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const selected = Math.max(
+    0,
+    options.findIndex((option) => option.value === value),
+  );
+  const activeId = open ? `${id}-${active}` : undefined;
+
+  useLayoutEffect(() => {
+    if (activeId) {
+      document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [activeId]);
+
+  function select(index: number) {
+    setOpen(false);
+    onChange(options[index].value);
+  }
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setActive(selected);
+        setOpen(next);
+      }}
+    >
+      <Popover.Trigger
+        {...field}
+        type="button"
+        role="combobox"
+        data-dialog-value={value}
+        aria-haspopup="listbox"
+        aria-activedescendant={activeId}
+        className="alauda-control alauda-select-list-trigger"
+        onKeyDown={(event) => {
+          switch (event.key) {
+            case "ArrowDown":
+            case "ArrowUp": {
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setActive(
+                open
+                  ? Math.min(options.length - 1, Math.max(0, active + step))
+                  : selected,
+              );
+              setOpen(true);
+              break;
+            }
+            case "Home":
+            case "End":
+              setActive(event.key === "Home" ? 0 : options.length - 1);
+              setOpen(true);
+              break;
+            case "Enter":
+            case " ":
+              if (!open) return;
+              select(active);
+              break;
+            case "Tab":
+              if (open) setOpen(false);
+              return;
+            default:
+              return;
+          }
+          event.preventDefault();
+        }}
+      >
+        <span id={valueId} className="alauda-select-list-value">
+          {options[selected].content}
+        </span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          role="listbox"
+          aria-labelledby={field["aria-labelledby"]}
+          align="start"
+          sideOffset={4}
+          className="alauda-options alauda-select-list"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          {options.map((option, index) => (
+            <div
+              key={option.value}
+              id={`${id}-${index}`}
+              role="option"
+              aria-selected={selected === index}
+              data-highlighted={active === index ? "" : undefined}
+              className="alauda-select-list-option"
+              onPointerDown={(event) => event.preventDefault()}
+              onPointerMove={(event) => {
+                if (event.pointerType === "mouse") setActive(index);
+              }}
+              onClick={() => select(index)}
+            >
+              {option.content}
+              {selected === index && (
+                <Check
+                  size={14}
+                  className="alauda-select-list-check"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+          ))}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}

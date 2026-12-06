@@ -1,0 +1,24 @@
+$kind: http-request
+name: Read application build information
+order: 2700
+method: GET
+url: '{{baseUrl}}/version'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Authenticated Core version is available", () => {
+        pm.response.to.have.status(200);
+        const build = pm.response.json();
+        pm.expect(build.application).to.equal("Alauda");
+        pm.expect(build.version).to.be.a("string");
+        pm.expect(["development", "prerelease", "stable"]).to.include(build.channel);
+      });
+      pm.test("Only non-sensitive build fields are returned", () => {
+        const build = pm.response.json();
+        for (const key of Object.keys(build)) {
+          pm.expect(["application", "version", "channel", "commit", "buildDate", "modified"]).to.include(key);
+        }
+        if (build.commit !== undefined) pm.expect(build.commit).to.match(/^[a-f0-9]{7}$/);
+        if (build.modified !== undefined) pm.expect(build.modified).to.be.a("boolean");
+      });

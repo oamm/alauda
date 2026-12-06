@@ -13,10 +13,11 @@ import (
 )
 
 type authHandler struct {
-	service    *auth.Service
-	repo       *auth.Repository
-	cookieName string
-	audit      auth.AuditLogger
+	service      *auth.Service
+	repo         *auth.Repository
+	cookieName   string
+	secureCookie bool
+	audit        auth.AuditLogger
 }
 
 func registerAuthREST(mux *http.ServeMux, handler authHandler) {
@@ -53,11 +54,11 @@ func (h authHandler) login(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	h.auditLogin(r, user.Username, true)
-	secure := r.TLS != nil
+	secure := h.secureCookie || r.TLS != nil
 	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: created.Secret, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, Expires: created.Session.ExpiresAt})
 	// Keep the token field for registryctl and other automation clients; browsers use the HttpOnly cookie.
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "token": created.Secret, "expiresAt": created.Session.ExpiresAt, "mustChangePassword": user.MustChangePassword})
@@ -98,7 +99,7 @@ func (h authHandler) logout(w http.ResponseWriter, r *http.Request) {
 	if ok && principal.SessionID != "" {
 		_ = h.repo.RevokeSession(r.Context(), principal.SessionID)
 	}
-	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, Secure: h.secureCookie || r.TLS != nil, MaxAge: -1, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -125,13 +126,13 @@ func (h authHandler) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.repo.ChangePassword(r.Context(), principal.UserID, input.NewPassword); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	if principal.SessionID != "" {
 		_ = h.repo.RevokeSession(r.Context(), principal.SessionID)
 	}
-	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, Secure: h.secureCookie || r.TLS != nil, MaxAge: -1, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -149,7 +150,7 @@ func (h authHandler) sessions(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, err := h.repo.ListSessions(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
@@ -170,7 +171,7 @@ func (h authHandler) sessionByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "session not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -188,7 +189,7 @@ func (h authHandler) me(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := h.repo.GetUser(r.Context(), principal.UserID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "scopes": principal.Scopes, "mustChangePassword": user.MustChangePassword})
@@ -199,7 +200,7 @@ func (h authHandler) users(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		users, err := h.repo.ListUsers(r.Context())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"users": users})
@@ -229,7 +230,7 @@ func (h authHandler) users(w http.ResponseWriter, r *http.Request) {
 			Tags:        input.Tags,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			publicError(w, 400, "invalid_request", "The user configuration could not be accepted.", nil)
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"user": user})
@@ -252,7 +253,7 @@ func (h authHandler) tokens(w http.ResponseWriter, r *http.Request) {
 		}
 		tokens, err := h.repo.ListTokens(r.Context(), userID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
@@ -281,7 +282,7 @@ func (h authHandler) tokens(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:      input.ExpiresAt,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			publicError(w, 403, "permission_denied", "The requested credential could not be issued.", nil)
 			return
 		}
 		writeJSON(w, http.StatusCreated, created)
@@ -305,7 +306,7 @@ func (h authHandler) tokenByID(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "token not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -336,7 +337,7 @@ func (h authHandler) applicationKeys(w http.ResponseWriter, r *http.Request) {
 			Name: input.Name, Scopes: input.Scopes, EnvironmentIDs: input.EnvironmentIDs, ExpiresAt: input.ExpiresAt,
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			publicError(w, 403, "permission_denied", "The requested credential could not be issued.", nil)
 			return
 		}
 		writeJSON(w, http.StatusCreated, created)
@@ -366,8 +367,8 @@ func (h authHandler) applicationKeyByID(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
+func writeJSON(w http.ResponseWriter, status int, value any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	return json.NewEncoder(w).Encode(value)
 }

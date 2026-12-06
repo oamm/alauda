@@ -79,6 +79,8 @@ message UpdateHealthCheckRequest {
   int32 failures_before_unhealthy = 5;
   int32 successes_before_healthy = 6;
   string description = 7;
+  map<string, string> metadata = 8;
+  bool replace_configuration = 9;
 }
 message UpdateHealthCheckResponse { HealthCheck health_check = 1; }
 message DeleteHealthCheckRequest { string id = 1; }
@@ -113,6 +115,8 @@ message AvailabilitySummary {
   double availability_percent = 8;
   int64 downtime_seconds = 9;
   int32 incident_count = 10;
+  optional double observed_availability_percent = 11;
+  optional double monitoring_coverage_percent = 12;
 }
 
 message GetAvailabilityRequest {

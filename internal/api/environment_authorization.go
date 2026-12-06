@@ -31,6 +31,14 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			problem.Write(w, 403, "permission_denied", "Credential is not authorized for this resource or requires an explicit environment filter.", nil)
 		}
 		path := r.URL.Path
+		if path == agentsAPI || strings.HasPrefix(path, agentsAPI+"/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if auth.AdministrationPath(path) {
+			deny()
+			return
+		}
 		if strings.HasPrefix(path, "/api/v1/auth/") {
 			if path == "/api/v1/auth/me" || path == "/api/v1/auth/logout" || path == "/api/v1/auth/password" {
 				next.ServeHTTP(w, r)
@@ -44,7 +52,20 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			return
 		}
 		values := map[string]string{}
+		rpc := strings.HasPrefix(path, "/registry.v1.")
+		if rpc && (r.Method != http.MethodPost || r.URL.RawQuery != "") {
+			deny()
+			return
+		}
+		if path == "/api/v1/events/watch" && firstQueryValue(r, "environmentId", "environment_id") == "" {
+			deny()
+			return
+		}
 		for key, items := range r.URL.Query() {
+			if len(items) != 1 {
+				deny()
+				return
+			}
 			if len(items) > 0 {
 				values[key] = items[0]
 			}
@@ -65,14 +86,20 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 				}
 				body = body[5:]
 			}
-			if strings.HasPrefix(path, "/registry.v1.") && !strings.Contains(r.Header.Get("Content-Type"), "json") {
+			if rpc {
 				mt, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName("registry.v1." + operation + "Request"))
 				if err != nil {
 					deny()
 					return
 				}
 				msg := mt.New().Interface()
-				if proto.Unmarshal(body, msg) != nil {
+				var decodeErr error
+				if strings.Contains(r.Header.Get("Content-Type"), "json") {
+					decodeErr = protojson.Unmarshal(body, msg)
+				} else {
+					decodeErr = proto.Unmarshal(body, msg)
+				}
+				if decodeErr != nil {
 					problem.Write(w, 400, "validation_failed", "Invalid request body.", nil)
 					return
 				}
@@ -182,8 +209,9 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 		}
 		safeCatalog := path == "/api/v1/services" || path == "/api/v1/environments" || strings.Contains(path, "EnvironmentService/List") || strings.Contains(path, "CatalogService/List")
 		publicResource := strings.HasPrefix(path, "/api/v1/services/") || strings.HasPrefix(path, "/api/v1/discovery/")
-		healthProjection := path == "/api/v1/health/checks" || path == "/api/v1/health/results" || path == "/api/v1/health/status"
-		if !checked && !safeCatalog && !publicResource && !healthProjection && path != "/openapi.json" && path != "/swagger" {
+		healthProjection := path == internalStatusPath || path == "/api/v1/health/checks" || path == "/api/v1/health/results" || path == "/api/v1/health/status" || path == "/api/v1/health/providers"
+		categoryRead := r.Method == http.MethodGet && (path == "/api/v1/service-categories" || strings.HasPrefix(path, "/api/v1/service-categories/"))
+		if !checked && !safeCatalog && !publicResource && !healthProjection && !categoryRead && path != "/openapi.json" && path != "/swagger" {
 			deny()
 			return
 		}

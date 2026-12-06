@@ -1,0 +1,328 @@
+.alauda-dialog.health-check-dialog {
+  width: var(--dialog-health-width);
+  max-width: calc(100vw - var(--space-8));
+  height: var(--dialog-health-height);
+  max-height: calc(100vh - var(--space-8));
+  max-height: calc(100dvh - var(--space-8));
+}
+
+.health-check-dialog > .alauda-dialog-header {
+  padding: var(--space-5) var(--space-8) var(--space-5) var(--space-5);
+}
+
+.health-check-dialog > .alauda-dialog-header p {
+  margin: var(--space-1) 0 0;
+  font: var(--type-meta);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-check-dialog > .alauda-dialog-close {
+  top: var(--space-5);
+  right: var(--space-5);
+}
+
+.health-editor-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+.health-editor-panels {
+  display: grid;
+  grid-template: auto / minmax(0, 3fr) minmax(0, 2fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.health-configuration,
+.health-diagnostics {
+  display: grid;
+  align-content: start;
+  gap: var(--space-5);
+  padding: var(--space-5);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.health-form-section,
+.health-advanced-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--form-gap);
+  min-inline-size: 0;
+}
+
+.health-advanced-fields {
+  margin-block-start: var(--space-2);
+}
+.health-form-section + .health-form-section {
+  border-top: var(--border-size) solid var(--border);
+  padding-top: var(--space-5);
+}
+.health-form-section h3,
+.health-form-wide,
+.health-form-description {
+  grid-column: 1 / -1;
+}
+.health-form-section h3,
+.health-diagnostics h3 {
+  font: var(--type-detail-section);
+}
+.health-form-description {
+  font: var(--type-meta);
+  color: var(--text-secondary);
+}
+.health-form-section .alauda-field {
+  min-inline-size: 0;
+}
+.health-form-section .alauda-field select {
+  width: 100%;
+}
+
+.health-transport-section h3,
+.health-transport-section p:has(> svg) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.health-transport-section svg {
+  flex-shrink: 0;
+}
+
+.health-transport-section p > svg,
+.health-transport-warning {
+  color: var(--warning-text);
+}
+
+.health-transport-trust {
+  font: var(--type-meta);
+  overflow-wrap: anywhere;
+}
+
+.health-diagnostic-scroll {
+  border-left: var(--border-size) solid var(--border);
+  background: var(--surface-muted);
+}
+
+.health-diagnostics {
+  gap: var(--space-4);
+}
+.health-diagnostic-scroll[data-idle="true"] .health-diagnostics {
+  position: sticky;
+  inset-block-start: 0;
+}
+.health-diagnostics h3 {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+.health-diagnostics h4 {
+  font: var(--type-detail-summary);
+  margin-bottom: var(--space-2);
+}
+.health-diagnostics p {
+  font: var(--type-detail-description);
+  color: var(--text-secondary);
+  margin-block: var(--space-1) 0;
+}
+.health-diagnostic-summary {
+  padding: var(--space-3);
+  border: var(--border-size) solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+.health-diagnostic-summary [aria-live] > strong {
+  display: block;
+}
+.health-diagnostic-summary [aria-live] > svg {
+  display: block;
+  color: var(--text-muted);
+  margin-bottom: var(--space-2);
+}
+.health-diagnostic-summary [aria-live] > strong .alauda-status svg {
+  width: var(--space-card);
+  height: var(--space-card);
+}
+.health-diagnostic-running svg {
+  animation: alauda-diagnostic-spin 850ms linear infinite;
+}
+@keyframes alauda-diagnostic-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.health-stage-list,
+.health-diagnostic-metadata {
+  margin: 0;
+}
+.health-diagnostic-metadata {
+  display: grid;
+  gap: var(--space-2);
+  font: var(--type-meta);
+}
+.health-diagnostic-summary .health-diagnostic-metadata {
+  margin-top: var(--space-3);
+}
+.health-stage-list > div,
+.health-diagnostic-metadata > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.health-stage-list > div {
+  padding-block: var(--space-1);
+  border-bottom: var(--border-size) solid var(--border);
+  font: var(--type-table-cell);
+}
+.health-stage-list dd,
+.health-diagnostic-metadata dd {
+  text-align: end;
+  margin: 0;
+  min-inline-size: 0;
+}
+.health-stage-list dt,
+.health-diagnostic-metadata dt {
+  color: var(--text-secondary);
+}
+.health-diagnostic-technical {
+  border-top: var(--border-size) solid var(--border);
+  padding-block-start: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.health-diagnostic-technical > summary {
+  font: var(--type-detail-control);
+  cursor: pointer;
+}
+.health-diagnostic-technical dl {
+  margin-top: var(--space-2);
+}
+
+.health-check-editor .health-editor-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--space-4) var(--space-5);
+}
+.health-editor-security,
+.health-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.health-editor-security {
+  color: var(--text-secondary);
+  font: var(--type-meta);
+}
+.health-editor-actions {
+  flex-wrap: wrap;
+}
+
+.health-editor-tabs {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+.health-editor-tabs > [role="tablist"] {
+  flex: none;
+  padding-inline: var(--space-3);
+}
+.health-editor-tabs > [role="tabpanel"]:not([hidden]) {
+  flex: 1;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-block-size: 0;
+}
+
+@media (width < 900px) {
+  .health-diagnostic-scroll {
+    border-left: 0;
+  }
+}
+
+@media (width < 600px) {
+  .alauda-dialog.health-check-dialog {
+    width: calc(100vw - var(--space-2));
+    max-width: none;
+    height: calc(100vh - var(--space-2));
+    height: calc(100dvh - var(--space-2));
+    max-height: calc(100dvh - var(--space-2));
+  }
+  .health-check-dialog > .alauda-dialog-header {
+    padding-top: max(var(--space-4), env(safe-area-inset-top));
+    padding-left: max(var(--space-4), env(safe-area-inset-left));
+  }
+  .health-form-section,
+  .health-advanced-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .health-editor-panels {
+    grid-template: auto auto / minmax(0, 1fr);
+  }
+  .health-configuration,
+  .health-diagnostics {
+    padding: var(--space-4);
+  }
+  .health-check-editor .health-editor-footer {
+    padding: var(--space-2) max(var(--space-3), env(safe-area-inset-right))
+      max(var(--space-2), env(safe-area-inset-bottom))
+      max(var(--space-3), env(safe-area-inset-left));
+  }
+  .health-editor-actions {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+  }
+  .health-editor-actions > button {
+    padding-inline: var(--space-2);
+  }
+}
+
+.health-evidence-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.health-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.health-evidence-grid dt, .health-evidence-levels span, .health-stage-list small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.health-evidence-grid dd { margin: 4px 0 0; }
+.health-evidence-levels {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0;
+  gap: 6px 12px;
+  margin: 4px 0 0;
+}
+.health-evidence-levels li { display: flex; gap: 4px; align-items: baseline; }
+.health-evidence-notice {
+  background: var(--info-bg);
+  color: var(--info-text);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.health-stage-list dd small { margin-inline-start: 6px; }
+@media (max-width: 430px) {
+  .health-evidence-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.health-outcomes { display:grid; gap:6px; font-size:12px; }
+.health-outcomes-bar { display:flex; height:6px; border-radius:8px; overflow:hidden; }
+.health-outcomes ul { display:flex; flex-wrap:wrap; gap:4px 12px; padding:0; margin:0; list-style:none; }
+.health-outcomes li { display:flex; gap:4px; align-items:center; }

@@ -1,0 +1,174 @@
+.service-category-icon {
+  flex-shrink: 0;
+  color: var(--category-color, var(--text-muted));
+}
+[data-category-color="blue"] {
+  --category-color: var(--category-blue);
+}
+[data-category-color="violet"] {
+  --category-color: var(--category-violet);
+}
+[data-category-color="amber"] {
+  --category-color: var(--category-amber);
+}
+[data-category-color="cyan"] {
+  --category-color: var(--category-cyan);
+}
+[data-category-color="pink"] {
+  --category-color: var(--category-pink);
+}
+[data-category-color="teal"] {
+  --category-color: var(--category-teal);
+}
+[data-category-color="slate"] {
+  --category-color: var(--category-slate);
+}
+[data-category-color="indigo"] {
+  --category-color: var(--category-indigo);
+}
+[data-category-color="purple"] {
+  --category-color: var(--category-purple);
+}
+[data-category-color="sky"] {
+  --category-color: var(--category-sky);
+}
+[data-category-color="gray"] {
+  --category-color: var(--category-gray);
+}
+
+.service-category-label {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.service-category-muted {
+  color: var(--text-muted);
+  font: var(--type-meta);
+}
+.service-category-picker {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0;
+  min-width: 0;
+}
+.service-category-picker legend {
+  margin-bottom: var(--space-2);
+}
+.service-category-options {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 10rem;
+  overflow: auto;
+}
+.service-category-options label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+.service-category-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.service-category-tools > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.service-category-tools > .alauda-select-wrap {
+  width: auto;
+  min-width: 8rem;
+  flex: 0 0 auto;
+}
+.service-category-tools select {
+  width: auto;
+}
+.service-category-admin {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.service-category-icon-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+  gap: var(--space-1);
+  padding: var(--space-1);
+}
+.service-category-choice[data-selected] {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+.service-category-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  padding: var(--space-3);
+}
+.service-category-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.service-category-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--category-color);
+}
+.service-category-group {
+  min-width: 0;
+}
+.service-category-group > ul[hidden] {
+  display: none;
+}
+.service-category-group-toggle {
+  display: grid;
+  grid-template-columns: 14px 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  background: var(--surface-muted);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+}
+.service-category-group-toggle:hover {
+  background: var(--surface-hover);
+}
+.service-category-group-toggle svg:first-child {
+  flex-shrink: 0;
+}
+.service-category-group-toggle[aria-expanded="true"] svg:first-child {
+  transform: rotate(90deg);
+}
+.service-category-group .alauda-catalog-row {
+  --service-row-height: var(--control-lg);
+}
+.service-category-group .alauda-catalog-row[data-discovery="true"] {
+  --service-row-height: var(--space-8);
+}
+.service-category-group .alauda-catalog-link {
+  padding-left: var(--space-6);
+}
+.alauda-control.service-category-mode {
+  width: auto;
+  max-width: 7.2rem;
+  height: var(--explorer-icon-control);
+  margin-left: auto;
+  font-size: 12px;
+}
+.service-category-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}

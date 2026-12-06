@@ -1,8 +1,10 @@
+import { dateLocale, formatDateTime } from "../lib/date-format";
+
 export function formatTimestamp(value?: string) {
   if (!value) {
     return "n/a";
   }
-  return new Date(value).toLocaleString();
+  return formatDateTime(value, undefined, true);
 }
 
 export function formatActivityTimestamp(value?: string) {
@@ -12,16 +14,17 @@ export function formatActivityTimestamp(value?: string) {
   const date = new Date(value);
   const now = new Date();
   const sameDay = date.toDateString() === now.toDateString();
-  const time = date.toLocaleTimeString([], {
+  const time = date.toLocaleTimeString(dateLocale, {
     hour: "2-digit",
     minute: "2-digit",
+    hourCycle: "h23",
   });
 
   if (sameDay) {
     return time;
   }
 
-  return `${date.toLocaleDateString([], {
+  return `${date.toLocaleDateString(dateLocale, {
     month: "short",
     day: "numeric",
   })}, ${time}`;

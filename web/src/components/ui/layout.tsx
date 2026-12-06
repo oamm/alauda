@@ -1,6 +1,6 @@
 import { cn } from "../../lib/utils";
 import { Children, useId, useState } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { Inbox, Info, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { Button } from "./button";
 
 export function Workspace({
@@ -142,31 +142,6 @@ export function Card({
     />
   );
 }
-export function PageHeader({
-  title,
-  description,
-  action,
-}: {
-  title: string;
-  description?: string;
-  action?: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
-      <div>
-        <h1 className="m-0 text-xl font-semibold text-[var(--text)]">
-          {title}
-        </h1>
-        {description ? (
-          <p className="mt-1 max-w-2xl text-xs text-[var(--text-muted)]">
-            {description}
-          </p>
-        ) : null}
-      </div>
-      {action ? <div className="flex flex-wrap gap-2">{action}</div> : null}
-    </div>
-  );
-}
 export function SectionHeader({
   title,
   description,
@@ -177,7 +152,7 @@ export function SectionHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
+    <div className="alauda-section-heading flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
       <div>
         <h2 className="m-0 text-sm font-semibold text-[var(--text)]">
           {title}
@@ -263,17 +238,34 @@ export function Stat({
     </dl>
   );
 }
-export function EmptyState({
-  title,
-  description,
-  action,
-}: {
-  title: string;
-  description: string;
-  action?: React.ReactNode;
-}) {
+type EmptyStateProps =
+  | { variant: "inline"; text: string; icon?: LucideIcon }
+  | {
+      variant?: "page" | "section";
+      title: string;
+      description: string;
+      action?: React.ReactNode;
+      icon?: LucideIcon;
+    };
+
+export function EmptyState(props: EmptyStateProps) {
+  if (props.variant === "inline") {
+    const Icon = props.icon ?? Info;
+    return (
+      <p className="alauda-empty-state-inline">
+        <Icon size={16} aria-hidden="true" />
+        <span>{props.text}</span>
+      </p>
+    );
+  }
+
+  const { title, description, action, variant, icon: Icon = Inbox } = props;
   return (
-    <div className="alauda-empty-state grid justify-items-start gap-1.5 px-5 py-7 text-left">
+    <div
+      className="alauda-empty-state grid justify-items-start gap-2 text-left"
+      data-variant={variant}
+    >
+      <Icon size={variant === "section" ? 20 : 32} aria-hidden="true" />
       <h3 className="m-0 text-sm font-semibold text-[var(--text)]">{title}</h3>
       <p className="m-0 max-w-md text-sm text-[var(--text-muted)]">
         {description}
@@ -286,10 +278,22 @@ export function Skeleton({ className }: { className?: string }) {
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        "block animate-pulse rounded bg-[var(--surface-muted)]",
-        className,
-      )}
+      className={cn("block rounded bg-[var(--surface-muted)]", className)}
     />
+  );
+}
+
+export function LoadingState({
+  label = "Loading registry data",
+}: {
+  label?: string;
+}) {
+  return (
+    <div className="grid gap-4" role="status" aria-label={label}>
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-5 w-64 max-w-full" />
+      <Skeleton className="h-24" />
+      <Skeleton className="h-44" />
+    </div>
   );
 }

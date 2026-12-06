@@ -11,6 +11,7 @@ import (
 )
 
 type publicHealthCheck struct {
+	VerificationObjective   string            `json:"verificationObjective,omitempty"`
 	Name                    string            `json:"name"`
 	Endpoint                string            `json:"endpoint"`
 	Type                    string            `json:"type"`
@@ -60,7 +61,21 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicLookupError(w, err, "health_check_inactive", "Health Check or its target is inactive.")
 			return
 		}
-		result := healthsvc.NewExecutor(nil).Execute(r.Context(), healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path})
+		if !canRunCheck(r.Context(), target.Check) {
+			adminError(w, storage.ErrAdminPermission)
+			return
+		}
+		release, claimed, err := repo.ClaimHealthCheck(r.Context(), target.Check, false)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		if !claimed {
+			publicError(w, 409, "health_check_busy", "Health check is already running or disabled.", nil)
+			return
+		}
+		defer release()
+		result := a.healthExecutor.Execute(r.Context(), healthsvc.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID})
 		_, err = repo.RecordHealthResult(r.Context(), target.Check, result)
 		if err != nil {
 			publicStorageError(w, err)
@@ -71,7 +86,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicStorageError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"check": parts[4], "instance": parts[2], "success": result.Success, "timestamp": result.Timestamp.AsTime().UTC().Format(time.RFC3339Nano), "healthState": state})
+		writeJSON(w, 200, map[string]any{"check": parts[4], "instance": parts[2], "success": result.Success, "timestamp": result.Timestamp.AsTime().UTC().Format(time.RFC3339Nano), "healthState": state, "evidence": healthsvc.ResultEvidence(result)})
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -79,13 +94,26 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 		if !decodePublic(w, r, &input) {
 			return
 		}
-		typ := v1.HealthCheckType(v1.HealthCheckType_value["HEALTH_CHECK_TYPE_"+strings.ToUpper(input.Type)])
+		typ := healthsvc.ParseProviderType(input.Type)
 		fields := map[string][]string{}
 		if !validPublicKey(input.Name) {
 			fields["name"] = []string{"Use a valid Check name."}
 		}
-		if input.Type != "http" && input.Type != "tcp" && input.Type != "dns" {
-			fields["type"] = []string{"Use http, tcp or dns."}
+		if input.VerificationObjective != "" {
+			if input.Metadata == nil {
+				input.Metadata = map[string]string{}
+			}
+			if existing := input.Metadata[healthsvc.ObjectiveKey]; existing != "" && existing != input.VerificationObjective {
+				publicError(w, 400, "validation_failed", "Use one verification objective.", nil)
+				return
+			}
+			input.Metadata[healthsvc.ObjectiveKey] = input.VerificationObjective
+		}
+		if err := healthsvc.ValidateConfiguration(typ, input.Metadata); err != nil {
+			fields["metadata"] = []string{err.Error()}
+		}
+		if err := healthsvc.ValidateAnnotations(input.Description, input.Tags); err != nil {
+			fields["description"] = []string{err.Error()}
 		}
 		if !validPublicKey(input.Endpoint) {
 			fields["endpoint"] = []string{"An active Endpoint name is required."}
@@ -127,6 +155,12 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 		if input.Enabled != nil {
 			enabled = *input.Enabled
 		}
+		input.Metadata = healthsvc.ConfigureNewCheck(typ, input.Metadata)
+		proposed := &v1.HealthCheck{Type: typ, InstanceId: instanceID, EndpointId: endpointID, Metadata: input.Metadata}
+		if err := validateHealthTransport(r.Context(), repo, a.healthExecutor, proposed); err != nil {
+			publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
+			return
+		}
 		_, err = repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
 		if err != nil {
 			publicStorageError(w, err)
@@ -159,7 +193,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		enabled := check.Enabled
-		items = append(items, publicHealthCheck{Name: check.Name, Endpoint: endpoint, Type: strings.ToLower(strings.TrimPrefix(check.Type.String(), "HEALTH_CHECK_TYPE_")), Enabled: &enabled, IntervalSeconds: check.IntervalSeconds, TimeoutSeconds: check.TimeoutSeconds, FailuresBeforeUnhealthy: check.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: check.SuccessesBeforeHealthy, Description: check.Description, Tags: check.Tags, Metadata: check.Metadata})
+		items = append(items, publicHealthCheck{VerificationObjective: check.Metadata[healthsvc.ObjectiveKey], Name: check.Name, Endpoint: endpoint, Type: strings.ToLower(strings.TrimPrefix(check.Type.String(), "HEALTH_CHECK_TYPE_")), Enabled: &enabled, IntervalSeconds: check.IntervalSeconds, TimeoutSeconds: check.TimeoutSeconds, FailuresBeforeUnhealthy: check.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: check.SuccessesBeforeHealthy, Description: check.Description, Tags: check.Tags, Metadata: check.Metadata})
 	}
 	writeJSON(w, 200, map[string]any{"checks": items, "nextPageToken": next})
 }

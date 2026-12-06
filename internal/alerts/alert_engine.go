@@ -18,7 +18,7 @@ type Engine struct {
 
 func NewEngine(repo *storage.AlertRepository, sender *Sender) *Engine {
 	if sender == nil {
-		sender = NewSender(nil)
+		sender = &Sender{}
 	}
 	return &Engine{repo: repo, sender: sender, sleep: sleepContext}
 }
@@ -44,10 +44,8 @@ func (e *Engine) ProcessIncident(ctx context.Context, incident *registryv1.Incid
 
 func (e *Engine) sendWithRetry(ctx context.Context, channel *registryv1.NotificationChannel, policy *registryv1.AlertPolicy, incident *registryv1.Incident, notificationType string, at time.Time) error {
 	maxAttempts := retryPolicyInt(channel.GetRetryPolicy(), "max_attempts", 1)
-	backoff := time.Duration(retryPolicyInt(channel.GetRetryPolicy(), "backoff_ms", 500)) * time.Millisecond
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
+	maxAttempts = min(5, max(1, maxAttempts))
+	backoff := time.Duration(min(2000, max(1, retryPolicyInt(channel.GetRetryPolicy(), "backoff_ms", 500)))) * time.Millisecond
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		result := e.sender.Send(ctx, channel, Notification{

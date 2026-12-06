@@ -41,7 +41,7 @@ setup:
 
 dev:
 	@echo "Starting Alauda development with PostgreSQL..."
-	@if command -v pwsh >/dev/null 2>&1; then pwsh -NoProfile -File scripts/run-app.ps1 -DatabaseProvider postgres; else powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-app.ps1 -DatabaseProvider postgres; fi
+	@if command -v pwsh >/dev/null 2>&1; then pwsh -NoProfile -File scripts/run-app.ps1; else powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-app.ps1; fi
 
 dev-server:
 	@echo "Starting registry server with hot reload..."
@@ -130,7 +130,7 @@ docker-push:
 
 docker-run:
 	@echo "Running Docker container..."
-	docker run -p 9700:9700 -v ${PWD}/data:/data -e ALAUDA_STORAGE_PROVIDER=sqlite -e ALAUDA_DATABASE_URL=/data/alauda.db service-registry:latest
+	docker run -p 9700:9700 -v ${PWD}/data:/data service-registry:latest
 
 # Database Migrations
 
@@ -150,7 +150,6 @@ clean:
 	rm -rf gen/
 	rm -f coverage.out coverage.html
 	rm -f .artifacts/coverage.out .artifacts/coverage.txt .artifacts/coverage-summary.txt .artifacts/coverage.html
-	rm -f *.db *.db-shm *.db-wal
 	@echo "Cleanup complete"
 
 distclean: clean

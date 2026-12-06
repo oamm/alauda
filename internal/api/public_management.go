@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -56,8 +57,13 @@ type publicBootstrap struct {
 	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
+type publicServiceCreateInput struct {
+	publicBootstrap
+	CategoryID *string `json:"categoryId,omitempty"`
+}
+
 func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request) {
-	var input publicBootstrap
+	var input publicServiceCreateInput
 	if !decodePublic(w, r, &input) {
 		return
 	}
@@ -68,15 +74,22 @@ func (a *publicContractAPI) createService(w http.ResponseWriter, r *http.Request
 	if input.DisplayName == "" {
 		input.DisplayName = input.Name
 	}
-	item, err := a.services.Create(r.Context(), &v1.CreateServiceRequest{Name: input.Name, DisplayName: input.DisplayName, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
-	if err != nil {
-		publicStorageError(w, err)
+	if err := authorizeCategoryChoice(r.Context(), input.CategoryID); err != nil {
+		categoryError(w, err)
 		return
 	}
-	writeJSON(w, 201, publicServiceData(item))
+	item, err := a.services.Create(categoryContext(r.Context()), &v1.CreateServiceRequest{Name: input.Name, DisplayName: input.DisplayName, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata, CategoryId: input.CategoryID})
+	if err != nil {
+		categoryError(w, err)
+		return
+	}
+	data := publicServiceData(item)
+	data["discoveryInsights"] = insightsJSON(a.insights, discovery.Activity{}, time.Now().UTC())
+	writeJSON(w, 201, data)
 }
 func publicServiceData(item *v1.Service) map[string]any {
-	return map[string]any{"name": item.Name, "displayName": item.DisplayName, "description": item.Description, "tags": item.Tags, "metadata": item.Metadata, "id": item.Id, "healthStatus": "Unknown"}
+	return map[string]any{"name": item.Name, "displayName": item.DisplayName, "description": item.Description, "tags": item.Tags, "metadata": item.Metadata, "id": item.Id, "healthStatus": "Unknown",
+		"categoryId": item.CategoryId, "category": map[string]string{"id": item.Category.GetId(), "key": item.Category.GetKey(), "name": item.Category.GetName(), "iconKey": item.Category.GetIconKey(), "colorKey": item.Category.GetColorKey()}}
 }
 
 func (a *publicContractAPI) managementContext(w http.ResponseWriter, r *http.Request, key string) (*v1.Service, *v1.Environment, bool) {
@@ -136,6 +149,14 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 		}
 		data := publicServiceData(svc)
 		data["healthStatus"] = healthOrUnknown(snapshot.Services[svc.Id])
+		summary, err := a.services.ConsumerSummary(r.Context(), svc.Id, env.Id)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		insight := insightsJSON(a.insights, summary.Activity, time.Now().UTC())
+		insight.ConsumerInsights = consumerInsights(a.insights, summary)
+		data["discoveryInsights"] = insight
 		writeJSON(w, 200, data)
 		return
 	}

@@ -1,0 +1,198 @@
+
+.alauda-entity-details {
+  container: entity-detail / inline-size;
+}
+
+.alauda-entity-header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--detail-related-gap);
+  min-height: var(--detail-header-min);
+  padding: var(--space-3) var(--detail-padding);
+  border-bottom: var(--border-size) solid var(--border);
+  border-start-start-radius: calc(var(--radius-panel) - var(--border-size));
+  border-start-end-radius: calc(var(--radius-panel) - var(--border-size));
+  background: var(--surface);
+}
+.alauda-entity-icon {
+  flex: none;
+  width: var(--detail-entity-icon);
+  height: var(--detail-entity-icon);
+  margin-top: calc((var(--detail-action-control) - var(--detail-entity-icon)) / 2);
+  color: var(--accent);
+}
+.alauda-entity-heading {
+  flex: 1;
+  min-width: 0;
+}
+.alauda-entity-title,
+.alauda-entity-actions {
+  display: flex;
+  align-items: center;
+}
+.alauda-entity-title {
+  gap: var(--space-3);
+  min-height: var(--detail-action-control);
+}
+.alauda-entity-title h2 {
+  min-width: 0;
+  margin: 0;
+  font: var(--type-detail-entity);
+}
+.alauda-entity-title h2:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+.alauda-entity-title .alauda-status {
+  flex: none;
+  max-width: 50%;
+}
+.alauda-entity-description,
+.alauda-entity-meta {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+.alauda-entity-description {
+  color: var(--text-secondary);
+  font: var(--type-detail-description);
+}
+.alauda-entity-meta {
+  color: var(--text-muted);
+  font: var(--type-meta);
+}
+.alauda-entity-actions {
+  flex: none;
+  gap: var(--detail-related-gap);
+}
+.alauda-entity-actions .alauda-icon-button[data-size],
+.alauda-dialog[data-density="compact"] .alauda-dialog-close.alauda-icon-button[data-size] {
+  width: var(--detail-action-control);
+  height: var(--detail-action-control);
+  min-width: var(--detail-action-control);
+  min-height: var(--detail-action-control);
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-badge {
+  height: var(--detail-badge-height);
+  min-height: var(--detail-badge-height);
+  padding-block: 0;
+}
+
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-tablist .tab-trigger {
+  min-height: var(--detail-tab-height);
+  padding: 0 var(--space-3);
+  font: var(--type-detail-control);
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-tablist .tab-trigger.active {
+  font-weight: 600;
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-section-header h3,
+.alauda-entity-details .alauda-section-heading h2 {
+  font: var(--type-detail-section);
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-section-divided {
+  padding-top: var(--detail-section-gap);
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-button[data-size]:not(.alauda-icon-button, [aria-expanded]) {
+  min-height: var(--detail-control-height);
+  height: var(--detail-control-height);
+}
+:is(.alauda-entity-details, .alauda-dialog[data-density="compact"]) .alauda-button > svg,
+.alauda-event-details > summary > svg {
+  width: var(--detail-action-icon);
+  height: var(--detail-action-icon);
+}
+
+.alauda-dialog[data-density="compact"] > :is(.alauda-dialog-header, .alauda-dialog-footer),
+.alauda-dialog[data-density="compact"] .alauda-dialog-body {
+  padding: var(--detail-padding);
+}
+.alauda-dialog[data-density="compact"] > .alauda-dialog-header {
+  padding-block: var(--space-3);
+  padding-inline-end: calc(var(--space-3) + var(--detail-action-control) + var(--space-2));
+}
+.alauda-detail-dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--detail-related-gap);
+}
+.alauda-detail-dialog-heading > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.alauda-detail-dialog-heading > .alauda-status {
+  flex-shrink: 0;
+}
+.alauda-dialog[data-density="compact"] :is(.alauda-dialog-header, .alauda-detail-dialog-heading > div) > h2 {
+  margin-block: 0;
+  font: var(--type-detail-entity);
+}
+.alauda-dialog[data-density="compact"] .alauda-dialog-header h2 + p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font: var(--type-detail-description);
+}
+.alauda-dialog[data-density="compact"] .alauda-dialog-body {
+  overflow-wrap: anywhere;
+}
+.alauda-dialog[data-density="compact"] .alauda-detail-text-link.alauda-button[data-size] {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.alauda-detail-stack {
+  display: grid;
+  gap: var(--detail-section-gap);
+}
+.alauda-detail-subsection {
+  font: var(--type-detail-subsection);
+}
+.alauda-event-details p {
+  font: var(--type-table-cell);
+  margin-top: var(--detail-related-gap);
+}
+
+/* Keep the default presentation for legacy callers that have no density variant. */
+.alauda-empty-state[data-variant="page"],
+.alauda-section-content > .alauda-empty-state[data-variant="page"] {
+  justify-items: center;
+  padding: var(--space-6);
+  text-align: center;
+}
+.alauda-empty-state[data-variant="page"] h3 {
+  font: var(--type-empty-page);
+}
+.alauda-empty-state[data-variant="section"],
+.alauda-section-content > .alauda-empty-state[data-variant="section"] {
+  padding: var(--detail-padding);
+}
+.alauda-empty-state[data-variant="section"] h3 {
+  font: var(--type-empty-section);
+}
+.alauda-empty-state[data-variant] p {
+  font: var(--type-table-cell);
+}
+.alauda-empty-state[data-variant="page"] > svg {
+  width: var(--space-6);
+  height: var(--space-6);
+}
+.alauda-empty-state[data-variant="section"] > svg {
+  width: var(--detail-section-empty-icon);
+  height: var(--detail-section-empty-icon);
+}
+.alauda-empty-state-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--detail-related-gap);
+  margin: 0;
+  padding-block: var(--space-2);
+  color: var(--text-secondary);
+  font: var(--type-table-cell);
+}
+.alauda-empty-state-inline > svg {
+  flex: none;
+  width: var(--detail-action-icon);
+  height: var(--detail-action-icon);
+  margin-top: var(--detail-inline-icon-offset);
+}

@@ -14,24 +14,26 @@ const maxRequestBodyBytes int64 = 1 << 20
 
 func hardeningMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		startedAt := time.Now()
-		ctx, span := otel.Tracer("service-registry/api").Start(r.Context(), r.Method+" "+r.URL.Path)
+		ctx, span := otel.Tracer("service-registry/api").Start(r.Context(), "registry.request")
 		defer span.End()
 		r = r.WithContext(ctx)
 		rec := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				slog.Error("Request panic", slog.Any("panic", recovered), slog.String("path", r.URL.Path))
+				slog.Error("Request handler panicked", slog.String("method", r.Method))
 				http.Error(rec, "internal server error", http.StatusInternalServerError)
 			}
 			span.SetAttributes(
 				attribute.String("http.method", r.Method),
-				attribute.String("http.route", r.URL.Path),
+
 				attribute.Int("http.status_code", rec.statusCode),
 			)
 			slog.Info("Request completed",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+
 				slog.Int("status", rec.statusCode),
 				slog.Duration("duration", time.Since(startedAt)),
 			)

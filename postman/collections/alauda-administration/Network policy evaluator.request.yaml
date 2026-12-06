@@ -1,0 +1,24 @@
+$kind: http-request
+name: Evaluate an unlisted destination
+order: 1000
+method: POST
+url: '{{baseUrl}}/api/v1/security/network-policies/evaluate'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |
+    {"host":"192.0.2.1","port":5432,"protocol":"postgres","environmentId":"*","serviceId":"*","executionSource":"Core"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The policy endpoint returned a decision", () => pm.response.to.have.status(200));
+      pm.test("An unlisted address is denied on an isolated installation", () => {
+        const decision = pm.response.json();
+        pm.expect(decision.decision).to.equal("Denied");
+        pm.expect(decision.reasonCode).to.equal("NoMatchingAllowRule");
+      });
+      pm.test("Evaluation did not test connectivity", () => {
+        pm.expect(pm.response.json().networkConnectivity).to.equal("NotTested");
+      });

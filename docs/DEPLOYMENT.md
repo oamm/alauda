@@ -1,26 +1,33 @@
 # Deployment Guide
 
-## Production Startup
+## Deployment options
 
-```powershell
-$env:REGISTRY_CONFIG="config.production.yaml"
-registry server
-```
+Run the verified versioned `oamm/alauda` image as a standalone Docker container with a persistent volume at `/data`. Supply Core configuration and TLS files as read-only mounts. [Standalone Docker](DOCKER.md)
 
-Use `server.devMode: false`. Production API resources are protected by default. On the first start, Alauda creates the `root` administrator and writes a one-time temporary credential to `auth.bootstrapCredentialPath` (default `./data/bootstrap-admin-credential`) with restrictive permissions. Retrieve that file once, sign in, and change the password. The credential is never regenerated or printed on later restarts.
+An existing Compose deployment can reference the published image and retain its volumes and runtime settings. The `run-app.ps1` script and building with the repository's base Compose file are development workflows. [Development setup](DEVELOPMENT.md)
+
+For native deployment, start `registry server` with `REGISTRY_CONFIG` pointing to the authorized configuration file. Build the web assets into the server binary when distributing the console.
+
+Keep `server.devMode: false`. On the first startup, Core creates the `root` administrator and writes a one-time credential to `auth.bootstrapCredentialPath`. Retrieve it through authorized access and change the password at first sign-in.
+
+## Upgrades
+
+Record the current version, image digest, database engine, volumes and settings. Back up and restore into an isolated target before proceeding. Stop writers, start Core with the same storage configuration, and allow its migrations to complete. Verify readiness, version, permissions, history and agent health. Consult the [release notes](../CHANGELOG.md) before rolling back a migrated database.
+
+See [Agent operations](AGENT.md) for distributed checks and [Agent identity](AGENT_IDENTITY.md) for certificate trust, renewal, and custody.
 
 ## Health And Metrics
 
-| Endpoint   | Purpose                                |
-| ---------- | -------------------------------------- |
-| `/healthz` | Process liveness                       |
-| `/readyz`  | Database readiness                     |
-| `/version` | Binary version metadata; authenticated |
-| `/metrics` | Prometheus text metrics; authenticated |
+| Endpoint   | Purpose                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| `/healthz` | Process liveness                                                                                      |
+| `/readyz`  | Database readiness                                                                                    |
+| `/version` | Running Core version, channel, and available build metadata. Requires authentication with read scope. |
+| `/metrics` | Prometheus text metrics; requires unrestricted environment scope and `metrics.read`                   |
 
 ## Storage Providers
 
-PostgreSQL is recommended for production clusters, multiple Alauda replicas, HA, and higher write concurrency. SQLite supports local and single-node deployments with low or moderate write volume. See [Storage Providers](STORAGE.md) for configuration and limitations.
+Select PostgreSQL explicitly for multiple Alauda replicas, HA and higher write concurrency. Use a reachable connection URL with `sslmode=verify-full`. SQLite is the default and supports single-instance deployments on a local filesystem with low or moderate write volume. Persist its data directory, restrict access to the Core identity and keep the database file dedicated to one instance. See [Storage Providers](STORAGE.md) for configuration and limitations.
 
 ## SQLite Backups
 
@@ -35,7 +42,7 @@ Recommended schedule:
 
 ## Retention
 
-Detailed health results are pruned on startup using `health.resultRetentionHours`. Audit logs are retained indefinitely. Events, incidents, and availability history are retained for operational history and should be archived externally before manual cleanup.
+Historical cleanup is configured in Settings and starts paused. The scheduler applies persisted retention policies in bounded batches, and audit logs remain protected. See [Network security and data retention](ADMINISTRATION.md) for migration and recovery.
 
 ## Security Checklist
 

@@ -1,20 +1,24 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
+
+	"github.com/company/service-registry/internal/health"
 	"strconv"
 	"time"
 )
 
 type publicHealthResult struct {
-	Check      string `json:"check"`
-	Instance   string `json:"instance"`
-	Endpoint   string `json:"endpoint"`
-	Timestamp  string `json:"timestamp"`
-	Success    bool   `json:"success"`
-	LatencyMS  int32  `json:"latencyMs"`
-	StatusCode int32  `json:"statusCode"`
-	ErrorType  string `json:"errorType"`
+	Evidence   *health.Evidence `json:"evidence,omitempty"`
+	Check      string           `json:"check"`
+	Instance   string           `json:"instance"`
+	Endpoint   string           `json:"endpoint"`
+	Timestamp  string           `json:"timestamp"`
+	Success    bool             `json:"success"`
+	LatencyMS  int32            `json:"latencyMs"`
+	StatusCode int32            `json:"statusCode"`
+	ErrorType  string           `json:"errorType"`
 }
 
 func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request, key string) {
@@ -30,7 +34,7 @@ func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	q := `SELECT hc.name,i.name,COALESCE(e.name,''),h.timestamp,h.success,COALESCE(h.latency_ms,0),COALESCE(h.status_code,0),COALESCE(h.error_type,'') FROM health_results h JOIN health_checks hc ON hc.id=h.health_check_id JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id LEFT JOIN endpoints e ON e.id=hc.endpoint_id WHERE d.service_id=? AND d.environment_id=?`
+	q := `SELECT hc.name,i.name,COALESCE(e.name,''),h.timestamp,h.success,COALESCE(h.latency_ms,0),COALESCE(h.status_code,0),COALESCE(h.error_type,''),h.metadata FROM health_results h JOIN health_checks hc ON hc.id=h.health_check_id JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id LEFT JOIN endpoints e ON e.id=hc.endpoint_id WHERE d.service_id=? AND d.environment_id=?`
 	args := []any{svc.Id, env.Id}
 	for _, filter := range []struct{ name, clause string }{{"instance", " AND i.name=?"}, {"endpoint", " AND e.name=?"}, {"check", " AND hc.name=?"}} {
 		if value := r.URL.Query().Get(filter.name); value != "" {
@@ -60,7 +64,8 @@ func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request
 	items := []publicHealthResult{}
 	for rows.Next() {
 		var item publicHealthResult
-		if err = rows.Scan(&item.Check, &item.Instance, &item.Endpoint, &item.Timestamp, &item.Success, &item.LatencyMS, &item.StatusCode, &item.ErrorType); err != nil {
+		var rawMetadata string
+		if err = rows.Scan(&item.Check, &item.Instance, &item.Endpoint, &item.Timestamp, &item.Success, &item.LatencyMS, &item.StatusCode, &item.ErrorType, &rawMetadata); err != nil {
 			publicStorageError(w, err)
 			return
 		}
@@ -70,6 +75,10 @@ func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request
 			return
 		}
 		item.Timestamp = parsed.UTC().Format(time.RFC3339Nano)
+		var metadata map[string]string
+		if json.Unmarshal([]byte(rawMetadata), &metadata) == nil {
+			item.Evidence = health.EvidenceFromMetadata(metadata)
+		}
 		items = append(items, item)
 	}
 	if err = rows.Err(); err != nil {

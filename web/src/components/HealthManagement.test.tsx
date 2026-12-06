@@ -1,3 +1,4 @@
+import { WorkspaceShell } from "../test/WorkspaceShell";
 import {
   act,
   fireEvent,
@@ -9,7 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import axe from "axe-core";
 import { HealthResultsPage } from "./HealthResultsPage";
-import { HealthCheckForm } from "./HealthCheckForm";
+import { HealthCheckDialog, HealthCheckForm } from "./HealthCheckForm";
 import type {
   HealthCheck,
   HealthResultRecord,
@@ -87,6 +88,164 @@ const response = (value: unknown, status = 200) =>
     status,
     headers: { "Content-Type": "application/json" },
   });
+const mutations = () =>
+  vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
+
+function diagnosticPreview(
+  reasonCode: string,
+  executionStatus: string,
+  target = "192.168.0.109",
+) {
+  return {
+    status: executionStatus === "Passed" ? "Healthy" : "Unknown",
+    reasonCode,
+    executionSource: "Core",
+    verificationLevel: "None",
+    durationMs: 1,
+    diagnostics: {
+      healthStatus: executionStatus === "Passed" ? "Healthy" : "Unknown",
+      executionStatus,
+      reasonCode,
+      message: "Bounded detail.",
+      target: { host: target, port: 5432 },
+      executionSource: { type: "Core", name: "Alauda Core" },
+      networkReachability: "NotVerified",
+      verificationLevel: "None",
+      durationMs: 1,
+      networkLatencyMs: null,
+      stages: [
+        { name: "SecurityPolicy", status: "Denied" },
+        { name: "TcpConnectivity", status: "NotExecuted" },
+      ],
+      policy: {
+        decision: "Denied",
+        reasonCode: "NoMatchingAllowRule",
+        setting: "health.allowedNetworks",
+      },
+      checkedAt: "2026-12-04T20:00:00Z",
+      recommendedActionCode: "ReviewEffectivePolicy",
+      executionId: "test-result-1",
+    },
+  };
+}
+
+describe("Health check dialog", () => {
+  it("protects edits from backdrop and Escape and confirms Cancel and X", async () => {
+    const close = vi.fn();
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={close}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit health check" });
+    fireEvent.pointerDown(document.querySelector(".alauda-dialog-overlay")!);
+    expect(close).not.toHaveBeenCalled();
+    const interval = within(dialog).getByLabelText("Interval (seconds)");
+    fireEvent.change(interval, { target: { value: "31" } });
+    fireEvent.keyDown(interval, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Discard unsaved changes?" }),
+    ).not.toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Discard unsaved changes?",
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Continue editing" }),
+    );
+    expect(interval).toHaveValue(31);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Close dialog" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard changes" }),
+    );
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a policy result separate from edits and marks it stale only when effective settings change", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      input.toString().endsWith("/health/providers")
+        ? response({ providers: [] })
+        : response(diagnosticPreview("PolicyDenied", "Blocked")),
+    );
+    const close = vi.fn();
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={close}
+      />,
+    );
+    expect(screen.getByText("No test executed")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    expect(
+      await screen.findByText("Connection blocked by security policy"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Network reachability could not be determined/),
+    ).toBeVisible();
+    expect(screen.getByText("Not measured")).toBeVisible();
+    expect(
+      screen.getByText("Technical details").parentElement,
+    ).not.toHaveAttribute("open");
+    expect(mutations()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(close).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText("Timeout (seconds)"), {
+      target: { value: "5" },
+    });
+    expect(screen.getByText("Stale")).toBeVisible();
+    expect(screen.getByText(/Configuration changed/)).toBeVisible();
+  });
+
+  it("ignores a canceled response even if it resolves after a later test", async () => {
+    const replies: ((value: Response) => void)[] = [];
+    vi.mocked(fetch).mockImplementation((input) =>
+      input.toString().endsWith("/health/providers")
+        ? Promise.resolve(response({ providers: [] }))
+        : new Promise((resolve) => replies.push(resolve)),
+    );
+    render(
+      <HealthCheckDialog
+        {...context}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    expect(screen.getByText("Running")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel test" }));
+    expect(mutations()[0][1]?.signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    await act(async () =>
+      replies[1](
+        response(
+          diagnosticPreview("ConnectionTimeout", "Failed", "new.example"),
+        ),
+      ),
+    );
+    expect(screen.getByText("Connection timed out")).toBeVisible();
+    await act(async () =>
+      replies[0](
+        response(diagnosticPreview("PolicyDenied", "Blocked", "old.example")),
+      ),
+    );
+    expect(
+      screen.queryByText("Connection blocked by security policy"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("new.example:5432", { selector: "dd" }),
+    ).toBeVisible();
+  });
+});
 
 beforeEach(() => {
   window.history.replaceState({}, "", "/health/results");
@@ -113,6 +272,8 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.removeItem("alauda.time-zone");
   vi.unstubAllGlobals();
   window.history.replaceState({}, "", "/dashboard");
 });
@@ -130,6 +291,11 @@ describe("Health result history", () => {
     ).toHaveAttribute("data-expanded", "true");
   });
   it("queries every filter on the server and keeps dates/shareable state in the URL", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?from=2026-10-01T10:00:00Z&to=2026-10-08T10:00:00Z",
+    );
     render(<HealthResultsPage {...context} onBack={vi.fn()} />);
     await screen.findByRole("table", { name: "Health result history" });
     for (const [label, value] of [
@@ -145,12 +311,6 @@ describe("Health result history", () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     fireEvent.change(screen.getByLabelText("Port"), {
       target: { value: "8080" },
-    });
-    fireEvent.change(screen.getByLabelText("From"), {
-      target: { value: "2026-10-01T10:00" },
-    });
-    fireEvent.change(screen.getByLabelText("To"), {
-      target: { value: "2026-10-08T10:00" },
     });
     await waitFor(() => {
       const url = new URL(
@@ -169,8 +329,8 @@ describe("Health result history", () => {
         status: "unhealthy",
         type: "HEALTH_CHECK_TYPE_HTTP",
         sort: "oldest",
-        from: new Date("2026-10-01T10:00").toISOString(),
-        to: new Date("2026-10-08T10:00").toISOString(),
+        from: "2026-10-01T10:00:00.000Z",
+        to: "2026-10-08T10:00:00.000Z",
       });
     });
     expect(new URLSearchParams(window.location.search).get("from")).toMatch(
@@ -179,6 +339,83 @@ describe("Health result history", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
     expect(window.location.search).toBe("");
     await screen.findByRole("table", { name: "Health result history" });
+  });
+  it("applies one relative query, preserves the environment, and reanchors on refresh", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?status=healthy&pageToken=25",
+    );
+    const props = { ...context, onBack: vi.fn(), environmentId: "env1" };
+    const { rerender } = render(<HealthResultsPage {...props} />);
+    await screen.findByRole("table", { name: "Health result history" });
+    const calls = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(
+          ([url]) => new URL(String(url), location.origin).searchParams,
+        );
+    const before = calls().length;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Time range: All time" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Last 24 hours" }),
+    );
+    await screen.findByRole("table", { name: "Health result history" });
+    expect(calls()).toHaveLength(before + 1);
+    expect(new URLSearchParams(location.search).get("timeRange")).toBe("24h");
+    const [last] = calls().slice(-1);
+    expect(last.get("timeRange")).toBeNull();
+    expect(last.get("pageToken")).toBeNull();
+    expect(last.get("environmentId")).toBe("env1");
+    expect(last.get("status")).toBe("healthy");
+    expect(Date.parse(last.get("to")!) - Date.parse(last.get("from")!)).toBe(
+      86400000,
+    );
+    const next = new Date(Date.parse(last.get("to")!) + 3600000);
+    vi.setSystemTime(next);
+    try {
+      rerender(<HealthResultsPage {...props} refreshRevision={1} />);
+      await waitFor(() =>
+        expect(calls().slice(-1)[0]?.get("to")).toBe(next.toISOString()),
+      );
+    } finally {
+      vi.setSystemTime(vi.getRealSystemTime());
+    }
+  });
+
+  it("keeps absolute edits local until apply and cancels without querying", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/health/results?from=2026-10-01T10:00:45Z&to=2026-10-08T10:00:00Z&timeZone=utc",
+    );
+    render(<HealthResultsPage {...context} onBack={vi.fn()} />);
+    await screen.findByRole("table", { name: "Health result history" });
+    const trigger = screen.getByRole("button", {
+      name: /Time range:.*10:00:45/,
+    });
+    const before = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText("Time zone"), {
+      target: { value: "local" },
+    });
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(new URLSearchParams(location.search).get("timeZone")).toBe("utc");
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText("Time zone"), {
+      target: { value: "local" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply range" }));
+    await waitFor(() =>
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(before + 1),
+    );
+    const params = new URLSearchParams(location.search);
+    expect(params.get("from")).toBe("2026-10-01T10:00:45.000Z");
+    expect(params.get("to")).toBe("2026-10-08T10:00:00.000Z");
+    expect(localStorage.getItem("alauda.time-zone")).toBe("local");
   });
   it("restores filters on entry and browser navigation, uses bounded server pages", async () => {
     window.history.replaceState(
@@ -207,7 +444,9 @@ describe("Health result history", () => {
   });
   it("provides structured result details and an accessible compact filter/table surface", async () => {
     const { container } = render(
-      <HealthResultsPage {...context} onBack={vi.fn()} />,
+      <WorkspaceShell view="health" context="Results">
+        <HealthResultsPage {...context} onBack={vi.fn()} />
+      </WorkspaceShell>,
     );
     const table = await screen.findByRole("table", {
       name: "Health result history",
@@ -258,6 +497,114 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it("shows the TLS floor, restricts weak modes, and reveals trust only for verification modes", async () => {
+    vi.mocked(fetch).mockImplementation(async () => response({
+      minimumTLSMode: "require",
+      providers: [{
+        id: "postgres",
+        type: "HEALTH_CHECK_TYPE_POSTGRES",
+        name: "PostgreSQL",
+        category: "Databases",
+        verificationLevel: "Protocol",
+        defaultVerificationObjective: "ProtocolAvailability",
+        verificationObjectives: ["NetworkReachability", "SecureConnectivity", "ProtocolAvailability"],
+        fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }],
+      }],
+    }));
+    render(<HealthCheckForm {...context} initialInstanceId="i1" onSaved={vi.fn()} onCancel={vi.fn()} />);
+    await screen.findByRole("option", { name: "PostgreSQL" });
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
+    const mode = await screen.findByLabelText("TLS mode");
+    expect(mode).toHaveValue("verify-full");
+    expect(screen.getByRole("option", { name: "Disabled (restricted)" })).toBeDisabled();
+    expect(screen.getByText("Effective policy: Required minimum")).toBeVisible();
+    expect(screen.getByText("Certificate authority")).toBeVisible();
+    fireEvent.change(mode, { target: { value: "require" } });
+    expect(screen.queryByText("Certificate authority")).not.toBeInTheDocument();
+    expect(screen.getByText(/Full server identity verification is not guaranteed/)).toBeVisible();
+  });
+
+  it("renders provider-specific controls and tests settings without saving a check", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = input.toString();
+      if (url.endsWith("/health/providers")) {
+        const base = {
+          intervalSeconds: 30,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+          recoveryThreshold: 2,
+        };
+        return response({
+          providers: [
+            {
+              ...base,
+              id: "http",
+              type: "HEALTH_CHECK_TYPE_HTTP",
+              name: "REST API",
+              category: "Applications",
+              fields: [],
+            },
+            {
+              ...base,
+              id: "tcp",
+              type: "HEALTH_CHECK_TYPE_TCP",
+              name: "Custom TCP",
+              category: "Network & Security",
+              suggestedName: "tcp-ready",
+              fields: [],
+            },
+            {
+              ...base,
+              id: "redis",
+              type: "HEALTH_CHECK_TYPE_REDIS",
+              name: "Redis",
+              category: "Databases",
+              suggestedName: "redis-ready",
+              fields: [
+                {
+                  key: "tls",
+                  label: "Transport security",
+                  options: ["true", "false"],
+                  default: "true",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return response({
+        status: "Unknown",
+        reasonCode: "AuthenticationRequired",
+        executionSource: "Core",
+        verificationLevel: "Protocol",
+        durationMs: 3,
+        message: "The server requires authentication.",
+      });
+    });
+    const onSaved = vi.fn();
+    render(
+      <HealthCheckForm
+        {...context}
+        initialInstanceId="i1"
+        onSaved={onSaved}
+        onCancel={vi.fn()}
+      />,
+    );
+    await screen.findByRole("option", { name: "Redis" });
+    const type = screen.getByLabelText("Type");
+    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_TCP" } });
+    expect(screen.queryByLabelText("Path")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Expected status")).not.toBeInTheDocument();
+    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_REDIS" } });
+    expect(screen.getByLabelText("Transport security")).toHaveValue("true");
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    await screen.findByText(/Unknown · AuthenticationRequired/);
+    expect(mutations()).toHaveLength(1);
+    expect(mutations()[0][0].toString()).toContain("/health/test/run");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
   it("edits mutable settings on an existing unsupported-executor type without rewriting its configuration", async () => {
     const onSaved = vi.fn();
     render(
@@ -273,9 +620,9 @@ describe("Canonical health-check editor", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(
-      JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)),
-    ).not.toHaveProperty("type");
+    expect(JSON.parse(String(mutations()[0][1]?.body))).not.toHaveProperty(
+      "type",
+    );
   });
   it("keeps the shared form labeled and accessible in a scoped surface", async () => {
     const { container } = render(
@@ -324,9 +671,7 @@ describe("Canonical health-check editor", () => {
         screen.getByRole("button", { name: "Create health check" }),
       );
       await waitFor(() => expect(onSaved).toHaveBeenCalled());
-      expect(
-        JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)),
-      ).toMatchObject({
+      expect(JSON.parse(String(mutations()[0][1]?.body))).toMatchObject({
         instanceId: "i1",
         endpointId: "e1",
         name: "readiness",
@@ -356,7 +701,7 @@ describe("Canonical health-check editor", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    const payload = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    const payload = JSON.parse(String(mutations()[0][1]?.body));
     expect(payload).toMatchObject({ id: "c1", intervalSeconds: 30 });
     expect(payload).not.toHaveProperty("instanceId");
     expect(payload).not.toHaveProperty("metadata");
@@ -382,7 +727,7 @@ describe("Canonical health-check editor", () => {
         .closest("form")!,
     );
     expect(screen.getByText("Check name is required.")).toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(mutations()).toHaveLength(0);
     fireEvent.change(screen.getByLabelText("Check name"), {
       target: { value: "ready" },
     });
@@ -393,7 +738,7 @@ describe("Canonical health-check editor", () => {
       "A check with this name already exists on this instance.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mutations()).toHaveLength(2));
     expect(
       healthCheckSchema.safeParse(
         healthCheckDefaults({ instanceId: "i1", expectedStatus: "599-200" }),
@@ -423,15 +768,16 @@ describe("Canonical health-check editor", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Create health check" }),
     );
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mutations()).toHaveLength(1);
   });
   it("disables target selection while saving", async () => {
     let resolve!: (value: Response) => void;
-    vi.mocked(fetch).mockImplementation(
-      () =>
-        new Promise((r) => {
-          resolve = r;
-        }),
+    vi.mocked(fetch).mockImplementation((input) =>
+      input.toString().endsWith("/health/providers")
+        ? Promise.resolve(response({ providers: [] }))
+        : new Promise((r) => {
+            resolve = r;
+          }),
     );
     render(
       <HealthCheckForm

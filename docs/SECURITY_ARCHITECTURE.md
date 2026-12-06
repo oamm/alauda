@@ -1,0 +1,71 @@
+# Core boundaries and authorization
+
+The deployed Core is a Go modular monolith. The React management UI and the separate .NET consumer SDK call the same registry. REST and Connect share storage and the health executor. Package boundaries help review code. Core's HTTP handlers, scheduler, database client and development credential resolver share one process identity and address space.
+
+| Plane | Code and durable state | Authority |
+| --- | --- | --- |
+| Management | `web/src`, `internal/api`, `registryctl` | UI and CLI submit requests. Middleware authenticates each protected operation. Handlers resolve resource IDs. |
+| Control | `internal/discovery`, registry repositories, health and retention workers | Registration changes discovery metadata. Scheduling selects existing checks. Registration grants no outbound permission. |
+| Security | `internal/auth`, `internal/address`, `internal/health/network_policy.go`, deployment configuration and credential bindings | Key, session, deployment and scope checks run server-side. A denied operation stops before delivery. |
+| Execution | `internal/health`, `internal/secrets`, `internal/alerts` | Core runs fixed protocol operations. The development-only adapter resolves individual secrets. The optional Linux agent authenticates to a dedicated polling API and invokes the existing one-shot executor for its locally installed TCP/TLS definition. |
+| Data | SQLite or PostgreSQL via `internal/storage` | Inventory, provenance, rollups, audit and retention share the database. Production PostgreSQL uses a verified server identity. Local DB administrators remain trusted. |
+
+## Identities and Registry writes
+
+Human sessions and personal API tokens are tied to a live user. Application keys have separate scopes, expiry, disablement and optional environment assignments. Opaque bearer verifiers are checked against the database. JWT signature, issuer and audience validation is inapplicable to these credentials. Login remains public, the issued cookie is HttpOnly and SameSite, and production sets Secure even behind a TLS-terminating proxy. Source IP attribution uses the socket peer. Frontend preferences and consumer-name headers carry no authority. Human tokens are restricted by the intersection of their issued scopes and the current user role.
+
+Scope selection for a service path uses its operation segment and HTTP method. Environment-scoped Connect calls use the decoded protobuf request as the authorization input. Query overrides and unsupported frames fail closed. Global security and retention surfaces reject environment-restricted principals. Incident recovery requires incident resolution and health execution. Global metrics require `metrics.read` or administrator authority.
+
+An application key with `registry.write` can register or deregister runtime instances through the public REST API only for explicitly assigned service and environment IDs. Machine identities cannot use generic catalog or endpoint mutations or create administrative identities. Human operators retain responsibility for direct inventory management. Separate the administrative identity from the writer. Assign the following deployment metadata to each writer before migrating automation. Restart all replicas together when changing this static list. Revoking the application key cuts off further authenticated calls.
+
+```yaml
+auth:
+  enabled: true
+  registryWriters:
+    - applicationKeyId: "<key ID, never its value>"
+      serviceId: "<registered service ID>"
+      environmentId: "<authorized environment ID>"
+```
+
+Public registration serializes changes within the deployment. Material changes to the public registration's discovery address or endpoint set write a correlated audit entry in the transaction. It contains service/environment IDs, endpoint counts and digests, excluding arbitrary endpoint paths and metadata. The digest supports comparison with a trusted snapshot. It cannot reconstruct the old endpoint. Connect `GetEndpoint` returns an ETag. Send it as `If-Match` on `UpdateEndpoint` to detect a stale editor. Old clients can still omit it. Full service ownership for human operators, two-person approval and preconditions for every mutation remain open.
+
+## Outbound operations
+
+| Caller | Permitted use and boundary |
+| --- | --- |
+| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, managed Deny, managed Allow and default deny. Empty deployment CIDRs block service sockets. Legacy CIDRs supply inherited Allows unless boundary-only is enabled. Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
+| Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
+| Health protocol adapters | TCP, configurable TLS for PostgreSQL, Redis and gRPC, fixed HTTP checks and credentialless operations. Core enforces the deployment floor before dialing. Authenticated operations require a current approved binding and full verification, with an explicit development-only exception for precisely granted cleartext PostgreSQL or Redis reference revisions. |
+| Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core registers zero adapters. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
+| Notifications | HTTPS POST to an exact URL with a deployment-pinned IP, TLS identity validation, no redirects or ambient proxy. Four concurrent connections per pin and at most five attempts per channel delivery. Unbound webhooks and legacy SMTP return an error. |
+| Storage, observability and SDK | The deployment provisions DB access separately. Core's telemetry package currently installs a tracer without an OTLP exporter. SDK calls go to its configured registry origin. SDK bearer tokens require HTTPS except local loopback. |
+
+No schema change is needed for these controls. Existing reference and binding revisions remain in migrations 031–034. Configuration, credentials and revocation are independent. Provisioning production Infisical credentials to the Core process would expose them to a process compromise even with zero adapters. Keep them absent from its environment, filesystem and workload identity.
+
+## Evidence and client failure isolation
+
+The backend records check outcome, reachability, protocol and operational state independently. A valid authentication challenge can satisfy a protocol objective. Policy denial, provider failure and TCP success do not establish operational failure or success. Records from consumer applications retain issuer, environment, observed time and expiration. Legacy records keep the evidence available when created. See [health monitoring](HEALTH_MONITORING.md).
+
+The .NET client bounds reads to 4 MiB and shares the configured timeout across token retrieval, all attempts, delays and content reads. Long Retry-After values surface the upstream failure. The Lynx discovery adapter caches a selected endpoint for 30 seconds per service in an adapter instance. Consumers must scope that instance to one environment. Revocations have a cache propagation window. End-to-end identity of a discovered service still depends on the caller's transport and certificate policy.
+
+See the [threat model](THREAT_MODEL.md), [decisions](SECURITY_DECISIONS.md), [operations](SECURITY_OPERATIONS.md) and [verification results](SECURITY_VERIFICATION.md).
+
+## Local execution contract
+
+Core uses `HealthConfig.CorePolicy` when constructing the shared `health.Executor`. API tests, manual checks, recovery and the scheduler use the same protocol implementations. The engine requires an explicit deployment network ceiling and a separate exact-name grant for standalone DNS. Loopback needs a prefix inside the loopback range.
+
+`cmd/alauda-executor` is a one-shot offline host for a locally installed TCP reachability or TLS trust check. Its only inputs are two local regular JSON files, each limited to 16 KiB. The policy binds one executor ID, configuration ID, environment, service, canonical host, port, protocol, objective, CIDR ceiling and time budget of 1?30 seconds. The job contains IDs, two SHA-256 revisions and an absolute deadline. Changing the installed definition or ceiling invalidates an existing request. An unknown field, unsupported operation, expired deadline or mismatched binding stops before dialing. Stdin, HTTP listeners, queues, provider profiles, secret bindings and arbitrary protocol settings are outside this host's contract.
+
+The same socket authorization, DNS pinning, TLS validation and evidence evaluator run in both binaries. The local host uses an exact local rule plus its local CIDR ceiling. Output includes the requested execution ID, configured executor identity, configuration and policy revisions, stages and measured evidence. It writes to stdout and opens no Registry database. For an assigned distributed check, Core rechecks the saved target and the Agent-specific network grant. The authenticated agent polls for a bounded lease and invokes the binary. The offline binary independently enforces its immutable local policy. One invocation admits one check. Multiple invocations require deployment-level quotas.
+
+Agent certificates authenticate through proof of possession on Core's native TLS listener. Core checks the dedicated client trust chain, the authorized agent fingerprint, its environment and current status on machine requests. A certificate session retains the short-lived token and replay counter and requires the active client certificate on every request. The managed client CA is independent of the deployment's HTTPS server identity and secret-provider credentials. See [agent trust and recovery](AGENT_IDENTITY.md).
+
+| Boundary | Verified behavior | Deployment dependency |
+| --- | --- | --- |
+| Logical | Shared engine, fixed operations and independent denial before dialing | All future protocol adapters must use the guarded transport. |
+| Process | A separate executable ran a controlled check, returned local provenance and exited. | Install policy files and the binary under an operator-controlled parent directory. |
+| Identity | The executor ID binds a request to installed configuration. | Use a dedicated least-privilege account. File ownership, caller identity and workload attestation require independent controls. |
+| Network | Application policy restricts hosts, ports, resolved IPs and connected peers. | Verify OS/container egress policy from the actual executor context. |
+| Production isolation | Production secret resolution stays disabled. Distributed credentialless execution defaults off. | Verify the actual non-root installation, signed artifacts, trusted control ingress and subnet firewall. See [Agent operations](AGENT.md). |
+
+The local revisions are consistency checks. Anyone with OS permission to replace both files and launch the process can select a different locally reachable target. The host does not authenticate a remote issuer or persist replay history. Keep the policy directory read-only to the runtime account and control who may invoke the binary. Use the [operator runbook](SECURITY_OPERATIONS.md) to reproduce the harness.

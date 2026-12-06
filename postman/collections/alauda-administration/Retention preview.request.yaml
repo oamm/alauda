@@ -1,0 +1,23 @@
+$kind: http-request
+name: Preview a shorter health retention period
+order: 3000
+method: POST
+url: '{{baseUrl}}/api/v1/settings/retention/preview'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |
+    {"datasetKey":"health-executions","retentionHours":360,"cleanupEnabled":false,"version":1,"reason":"","confirmed":false}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("A preview succeeds without activating cleanup", () => pm.response.to.have.status(200));
+      pm.test("The cutoff and observed counts are returned", () => {
+        const impact = pm.response.json();
+        pm.expect(impact.current.cleanupEnabled).to.be.false;
+        pm.expect(impact.cutoffUtc).to.be.a("string");
+        pm.expect(impact.eligibleRecords).to.be.a("number");
+        pm.expect(impact.protectedRecords).to.be.a("number");
+      });

@@ -76,7 +76,7 @@ func TestEngineRetriesWebhookAndLogsAttempts(t *testing.T) {
 		t.Fatalf("incidents = %d, want 1", len(incidents))
 	}
 
-	engine := NewEngine(alertRepo, NewSender(server.Client()))
+	engine := NewEngine(alertRepo, (&Sender{clients: map[string]*http.Client{server.URL: server.Client()}}))
 	engine.sleep = func(context.Context, time.Duration) error { return nil }
 	if err := engine.ProcessIncident(ctx, incidents[0], "unhealthy", start.Add(2*time.Second)); err != nil {
 		t.Fatalf("process incident: %v", err)

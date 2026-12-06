@@ -9,10 +9,15 @@ COPY web/package*.json ./
 RUN npm ci
 
 COPY web .
+COPY internal/buildinfo/VERSION /app/internal/buildinfo/VERSION
+ARG BUILD_VERSION
+ARG BUILD_COMMIT
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
 RUN npm run build
 
 # Stage 2: Backend build
-FROM golang:1.25-alpine AS backend-builder
+FROM golang:1.26.11-alpine AS backend-builder
 
 WORKDIR /app
 
@@ -33,20 +38,39 @@ COPY gen ./gen
 COPY --from=frontend-builder /app/web/dist ./internal/webstatic/dist
 
 # Build the server and public CLI binaries
-RUN CGO_ENABLED=1 GOOS=linux go build \
-    -ldflags="-w -s" \
+ARG BUILD_VERSION
+ARG BUILD_COMMIT
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
+RUN CGO_ENABLED=1 GOOS=linux go build -trimpath \
+    -ldflags="-w -s -X github.com/company/service-registry/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/company/service-registry/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/company/service-registry/internal/buildinfo.Date=${BUILD_DATE} -X github.com/company/service-registry/internal/buildinfo.Modified=${BUILD_MODIFIED}" \
     -o registry ./cmd/registry
 RUN CGO_ENABLED=1 GOOS=linux go build \
     -ldflags="-w -s" \
     -o alauda ./cmd/registryctl
 
 # Stage 3: Runtime
-FROM alpine:3.18
+FROM golang:1.26.11-alpine AS executor-builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/alauda-executor ./cmd/alauda-executor
+COPY internal ./internal
+COPY gen ./gen
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /alauda-executor ./cmd/alauda-executor
+
+FROM scratch AS executor
+COPY --from=executor-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=executor-builder /alauda-executor /alauda-executor
+USER 65532:65532
+ENTRYPOINT ["/alauda-executor"]
+
+FROM alpine:3.23 AS core
 
 WORKDIR /app
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates sqlite
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates sqlite
 
 # Create non-root user
 RUN addgroup -g 1000 registry && \
@@ -61,9 +85,10 @@ RUN ln -s /usr/local/bin/alauda /usr/local/bin/registryctl
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
 # Create data directory
-RUN mkdir -p /data && chown -R registry:registry /data
+RUN install -d -m 0700 -o registry -g registry /data
 
-ENV REGISTRY_BOOTSTRAP_CREDENTIAL_PATH=/data/bootstrap-admin-credential
+ENV REGISTRY_STORAGE_PATH=/data/alauda.db \
+    REGISTRY_BOOTSTRAP_CREDENTIAL_PATH=/data/bootstrap-admin-credential
 
 USER registry
 

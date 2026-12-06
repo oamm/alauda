@@ -11,6 +11,9 @@ on:
 env:
   IMAGE_REPOSITORY: alauda
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test
@@ -38,15 +41,15 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -56,9 +59,22 @@ jobs:
         run: npm ci
         working-directory: web
 
+      - uses: ./.github/actions/security-gates
+
+      - name: Require PostgreSQL recovery tools
+        shell: bash
+        run: |
+          bin=$(pg_config --bindir)
+          test -x "$bin/initdb" && test -x "$bin/pg_amcheck"
+          echo "ALAUDA_TEST_PG_BIN=$bin" >> "$GITHUB_ENV"
+
       - name: Run Go tests
         shell: bash
         run: go test -count=1 $(go list ./... | grep -v '/web/' | grep -v '/gen/')
+
+      - name: Enforce Go coverage threshold
+        shell: pwsh
+        run: ./scripts/coverage.ps1
 
       - name: Run frontend tests
         run: npm test -- --run
@@ -68,33 +84,55 @@ jobs:
         run: npm run build
         working-directory: web
 
+  runtime-images:
+    uses: ./.github/workflows/boundary-images.yml
+
   publish:
     name: Build and publish image
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, runtime-images]
     permissions:
       contents: read
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Read build identity
+        id: build-info
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=
+          stable=false
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              [[ "$version" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]]
+              stable=true
+            fi
+          fi
+          modified=false
+          if [[ -n "$(git status --porcelain)" ]]; then modified=true; fi
+          {
+            echo "version=$version"
+            echo "stable=$stable"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "modified=$modified"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPOSITORY }}
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ steps.build-info.outputs.stable }}
             type=semver,pattern={{version}}
             type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -102,13 +140,67 @@ jobs:
             type=ref,event=branch
             type=sha
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+      - name: Build candidate image
+        id: candidate
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: ./Dockerfile
-          push: true
+          load: true
+          build-args: |
+            BUILD_VERSION=${{ steps.build-info.outputs.version }}
+            BUILD_COMMIT=${{ steps.build-info.outputs.commit }}
+            BUILD_DATE=${{ steps.build-info.outputs.date }}
+            BUILD_MODIFIED=${{ steps.build-info.outputs.modified }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Scan candidate image before granting registry access
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+      - name: Generate candidate SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          format: cyclonedx
+          output: alauda.cdx.json
+
+      - name: Save release inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: alauda-sbom
+          path: alauda.cdx.json
+          if-no-files-found: error
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish scanned local image
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          VERIFIED_ID: ${{ steps.candidate.outputs.imageid }}
+        run: |
+          set -euo pipefail
+          latest=
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$VERIFIED_ID"
+            if [[ "$tag" == *:latest ]]; then
+              latest=$tag
+            else
+              docker push "$tag"
+            fi
+          done <<< "$IMAGE_TAGS"
+          if [[ -n "$latest" ]]; then docker push "$latest"; fi

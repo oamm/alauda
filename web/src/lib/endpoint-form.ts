@@ -85,6 +85,7 @@ export const endpointSchema = object({
       message: "Path is only supported for HTTP and HTTPS endpoints.",
     });
   else if (
+    // eslint-disable-next-line no-control-regex -- Endpoint paths reject ASCII control characters.
     /[?#\\\x00-\x1f\x7f]/.test(value.path) ||
     value.path.startsWith("//")
   )

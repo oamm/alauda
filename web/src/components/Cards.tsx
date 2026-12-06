@@ -1,3 +1,5 @@
+import type { LucideIcon } from "lucide-react";
+import { Card } from "./ui/layout";
 import { AvailabilitySummary } from "../api";
 import {
   availabilitySeverity,
@@ -9,18 +11,20 @@ import {
 export function MetricCard({
   label,
   value,
-  detail,
+  icon: Icon,
 }: {
   label: string;
   value: number;
-  detail: string;
+  icon: LucideIcon;
 }) {
   return (
-    <div className="metric-card">
-      <span>{label}</span>
-      <strong>{value}</strong>
-      <small>{detail}</small>
-    </div>
+    <Card className="alauda-metric-card">
+      <dl>
+        <dt>{label}</dt>
+        <dd>{value}</dd>
+      </dl>
+      <Icon size={18} aria-hidden="true" />
+    </Card>
   );
 }
 
@@ -31,7 +35,8 @@ export function AvailabilityCard({
   label: string;
   summary?: AvailabilitySummary;
 }) {
-  const severity = availabilitySeverity(summary?.availabilityPercent);
+  const observedAvailability = summary?.observedAvailabilityPercent;
+  const severity = availabilitySeverity(observedAvailability);
   const severityLabel =
     severity === "critical"
       ? "Critical availability"
@@ -44,14 +49,14 @@ export function AvailabilityCard({
   return (
     <div className={`availability-card availability-card-${severity}`}>
       <span>{label}</span>
-      <strong>{formatAvailability(summary?.availabilityPercent)}</strong>
+      <strong>{formatAvailability(observedAvailability)}</strong>
       <em>{severityLabel}</em>
       <div className="availability-bar" aria-hidden="true">
         <span
           style={{
             width: `${Math.max(
               0,
-              Math.min(100, summary?.availabilityPercent ?? 0),
+              Math.min(100, observedAvailability ?? 0),
             )}%`,
           }}
         />

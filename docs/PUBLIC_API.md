@@ -4,6 +4,8 @@ The stable public model is `Service -> Environment -> Instance -> Endpoint -> He
 
 ## Authentication
 
+Machine registration and deregistration require both `registry.write` and a deployment-owned `auth.registryWriters` assignment for the authenticated application key, service and environment IDs. Human administrators manage assignments outside the API. Read-only discovery clients do not need a writer assignment. See [authorization and deployment examples](SECURITY_ARCHITECTURE.md).
+
 Send an API token or application key as `Authorization: Bearer <token>`. Discovery clients should receive only `discovery.read`, optionally restricted to permitted environments. Capabilities include `registry.read`, `registry.write`, `health.read`, `health.write`, `health.execute`, `incident.read`, `incident.resolve`, `events.read`, and `admin`.
 
 OpenAPI and Swagger require authentication and any read capability; discovery-only keys can read the contract without administrative privileges.
@@ -92,12 +94,49 @@ Health Check routes use the same resource keys:
 - `POST /api/v1/services/{serviceKey}/instances/{instanceName}/health-checks/{checkName}/run?environment=stg`
 - `GET /api/v1/services/{serviceKey}/health-results?environment=stg`
 
-Create accepts `name`, `endpoint`, `type` (http/tcp/dns), Enabled, description, tags/metadata and threshold/interval fields documented in OpenAPI. Defaults: enabled=true, intervalSeconds=30, timeoutSeconds=5, failuresBeforeUnhealthy=3, successesBeforeHealthy=2. The Endpoint is resolved internally. Read/write/execute require `health.read` / `health.write` / `health.execute`, respectively. Results accept `instance`, `endpoint`, `check`, `from`, `to` plus public pagination; timestamps are UTC RFC3339. History remains visible after deregistration. Disabled targets and disabled Environments cannot execute checks; scheduled monitoring also respects monitoring-disabled state.
+Create accepts `name`, `endpoint`, the provider `type`, `enabled`, description, metadata, and the threshold and interval fields documented in OpenAPI. Defaults are an enabled check every 30 seconds with a five-second timeout, a failure threshold of 3, and a recovery threshold of 2. The Endpoint is resolved internally. Read, write, and execute operations require `health.read`, `health.write`, and `health.execute`, respectively. Results accept `instance`, `endpoint`, `check`, `from`, `to`, and public pagination. Timestamps use UTC RFC3339. History remains visible after deregistration. Disabled targets and environments cannot execute checks. Scheduled monitoring respects deployment monitoring settings.
 
-HTTP checks inherit HTTP/HTTPS transport from their Endpoint. Use tcp for a TCP-connect liveness check on a gRPC Endpoint; this does not claim application-level gRPC health-protocol verification. Explicit zero/negative timing and threshold values fail validation rather than silently applying defaults.
+Public `http` checks inherit HTTP or HTTPS transport from the registered Endpoint. Use `grpc` for gRPC Health Checking or `tcp` for connectivity. See the [provider catalogue](HEALTH_MONITORING.md#provider-catalogue) for verification levels.
+
+| Method and route | Required capability | Result |
+| --- | --- | --- |
+| `GET /api/v1/health/providers` | `health.read` | Provider definitions and editable template defaults |
+| `POST /api/v1/health/test/run` | `health.execute` | Sanitized temporary result without persistence |
+| `POST /api/v1/services/{serviceKey}/health-policies` | `health.write` | Upsert a named service or environment policy |
+| `POST /api/v1/health/reporter-bindings` | Unrestricted administrator | Bind an application key to a registered instance |
+| `POST /api/v1/health/reports` | Bound application key with `health.report` | `202` with accepted and ignored counts |
+| `GET /api/v1/services/{serviceKey}/health-observations` | `health.read` | Latest reported observations, optionally filtered by environment |
+
+Report payloads use registered reporter and target keys, observation time, and up to 32 checks with a fixed status and reason. See [Reported Health setup](HEALTH_MONITORING.md#reported-health-setup).
 
 ## Errors and compatibility
 
 Public REST failures use `application/problem+json` with type/title/status/code/detail and optional field-level `errors`. Stable codes include `validation_failed`, `service_not_found`, `environment_not_found`, `instance_not_found`, `endpoint_not_found`, `no_healthy_instance`, `environment_disabled`, `authentication_required`, `permission_denied`, `resource_conflict`, `rate_limited`, `temporarily_unavailable`, and `server_error`. Internal exception/SQL text is not a public response. Unsupported JSON fields and trailing documents are rejected. Keys use 1..128 ASCII letters/digits/dot/underscore/hyphen and are case-sensitive. Environment display names are not aliases. Paths are decoded once by the HTTP server; slash/percent are not supported key characters. Request body limit is1MiB; audit logging does not truncate handler input.
 
 The obsolete `/api/v1/catalog/*`, `/api/v1/discovery/services/*` and RegistryService discovery RPCs have been removed, including their unused implementations and generated discovery contract. They return 404; no compatibility promise remains. Connect RPCs still used for UI editing, topology and operations are internal contracts, not the public integration API. The UI uses public key-addressed registration and public paginated catalog reads. New integrations should use this document and `/openapi.json`.
+### Administrative discovery insights
+
+Service list and detail responses, including environment-scoped reads, expose `discoveryInsights` with `trackingEnabled`, a nullable UTC `lastDiscoveredAt`, a decimal-string `discoveryCount`, and nullable `activityStatus`. The discovery response schemas are unchanged.
+
+Service lists accept `discoveryActivity` (`RECENT`, `IDLE`, `INACTIVE`, or `NEVER_DISCOVERED`), `sort` (`discovered-desc`, `discovered-asc`, `discovery-count-desc`, or `discovery-count-asc`, plus the catalog's name, health, and instance orders), and optional `health`, `search`, `tag`, and `ids` filters. Pass up to 200 comma-separated service IDs in `ids`. `totalSize` describes the filtered scope. Read the exact parameters and schemas from `/openapi.json` and the activity guarantees in [Service Discovery](SERVICE_DISCOVERY.md#service-discovery-insights).
+
+## Service Topology
+
+`GET /api/v1/services/{serviceKey}/topology` returns the bounded graph of observations visible to a credential with `registry.read`. See [Service Topology](SERVICE_TOPOLOGY.md#administrative-api) for query parameters and response semantics.
+
+## Service Categories
+
+Category fields and filters in administrative service responses are documented in [Service Categories](SERVICE_CATEGORIES.md#administrative-api). Consumer discovery payloads are unchanged.
+
+## Consumer Insights
+
+Discovery clients may send `X-Alauda-Consumer` and optionally `X-Alauda-Consumer-Namespace` on list or resolve requests. Discovery payloads, authorization, and resolution remain compatible with clients that omit both. A browser installation with a cross-origin allowlist on its proxy can allow these two additional header names on existing permitted origins.
+
+Service detail responses add `discoveryInsights.consumerInsights` with `trackingEnabled`, numeric `knownConsumerCount`, and four decimal-string counters: `identifiedDiscoveryCount`, `unidentifiedDiscoveryCount`, `unattributedDiscoveryCount`, and `historicalUnclassifiedDiscoveryCount`. A known consumer is a distinct identity in the requested scope. Counters describe discovery events.
+
+| GET route | Records |
+| --- | --- |
+| `/api/v1/services/{serviceKey}/consumers` | Incoming relationships with `consumerName`, `consumerNamespace`, `consumerType` and an optional authorized `registeredServiceId` |
+| `/api/v1/services/{serviceKey}/dependencies` | Outgoing observations with `serviceId`, `serviceName` and `displayName` |
+
+Both routes require `registry.read` and apply existing environment visibility before filtering and paging. Both accept optional `environment`, `page` (1–100000), `pageSize` (1–100, default 10), `sort` (`recent`, default, `count`, or `name`), and literal substring `search` (incoming name/namespace or outgoing service name). Incoming queries also accept `consumerType` (`REGISTERED` or `EXTERNAL`). Responses contain `items`, `pagination` (`page`, `pageSize`, `total`) and the selected service's `discoveryInsights`. Each row includes `identityTrust: SELF_REPORTED`, UTC timestamps `firstDiscoveredAt` and `lastDiscoveredAt`, and a decimal-string `discoveryCount`. Pagination reflects current data and can change as a collector flushes. [Accounting and identity rules](SERVICE_DISCOVERY.md#consumer-insights).

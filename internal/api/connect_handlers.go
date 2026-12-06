@@ -5,26 +5,19 @@ import (
 
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
 	"github.com/company/service-registry/internal/alerts"
+
 	healthsvc "github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
-// RegisterConnectHandlers mounts generated ConnectRPC handlers.
-func RegisterConnectHandlers(mux *http.ServeMux, db *storage.Database) {
-	RegisterConnectHandlersWithMiddleware(mux, db, func(handler http.Handler) http.Handler {
-		return handler
-	})
-}
-
-// RegisterConnectHandlersWithMiddleware mounts generated ConnectRPC handlers through a wrapper.
-func RegisterConnectHandlersWithMiddleware(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler) {
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender) {
 	alertRepo := storage.NewAlertRepository(db)
-	alertEngine := alerts.NewEngine(alertRepo, nil)
+	alertEngine := alerts.NewEngine(alertRepo, sender)
 
 	path, handler := registryv1connect.NewEnvironmentServiceHandler(&environmentHandler{repo: storage.NewEnvironmentRepository(db)})
 	mux.Handle(path, wrap(handler))
 
-	path, handler = registryv1connect.NewCatalogServiceHandler(&catalogHandler{repo: storage.NewServiceRepository(db)})
+	path, handler = registryv1connect.NewCatalogServiceHandler(&catalogHandler{repo: storage.NewServiceRepository(db), db: db, insights: insights})
 	mux.Handle(path, wrap(handler))
 
 	path, handler = registryv1connect.NewDeploymentServiceHandler(&deploymentHandler{repo: storage.NewDeploymentRepository(db)})
@@ -43,14 +36,14 @@ func RegisterConnectHandlersWithMiddleware(mux *http.ServeMux, db *storage.Datab
 	path, handler = registryv1connect.NewHealthServiceHandler(&healthHandler{
 		repo:             healthRepo,
 		availabilityRepo: storage.NewAvailabilityRepository(db),
-		executor:         healthsvc.NewExecutor(nil),
+		executor:         executor,
 	})
 	mux.Handle(path, wrap(handler))
 
 	path, handler = registryv1connect.NewIncidentServiceHandler(&incidentHandler{
 		repo:       storage.NewIncidentRepositoryWithAlerts(db, alertEngine),
 		healthRepo: healthRepo,
-		executor:   healthsvc.NewExecutor(nil),
+		executor:   executor,
 	})
 	mux.Handle(path, wrap(handler))
 
@@ -69,7 +62,9 @@ type environmentHandler struct {
 
 type catalogHandler struct {
 	registryv1connect.UnimplementedCatalogServiceHandler
-	repo *storage.ServiceRepository
+	repo     *storage.ServiceRepository
+	db       *storage.Database
+	insights insightsOptions
 }
 
 type deploymentHandler struct {

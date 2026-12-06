@@ -9,6 +9,7 @@ import (
 )
 
 type HealthResultsQuery struct {
+	Outcome                                                                                   string
 	From, To, Search, ServiceID, EnvironmentID, InstanceID, EndpointID, CheckID, Type, Status string
 	Port, PageSize, Offset                                                                    int
 	Oldest                                                                                    bool
@@ -16,29 +17,30 @@ type HealthResultsQuery struct {
 }
 
 type HealthResultRecord struct {
-	ID             string `json:"id"`
-	Timestamp      string `json:"timestamp"`
-	ServiceID      string `json:"serviceId"`
-	Service        string `json:"service"`
-	EnvironmentID  string `json:"environmentId"`
-	Environment    string `json:"environment"`
-	InstanceID     string `json:"instanceId"`
-	Instance       string `json:"instance"`
-	EndpointID     string `json:"endpointId"`
-	Endpoint       string `json:"endpoint"`
-	Kind           int32  `json:"kind"`
-	Port           int32  `json:"port"`
-	Address        string `json:"address"`
-	CheckID        string `json:"checkId"`
-	Check          string `json:"check"`
-	Type           string `json:"type"`
-	Path           string `json:"path"`
-	ExpectedStatus string `json:"expectedStatus"`
-	Success        bool   `json:"success"`
-	LatencyMS      *int32 `json:"latencyMs"`
-	StatusCode     *int32 `json:"statusCode"`
-	ErrorType      string `json:"errorType"`
-	ErrorMessage   string `json:"errorMessage"`
+	ID             string            `json:"id"`
+	Timestamp      string            `json:"timestamp"`
+	ServiceID      string            `json:"serviceId"`
+	Service        string            `json:"service"`
+	EnvironmentID  string            `json:"environmentId"`
+	Environment    string            `json:"environment"`
+	InstanceID     string            `json:"instanceId"`
+	Instance       string            `json:"instance"`
+	EndpointID     string            `json:"endpointId"`
+	Endpoint       string            `json:"endpoint"`
+	Kind           int32             `json:"kind"`
+	Port           int32             `json:"port"`
+	Address        string            `json:"address"`
+	CheckID        string            `json:"checkId"`
+	Check          string            `json:"check"`
+	Type           string            `json:"type"`
+	Path           string            `json:"path"`
+	ExpectedStatus string            `json:"expectedStatus"`
+	Success        bool              `json:"success"`
+	LatencyMS      *int32            `json:"latencyMs"`
+	StatusCode     *int32            `json:"statusCode"`
+	ErrorType      string            `json:"errorType"`
+	ErrorMessage   string            `json:"errorMessage"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResultsQuery) ([]HealthResultRecord, string, error) {
@@ -72,9 +74,13 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		where = append(where, "COALESCE(e.port, si.port) = ?")
 		args = append(args, q.Port)
 	}
+	if q.Outcome != "" {
+		where = append(where, "json_extract(hr.metadata, '$.checkOutcome') = ?")
+		args = append(args, q.Outcome)
+	}
 	if q.Status != "" {
-		where = append(where, "hr.success = ?")
-		args = append(args, q.Status == "healthy")
+		where = append(where, healthResultStatusSQL+" = ?")
+		args = append(args, q.Status)
 	}
 	if len(q.AllowedEnvironmentIDs) > 0 {
 		marks := make([]string, len(q.AllowedEnvironmentIDs))
@@ -96,7 +102,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	}
 	query := `SELECT hr.id, hr.timestamp, s.id, COALESCE(NULLIF(s.display_name,''),s.name), env.id, env.name,
 	 si.id, si.name, COALESCE(e.id,''), COALESCE(e.name,''), COALESCE(e.kind,0), COALESCE(e.port,si.port), si.address,
-	 hc.id, hc.name, hc.type, hc.metadata, COALESCE(e.path,''), hr.success, hr.latency_ms, hr.status_code, COALESCE(hr.error_type,''), COALESCE(hr.error_message,'')
+	 hc.id, hc.name, hc.type, hc.metadata, COALESCE(e.path,''), hr.success, hr.latency_ms, hr.status_code, COALESCE(hr.error_type,''), COALESCE(hr.error_message,''), hr.metadata
 	 FROM health_results hr JOIN health_checks hc ON hc.id=hr.health_check_id
 	 JOIN service_instances si ON si.id=hr.instance_id JOIN service_deployments d ON d.id=si.deployment_id
 	 JOIN services s ON s.id=d.service_id JOIN environments env ON env.id=d.environment_id
@@ -110,9 +116,9 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	items := []HealthResultRecord{}
 	for rows.Next() {
 		var item HealthResultRecord
-		var metadata string
+		var metadata, resultMetadata string
 		var latency, status sql.NullInt32
-		if err := rows.Scan(&item.ID, &item.Timestamp, &item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &item.Address, &item.CheckID, &item.Check, &item.Type, &metadata, &item.Path, &item.Success, &latency, &status, &item.ErrorType, &item.ErrorMessage); err != nil {
+		if err := rows.Scan(&item.ID, &item.Timestamp, &item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &item.Address, &item.CheckID, &item.Check, &item.Type, &metadata, &item.Path, &item.Success, &latency, &status, &item.ErrorType, &item.ErrorMessage, &resultMetadata); err != nil {
 			return nil, "", err
 		}
 		if latency.Valid {
@@ -123,6 +129,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		}
 		var fields map[string]string
 		_ = json.Unmarshal([]byte(metadata), &fields)
+		_ = json.Unmarshal([]byte(resultMetadata), &item.Metadata)
 		if fields["path"] != "" {
 			item.Path = fields["path"]
 		}

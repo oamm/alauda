@@ -1,10 +1,26 @@
 # Service Registry Architecture & Design Documentation
 
+The current security review covers [architecture and authorization](SECURITY_ARCHITECTURE.md), [threats and invariants](THREAT_MODEL.md), [architecture decisions](SECURITY_DECISIONS.md), [production gates and incident response](SECURITY_OPERATIONS.md), and [verification results](SECURITY_VERIFICATION.md).
+
 Welcome to the complete architectural specification for the Service Registry MVP.
 
 This repository contains the complete blueprint for a modern, lightweight, self-hosted service registry and service health administration platform.
 
 For storage provider configuration, local development, migration, and backup guidance, see [STORAGE.md](STORAGE.md).
+
+For web console components, tokens, and validation, see the [UI design system](ui-design-system.md).
+
+For upgrade guidance, see the [v0.6.1 release notes](releases/v0.6.1.md) and the [changelog](../CHANGELOG.md).
+
+[Service Cockpit](SERVICE_COCKPIT.md) documents the Overview, Relationships and Topology tabs, and the sources of their metrics.
+
+[Service Topology](SERVICE_TOPOLOGY.md) documents observed relationships, access scope, and the topology API.
+
+[Health Monitoring Engine](HEALTH_MONITORING.md) documents protocol providers, scoped policies, destination security, and Reported Health.
+
+[Network security and data retention](ADMINISTRATION.md) covers outbound policy, the retention scheduler, API contracts and upgrade procedures.
+
+[Service Categories](SERVICE_CATEGORIES.md) documents category management, upgrade behavior and the administrative classifier.
 
 ---
 

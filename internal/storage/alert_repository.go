@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -38,6 +40,9 @@ func NewAlertRepository(db *Database) *AlertRepository {
 func (r *AlertRepository) CreateNotificationChannel(ctx context.Context, req *registryv1.CreateNotificationChannelRequest) (*registryv1.NotificationChannel, error) {
 	now := time.Now().UTC()
 	id := uuid.NewString()
+	if !safeChannelConfiguration(req.GetConfiguration()) {
+		return nil, errors.New("unsupported notification channel configuration")
+	}
 	configurationJSON, err := json.Marshal(req.GetConfiguration())
 	if err != nil {
 		return nil, err
@@ -103,6 +108,9 @@ func (r *AlertRepository) ListNotificationChannels(ctx context.Context, pageSize
 }
 
 func (r *AlertRepository) UpdateNotificationChannel(ctx context.Context, req *registryv1.UpdateNotificationChannelRequest) (*registryv1.NotificationChannel, error) {
+	if !safeChannelConfiguration(req.GetConfiguration()) {
+		return nil, errors.New("unsupported notification channel configuration")
+	}
 	configurationJSON, err := json.Marshal(req.GetConfiguration())
 	if err != nil {
 		return nil, err
@@ -503,6 +511,11 @@ func scanNotificationChannel(row scanner) (*registryv1.NotificationChannel, erro
 		item.Description = description.String
 	}
 	_ = json.Unmarshal([]byte(configurationRaw), &item.Configuration)
+	for k, v := range item.Configuration {
+		if !safeChannelSetting(k, v) {
+			delete(item.Configuration, k)
+		}
+	}
 	_ = json.Unmarshal([]byte(retryPolicyRaw), &item.RetryPolicy)
 	_ = json.Unmarshal([]byte(tagsRaw), &item.Tags)
 	return item, nil
@@ -595,4 +608,24 @@ func nullTime(value *time.Time) any {
 		return nil
 	}
 	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func safeChannelConfiguration(config map[string]string) bool {
+	for k, v := range config {
+		if !safeChannelSetting(k, v) {
+			return false
+		}
+	}
+	return true
+}
+func safeChannelSetting(key, value string) bool {
+	switch key {
+	case "url":
+		u, err := url.Parse(value)
+		return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && !strings.ContainsAny(value, "\r\n")
+	case "smtp_host", "smtp_port", "from", "to":
+		return len(value) <= 512 && !strings.ContainsAny(value, "\r\n")
+	default:
+		return false
+	}
 }

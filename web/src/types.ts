@@ -3,7 +3,11 @@ export type ActiveView =
   | "services"
   | "environments"
   | "health"
+  | "service-status"
   | "incidents"
   | "alerts"
   | "security"
+  | "categories"
+  | "settings"
+  | "agents"
   | "events";

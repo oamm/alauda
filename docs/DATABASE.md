@@ -591,6 +591,12 @@ CREATE INDEX idx_api_tokens_expires ON api_tokens(expires_at) WHERE expires_at I
 
 ---
 
+### Discovery activity
+
+Migration `027_discovery_insights.sql` adds `service_discovery_activity` keyed by service ID and environment ID. Each row stores an integer counter and UTC epoch microseconds for the most recent successful discovery. A missing row establishes zero recorded lookups and a null timestamp. The foreign keys follow the registry's service and environment lifecycle. Writes ignore soft-deleted entities and a recreated service starts under a fresh ID.
+
+`discovery_insight_writers` holds the last committed batch sequence for each collector replica. The receipt and counter updates share a transaction, including when a failed commit acknowledgement causes a replay. Activity classification is derived on reads. See [Service Discovery Insights](SERVICE_DISCOVERY.md#service-discovery-insights) for batching and retention.
+
 ## Performance Targets
 
 Using these indexes:
@@ -758,4 +764,8 @@ Tables WITHOUT soft delete:
 
 **Rationale**: Audit/operational data kept forever; configuration data kept for 90 days.
 
-This schema provides a solid foundation for the Service Registry MVP with room to grow.
+## Discovery attribution
+
+Migration `028_consumer_insights.sql` adds identified, unidentified, and unattributed counters to `service_discovery_activity`. Existing totals remain intact and their uncategorized portion is exposed as historical unclassified. `discovery_consumer_relationships` stores one row per target service ID, observation environment ID, consumer name, and consumer namespace. An empty namespace is the stored representation of an omitted namespace. The outgoing identity index supports observed dependencies. A transaction-owned admission row coordinates new relationships across replicas. Receipt, total, categorized counters, and relationship changes commit together.
+
+Existing soft-deletion rules preserve stored history and remove deleted services and environments from relationship views. Retained relationships count toward the storage cap until their records are removed by the underlying data lifecycle. A replacement service has a new ID and receives no pending activity for the old ID.

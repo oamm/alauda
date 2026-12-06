@@ -37,6 +37,9 @@ func (r *AvailabilityRepository) GetAvailability(ctx context.Context, req *regis
 	if err != nil {
 		return nil, err
 	}
+	if err := r.addObservationCoverage(ctx, req, end, availability24h, availability7d, availability30d); err != nil {
+		return nil, err
+	}
 	return &registryv1.GetAvailabilityResponse{
 		Availability_24H: availability24h,
 		Availability_7D:  availability7d,

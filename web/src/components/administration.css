@@ -1,0 +1,325 @@
+.admin-workspace,
+.admin-stack {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+.admin-heading,
+.admin-actions,
+.admin-state,
+.admin-pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.admin-heading,
+.admin-pagination {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.admin-security-status {
+  justify-content: flex-end;
+}
+.admin-heading h2,
+.admin-stack h3,
+.admin-editor h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+}
+.admin-top-tabs {
+  overflow-x: auto;
+  max-width: 100%;
+  justify-content: flex-start;
+}
+.admin-top-tabs [role="tab"] {
+  flex-shrink: 0;
+  min-height: 40px;
+}
+.admin-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.admin-metrics[data-count="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.admin-metric {
+  padding: 12px 16px;
+  height: 96px;
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.admin-metric strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+.admin-metric small,
+.admin-metric > span,
+.admin-secondary,
+.admin-details dt {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.admin-secondary {
+  display: block;
+}
+.admin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.admin-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.admin-filters > * {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.admin-filters > :first-child {
+  flex-basis: 190px;
+}
+.admin-form-row > * {
+  min-width: 0;
+}
+.admin-table {
+  font-size: 13px;
+}
+.secret-providers .admin-table {
+  min-inline-size: 980px;
+}
+.secret-providers .admin-table td {
+  overflow-wrap: normal;
+}
+.admin-table th {
+  height: 34px;
+  white-space: nowrap;
+}
+.admin-table td {
+  height: 44px;
+}
+.admin-table code,
+.admin-details code {
+  font-family: monospace;
+  overflow-wrap: anywhere;
+}
+.admin-state {
+  display: inline-flex;
+  white-space: nowrap;
+}
+.admin-state[data-tone="success"] svg {
+  color: var(--success-indicator);
+}
+.admin-state[data-tone="danger"] svg {
+  color: var(--danger-indicator);
+}
+.admin-state[data-tone="warning"] svg {
+  color: var(--warning-indicator);
+}
+.admin-state[data-tone="info"] svg {
+  color: var(--info-indicator);
+}
+.admin-box,
+.admin-evaluator > section {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  min-width: 0;
+}
+.admin-evaluator {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  min-width: 0;
+}
+.admin-details {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.admin-details > div {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.7fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.admin-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.alauda-dialog.admin-policy-modal,
+.alauda-dialog.admin-retention-modal {
+  width: min(960px, calc(100vw - 48px));
+  max-width: unset;
+  height: min(700px, calc(100dvh - 48px));
+  max-height: unset;
+}
+.alauda-dialog.admin-retention-modal {
+  width: min(840px, calc(100vw - 48px));
+  height: min(590px, calc(100dvh - 48px));
+}
+.alauda-dialog.admin-drawer {
+  width: min(480px, 100vw);
+  max-width: unset;
+}
+.admin-editor-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.admin-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.admin-editor {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  min-width: 0;
+}
+.admin-editor-config,
+.admin-editor-preview {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+.admin-editor-config {
+  padding-right: 24px;
+}
+.admin-editor-preview {
+  padding-left: 24px;
+  border-left: 1px solid var(--border);
+}
+.admin-editor-config fieldset,
+.admin-editor-preview p,
+.admin-stack p {
+  margin: 0;
+}
+.admin-editor-config legend {
+  margin-bottom: 6px;
+}
+.admin-editor-form footer {
+  flex-shrink: 0;
+}
+.admin-inline-error {
+  color: var(--danger-indicator);
+  padding: 4px 24px;
+  flex-shrink: 0;
+}
+.admin-editor-form .alauda-dialog-footer {
+  justify-content: space-between;
+}
+.admin-policy-modal .alauda-dialog-body,
+.admin-retention-modal .alauda-dialog-body {
+  padding: 24px;
+}
+.admin-connection {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 12px;
+  background: var(--surface-muted);
+  border-radius: 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.admin-stacked {
+  display: flex;
+  border-radius: 8px;
+  overflow: hidden;
+  height: 22px;
+  background: var(--surface-muted);
+}
+.admin-stacked > span {
+  min-width: 0;
+  background: var(--accent);
+}
+.admin-stacked > span:nth-child(2n) {
+  background: var(--info-indicator);
+}
+.admin-stacked > span:nth-child(3n) {
+  background: var(--success-indicator);
+}
+.admin-stacked > span:nth-child(4n) {
+  background: var(--warning-indicator);
+}
+.admin-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.admin-diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--surface-muted);
+  border-radius: 8px;
+  font-size: 12px;
+}
+@media (max-width: 1199px) {
+  .admin-metrics[data-count="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 947px) {
+  .admin-editor {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .admin-editor-config,
+  .admin-editor-preview {
+    padding: 0;
+    border: 0;
+  }
+  .admin-editor-preview {
+    border-top: 1px solid var(--border);
+    padding-top: 16px;
+  }
+}
+@media (max-width: 767px) {
+  .admin-evaluator,
+  .admin-metrics {
+    grid-template-columns: 1fr;
+  }
+  .alauda-dialog.admin-policy-modal,
+  .alauda-dialog.admin-retention-modal {
+    width: calc(100vw - 24px);
+    height: calc(100dvh - 24px);
+  }
+}
+
+.admin-stack label:has(> input:is([type="radio"], [type="checkbox"])),
+.admin-editor-config label:has(> input:is([type="radio"], [type="checkbox"])) {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.admin-stack input:is([type="radio"], [type="checkbox"]),
+.admin-editor-config input:is([type="radio"], [type="checkbox"]) {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.admin-editor-form .alauda-dialog-footer > .admin-actions {
+  margin-inline-start: auto;
+}
+body:has(.admin-policy-modal, .admin-retention-modal)
+  .alauda-page
+  .os-scrollbar {
+  visibility: hidden;
+}

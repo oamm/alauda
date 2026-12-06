@@ -1,42 +1,98 @@
 # Storage Providers
 
-Alauda supports PostgreSQL and SQLite through the persistence layer. Repositories and public APIs use the same logical records for both providers.
+SQLite is the default for local development and single-instance deployments. PostgreSQL is available for multiple Core replicas and workloads with higher write concurrency. Both engines use the same repositories and API contracts.
 
 ## Configuration
 
 ```yaml
 storage:
-  provider: postgres
-  connectionString: "postgres://alauda:password@db:5432/alauda?sslmode=require"
-```
-
-The equivalent environment variables are `ALAUDA_STORAGE_PROVIDER` (`postgres` or `sqlite`) and `ALAUDA_DATABASE_URL`. `REGISTRY_STORAGE_PATH` remains supported for older SQLite deployments. Provider selection defaults to PostgreSQL. Environment values override YAML settings; the development script sets both variables from its `--db` selection.
-
-For SQLite, use a persistent file:
-
-```yaml
-storage:
   provider: sqlite
-  connectionString: "./data/alauda.db"
+  connectionString: "./data/registry.db"
+  busyTimeout: 5s
 ```
 
-SQLite enables foreign keys, WAL journaling, and a five-second busy timeout. The file's directory is created by the server. SQLite is supported for local use, tests, demos, and single-node deployments with low or moderate write volume. It is not suitable for multiple Alauda replicas, HA, or workloads that need PostgreSQL's write concurrency.
+Use `ALAUDA_STORAGE_PROVIDER` to select `sqlite` or `postgres`. Set `ALAUDA_DATABASE_URL` to a SQLite file path or a PostgreSQL connection URL for the chosen provider. `REGISTRY_STORAGE_PATH` sets the legacy SQLite path when no connection string is configured. Existing PostgreSQL URLs and the `ALAUDA_POSTGRES_*` component settings continue to select PostgreSQL when a provider is omitted. Explicit provider settings take precedence. An unavailable PostgreSQL database causes startup to fail.
+
+SQLite turns on foreign keys for each connection and uses WAL on writable files. The default busy timeout is five seconds. Four pooled connections support concurrent reads while write transactions obtain the writer lock before reading state they intend to change. SQLite allows one writer at a time. Use local storage with reliable file locking and dedicate the file to one Core instance. New files on Unix use owner-only permissions and new data directories are private. On Windows, protect the directory with inherited access controls. Review the permissions on existing databases and their directory.
 
 ## Development
 
-The recommended development workflow uses PostgreSQL. `scripts/dev.sh` delegates to the existing `scripts/run-app.ps1` bootstrap workflow and accepts the same provider choice:
-
 ```sh
 ./scripts/dev.sh
-./scripts/dev.sh --db postgres
 ./scripts/dev.sh --db sqlite
+./scripts/dev.sh --db postgres
 ```
 
-The PostgreSQL path starts only the `postgres` service from Docker Compose, waits for its healthcheck, applies migrations, then starts Alauda. The script uses the active Docker context endpoint as the database host for remote Docker contexts; set `ALAUDA_POSTGRES_HOST` to override it and `ALAUDA_POSTGRES_PORT` to select the published port. Local Docker uses `localhost`. Local-only credentials are in `docker-compose.yml`. SQLite starts no container and persists at `.artifacts/alauda-dev.db`.
+### PostgreSQL transport
 
-To rotate the local bootstrap credential, add `--reset-dev-password`; the existing database and records are preserved.
+`ALAUDA_DATABASE_URL` overrides the YAML connection URL and the component variables. When constructing the URL from components, `ALAUDA_POSTGRES_SSLMODE` overrides its `sslmode` and defaults to `verify-full` if the YAML URL has no mode. The independent storage policy `storage.postgresMinimumTLSMode` defaults to `verify-full` in production and permits explicit `disable` in development. Use `ALAUDA_POSTGRES_MINIMUM_TLS_MODE` to override the deployment minimum. An external PostgreSQL connection requires a single explicit `sslmode`. The driver modes `allow` and `prefer` are rejected because they may attempt an unencrypted connection.
 
-To run storage tests locally, use `go test ./...` for SQLite coverage. To include PostgreSQL migration and repository smoke coverage, start the Compose service and set `ALAUDA_TEST_POSTGRES_URL` to its connection URL before running `go test ./internal/storage`.
+| Mode          | pgx behavior                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `disable`     | No TLS negotiation or CA loading                                                                             |
+| `require`     | TLS required. With a root CA supplied, pgx also verifies the chain. Hostname verification is not guaranteed. |
+| `verify-ca`   | TLS with CA chain and validity verification                                                                  |
+| `verify-full` | TLS with chain, validity and server-name verification                                                        |
+
+Start SQLite from the repo root with `.\scripts\run-app.ps1`. For a disposable local PostgreSQL instance that accepts cleartext, supply the password using the deployment environment or a protected PostgreSQL password file.
+
+```powershell
+$env:ALAUDA_DATABASE_URL = 'postgres://registry@localhost:5432/alauda?sslmode=disable'
+.\scripts\run-app.ps1 -Database PostgreSQL
+```
+
+For production, provision the connection URL with the actual server hostname and mount a trusted CA if necessary. The default minimum is already `verify-full`.
+
+```yaml
+storage:
+  provider: postgres
+  postgresMinimumTLSMode: verify-full
+  connectionString: "postgres://registry@postgres.internal:5432/alauda?sslmode=verify-full&sslrootcert=/etc/alauda/certs/ca.pem"
+```
+
+On an isolated private deployment where cleartext is an explicit operational requirement, set both `postgresMinimumTLSMode: disable` and `sslmode=disable` in the storage URL. Apply network segmentation appropriate for traffic containing database credentials and data. With the external PostgreSQL Compose overlay, set the minimum through `ALAUDA_POSTGRES_MINIMUM_TLS_MODE` and supply the URL including its mode. Existing verified installations can retain their configuration. [pgx transport implementation](https://github.com/jackc/pgx/blob/v5.9.2/pgconn/config.go)
+
+### Health Check transport
+
+PostgreSQL, Redis and gRPC accept `metadata.tlsMode` in the same four modes. HTTP and HTTPS retain their scheme-specific transports. TCP reachability and DNS do not negotiate TLS. A TLS certificate check still verifies identity and expiry. The default Core floor `health.minimumTLSMode: disable` retains existing transport behavior. Set `verify-full` to require full verification for application probes. The transport floor operates alongside the existing network ceiling and managed rules. Agent TCP/TLS operations retain their independently installed policies and the Core-Agent channel retains its HTTPS requirement.
+
+Examples for a registered and network-authorized target:
+
+| Type                  | Metadata                                                                   | Evidence                                                         |
+| --------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| PostgreSQL, cleartext | `{"tlsMode":"disable","verificationObjective":"ProtocolAvailability"}`     | Fixed credentialless startup exchange                            |
+| PostgreSQL, TLS       | `{"tlsMode":"verify-full","verificationObjective":"ProtocolAvailability"}` | PostgreSQL SSL negotiation and verified handshake                |
+| Redis, cleartext      | `{"tlsMode":"disable","verificationObjective":"ProtocolAvailability"}`     | PING response or a valid authentication challenge                |
+| Redis, TLS            | `{"tlsMode":"verify-full","verificationObjective":"OperationalHealth"}`    | Verified transport and successful PING for an unprotected server |
+
+Core uses its OS trust by default. An operator can mount a PEM trust bundle and set `health.tlsRootCAFile` for Health Checks. This bundle replaces the system roots for those checks. The form shows the trust source category and the registered identity. It accepts neither arbitrary paths nor a user-supplied server-name override.
+
+Stored PostgreSQL credentialless checks without a mode keep the legacy SSLRequest-only probe. Redis and gRPC preserve the existing boolean setting when the explicit mode is absent. Unknown or conflicting settings are rejected. A required TLS failure stops the check before protocol authentication or secret resolution.
+
+Authenticated operations default to full verification. The existing development-only credential resolver can use cleartext Redis or PostgreSQL solely when the deployment grants the exact registered private or loopback IP, port, environment, service, operation's protocol, and reference revision. Provide a separate grant for each username or password reference required. Network authorization, the approved destination binding, revision checks and the deployment TLS floor still apply. Credentials may be visible to other systems on that network. A grant never authorizes weaker verification over TLS or any change to HTTPS verification for Infisical.
+
+```yaml
+health:
+  minimumTLSMode: disable
+  cleartextCredentialGrants:
+    - environmentId: <alauda-environment-id>
+      serviceId: <alauda-service-id>
+      host: "192.168.10.20"
+      port: 6379
+      protocol: redis
+      referenceId: <approved-reference-id>
+      referenceRevision: 1
+```
+
+The SQLite launcher persists data at `.artifacts/alauda-dev.db` by default. With PostgreSQL, provide `ALAUDA_DATABASE_URL` for an existing server or let the helper start the bundled development container. The bundled database is published on the Docker host's loopback interface. With a remote Docker context, run the helper on that host or use an existing authorized forwarding setup and configure `ALAUDA_POSTGRES_HOST` and `ALAUDA_POSTGRES_PORT`. [Development and Compose commands](DEVELOPMENT.md)
+
+Use `go test ./...` to exercise SQLite. Run the suite with `ALAUDA_TEST_POSTGRES_URL` pointing to a disposable PostgreSQL instance to include the PostgreSQL migration and repository contracts.
+
+For the native transport integration tests, provision loopback PostgreSQL and Redis fixtures with separate cleartext and TLS listeners. Use a short-lived fixture CA and a server certificate for the listener address. Set `ALAUDA_TEST_POSTGRES_URL` and `ALAUDA_TEST_POSTGRES_TLS_URL` to the fixture database URLs and `ALAUDA_TEST_TRANSPORT_CA` to the PEM bundle. Set the `ALAUDA_TEST_MONITOR_POSTGRES_CLEAR`, `ALAUDA_TEST_MONITOR_POSTGRES_TLS`, `ALAUDA_TEST_MONITOR_REDIS_CLEAR` and `ALAUDA_TEST_MONITOR_REDIS_TLS` variables to the corresponding loopback addresses with ports. Run the transport integration tests with:
+
+```sh
+go test ./internal/storage ./internal/health -run 'TestPostgresTransportAgainstLocalServers|TestLiveMonitoringTransports' -count=1 -v
+```
 
 ## Migrations
 

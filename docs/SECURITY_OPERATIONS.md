@@ -1,0 +1,121 @@
+# Production gates and incident response
+
+## Capability release gates
+
+| Capability | Status for this review | Evidence and outstanding operational requirement |
+| --- | --- | --- |
+| Registry and discovery | Partially verified | Scope and environment tests, machine writer binding and endpoint update preconditions. Before production, assign writers, test ingress TLS and certificate renewal, restore a backup, and review human write authority and admission controls for endpoint changes. |
+| Credentialless checks | Partially verified | Local tests cover destination policy, IPv4/IPv6, resolved addresses, socket identity and protocol evidence. Test the independent firewall and resolver policy on the actual executor subnet. |
+| Isolated executor | Partially verified | The independent process and local contract passed with controlled fixtures. Verify account ownership, file ACLs, resource quotas and firewall in the intended deployment. |
+| Distributed agents | Disabled | Optional Agent v0.1 implements single-use enrollment, individual identities, bounded leases and local TCP/TLS policy. The default is off. Require the signed release, successful Linux installation and daemon acceptance, and the deployment firewall and ingress checks. See [Agent operations](AGENT.md). |
+| Authenticated checks | Partially verified in development. Blocked in production | TLS fixture, Infisical Universal Auth and fixed operations exercised locally. Core and management share a process. The production adapter registry is empty. |
+| Container releases | Not verified | Docker was unavailable locally. CI must build both runtime targets and verify the candidate IDs, runtime users, vulnerability scans and SBOMs. |
+| Disaster recovery | Partially verified | Verified synthetic SQLite and PostgreSQL restores. Restore an authorized operational backup in an approved recovery environment and record the achieved recovery point and time. |
+| Production secret providers | Disabled | Platform owner must provision an isolated executor and a distinct least-privilege provider identity per execution environment. Verify destination, revision, egress, memory/dump policy and credential rotation on that boundary. |
+
+## Rollout and recovery
+
+1. Back up the database, deployment policy and writer assignments separately. Encrypt backups and limit operator access. SQLite needs a consistent online backup or a stopped writer with its WAL handled correctly. For PostgreSQL use a consistent logical or physical backup matching the PostgreSQL version. Restore into a disposable isolated database and run the catalog, policy, audit and retention checks there.
+2. Review previous `health.allowedNetworks`, DNS check names, notification destinations, machine registration identities and active credential bindings. An empty network ceiling denies Core service connections. Populate specific CIDRs and use boundary-only plus a scoped managed Allow where granular authorization is required. Deploy the same settings to all replicas. Check the policy evaluator and the actual test separately.
+3. Provision a real issuer-specific `auth.registryWriters` entry for each application that writes registry data. Human identities manage catalog definitions. Supply a distinct `metrics.read` credential to the metrics collector. Restrict ingress and trust only the configured TLS terminator. The listener supports direct TLS through both server certificate settings. Agent machine requests require a TLS connection at Core. Firewall direct access to it. Run administration on a private management network.
+4. Production PostgreSQL defaults to requiring an explicit URL with `sslmode=verify-full`. Install the correct CA and use the certified hostname. The storage minimum is a deployment-only decision. See [storage transport](STORAGE.md#postgresql-transport) for isolated deployments with a different policy. The bundled development PostgreSQL overlay requires `ALAUDA_DEV_POSTGRES_PASSWORD`. An existing volume retains its database password. Rotate it in the database before changing the deployment input. Treat the database role as privileged because the registry runs migrations at startup.
+5. For HTTPS alert delivery set `alerts.webhookTargets` to a mapping from an exact HTTPS URL to its verified IP. Configure that same URL on the channel. Pin rotation requires changing deployment configuration. Keep tokens out of URLs and channel fields. SMTP delivery is suspended. Rotate and remove any historical SMTP passwords from old databases and backups under the organization's preservation procedures.
+6. Do not mount production provider credentials into Core. Give development its own identity, provider project and dependency. Disable core dumps and restrict process inspection. Do not copy process memory or provider HTTP bodies into incident tickets. Language runtimes cannot promise immediate removal of secret bytes.
+7. Stage first with a test identity, an allowed and a denied service, a revoked key and a simulated provider failure. Verify that blocked attempts do not reach the destination and provider failure leaves operational health unknown. Capture an audit snapshot and a successful isolated restore before release. Roll back to a vetted image and compatible database backup. Older binaries can restore unsafe behavior, so retain independent firewall, identity and network containment during rollback.
+
+## Security incidents
+
+| Signal | Contain and revoke outside the affected trust boundary | Investigate and recover |
+| --- | --- | --- |
+| Suspect Core, admin account or registry tampering | Block management ingress and service egress externally. Revoke human sessions, API tokens and affected writer keys. Withdraw affected discovery routes at their owner. | Preserve a DB snapshot, requests, correlation IDs, image digest and external ingress logs. Compare known-good registry snapshots with registration digests. Restore reviewed endpoints, rebuild from a verified artifact and confirm client cache expiry. |
+| Consumer compromise or false reports | Disable its application key and reporter binding. Revoke its registry writer assignment and roll out that configuration. | Identify its scoped writes and observations. Preserve provenance, invalidate compromised observations according to retention policy, rotate credentials and validate an unrelated service remains unaffected. |
+| Suspected secret disclosure, provider compromise or unauthorized egress | Block the executor's egress externally, disable references and bindings, revoke Infisical access and rotate the monitored service credential at its owner. For development, disable resolution and restart Core. | Review binding revisions, access outcomes, receiver logs and timestamps. Check proxy, backup, crash-report and telemetry access. Re-enable only with an independently verified least-privilege identity and approved destination. |
+| Suspect agent | Revoke the agent identity in Core, stop its unit and quarantine the host through independent network controls. | Preserve host and network evidence. Preserve its assigned check, lease IDs, local policy fingerprint and the Core audit before recovery with a fresh enrollment. |
+| Compromised build or dependency | Stop publication and deployment. Revoke CI registry credentials, quarantine affected digests and restrict egress of running workloads. | Match deployed digests with SBOMs, lockfiles, action commits and CI history. Rebuild on trusted runners and verify the replacement before restoring access. |
+
+Record the incident owner, timeline, affected scopes, retained evidence, rotation results and recovery tests. Application audit tables share DB authority with Core. Protect an independently administered off-host copy for incident investigation. Technical logs, retained application evidence and administrative audit have different retention requirements.
+
+## CI and release policy
+
+Pull requests and publication enforce the 80% Go statement coverage threshold and run Go tests, PostgreSQL migration contracts, frontend tests and build, static Go checks, reachable Go vulnerability analysis, npm audit and source vulnerability/secret scanning. Publication builds the candidate locally, scans the candidate image, emits a CycloneDX SBOM and pushes the scanned tags. Workflows pin actions by commit. Enforce the checks as required in repository settings. Signed deployment identity, build provenance verification at admission and protected branch configuration require independent evidence.
+
+Critical or High findings block release, including unfixed findings. Confirm scope and reachability before choosing remediation. An exception requires the exact component and advisory, reason, compensating control, accountable owner, expiry date, retest and remediation deadline recorded in a reviewed change. A scanner outage leaves the gate unverified. Use separate deployment approval for production capabilities. No exceptions were granted in this review.
+
+## Priorities
+
+- **P0 before production secrets or agents** — Security and platform owners must provide an isolated executor, verified managed or external agent identity, egress segmentation and independently testable local restrictions. Keep both gates closed.
+- **P1 before broad registry rollout** — Provision service/environment assignments, restrict human privileged roles, validate admission TLS and firewall rules, enforce release gates, protect registry ownership changes and prove restore/revocation procedures. Remove historical delivery credentials where preservation rules permit. Verify every replica and the SDK cache window.
+- **P2** — Extend atomic revision and sanitized change evidence to remaining write routes. Introduce independent audit export and runtime/migration DB roles. Track scheduler saturation and timeout budgets by bounded dimensions. Evaluate OIDC for humans and platform mTLS for workloads using the existing authorization model. Resolve remaining build-tool advisories and exercise response in staging.
+
+## Reproduce an execution or deployment validation
+
+Build the two tools from the reviewed checkout. On Windows add `.exe` to the output filenames and use those paths when running them.
+
+```sh
+go build -o ./alauda-executor ./cmd/alauda-executor
+go build -o ./alauda-validate ./cmd/alauda-validate
+pwsh -File scripts/test-isolated-executor.ps1 -Binary ./alauda-executor
+```
+
+The harness creates its own loopback listener and private fixture files. To run an operator-approved check, install a policy using the structure below. Replace the sample identities and documentation address with the exact authorized values. The executable uses its system trust store for TLS.
+
+```json
+{
+  "executorId": "10000000-0000-4000-8000-000000000001",
+  "networks": ["192.0.2.17/32"],
+  "timeoutSeconds": 15,
+  "definition": {
+    "configurationId": "20000000-0000-4000-8000-000000000002",
+    "environmentId": "30000000-0000-4000-8000-000000000003",
+    "serviceId": "40000000-0000-4000-8000-000000000004",
+    "host": "test-listener.example",
+    "port": 443,
+    "protocol": "tls",
+    "verificationObjective": "SecureConnectivity"
+  }
+}
+```
+
+Run `./alauda-executor -policy policy.json -revisions`. Copy both returned revision fields into a request file along with `executorId`, `configurationId`, a new UUID in `executionId` and an RFC 3339 `deadlineUtc` within the installed budget. Run `./alauda-executor -policy policy.json -request request.json`. Exit zero means the objective passed. A measured failure writes sanitized evidence and exits nonzero. An invalid request exits nonzero before measurement. Run one process at a time under a dedicated identity with read-only policy access and network access restricted to the controlled destinations. For a built image use the same arguments after `docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --mount type=bind,src=/approved/fixtures,dst=/inputs,readonly IMAGE`. Configure appropriate cgroup limits and an approved egress network before running it.
+
+### TLS ingress
+
+```sh
+./alauda-validate ingress -origin https://registry.staging.example -http-origin http://registry.staging.example -min-days 14 -timeout 15s
+```
+
+Use only an approved origin from the intended client network. The tool uses system CA and hostname verification, a TLS 1.2 minimum and a single total deadline. It checks liveness (200), anonymous administrative access (401/403), negotiated TLS and remaining leaf lifetime. Two handshake-only probes require an explicit protocol-version rejection of TLS 1.0 and 1.1. A reset or timeout is inconclusive and exits nonzero. The optional HTTP check expects a redirect to the same authorized HTTPS health URL. Redirects are inspected without forwarding. Omit the HTTP origin for HTTPS-only installations and verify that port 80 is closed using the deployment's ingress controls. Retain probe results with the ingress configuration and verify direct backend access is restricted to the proxy. A public URL measurement alone cannot establish backend isolation, certificate renewal or trust of forwarding headers.
+
+### Infrastructure egress
+
+```sh
+./alauda-validate egress -peer 192.0.2.17:8443 -expect connect -timeout 5s
+./alauda-validate egress -peer 192.0.2.17:8444 -expect timeout -timeout 5s
+```
+
+Substitute controlled single-IP listeners for the example addresses. First verify both listeners from an authorized positive-control host. Run these checks under the executor's actual account, network namespace and firewall policy. Use a controlled listener in each relevant segment and a separate approved dependency test port. Use a representative listener behind the same sensitive-segment ACL instead of targeting metadata or infrastructure management services. The tool rejects protected addresses and accepts one literal IP/port per invocation. Unexpected reachability, refusal, invalid input and inconclusive errors exit nonzero. A timeout provides a transport observation. Correlate the timestamp with firewall drop evidence and the positive control to establish attribution. Application no-dial regression tests exercise a different boundary.
+
+### Restore an authorized backup
+
+Use a dedicated recovery account, an encrypted temporary volume with restricted access, sufficient free space, an approved backup inventory checksum and an independently known live service/environment pair. Allow filesystem and database access only inside that recovery environment. A database archive is trusted input to its database engine. Run restoration under the privileges approved for its contents. The tools never accept an active destination database. Both compare restored column names and types, named indexes and the migration journal to a fresh schema built by the same release on the same engine. Missing release objects and unknown migrations fail the drill. Both return zero only after migration, integrity and representative deployment checks complete and disposable resources close.
+
+```sh
+./alauda-validate restore-sqlite -backup /recovery/approved.sqlite -sha256 EXPECTED_SHA256 -service KNOWN_SERVICE -environment KNOWN_ENV -timeout 5m
+./alauda-validate restore-postgres -pg-bin /usr/lib/postgresql/16/bin -backup /recovery/approved.dump -sha256 EXPECTED_SHA256 -service KNOWN_SERVICE -environment KNOWN_ENV -timeout 10m
+```
+
+SQLite requires a complete offline snapshot, for example an authorized SQLite backup or `VACUUM INTO` output. The validator hashes the bytes while copying to a new private directory. It opens only the copy, runs the Core migrations, SQLite integrity and foreign-key checks, and validates the representative deployment. PostgreSQL requires a trusted, compatible local installation with `initdb`, `pg_ctl`, `pg_restore` and `pg_amcheck` including the amcheck extension. Use a custom-format archive. The tool starts a fresh SCRAM-protected cluster on loopback with a random password and a new directory, restores the verified copy transactionally, applies migrations and checks relations, indexes, foreign keys and the deployment. It stops the cluster before cleanup. A stop failure retains the private cluster directory for operator containment. Temporary storage must follow the same handling requirements as the original backup.
+
+To exercise synthetic restores, set `ALAUDA_TEST_PG_BIN` to the absolute local PostgreSQL bin directory, then run `go test -count=1 ./cmd/alauda-validate -run TestRestore`. The test creates and dumps a synthetic cluster and restores into a second one. Record real drills independently with backup ID and checksum, source snapshot time, binary revision, test context, exit status, elapsed time, integrity outcome and recovery point. A successful synthetic drill establishes tool behavior only.
+
+### Container verification
+
+```sh
+docker build --target core -t local/alauda:core .
+docker build --target executor -t local/alauda:executor .
+docker image inspect --format '{{.Id}} {{.Config.User}}' local/alauda:executor
+trivy image --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 local/alauda:executor
+trivy image --format cyclonedx --output executor.cdx.json local/alauda:executor
+```
+
+Run the two Trivy commands for `local/alauda:core` as well. CI validates both candidates, including their IDs and default users. Core publication separately verifies each scanned local tag's image ID immediately before pushing. The executor candidate workflow only builds and inspects. The executor image is a non-root static binary with CA roots, requires no writable data volume, and has no listener. Leave registry publication, admission and signing controls to the authorized release workflow.

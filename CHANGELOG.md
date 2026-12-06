@@ -1,0 +1,133 @@
+# Alauda changelog
+
+## [0.7.0](docs/releases/v0.7.0.md) (2026-12-06)
+
+### Highlights
+
+- Separate service exploration from operational details and add internal and optional public Service Status views.
+- Add certificate enrollment and renewal for distributed agents while preserving existing individual credentials.
+
+### Added
+
+- Agent identity settings, managed and external client certificates, temporary enrollment tokens, and per-request revocation enforcement.
+- A deployment-authorized Infisical direct credential workflow with encrypted custody, Universal Auth and Token Auth.
+- Independent Core and Web build metadata in General settings.
+
+### Improved
+
+- Share grouped navigation across Settings and Security and give public status configuration its own page.
+- Improve agent inventory, relationships, topology, and availability presentation.
+
+### Security
+
+- Verify Core trust before sending agent invitations. Bind client certificate fingerprints and current authorization to agent sessions.
+- Apply explicit PostgreSQL storage and monitoring transport modes independently of Infisical and agent HTTPS.
+- Keep public status disabled by default with server-side publication approval and an allowlisted response.
+
+### Fixed
+
+- Represent insufficient monitoring coverage separately from failed evidence. Use the browser origin for the public status link.
+- Restore frontend linting and report running build identity without optional infrastructure.
+
+### Changed
+
+- Service details and administration use direct, refreshable URLs. Existing service links and registry contracts are preserved.
+
+### Deployment and configuration
+
+- SQLite remains the single-instance default. PostgreSQL deployments explicitly select the provider, connection and TLS mode.
+- Standalone containers use persistent storage at /data. The development launcher can opt into Agents with a trusted TLS certificate and key.
+
+### Upgrade notes
+
+- Back up and verify recovery before startup applies migrations 036 and 037. Review the intervening tagged releases when upgrading from v0.2.0.
+- Certificate-capable agents require the updated Agent build and managed CA custody requires a separately provisioned key.
+
+### Known limitations
+
+- Distributed checks are limited to credentialless TCP and TLS. External renewal and managed CA retirement follow the documented operator procedures.
+- Public history reports check success and data coverage. Published historical evidence begins at approval.
+
+## [0.6.1](docs/releases/v0.6.1.md) (2026-12-05)
+
+### Fixed
+
+- Apply Alpine security updates when building the Core image, including patched BusyBox and OpenSSL packages.
+- Cover Linux agent lease validation, sanitized executor evidence, and control-channel failures. Verify file URI persistence and read-only SQLite connections.
+
+## [0.6.0](docs/releases/v0.6.0.md) (2026-12-05)
+
+### Added
+
+- Network policy administration, policy evaluation, security audit history, and bounded retention jobs.
+- Health evidence that distinguishes reachability, protocol availability, operational health, and check outcome.
+- Scoped application-reported health and an independent executor for fixed TCP and TLS checks.
+- Optional Agent v0.1 for credentialless distributed TCP and TLS monitoring, with individual enrollment and revocation.
+- Development-only secret provider integration with destination-bound credential references.
+
+### Changed
+
+- SQLite is the default for the server, local development, and base Compose. PostgreSQL deployments select the provider and configure the destination explicitly.
+- Registry writer grants, environment authorization, and outbound network ceilings are enforced at their respective boundaries.
+- Production PostgreSQL connections require certificate and hostname verification. Security audit retention remains protected.
+
+### Upgrade
+
+- Back up and rehearse the upgrade before applying migrations 031 through 035.
+- Review PostgreSQL TLS, writer grants, and deployment network ceilings before starting the new Core. The migration runner applies changes to the selected database.
+
+## [0.5.0](docs/releases/v0.5.0.md) — 2026-12-05
+
+### Added
+
+- Service Cockpit puts discovery totals, top consumers, discovered services, availability, monitoring, and recent activity in a compact Overview.
+- Dedicated Relationships and Topology tabs support direct links. Relationships adds server-side search, sorting, pagination, and last-observed filters. Topology keeps the current graph in fullscreen and adds pausable direction animations.
+- Health check tests show execution stages, the effective target, policy decisions, network reachability, and protocol results in a fixed diagnostics panel.
+
+### Changed
+
+- Standardize workspace scroll areas, date and time controls, and relative and absolute time ranges in Health Results.
+- Keep modal actions visible and protect unsaved changes from accidental dismissal.
+- Report observed availability separately from monitoring coverage. A blocked or unexecuted check leaves reachability unverified.
+
+## [0.4.1](docs/releases/v0.4.1.md) — 2026-12-04
+
+### Fixed
+
+- Normalize IPv4-mapped resolver results before matching expected DNS A records on Linux. AAAA record matching retains IPv6 literals.
+
+## [0.4.0](docs/releases/v0.4.0.md) — 2026-12-04
+
+### Added
+
+- Explore observed discovery relationships in an interactive service topology with direction, depth, recency, and external consumer filters.
+- Configure protocol-specific health checks, test them before saving, and apply policies at service, environment, or instance scope. Inspect direct and application-reported observations separately.
+- Group and filter the Service Explorer by category. Manage custom categories and classify services individually or in bulk.
+- Seed 12 protected system categories, classify existing services conservatively, and provide an administrative classification command with a dry-run default.
+
+### Changed
+
+- Apply destination policies, TLS validation, and sanitized diagnostics to health checks. Review `health.allowedNetworks` before upgrading deployments that monitor private targets.
+- Use category icons for service identity while preserving the independent health indicators in the console and topology.
+
+## [0.3.0](docs/releases/v0.3.0.md) — 2026-12-04
+
+### Added
+
+- Record successful discovery counts and last discovery timestamps for each service and environment. Filter and sort services by discovery activity.
+- Accept optional consumer identity headers on discovery requests. Record first and last observations, relationship counts, and identification coverage without requiring consumer registration.
+- Expose paginated incoming and outgoing discovery relationships through environment-scoped administrative endpoints.
+
+### Changed
+
+- Introduce a unified contextual header, a compact Service Explorer, denser entity details, and consistent status indicators across the console.
+- Add Discovery Insights and Consumer Insights to Service Overview in both themes.
+- Batch discovery and attribution updates with atomic counters, retry receipts, and configurable limits on SQLite and PostgreSQL.
+
+## [0.2.0](docs/releases/v0.2.0.md)
+
+- Added protocol-aware endpoint kinds, the ability to reuse deleted service names, and support for SQLite or PostgreSQL deployments.
+
+## 0.1.0
+
+- Initial tagged release.

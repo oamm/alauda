@@ -29,7 +29,7 @@ func registerAlertREST(mux *http.ServeMux, repo *storage.AlertRepository, engine
 				http.Error(w, "notification channel not found", http.StatusNotFound)
 				return
 			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			publicStorageError(w, err)
 			return
 		}
 		if err := engine.TestChannel(r.Context(), channel); err != nil {

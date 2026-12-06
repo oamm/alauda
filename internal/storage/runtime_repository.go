@@ -128,6 +128,14 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 	if newInstance {
 		existing = &registryv1.ServiceInstance{Name: patch.Instance.Name, Enabled: true}
 	}
+	actor, audited := ctx.Value(registryActorKey{}).(AdminActor)
+	var before registrySnapshot
+	if audited && !newInstance {
+		before, err = snapshotRegistry(ctx, tx, existing.Id, serviceID, environmentID, existing.Address, existing.Enabled)
+		if err != nil {
+			return nil, err
+		}
+	}
 	instance := &registryv1.RuntimeInstanceRegistration{Name: patch.Instance.Name, Address: existing.Address, Description: existing.Description, Enabled: existing.Enabled, Tags: existing.Tags, Metadata: existing.Metadata}
 	if patch.Instance.Address != nil {
 		instance.Address = *patch.Instance.Address
@@ -289,6 +297,17 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 	existing, err = scanInstance(tx.QueryRowContext(ctx, selectInstance, deployment.Id, patch.Instance.Name))
 	if err != nil {
 		return nil, err
+	}
+	if audited {
+		after, err := snapshotRegistry(ctx, tx, existing.Id, serviceID, environmentID, existing.Address, existing.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		if before != after {
+			if err := adminAudit(ctx, tx, actor, "registry.registration", "instance", existing.Id, "Registration changed discovery data", "success", before, after); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

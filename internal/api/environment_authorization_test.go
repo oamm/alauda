@@ -48,6 +48,7 @@ func TestScopedApplicationKeyCannotBypassEnvironmentBoundary(t *testing.T) {
 		{"GET", "/api/v1/services/private/instances?environment=prod", ""},
 		{"GET", "/api/v1/health/checks?environmentId=" + denied.Id, ""},
 		{"GET", "/api/v1/health/results?environmentId=" + denied.Id, ""},
+		{"GET", "/api/v1/health/service-overview?serviceId=" + service.Id + "&environmentId=" + denied.Id, ""},
 		{"GET", "/api/v1/health/status?environment=prod", ""},
 		{"POST", "/registry.v1.EnvironmentService/GetEnvironment", `{"id":"` + denied.Id + `"}`},
 		{"POST", "/registry.v1.CatalogService/GetService", `{"id":"` + service.Id + `"}`},

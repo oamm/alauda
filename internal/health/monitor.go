@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"github.com/company/service-registry/internal/secrets"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,6 +13,10 @@ import (
 type Store interface {
 	ListDueHealthCheckTargets(context.Context, int) ([]Target, error)
 	RecordHealthResult(context.Context, *registryv1.HealthCheck, *registryv1.HealthResult) (*registryv1.HealthStateView, error)
+}
+
+type scheduledClaims interface {
+	ClaimHealthCheck(context.Context, *registryv1.HealthCheck, bool) (func(), bool, error)
 }
 
 type MonitorConfig struct {
@@ -34,7 +39,7 @@ type Monitor struct {
 
 func NewMonitor(store Store, executor *Executor, cfg MonitorConfig) *Monitor {
 	if executor == nil {
-		executor = NewExecutor(nil)
+		executor = NewPolicyExecutor(TargetPolicy{})
 	}
 	if cfg.WorkerCount <= 0 {
 		cfg.WorkerCount = 1
@@ -134,10 +139,25 @@ func (m *Monitor) worker(ctx context.Context, queue <-chan Target) {
 			if !ok {
 				return
 			}
-			result := m.executor.Execute(ctx, target)
-			if _, err := m.store.RecordHealthResult(ctx, target.Check, result); err != nil {
-				slog.Warn("failed to record health result", slog.String("check_id", target.Check.GetId()), slog.Any("error", err))
-			}
+			m.executeScheduled(ctx, target)
 		}
+	}
+}
+
+func (m *Monitor) executeScheduled(ctx context.Context, target Target) {
+	if claims, ok := m.store.(scheduledClaims); ok {
+		release, acquired, err := claims.ClaimHealthCheck(ctx, target.Check, true)
+		if err != nil || !acquired {
+			return
+		}
+		defer release()
+	}
+	ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: "Core scheduler", Execute: true})
+	result := m.executor.Execute(ctx, target)
+	if result.GetErrorType() == "busy" || result.GetErrorType() == "canceled" {
+		return
+	}
+	if _, err := m.store.RecordHealthResult(ctx, target.Check, result); err != nil {
+		slog.Warn("failed to record health result", slog.String("check_id", target.Check.GetId()), slog.Any("error", err))
 	}
 }

@@ -28,7 +28,7 @@ func TestSenderSendsWebhookJSONPayload(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result := NewSender(server.Client()).Send(context.Background(), &registryv1.NotificationChannel{
+	result := (&Sender{clients: map[string]*http.Client{server.URL: server.Client()}}).Send(context.Background(), &registryv1.NotificationChannel{
 		Id:      "channel-1",
 		Type:    "webhook",
 		Name:    "Ops",
@@ -57,7 +57,7 @@ func TestSenderSendsWebhookJSONPayload(t *testing.T) {
 }
 
 func TestSenderSendsEmailTemplate(t *testing.T) {
-	sender := NewSender(nil)
+	sender := &Sender{}
 	var gotAddr string
 	var gotFrom string
 	var gotTo []string

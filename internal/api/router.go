@@ -3,11 +3,15 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/company/service-registry/internal/alerts"
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/discovery"
+	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -16,38 +20,75 @@ func RegisterRoutes(mux *http.ServeMux, db *storage.Database) {
 	RegisterRoutesWithConfig(mux, db, nil)
 }
 
-// RegisterRoutesWithConfig installs API endpoints with optional auth enforcement.
+// RegisterRoutesWithConfig installs authenticated API endpoints. Missing settings deny outbound access.
 func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *config.Config) {
-	// A configured server is always protected; only the legacy nil-config test helper bypasses auth.
-	authEnabled := cfg != nil && (cfg.Auth.Enabled || !cfg.Server.DevMode)
+	RegisterRoutesWithDiscovery(mux, db, cfg, nil)
+}
+
+// RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
+func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
+	insights := config.DefaultDiscoveryInsights()
+	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
+		insights = cfg.DiscoveryInsights
+	}
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
 	authRepo := auth.NewRepository(db)
 	auditRepo := storage.NewAuditRepository(db)
 	tokenTTL := 24 * time.Hour
-	if cfg != nil && cfg.Auth.TokenTTL > 0 {
+	if cfg.Auth.TokenTTL > 0 {
 		tokenTTL = cfg.Auth.TokenTTL
 	}
 	authService := auth.NewService(authRepo, tokenTTL)
 	apiMux := http.NewServeMux()
-	rateLimit := func(handler http.Handler) http.Handler { return handler }
-	if cfg != nil {
-		rateLimit = newRateLimitMiddleware(cfg.RateLimit)
-	}
+	rateLimit := newRateLimitMiddleware(cfg.RateLimit)
 	cookieName := "alauda_session"
-	if cfg != nil && cfg.Auth.SessionCookieName != "" {
+	if cfg.Auth.SessionCookieName != "" {
 		cookieName = cfg.Auth.SessionCookieName
 	}
 	secure := func(handler http.Handler) http.Handler {
-		return publicErrors(hardeningMiddleware(rateLimit(auth.MiddlewareWithCookieName(authEnabled, authService, cookieName, environmentAuthorization(db, auth.AuditMiddleware(auditRepo, handler))))))
+		return publicErrors(http.NewCrossOriginProtection().Handler(hardeningMiddleware(rateLimit(auth.MiddlewareWithCookieName(true, authService, cookieName, environmentAuthorization(db, auth.AuditMiddleware(auditRepo, handler)))))))
 	}
-	RegisterConnectHandlersWithMiddleware(mux, db, secure)
+	var executor *health.Executor
+	if len(executors) > 0 {
+		executor = executors[0]
+	}
+	if executor == nil {
+		executor = health.NewPolicyExecutor(cfg.Health.CorePolicy(db))
+	}
+	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
+	var custody *secrets.Custody
+	if resolution && cfg.Server.TLSCert != "" && cfg.Server.TLSKey != "" {
+		custody = secrets.NewCustody(os.Getenv("ALAUDA_INFISICAL_CUSTODY_KEY"))
+	}
+	catalog, profiles := deploymentProfiles(cfg.SecretProviders.AuthenticationProfiles, resolution, custody != nil)
+	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
+	for id, profile := range profiles {
+		credentials.Adapters[id] = secrets.NewInfisical(profile, executor.ProviderClient).UseCustody(custody)
+	}
+	executor.SetCredentialRuntime(credentials)
+	registerSecretAdministration(apiMux, db, credentials, catalog, executor, resolution, custody)
+	sender := alerts.NewDeploymentSender(cfg.Alerts.WebhookTargets)
+	registerConnectHandlers(mux, db, secure, insights, executor, sender)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
 	registerHealthResultsREST(apiMux, storage.NewHealthRepository(db))
+	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
-	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), nil))
-	registerAuthREST(apiMux, authHandler{service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
+	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), sender))
+	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode || cfg.Server.TLSCert != "", service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
-	RegisterRESTResources(apiMux, db)
-	RegisterPublicContractREST(apiMux, db)
+	registerRESTResources(apiMux, db, insights)
+	topology := config.DefaultServiceTopology()
+	if cfg.ServiceTopology.MaxDepth != 0 {
+		topology = cfg.ServiceTopology
+	}
+	registerPublicContractREST(apiMux, db, insights, tracker, topology, executor, cfg.Auth.RegistryWriters)
+	registerHealthMonitoring(apiMux, db, executor, cfg.Agents.Enabled)
+	registerReportedHealth(apiMux, db)
+	registerAgents(mux, apiMux, db, cfg, executor)
+	registerAdministration(apiMux, db, cfg, executor)
+	registerServiceStatus(mux, apiMux, db)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

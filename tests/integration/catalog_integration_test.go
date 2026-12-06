@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"fmt"
+	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,7 +140,7 @@ func TestCatalogLifecycleOverConnect(t *testing.T) {
 	createEndpointResp, err := endpointClient.CreateEndpoint(ctx, connect.NewRequest(&registryv1.CreateEndpointRequest{
 		InstanceId: instID,
 		Name:       "public-http",
-		Kind:   registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
+		Kind:       registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
 		Port:       9090,
 		Path:       "/healthz",
 		Enabled:    true,
@@ -157,7 +158,7 @@ func TestCatalogLifecycleOverConnect(t *testing.T) {
 	if _, err := endpointClient.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{
 		Id:       endpointID,
 		Name:     "internal-http",
-		Kind: registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
+		Kind:     registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
 		Port:     9091,
 		Path:     "/readyz",
 		Enabled:  true,
@@ -258,7 +259,7 @@ func setupIntegrationServer(t *testing.T) (*storage.Database, *httptest.Server, 
 	}
 
 	mux := http.NewServeMux()
-	api.RegisterRoutes(mux, db)
+	authenticated.Routes(t, mux, db, api.RegisterRoutesWithConfig)
 	srv := httptest.NewServer(mux)
 
 	cleanup := func() {

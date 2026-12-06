@@ -19,9 +19,8 @@ server:
   writeTimeout: 15s
 
 storage:
-  provider: postgres
-  connectionString: "postgres://alauda:change-me@localhost:5432/alauda?sslmode=require"
-  path: "./data/alauda.db"
+  provider: sqlite
+  path: "./data/registry.db"
   busyTimeout: 5s
 
 auth:
@@ -38,36 +37,85 @@ rateLimit:
   burst: 60
 ```
 
+## Discovery Insights
+
+```yaml
+discoveryInsights:
+  enabled: true
+  flushInterval: 15s
+  recentlyDiscoveredThreshold: 1h
+  inactiveThreshold: 24h
+  consumerTracking:
+    enabled: true
+    maxConsumersPerService: 1000
+    maxConsumerRelationships: 100000
+    maxConsumerNameLength: 128
+    maxConsumerNamespaceLength: 128
+```
+
+Durations must be positive. The inactivity threshold must exceed the recent threshold. Disabling collection preserves the stored counts and timestamps. This setting is independent of OpenTelemetry. See [Service Discovery Insights](SERVICE_DISCOVERY.md#service-discovery-insights) for classification, persistence, and visibility.
+
+Consumer limits must be positive. The identity lengths can be lowered to match the installation's naming policy, with 128 as the maximum. General `discoveryInsights.enabled: false` stops both kinds of collection. Setting only `consumerTracking.enabled: false` preserves consumer relationships and continues recording general discovery activity as historical unclassified. Lowering the cardinality limits preserves existing records and constrains new relationships. All Alauda replicas should use the same limits.
+
+## Service Topology
+
+```yaml
+serviceTopology:
+  defaultDepth: 1
+  maxDepth: 3
+  defaultMaxNodes: 100
+  maxNodes: 250
+  maxEdges: 500
+```
+
+All limits are positive integers. Deployments can lower the maximum depth, number of nodes, and number of edges. The hard ceilings are 3 levels, 250 nodes, and 500 edges. Default depth and default nodes must fit their configured maxima. Topology reads existing consumer observations when collection is disabled.
+
 ## Environment Variables
 
-| Variable                                  | Description                                   |
-| ----------------------------------------- | --------------------------------------------- |
-| `REGISTRY_CONFIG`                         | YAML config file path                         |
-| `REGISTRY_ADDRESS`                        | HTTP bind address                             |
-| `REGISTRY_PORT`                           | HTTP bind port                                |
-| `REGISTRY_DEV_MODE`                       | Enables development bypasses                  |
-| `REGISTRY_STORAGE_PATH`                   | SQLite database path                          |
-| `ALAUDA_STORAGE_PROVIDER`                 | `postgres` (default) or `sqlite`              |
-| `ALAUDA_DATABASE_URL`                     | PostgreSQL URL or SQLite database file        |
-| `ALAUDA_POSTGRES_HOST`                    | PostgreSQL host when building the URL from components |
-| `ALAUDA_POSTGRES_PORT`                    | PostgreSQL port when building the URL from components |
-| `ALAUDA_POSTGRES_USER`                    | PostgreSQL user when building the URL from components |
-| `ALAUDA_POSTGRES_PASSWORD`                | PostgreSQL password when building the URL from components |
-| `ALAUDA_POSTGRES_DATABASE`                | PostgreSQL database when building the URL from components |
-| `ALAUDA_POSTGRES_SSLMODE`                 | PostgreSQL sslmode when building the URL from components |
-| `REGISTRY_HEALTH_WORKERS`                 | Health worker count                           |
-| `REGISTRY_TELEMETRY_ENABLED`              | Enable OpenTelemetry provider                 |
-| `REGISTRY_OTLP_ENDPOINT`                  | OTLP endpoint reserved for exporter wiring    |
-| `REGISTRY_AUTH_ENABLED`                   | Require auth for API routes                   |
-| `REGISTRY_BOOTSTRAP_ADMIN_USERNAME`       | Bootstrap admin username                      |
-| `REGISTRY_BOOTSTRAP_ADMIN_EMAIL`          | Bootstrap admin email                         |
-| `REGISTRY_BOOTSTRAP_CREDENTIAL_PATH`      | One-time restricted bootstrap credential file |
-| `REGISTRY_AUTH_SESSION_COOKIE`            | Browser session cookie name                   |
-| `REGISTRY_AUTH_TOKEN_TTL`                 | Login token TTL, for example `24h`            |
-| `REGISTRY_RATE_LIMIT_ENABLED`             | Enable API rate limiting                      |
-| `REGISTRY_RATE_LIMIT_REQUESTS_PER_MINUTE` | Per-client refill rate                        |
-| `REGISTRY_RATE_LIMIT_BURST`               | Per-client burst capacity                     |
+| Variable                                  | Description                                                                                                                                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REGISTRY_CONFIG`                         | YAML config file path                                                                                                                                |
+| `REGISTRY_ADDRESS`                        | HTTP bind address                                                                                                                                    |
+| `REGISTRY_PORT`                           | HTTP bind port                                                                                                                                       |
+| `REGISTRY_TLS_CERT`                       | PEM server certificate chain file                                                                                                                    |
+| `REGISTRY_TLS_KEY`                        | PEM server private key file                                                                                                                          |
+| `REGISTRY_AGENTS_ENABLED`                 | Overrides `agents.enabled` with a boolean                                                                                                            |
+| `REGISTRY_AGENTS_CORE_URL`                | Overrides `agents.coreUrl` with the HTTPS Agent origin                                                                                               |
+| `ALAUDA_AGENT_CA_KEY`                     | Optional deployment secret for [managed agent certificates](AGENT_IDENTITY.md). Standard Base64 encoding of 32 independently generated random bytes. |
+| `REGISTRY_DEV_MODE`                       | Enables development bypasses                                                                                                                         |
+| `REGISTRY_STORAGE_PATH`                   | SQLite database path                                                                                                                                 |
+| `ALAUDA_STORAGE_PROVIDER`                 | `postgres` (default) or `sqlite`                                                                                                                     |
+| `ALAUDA_DATABASE_URL`                     | PostgreSQL URL or SQLite database file                                                                                                               |
+| `ALAUDA_POSTGRES_HOST`                    | PostgreSQL host when building the URL from components                                                                                                |
+| `ALAUDA_POSTGRES_PORT`                    | PostgreSQL port when building the URL from components                                                                                                |
+| `ALAUDA_POSTGRES_USER`                    | PostgreSQL user when building the URL from components                                                                                                |
+| `ALAUDA_POSTGRES_PASSWORD`                | PostgreSQL password when building the URL from components                                                                                            |
+| `ALAUDA_POSTGRES_DATABASE`                | PostgreSQL database when building the URL from components                                                                                            |
+| `ALAUDA_POSTGRES_SSLMODE`                 | PostgreSQL sslmode when building the URL from components                                                                                             |
+| `ALAUDA_POSTGRES_MINIMUM_TLS_MODE`        | Deployment minimum for PostgreSQL storage, overriding YAML                                                                                           |
+| `REGISTRY_HEALTH_WORKERS`                 | Health worker count                                                                                                                                  |
+| `REGISTRY_TELEMETRY_ENABLED`              | Enable OpenTelemetry provider                                                                                                                        |
+| `REGISTRY_OTLP_ENDPOINT`                  | OTLP endpoint reserved for exporter wiring                                                                                                           |
+| `REGISTRY_AUTH_ENABLED`                   | Require auth for API routes                                                                                                                          |
+| `REGISTRY_BOOTSTRAP_ADMIN_USERNAME`       | Bootstrap admin username                                                                                                                             |
+| `REGISTRY_BOOTSTRAP_ADMIN_EMAIL`          | Bootstrap admin email                                                                                                                                |
+| `REGISTRY_BOOTSTRAP_CREDENTIAL_PATH`      | One-time restricted bootstrap credential file                                                                                                        |
+| `REGISTRY_AUTH_SESSION_COOKIE`            | Browser session cookie name                                                                                                                          |
+| `REGISTRY_AUTH_TOKEN_TTL`                 | Login token TTL, for example `24h`                                                                                                                   |
+| `REGISTRY_RATE_LIMIT_ENABLED`             | Enable API rate limiting                                                                                                                             |
+| `REGISTRY_RATE_LIMIT_REQUESTS_PER_MINUTE` | Per-client refill rate                                                                                                                               |
+| `REGISTRY_RATE_LIMIT_BURST`               | Per-client burst capacity                                                                                                                            |
 
 ## Validation
 
 The server validates the storage provider, positive health scheduler values, token TTL, rate-limit values, and security bootstrap settings before startup. Production authentication cannot be disabled. See [Storage Providers](STORAGE.md) for development and deployment guidance.
+
+## Health Monitoring
+
+Alauda applies default-deny outbound policies to Health Checks. An empty `health.allowedNetworks` blocks outbound service connections. Nonempty CIDRs establish a deployment ceiling. Standalone DNS probes require an exact name in `health.allowedDnsNames`. Use `health.allowedNetworksAsBoundary: true` to require explicit managed rules within that ceiling. `health.allowedPorts` can restrict the destination ports. Existing `health.resultRetentionHours` values seed the persisted retention policy. See [Network security and data retention](ADMINISTRATION.md).
+
+## Optional Infisical integration
+
+Secret resolution requires `server.devMode: true`, `auth.enabled: true`, and `secretProviders.enableDevelopmentResolution: true`. Append deployment profiles to `secretProviders.authenticationProfiles` in the YAML loaded by Core. Profiles authorize an exact Infisical HTTPS origin, one authentication method, and the permitted resource scope. Invalid or duplicate profiles and profiles missing credentials are unavailable.
+
+Deployment credentials are supplied through the environment variables referenced in the profile. Direct entry requires native Core HTTPS, a valid `ALAUDA_INFISICAL_CUSTODY_KEY`, and all four scope lists. Restart Core to apply deployment configuration or environment changes. Provider registration, direct credential replacement, and reference changes apply at runtime. [Profile examples, environment variables, and deployment steps](EXTERNAL_SECRET_PROVIDERS.md)
