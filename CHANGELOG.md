@@ -1,5 +1,9 @@
 # Alauda changelog
 
+## [0.11.1](docs/releases/v0.11.1.md) (2026-12-07)
+
+- Rebuild the v0.11.0 application under the v0.11.1 version tag. Application behavior and database schema are unchanged.
+
 ## [0.11.0](docs/releases/v0.11.0.md) (2026-12-07)
 
 - Refine network policy administration and expose effective deployment boundaries.

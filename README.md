@@ -6,7 +6,7 @@ Alauda is a lightweight, self-hosted service registry and health monitoring plat
 
 [Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-[Version 0.11.0 notes](docs/releases/v0.11.0.md) cover network policies, transport activation diagnostics, and secret provider environment mappings.
+[Version 0.11.1 notes](docs/releases/v0.11.1.md) describe this maintenance release.
 
 ## Service visibility
 
@@ -26,7 +26,7 @@ Screenshots use isolated demo data.
 Run a single Core instance with SQLite and a persistent volume. Use the versioned Core image from [GitHub Releases](https://github.com/oamm/alauda/releases).
 
 ```sh
-ALAUDA_IMAGE=oamm/alauda:0.11.0
+ALAUDA_IMAGE=oamm/alauda:0.11.1
 docker volume create alauda-data
 docker run --name alauda -d \
   -p 127.0.0.1:9700:9700 \
@@ -51,7 +51,7 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 ### Install an Agent
 
-Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.11.0 install.sh](https://github.com/oamm/alauda/releases/download/v0.11.0/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.11.1 install.sh](https://github.com/oamm/alauda/releases/download/v0.11.1/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
 
 After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Any assigned check requires a replacement Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
 
