@@ -283,3 +283,117 @@
 .agent-certificate-fingerprint {
   overflow-wrap: anywhere;
 }
+.alauda-dialog.agent-enrollment-dialog {
+  width: min(752px, 94vw);
+  max-width: 94vw;
+  max-height: 92dvh;
+}
+
+.agent-dialog-title,
+.agent-enrollment-actions,
+.agent-inline-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-dialog-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent), transparent 89%);
+  border-radius: 6px;
+}
+
+.agent-dialog-icon.destructive {
+  color: var(--danger, #dc2626);
+  background-color: color-mix(in srgb, var(--danger, #dc2626), transparent 89%);
+}
+
+.agent-enrollment-summary,
+.agent-enrollment-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.agent-enrollment-summary dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.agent-enrollment-summary dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.agent-enrollment-section,
+.agent-enrollment-progress,
+.agent-token-section {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.agent-enrollment-section h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.agent-enrollment-section a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.agent-enrollment-progress {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  justify-items: start;
+}
+
+.agent-join-terminal {
+  min-width: 0;
+  background: var(--terminal-background, #111827);
+  color: var(--terminal-foreground, #e2e8f0);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.agent-join-terminal > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 0;
+  font-size: 12px;
+}
+
+.agent-dialog-body .agent-join-terminal pre {
+  overflow-x: auto;
+  padding: 10px;
+  background: transparent;
+  color: inherit;
+  white-space: pre;
+}
+
+.agent-join-terminal code {
+  white-space: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.agent-enrollment-actions {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 560px) {
+  .agent-enrollment-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

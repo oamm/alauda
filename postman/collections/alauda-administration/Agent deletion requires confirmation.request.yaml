@@ -1,0 +1,17 @@
+$kind: http-request
+name: Reject unconfirmed agent deletion
+method: DELETE
+url: '{{baseUrl}}/api/v1/settings/agents/{{agentId}}'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: '{"confirmed":false,"expectedCheck":"","acknowledgeAssignment":false}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("An authorized HTTPS request cannot delete without confirmation", () => {
+        pm.expect(pm.response.code).to.equal(400);
+      });

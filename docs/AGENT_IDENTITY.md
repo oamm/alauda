@@ -39,7 +39,7 @@ agents:
 
 Merge this fragment into the existing Core configuration, using paths visible to Core. For standalone Docker, mount the configuration and certificates read-only, preserve the persistent SQLite volume or PostgreSQL connection, and provision the environment through the deployment's secret facility. Compose and native deployments use the same configuration and environment. Restart Core after changing its TLS files, policy or CA bundle. Recreate a container with its original storage, networking and ports when changing its environment.
 
-Managed mode uses `ALAUDA_AGENT_CA_KEY`, a standard Base64 encoding of 32 independently generated random bytes. Provision it through the deployment secret store. It must differ from `ALAUDA_INFISICAL_CUSTODY_KEY`. Keep it out of YAML, database backups, command arguments, images and logs. Core stores the P-256 signing key in an AES-256-GCM envelope bound to the public CA certificate using a random nonce and a key identifier. A compromised Core with access to the protection key can sign certificates. External-only and legacy installations do not require the key.
+Managed mode uses `ALAUDA_AGENT_CA_KEY`, a standard Base64 encoding of 32 independently generated random bytes. Provision it through the deployment secret store. Use a distinct key for [Infisical provider credential custody](EXTERNAL_SECRET_PROVIDERS.md#encryption-key-files). Keep the Agent CA key out of YAML, database backups, command arguments, images and logs. Core stores the P-256 signing key in an AES-256-GCM envelope bound to the public CA certificate using a random nonce and a key identifier. A compromised Core with access to the protection key can sign certificates. External-only and legacy installations do not require the key.
 
 An unrestricted administrator initializes the five-year CA once from **Settings / Agent identity**. Record its displayed fingerprint. An existing CA row prevents initialization, including when custody is missing or invalid. An intact public CA can still authenticate existing certificates when custody is unavailable. Issuance stops when the CA cannot cover the configured lifetime. Policy applies to future certificates. The lifetime is 24 to 2160 hours, the renewal window is positive and shorter than the lifetime, and invitations expire after 1 to 15 minutes.
 
@@ -48,13 +48,13 @@ Core's native listener requests a client certificate when certificate identity i
 ## Enroll and verify
 
 1. In **Agents / Add agent**, select a name and authorized environment. Select **Alauda Managed** and generate the single-use token. Copy it while the dialog is open.
-2. [Install the verified Agent package](AGENT.md#install-an-official-release) and use its privilege-dropping wrapper, or run the Linux binary under the dedicated service account. Enter the token at the hidden prompt or use `--token-stdin` with a protected input.
+2. [Install the verified Agent package](AGENT.md#install-an-official-release) and use its privilege-dropping wrapper, or run the Linux binary under the dedicated service account. Copy the join command from the dialog or enter the token at the hidden prompt. Use `--token-stdin` with protected input to keep it out of command arguments.
 3. If Core uses a private server CA, provision its trust anchor through a separate trusted channel. The managed agent CA signs client certificates.
 4. Wait for an authenticated heartbeat. The `status` and `doctor` commands show identity metadata and verify connectivity. Configure the existing local executor and check assignment using [Agent operations](AGENT.md).
 
 ```sh
-sudo alauda-agent enroll --core https://alauda.example.com
-sudo alauda-agent enroll --core https://alauda.example.com --server-ca /path/to/trusted-core-ca.pem
+sudo alauda-agent join --managed --core 'https://alauda.example.com'
+sudo alauda-agent join --managed --core 'https://alauda.example.com' --server-ca '/path/to/trusted-core-ca.pem'
 ```
 
 The agent generates its private key locally and writes the identity to a single 0600 file atomically. A native installation uses `/var/lib/alauda-agent/identity/core.json`. If running the Linux binary in a container, provision the dedicated non-root account, executor, local policy, and private runtime directories as in the native installation. Persist `/var/lib/alauda-agent/identity` and `/var/lib/alauda-agent/state`. Keep the trusted Core CA file readable by the agent and protected from modification.

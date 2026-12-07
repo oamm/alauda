@@ -85,10 +85,10 @@ Install, upgrade and uninstall are serialized. Reinstalling the same version pre
 
 Uninstall stops and disables the unit and removes the executables. It retains the service account to preserve ownership and retains local configuration and state until an explicit `--purge`. For a deliberate noninteractive purge use `--purge --yes`. Unmount filesystems under the Agent directories before purging. Revoke the Agent in Core for permanent decommissioning.
 
-## Join with an existing individual credential, authorize and observe
+## Enroll, authorize and observe
 
-1. In **Agents → Add agent**, select a name, environment and lifetime. Generate the enrollment token in the last step. The default and maximum lifetime are fifteen minutes. Copy it before closing the modal.
-2. Run `sudo alauda-agent join --core https://alauda.example.com`. Enter the token at the hidden prompt. For automation, pipe the value from a protected input into `sudo alauda-agent join --core https://alauda.example.com --token-stdin`. Avoid arguments, shell history and environment dumps. The daemon picks up the new identity without a restart. An enrolled agent can be online while its execution policy is restricted.
+1. In **Agents → Add agent**, select a name, environment and credential mode. Choose **Alauda Managed** when your deployment supports it. Generate the single-use token. The default and maximum lifetime are fifteen minutes.
+2. In **Enroll agent**, verify the advertised Core URL is reachable and trusted from the agent host. For Core using a private CA, provide the absolute path to the trusted public CA you already provisioned on that host. Copy the join command and run it using the installed Linux wrapper. Core marks enrollment accepted when it consumes the token, and connected after the agent daemon sends an authenticated heartbeat. An online agent can still have restricted execution readiness.
 3. Save an instance Health Check for the desired registered IP. Set TCP and Network reachability, or TLS and Secure connectivity. Use the configuration, environment and service UUIDs from the registry. To avoid running the definition from Core while preparing it, first keep its Core-specific destination authorization closed. The v0.1 source selector assigns enabled, saved instance checks.
 4. In Security, create an explicit Allow rule for **Agent**, the exact destination IP, port, TCP/TLS protocol, environment and service. Configure the deployment CIDR ceiling and allowed port separately. Existing Core and wildcard Allow rules retain their previous reach. Wildcard Deny rules also restrict agents. An assignment itself grants no destination access.
 5. Install the policy below locally as root. Replace every placeholder. Generate a separate executor UUID locally, for example with `uuidgen`. Keep the parent directory and file root-owned and non-writable by the service. Replace the policy atomically. The executor UUID selects a local definition. Core authenticates the remote agent with a separate credential.
@@ -114,6 +114,17 @@ Uninstall stops and disables the unit and removes the executables. It retains th
 
 Use a canonical `/128` for a single IPv6 address. For TCP change both protocol and objective to `tcp` and `NetworkReachability`. With TLS the peer certificate needs the registered IP in a subject alternative name. A change to the local network ceiling, definition or Core target forces reevaluation. Other definitions on the same service remain independent.
 
+### Join without putting the token in an argument
+
+Run `sudo alauda-agent join --core 'https://alauda.example.com:9700'` to enter the token at a hidden prompt. Use `--managed` for an Alauda-managed certificate and `--server-ca '/etc/alauda-agent/core-ca.pem'` for an explicitly provisioned private Core CA. For unattended enrollment, redirect a protected token file into standard input.
+
+```sh
+sudo alauda-agent join --managed --core 'https://alauda.example.com:9700' \
+  --server-ca '/etc/alauda-agent/core-ca.pem' --token-stdin < /secure/path/enrollment-token
+```
+
+The dialog's copy-ready command uses `--token '<ENROLLMENT_TOKEN>'`. Inline arguments can be captured by shell history, process listings, or host-level command auditing. Use the hidden prompt or protected input where those exposures matter. Remove the protected input according to your deployment's secret handling procedures after successful use.
+
 ## Legacy transport, authorization and recovery
 
 Machine API commands use `POST /agent/v1/` with a fixed suffix, `Alauda-Protocol: 1` and a bearer specific to the operation. The invitation authorizes `enroll` once. The identity authorizes `auth/token` and the read-only `auth/status`. Two-minute access tokens authorize `heartbeat`, `jobs/poll`, `jobs/complete` and `leave`. Access requests supply a strictly increasing `Alauda-Sequence`. A renewal invalidates the previous access token. The database stores SHA-256 verifiers of random 256-bit secrets. Protect the individual machine credential on disk. A party holding it can exchange it until revocation.
@@ -127,12 +138,19 @@ Human administration is under `/api/v1/settings/agents`. The existing RBAC scope
 | List, filter and paginate | GET collection; search, environment, pageSize, pageToken |
 | Inspect metadata, recent evidence, lifecycle audit | GET /{id}, /{id}/history, /{id}/audit |
 | Issue a single-use token | POST /enrollments |
+| Replace or revoke an invitation | POST /{id}/enrollment with action Replace or Revoke |
+| Edit the display name | PUT /{id} with name |
 | Disable, enable or permanently revoke identity or invitation | POST /{id}/disable, /{id}/enable, /{id}/revoke |
+| Permanently delete an agent from inventory | DELETE /{id} with confirmed, expectedCheck and acknowledgeAssignment |
 | Eligible sources for a saved check | GET /options/checks/{check} |
 | Assign or explicitly return to Core | PUT /{id}/assignment with checkId and expectedCheck |
 | Queue a test and follow the returned ID | POST /{id}/test, then GET /{id}/history |
 
 **Revocation.** Revoke in Agents to invalidate access at Core. A leased operation cannot be recalled retroactively. The daemon checks identity and policy during long runs, cancels on control failure, and enforces the local deadline independently. On confirmed revocation it discards the local credential. A temporary outage preserves identity. For immediate containment stop the unit and restrict egress independently of Core.
+
+**Deletion.** Delete agent requires verified HTTPS, a human credential with both `agents.manage` and `agents.revoke`, and access to the agent's environment. Delete invalidates credentials, pending invitations, sessions and leases, removes the agent from inventory and preserves the audit trail and recorded results. Assigned checks stay unavailable until a compatible replacement agent is explicitly selected in the saved check editor. A replacement waits for any outstanding cancelled lease to reach its deadline. Upgrade all Core replicas before using deletion. Core applies a migration for the optional display name. Existing installations retain their original enrollment names so older agents can continue renewing certificates after an administrator renames them in the console.
+
+**Inventory states.** Each agent contributes to one summary bucket. Revoked and Disabled take precedence, followed by Pending enrollment, Offline after a previously observed connection is lost, Online for connected and ready agents, and Restricted for the remaining agents requiring attention. Connectivity, certificate state and readiness are displayed independently in the table and details.
 
 **Enrollment interrupted.** If Core consumes an invitation and the client fails to persist its identity, revoke the agent in Core and issue a fresh invitation. Join refuses to overwrite an existing identity. The daemon never enrolls itself.
 

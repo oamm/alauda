@@ -115,21 +115,34 @@ func (a *agentCertificates) registerAdmin(manage func(string, http.HandlerFunc),
 		}
 		id := r.PathValue("id")
 		now := time.Now()
+		current, err := a.db.Agent(r.Context(), id)
+		if adminError(w, err) {
+			return
+		}
+		change := a.db.ChangeManagedInvitation
+		minutes := a.minutes
+		if current.IdentityMode == agentwire.Legacy {
+			change = a.db.ChangeLegacyInvitation
+			minutes = 15
+		} else if current.IdentityMode != agentwire.Managed {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
 		switch in.Action {
 		case "Revoke":
-			if !adminError(w, a.db.ChangeManagedInvitation(r.Context(), adminActor(r), id, "", 0, now.Unix())) {
+			if !adminError(w, change(r.Context(), adminActor(r), id, "", 0, now.Unix())) {
 				w.WriteHeader(204)
 			}
 		case "Replace":
-			if !a.issuanceReady(w, r, now) {
+			if current.IdentityMode == agentwire.Managed && !a.issuanceReady(w, r, now) {
 				return
 			}
 			token, hash, err := auth.NewToken()
 			if adminError(w, err) {
 				return
 			}
-			expires := now.Add(time.Duration(a.minutes) * time.Minute).Unix()
-			if !adminError(w, a.db.ChangeManagedInvitation(r.Context(), adminActor(r), id, hash, expires, now.Unix())) {
+			expires := now.Add(time.Duration(minutes) * time.Minute).Unix()
+			if !adminError(w, change(r.Context(), adminActor(r), id, hash, expires, now.Unix())) {
 				writeJSON(w, 201, map[string]any{"id": id, "enrollmentToken": token, "expiresAt": expires})
 			}
 		default:
@@ -320,6 +333,6 @@ func (a *agentCertificates) recordRenewalFailure(r *http.Request, actor storage.
 }
 
 func rejectAgentEnrollment(w http.ResponseWriter, r *http.Request, status int, code, id string) {
-	slog.WarnContext(r.Context(), "Managed agent enrollment rejected", "agentId", id, "outcome", code, "correlationId", uuid.NewString())
+	slog.WarnContext(r.Context(), "Agent enrollment rejected", "agentId", id, "outcome", code, "correlationId", uuid.NewString())
 	http.Error(w, code, status)
 }

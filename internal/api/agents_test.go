@@ -231,9 +231,11 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 		}
 		return v.Secret
 	}
-	wrong := token(uuid.NewString(), "agents.read", "agents.enroll", "agents.revoke")
+	wrong := token(uuid.NewString(), "agents.read", "agents.enroll", "agents.manage", "agents.revoke")
 	f.want(t, 404, "GET", agentsAPI+"/"+invite.ID, wrong, 0, nil, nil)
 	f.want(t, 404, "POST", agentsAPI+"/"+invite.ID+"/revoke", wrong, 0, nil, nil)
+	deletion := map[string]any{"confirmed": true, "expectedCheck": ""}
+	f.want(t, 404, "DELETE", agentsAPI+"/"+invite.ID, wrong, 0, deletion, nil)
 	f.want(t, 403, "POST", agentsAPI+"/enrollments", wrong, 0, map[string]any{"name": "x", "environmentId": f.environmentID}, nil)
 	var page struct {
 		Counts storage.AgentCounts
@@ -245,6 +247,7 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 	}
 	read := token(f.environmentID, "agents.read")
 	f.want(t, 200, "GET", agentsAPI+"/"+invite.ID, read, 0, nil, nil)
+	f.want(t, 403, "DELETE", agentsAPI+"/"+invite.ID, read, 0, deletion, nil)
 	f.want(t, 200, "GET", agentsAPI+"?search=Local&pageSize=1", read, 0, nil, &page)
 	if page.Counts.Total != 1 || len(page.Agents) != 1 {
 		t.Fatal("missing scoped agent")
@@ -291,4 +294,54 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 	f.want(t, 200, "GET", agentsAPI+"/options/checks/"+f.check, f.token, 0, nil, nil)
 	f.want(t, 204, "POST", agentwire.Prefix+"leave", session.Token, 5, nil, nil)
 	f.want(t, 410, "POST", agentwire.Prefix+"auth/token", id.Credential, 0, nil, nil)
+}
+
+func TestAgentInvitationReplacementAndDeletion(t *testing.T) {
+	f := agentSetup(t, 18043)
+	enroll := agentwire.Enrollment{Host: "fixture", Architecture: "amd64", Version: agentwire.Version}
+	deleteInput := map[string]any{"confirmed": true, "expectedCheck": ""}
+	pending := f.invite(t)
+	path := agentsAPI + "/" + pending.ID
+	f.want(t, 400, "DELETE", path, f.token, 0, map[string]any{"confirmed": false, "expectedCheck": ""}, nil)
+	var replacement invitation
+	f.want(t, 201, "POST", path+"/enrollment", f.token, 0, map[string]string{"action": "Replace"}, &replacement)
+	if replacement.EnrollmentToken == "" || replacement.EnrollmentToken == pending.EnrollmentToken {
+		t.Fatal("replacement did not issue a fresh token")
+	}
+	f.want(t, 401, "POST", agentwire.Prefix+"enroll", pending.EnrollmentToken, 0, enroll, nil)
+	f.want(t, 204, "DELETE", path, f.token, 0, deleteInput, nil)
+	f.want(t, 404, "GET", path, f.token, 0, nil, nil)
+	f.want(t, 401, "POST", agentwire.Prefix+"enroll", replacement.EnrollmentToken, 0, enroll, nil)
+	revoked := f.invite(t)
+	f.want(t, 200, "POST", agentsAPI+"/"+revoked.ID+"/revoke", f.token, 0, nil, nil)
+	f.want(t, 204, "DELETE", agentsAPI+"/"+revoked.ID, f.token, 0, deleteInput, nil)
+
+	racing := f.invite(t)
+	var wg sync.WaitGroup
+	var identity agentwire.Identity
+	wg.Go(func() {
+		code, data, err := f.call("POST", agentwire.Prefix+"enroll", racing.EnrollmentToken, 0, enroll)
+		if err != nil || (code != 201 && code != 401) {
+			t.Errorf("unexpected enrollment HTTP %d (%v)", code, err)
+		}
+		if code == 201 && json.Unmarshal(data, &identity) != nil {
+			t.Error("unable to decode race winner identity")
+		}
+	})
+	wg.Go(func() {
+		code, _, err := f.call("DELETE", agentsAPI+"/"+racing.ID, f.token, 0, deleteInput)
+		if err != nil || code != 204 {
+			t.Errorf("unexpected deletion HTTP %d (%v)", code, err)
+		}
+	})
+	wg.Wait()
+	if identity.Credential != "" {
+		f.want(t, 401, "POST", agentwire.Prefix+"auth/token", identity.Credential, 0, nil, nil)
+	}
+	f.want(t, 401, "POST", agentwire.Prefix+"enroll", racing.EnrollmentToken, 0, enroll, nil)
+	var page struct{ Counts storage.AgentCounts }
+	f.want(t, 200, "GET", agentsAPI, f.token, 0, nil, &page)
+	if page.Counts.Total != 0 {
+		t.Fatal("deleted agents remain in inventory")
+	}
 }

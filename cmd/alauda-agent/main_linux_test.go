@@ -265,3 +265,14 @@ func TestAgentFilesystemAndProtocolGuards(t *testing.T) {
 		t.Fatal("plaintext control channel")
 	}
 }
+func TestInlineEnrollmentTokenInput(t *testing.T) {
+	fixture := "sr_" + strings.Repeat("a", 43)
+	if got, err := enrollmentToken(fixture, true, false); err != nil || got != fixture {
+		t.Fatal("valid inline token not accepted", err)
+	}
+	for _, input := range []string{"", fixture + "x", "bad" + fixture[3:], fixture[:45] + "\n"} {
+		if _, err := enrollmentToken(input, true, false); err == nil || err.Error() != "Invalid enrollment token" {
+			t.Fatal("invalid inline token did not produce a sanitized error")
+		}
+	}
+}

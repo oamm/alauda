@@ -112,6 +112,12 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				publicError(w, 400, "invalid_check", "Select the registered check in this scope.", nil)
 				return
 			}
+			if required, err := db.CheckRequiresAgentReassignment(r.Context(), input.CheckID); adminError(w, err) {
+				return
+			} else if required {
+				publicError(w, 409, "AgentReassignmentRequired", "The assigned agent was deleted. Assign a replacement agent before running this check.", nil)
+				return
+			}
 			if owner, e := db.CheckAgent(r.Context(), input.CheckID); e != nil || owner != "" {
 				publicError(w, 409, "agent_assignment", "Run the saved check from its assigned agent.", nil)
 				return

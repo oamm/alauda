@@ -206,10 +206,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const usesHttp = value.type.startsWith("HEALTH_CHECK_TYPE_HTTP");
   const editing = !!props.check;
  const [agentRevision,refreshAgents]=useState(0);
-  const sources = useAdminData<{ agents: Agent[]; canAssign: boolean }>(
+  const sources = useAdminData<{ agents: Agent[]; canAssign: boolean; requiresReassignment?: boolean }>(
     props.check && agentAdministration ? agentsURL + "/options/checks/" + props.check.id : "", agentRevision,
   );
  const assignedAgent=sources.data?.agents?.find(a=>a.assignedCheck===props.check?.id);
+ const needsReplacement = Boolean(sources.data?.requiresReassignment);
  const [sourceChoice,setSourceChoice]=useState<string>();
   const allowLegacy = editing && !props.check?.metadata?.verificationObjective;
   const tlsChoices = provider?.fields.find(({ key }) => key === "tlsMode")?.options;
@@ -537,7 +538,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         Cancel
       </DialogCancel>
       <Button
-        disabled={busy || !value.instanceId || transportDenied}
+        disabled={busy || !value.instanceId || transportDenied || needsReplacement}
         loading={testing}
         onClick={() => void test()}
       >
@@ -691,7 +692,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </FormField>
         )}
         <FormField label="Execution source" error={errors.executionSource}>
-          {editing && sources.data?.agents.length ? (
+          {editing && sources.data && (sources.data.agents.length > 0 || needsReplacement) ? (
             <>
               <Select
                 value={sourceChoice ?? assignedAgent?.id ?? ""}
@@ -701,11 +702,12 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                   setSourceChoice(selected === (assignedAgent?.id ?? "") ? undefined : selected);
                 }}
               >
-                <option value="">Alauda Core</option>
+                <option value="" disabled={needsReplacement}>{needsReplacement ? "Assign a replacement agent" : "Alauda Core"}</option>
                 {sources.data.agents.filter(a => !assignedAgent || a.id === assignedAgent.id).map(a =>
                   <option key={a.id} value={a.id}>{a.name} / {a.readiness}</option>
                 )}
               </Select>
+              {needsReplacement && <small role="status">The assigned agent was deleted. Execution stays unavailable until a replacement agent is assigned.</small>}
               {sourceChoice !== undefined && (
                 <Button type="button" disabled={busy || currentForm !== initialForm.current} onClick={applyExecutionSource}>
                   Apply execution source

@@ -225,9 +225,18 @@ func TestManagedAgentCertificateLifecycle(t *testing.T) {
 	f.want(t, 200, "POST", agentsAPI+"/"+i.ID+"/disable", f.token, 0, nil, nil)
 	f.machine(t, 403, c, "certificates/renew", "", 0, nil, nil)
 	f.want(t, 200, "POST", agentsAPI+"/"+i.ID+"/enable", f.token, 0, nil, nil)
+	f.want(t, 204, "PUT", agentsAPI+"/"+i.ID, f.token, 0, map[string]string{"name": "Updated probe display name"}, nil)
+	var renamed storage.AgentView
+	f.want(t, 200, "GET", agentsAPI+"/"+i.ID, f.token, 0, nil, &renamed)
+	if renamed.Name != "Updated probe display name" {
+		t.Fatal("new display name not returned")
+	}
 	newCSR, newKey := fixtureCSR(t, pkix.Name{})
 	var next agentwire.CertificateIdentity
 	f.machine(t, 201, c, "certificates/renew", "", 0, agentwire.CertificateRequest{CSR: newCSR}, &next)
+	if next.Name != issued.Name {
+		t.Fatal("display name change broke renewal identity of an enrolled Agent")
+	}
 	replacement := fixtureClient(t, f.server, next.Certificate, newKey)
 	f.machine(t, 401, replacement, "auth/token", "", 0, nil, nil)
 	f.machine(t, 204, c, "auth/status", "", 0, nil, nil)
