@@ -1,6 +1,6 @@
 import { restRequest } from "../api";
 import { useState } from "react";
-import { agentsURL } from "./agent-inventory";
+import { agentReadiness, agentsURL } from "./agent-inventory";
 import {
   CertificateMetadata,
   certificateDate,
@@ -75,7 +75,9 @@ export type AgentLifecycleAction =
   | "revoke"
   | "revoke-token"
   | "replace-token"
-  | "replace-certificate";
+  | "replace-certificate"
+  | "edit"
+  | "delete";
 
 type LifecycleMenuAction = {
   action: AgentLifecycleAction;
@@ -85,6 +87,18 @@ type LifecycleMenuAction = {
 };
 
 export function AgentCertificateStatus({ agent }: { agent: Agent }) {
+  if (agent.administrativeStatus === "Revoked")
+    return (
+      <StatusIndicator domain="certificate" status="Revoked" variant="badge" />
+    );
+  if (!agent.registeredAt && !agent.certificate)
+    return (
+      <span className="agent-muted">
+        {agent.enrollment === "Pending"
+          ? "Pending enrollment"
+          : "No credential issued"}
+      </span>
+    );
   if (!agent.identityMode || agent.identityMode === "Legacy")
     return <span className="agent-muted">Legacy credential</span>;
   return (
@@ -104,6 +118,13 @@ export function agentActions(
   const actions: LifecycleMenuAction[] = [];
   const active = agent.administrativeStatus === "Enabled";
   const disabled = agent.administrativeStatus === "Disabled";
+  if (permissions.manage && available)
+    actions.push({
+      action: "edit",
+      label: "Edit agent",
+      disabled: false,
+      destructive: false,
+    });
   if (active || disabled) {
     actions.push(
       {
@@ -117,13 +138,13 @@ export function agentActions(
         label:
           agent.enrollment === "Pending" && agent.identityMode !== "Managed"
             ? "Revoke enrollment"
-            : "Revoke identity",
+            : "Revoke credentials",
         disabled: !permissions.revoke,
         destructive: true,
       },
     );
   }
-  if (agent.identityMode === "Managed") {
+  if (agent.identityMode !== "External") {
     if (agent.enrollment === "Pending" && active)
       actions.push({
         action: "revoke-token",
@@ -139,9 +160,10 @@ export function agentActions(
     ) {
       actions.push({
         action: "replace-token",
-        label: agent.certificate
-          ? "Re-enroll agent"
-          : "Generate replacement token",
+        label:
+          agent.certificate || agent.registeredAt
+            ? "Re-enroll agent"
+            : "Generate replacement token",
         disabled: !available || !permissions.enroll,
         destructive: false,
       });
@@ -163,7 +185,14 @@ export function agentActions(
         (agent.administrativeStatus === "Revoked" && !permissions.enroll),
       destructive: false,
     });
-  return actions;
+  if (permissions.delete)
+    actions.push({
+      action: "delete",
+      label: "Delete agent",
+      disabled: false,
+      destructive: true,
+    });
+  return actions.filter((action) => !action.disabled);
 }
 
 export type AgentAudit = {
@@ -288,14 +317,14 @@ export function AgentDetails({
                       "Readiness",
                       <StatusIndicator
                         domain="readiness"
-                        status={agent.readiness}
+                        status={agentReadiness(agent)}
                         variant="badge"
                       />,
                     ],
                   ]}
                 />
                 {agent.administrativeStatus === "Enabled" &&
-                  agent.readiness === "Restricted" && (
+                  agentReadiness(agent) === "Restricted" && (
                     <p className="agent-muted">
                       Review the last heartbeat and the agent's local execution
                       policy.
@@ -323,10 +352,12 @@ export function AgentDetails({
                   items={[
                     [
                       "Authentication",
-                      agent.identityMode === "Managed" ||
-                      agent.identityMode === "External"
-                        ? "Mutual TLS"
-                        : "Individual legacy credential",
+                      !agent.registeredAt && !agent.certificate
+                        ? "No credential issued"
+                        : agent.identityMode === "Managed" ||
+                            agent.identityMode === "External"
+                          ? "Mutual TLS"
+                          : "Individual legacy credential",
                     ],
                     [
                       "Certificate management",
@@ -334,7 +365,9 @@ export function AgentDetails({
                         ? "Alauda Managed"
                         : agent.identityMode === "External"
                           ? "Externally Managed"
-                          : "Legacy",
+                          : agent.registeredAt
+                            ? "Legacy"
+                            : undefined,
                     ],
                     [
                       "Certificate status",

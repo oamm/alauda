@@ -16,8 +16,18 @@ func privateMode(info os.FileInfo) bool {
 }
 
 func readMaterial(root *os.Root, name string, secret bool) ([]byte, error) {
-	const max = 64 << 10
+	data, err := readTLSFile(root, name, secret, 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("managed TLS file is missing; restore the original certificate files")
+	}
+	return data, err
+}
+
+func readTLSFile(root *os.Root, name string, secret bool, max int64) ([]byte, error) {
 	info, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, os.ErrNotExist
+	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() > max || (secret && !privateMode(info)) {
 		return nil, errors.New("managed TLS files are missing, unsafe, or inaccessible; restore the original files with restricted permissions")
 	}
@@ -31,7 +41,7 @@ func readMaterial(root *os.Root, name string, secret bool) ([]byte, error) {
 		return nil, errors.New("managed TLS file changed while opening it")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil || len(data) > max {
+	if err != nil || int64(len(data)) > max {
 		return nil, errors.New("managed TLS certificate material could not be read")
 	}
 	return data, nil
@@ -89,20 +99,24 @@ func writeAndSync(f *os.File, data []byte) error {
 }
 
 func replaceBundle(root *os.Root, bundle []byte) (bool, error) {
+	return replaceTLSFile(root, serverBundle, bundle)
+}
+
+func replaceTLSFile(root *os.Root, target string, bundle []byte) (bool, error) {
 	name := ".server-" + rand.Text()
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return false, errors.New("cannot stage renewed TLS server certificate")
+		return false, errors.New("cannot stage TLS state")
 	}
 	defer root.Remove(name)
 	if err := writeAndSync(f, bundle); err != nil {
-		return false, errors.New("cannot write renewed TLS server certificate")
+		return false, errors.New("cannot write TLS state")
 	}
-	if err := root.Rename(name, serverBundle); err != nil {
-		return false, errors.New("cannot replace TLS server certificate; existing certificate is still active")
+	if err := root.Rename(name, target); err != nil {
+		return false, errors.New("cannot replace TLS state")
 	}
 	if err := syncDirectory(root.Name()); err != nil {
-		return true, errors.New("renewed TLS certificate is active but directory durability could not be verified")
+		return true, errors.New("TLS state was replaced but directory durability could not be verified")
 	}
 	return true, nil
 }

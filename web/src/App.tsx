@@ -26,6 +26,7 @@ import { AppShell } from "./components/AppShell";
 import { SecurityAdministration, PolicyAccess } from "./components/NetworkSecurity";
 import { Agents } from "./components/Agents";
 import { InternalServiceStatus, PublicServiceStatus, publicStatusPagePath } from "./components/ServiceStatus";
+import { ServerTLSActivationProvider } from "./components/ServerTLSActivation";
 import { StatusAdministration } from "./components/StatusPublication";
 import { SettingsWorkspace } from "./components/SettingsWorkspace";
 import {
@@ -2561,7 +2562,8 @@ function App() {
     return () => window.removeEventListener("keydown", handlePickerEscape, true);
   }, []);
   const path = window.location.pathname;
-  return path === publicStatusPagePath || path === publicStatusPagePath + "/" ? <PublicServiceStatus /> : <SessionApp />;
+  return path === publicStatusPagePath || path === publicStatusPagePath + "/" ? <PublicServiceStatus /> :
+    <ServerTLSActivationProvider><SessionApp /></ServerTLSActivationProvider>;
 }
 
 function SessionApp() {

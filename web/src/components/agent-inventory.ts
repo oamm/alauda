@@ -8,6 +8,7 @@ export const agentsURL = "/api/v1/settings/agents";
 type InventoryPage = {
   enabled: boolean;
   coreUrl: string;
+  serverCARequired?: boolean;
   certificateModes?: AgentIdentityMode[];
   enrollmentMinutes?: number;
   permissions: Record<string, boolean>;
@@ -70,6 +71,7 @@ export function useAgentInventory(
           const data = {
             enabled: page.enabled,
             coreUrl: page.coreUrl,
+            serverCARequired: page.serverCARequired,
             certificateModes: page.certificateModes,
             enrollmentMinutes: page.enrollmentMinutes,
             permissions: page.permissions,
@@ -136,30 +138,33 @@ export function useAgentInventory(
 }
 
 export type AgentFilter =
-  "all" | "online" | "offline" | "restricted" | "disabled" | "pending";
+  | "all"
+  | "online"
+  | "offline"
+  | "restricted"
+  | "disabled"
+  | "pending"
+  | "revoked";
+
+export function agentReadiness(agent: Agent) {
+  return agent.enrollment === "Pending" &&
+    agent.administrativeStatus === "Enabled"
+    ? "Pending enrollment"
+    : agent.readiness;
+}
 
 export function matchesAgent(agent: Agent, filter: AgentFilter) {
-  switch (filter) {
-    case "all":
-      return true;
-    case "online":
-      return (
-        agent.administrativeStatus === "Enabled" &&
-        agent.connectivity === "Online"
-      );
-    case "offline":
-      return (
-        agent.administrativeStatus === "Enabled" &&
-        agent.connectivity === "Offline"
-      );
-    case "restricted":
-      return (
-        agent.administrativeStatus === "Enabled" &&
-        agent.readiness === "Restricted"
-      );
-    case "disabled":
-      return agent.administrativeStatus === "Disabled";
-    case "pending":
-      return agent.enrollment === "Pending";
-  }
+  if (filter === "all") return true;
+  if (agent.inventoryStatus)
+    return agent.inventoryStatus.toLowerCase() === filter;
+  if (agent.administrativeStatus === "Revoked") return filter === "revoked";
+  if (agent.administrativeStatus === "Disabled") return filter === "disabled";
+  if (agent.enrollment === "Pending") return filter === "pending";
+  if (agent.connectivity === "Offline") return filter === "offline";
+  return (
+    filter ===
+    (agent.connectivity === "Online" && agent.readiness === "Ready"
+      ? "online"
+      : "restricted")
+  );
 }

@@ -152,12 +152,13 @@ func enrollCertificate(ctx context.Context, args []string, external bool) error 
 	origin := flags.String("core", "", "trusted Core HTTPS origin")
 	anchor := flags.String("server-ca", "", "externally provisioned Core CA PEM")
 	stdin := flags.Bool("token-stdin", false, "read token from standard input")
+	inline := flags.String("token", "", "one-time enrollment token")
 	certPath := flags.String("certificate", "", "external client certificate chain")
 	keyPath := flags.String("key", "", "external client private key")
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *origin == "" ||
-		external && (*certPath == "" || *keyPath == "" || *stdin) ||
-		!external && (*certPath != "" || *keyPath != "") {
-		return errors.New("Use enroll --core HTTPS_ORIGIN [--server-ca PATH] [--token-stdin] or enroll-external --core HTTPS_ORIGIN --certificate PATH --key PATH [--server-ca PATH]")
+		external && (*certPath == "" || *keyPath == "" || *stdin || optionProvided(flags, "token")) ||
+		!external && (*certPath != "" || *keyPath != "" || *stdin && optionProvided(flags, "token")) {
+		return errors.New("Use enroll --core HTTPS_ORIGIN [--server-ca PATH] [--token TOKEN | --token-stdin] or enroll-external --core HTTPS_ORIGIN --certificate PATH --key PATH [--server-ca PATH]")
 	}
 	id := localIdentity{Identity: agentwire.Identity{Core: *origin}, ServerCA: *anchor}
 	if external {
@@ -187,7 +188,7 @@ func enrollCertificate(ctx context.Context, args []string, external bool) error 
 	var private string
 	if !external {
 		path = "certificates/enroll"
-		token, err = tokenInput(*stdin)
+		token, err = enrollmentToken(*inline, optionProvided(flags, "token"), *stdin)
 		if err != nil {
 			return err
 		}

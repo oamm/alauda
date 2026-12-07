@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -179,7 +180,7 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 		if resp.StatusCode == 401 {
 			c.expires = 0
 		}
-		if path == "certificates/enroll" {
+		if path == "certificates/enroll" || path == "enroll" {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
 			switch strings.TrimSpace(string(body)) {
 			case "EnrollmentTokenInvalid", "EnrollmentTokenExpired", "EnrollmentTokenRevoked", "EnrollmentTokenConsumed", "EnrollmentTokenUnavailable", "AgentDisabled":
@@ -516,6 +517,22 @@ func tokenInput(stdin bool) (string, error) {
 	}
 	return token, nil
 }
+
+func optionProvided(flags *flag.FlagSet, name string) bool {
+	found := false
+	flags.Visit(func(opt *flag.Flag) { found = found || opt.Name == name })
+	return found
+}
+
+func enrollmentToken(value string, inline, stdin bool) (string, error) {
+	if !inline {
+		return tokenInput(stdin)
+	}
+	if len(value) != 46 || !strings.HasPrefix(value, "sr_") || strings.ContainsAny(value, " \t\r\n\x00") {
+		return "", errors.New("Invalid enrollment token")
+	}
+	return value, nil
+}
 func verifyInstallation() error {
 	for _, path := range []string{binary, filepath.Join(filepath.Dir(binary), "alauda-agent"), "/etc/systemd/system/alauda-agent.service"} {
 		info, err := os.Lstat(path)
@@ -627,38 +644,11 @@ func cli(ctx context.Context, args []string) error {
 	if len(args) > 0 && (args[0] == "enroll" || args[0] == "enroll-external") {
 		return enrollCertificate(ctx, args[1:], args[0] == "enroll-external")
 	}
-	if len(args) >= 3 && len(args) <= 4 && args[0] == "join" && args[1] == "--core" && (len(args) == 3 || args[3] == "--token-stdin") {
+	if len(args) > 0 && args[0] == "join" {
 		if _, e = os.Lstat(identity); !os.IsNotExist(e) {
 			return errors.New("Leave the existing identity before joining")
 		}
-		c, e := newChannel(args[2])
-		if e != nil {
-			return e
-		}
-		_, b := local()
-		fmt.Println("Local policy:", b.Readiness)
-		token, e := tokenInput(len(args) == 4)
-		if e != nil {
-			return e
-		}
-		host, _ := os.Hostname()
-		if !agentwire.Label.MatchString(host) {
-			host = "linux-agent"
-		}
-		_, e = c.send(ctx, "enroll", token, agentwire.Enrollment{Host: host, Architecture: runtime.GOARCH, Version: agentwire.Version}, &id)
-		if e != nil {
-			return e
-		}
-		if !agentwire.ID(id.ID) || !agentwire.ID(id.Environment) || !agentwire.Label.MatchString(id.Name) || len(id.Credential) != 46 {
-			return errors.New("Invalid enrollment response. Revoke the invitation in Core")
-		}
-		id.Core = c.origin
-		if e = save(identity, id, true); e != nil {
-			return errors.New("Enrollment consumed. Revoke this agent in Core and issue a new invitation")
-		}
-		_ = os.Remove(state + "/revoked.json")
-		fmt.Println("Enrolled", id.ID)
-		return nil
+		return joinAgent(ctx, args[1:])
 	}
 	if len(args) == 1 && args[0] == "leave" {
 		if readFile(identity, false, &id) != nil {
@@ -681,7 +671,69 @@ func cli(ctx context.Context, args []string) error {
 		fmt.Println("Identity revoked")
 		return nil
 	}
-	return errors.New("Use run, join --core HTTPS_ORIGIN [--token-stdin], enroll, enroll-external, status, doctor, version, policy validate|show, or leave")
+	return errors.New("Use run, join --core HTTPS_ORIGIN [--managed] [--server-ca PATH] [--token TOKEN | --token-stdin], enroll, enroll-external, status, doctor, version, policy validate|show, or leave")
+}
+
+func joinAgent(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("join", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // flag parser errors may include supplied credentials
+	origin := flags.String("core", "", "trusted Core HTTPS origin")
+	anchor := flags.String("server-ca", "", "provisioned Core CA PEM")
+	managed := flags.Bool("managed", false, "use managed certificate enrollment")
+	inline := flags.String("token", "", "one-time enrollment token")
+	stdin := flags.Bool("token-stdin", false, "read token from standard input")
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *origin == "" || *stdin && optionProvided(flags, "token") {
+		return errors.New("Use join --core HTTPS_ORIGIN [--managed] [--server-ca PATH] [--token TOKEN | --token-stdin]")
+	}
+	if *managed {
+		enroll := []string{"--core", *origin}
+		if *anchor != "" {
+			enroll = append(enroll, "--server-ca", *anchor)
+		}
+		if optionProvided(flags, "token") {
+			enroll = append(enroll, "--token", *inline)
+		}
+		if *stdin {
+			enroll = append(enroll, "--token-stdin")
+		}
+		return enrollCertificate(ctx, enroll, false)
+	}
+	if _, err := os.Lstat(identity + ".pending"); !os.IsNotExist(err) {
+		return errors.New("Resolve the pending identity before joining")
+	}
+	id := localIdentity{Identity: agentwire.Identity{Core: *origin}, ServerCA: *anchor}
+	c, e := id.channel()
+	if e != nil {
+		return e
+	}
+	_, b := local()
+	fmt.Println("Local policy:", b.Readiness)
+	defer c.client.CloseIdleConnections()
+	token, e := enrollmentToken(*inline, optionProvided(flags, "token"), *stdin)
+	if e != nil {
+		return e
+	}
+	host, _ := os.Hostname()
+	if !agentwire.Label.MatchString(host) {
+		host = "linux-agent"
+	}
+	code, e := c.send(ctx, "enroll", token, agentwire.Enrollment{Host: host, Architecture: runtime.GOARCH, Version: agentwire.Version}, &id.Identity)
+	if e != nil {
+		if code == 0 {
+			return errors.New("Enrollment unavailable. Verify the Core origin, server certificate trust, and connectivity")
+		}
+		return e
+	}
+	if !agentwire.ID(id.ID) || !agentwire.ID(id.Environment) || !agentwire.Label.MatchString(id.Name) || len(id.Credential) != 46 {
+		return errors.New("Invalid enrollment response. Revoke the invitation in Core")
+	}
+	id.Core = c.origin
+	if e = save(identity, id, true); e != nil {
+		return errors.New("Enrollment consumed. Revoke this agent in Core and issue a new invitation")
+	}
+	_ = os.Remove(state + "/revoked.json")
+	fmt.Println("Enrolled", id.ID)
+	return nil
 }
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

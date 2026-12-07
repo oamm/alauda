@@ -36,7 +36,15 @@ func (s ServerConfig) NativeTLS() bool {
 
 func (c *Config) ServerTLS() (servertls.Options, error) {
 	s := c.Server
-	options := servertls.Options{Mode: s.TLSMode(), CertFile: s.TLSCert, KeyFile: s.TLSKey}
+	mode := s.TLSMode()
+	ingress, err := servertls.NewIngress(mode, s.PublicBaseURL, s.TrustedProxies)
+	options := servertls.Options{Mode: mode, Ingress: ingress}
+	if err != nil {
+		return options, err
+	}
+	if s.TLSActivationCAFile != "" && mode == servertls.Manual {
+		return options, errors.New("server.tlsActivationCAFile requires managed TLS")
+	}
 	switch options.Mode {
 	case servertls.Auto:
 		if s.TLSCert != "" || s.TLSKey != "" {
@@ -57,6 +65,7 @@ func (c *Config) ServerTLS() (servertls.Options, error) {
 			return options, err
 		}
 		options.Hosts = hosts
+		options.ActivationCAFile = s.TLSActivationCAFile
 		options.AutoRenew = s.TLSAutoRenew == nil || *s.TLSAutoRenew
 		options.Directory = s.TLSDirectory
 		if options.Directory == "" {
@@ -70,12 +79,11 @@ func (c *Config) ServerTLS() (servertls.Options, error) {
 		if !s.NativeTLS() {
 			return options, errors.New("server.tlsMode manual requires both server.tlsCert and server.tlsKey")
 		}
-	case servertls.Disabled:
-		if s.TLSCert != "" || s.TLSKey != "" {
-			return options, errors.New("server.tlsMode disabled cannot use manual certificate or key files")
-		}
+		options.CertFile, options.KeyFile = s.TLSCert, s.TLSKey
+	case servertls.Disabled, servertls.External:
+		// Inactive certificate settings are retained for a later deployment change.
 	default:
-		return options, errors.New("server.tlsMode must be disabled, auto, or manual")
+		return options, errors.New("server.tlsMode must be disabled, auto, manual, or external")
 	}
 	return options, nil
 }
@@ -100,6 +108,20 @@ func (s *ServerConfig) applyTLSEnvironment() error {
 		s.TLSModeSetting = value
 		s.TLSOrigins["mode"] = "environment variable"
 	}
+	if s.PublicBaseURL != "" {
+		s.TLSOrigins["publicBaseURL"] = "deployment configuration"
+	}
+	if len(s.TrustedProxies) > 0 {
+		s.TLSOrigins["trustedProxies"] = "deployment configuration"
+	}
+	if value := os.Getenv("REGISTRY_PUBLIC_BASE_URL"); value != "" {
+		s.PublicBaseURL = value
+		s.TLSOrigins["publicBaseURL"] = "environment variable"
+	}
+	if value := os.Getenv("REGISTRY_TRUSTED_PROXIES"); value != "" {
+		s.TrustedProxies = strings.Split(value, ",")
+		s.TLSOrigins["trustedProxies"] = "environment variable"
+	}
 	if value := os.Getenv("REGISTRY_TLS_HOSTS"); value != "" {
 		s.TLSHosts = strings.Split(value, ",")
 		s.TLSOrigins["hosts"] = "environment variable"
@@ -107,6 +129,9 @@ func (s *ServerConfig) applyTLSEnvironment() error {
 	if value := os.Getenv("REGISTRY_TLS_DIRECTORY"); value != "" {
 		s.TLSDirectory = value
 		s.TLSOrigins["directory"] = "environment variable"
+	}
+	if value := os.Getenv("REGISTRY_TLS_ACTIVATION_CA_FILE"); value != "" {
+		s.TLSActivationCAFile = value
 	}
 	if value := os.Getenv("REGISTRY_TLS_AUTO_RENEW"); value != "" {
 		enabled, err := strconv.ParseBool(value)

@@ -6,7 +6,7 @@ Alauda is a lightweight, self-hosted service registry and health monitoring plat
 
 [Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-[Version 0.9.0 notes](docs/releases/v0.9.0.md) cover managed Core HTTPS, certificate renewal, and Web Console refinements.
+[Version 0.10.0 notes](docs/releases/v0.10.0.md) cover external TLS termination, recoverable certificate activation, and Agent enrollment and deletion.
 
 ## Service visibility
 
@@ -23,9 +23,10 @@ Screenshots use isolated demo data.
 
 ## Quick start
 
-Run a single Core instance with SQLite and a persistent volume. Set `ALAUDA_IMAGE` to a Core build that includes managed TLS. To build the current source locally, use `docker build --target core --build-arg BUILD_VERSION=0.9.0 -t alauda:0.9.0 .` and set `ALAUDA_IMAGE=alauda:0.9.0`. Published versions are listed in [GitHub Releases](https://github.com/oamm/alauda/releases).
+Run a single Core instance with SQLite and a persistent volume. Use the versioned Core image from [GitHub Releases](https://github.com/oamm/alauda/releases).
 
 ```sh
+ALAUDA_IMAGE=oamm/alauda:0.10.0
 docker volume create alauda-data
 docker run --name alauda -d \
   -p 127.0.0.1:9700:9700 \
@@ -40,6 +41,8 @@ For development from a source checkout, run `.\scripts\run-app.ps1` on Windows o
 
 ## Deployment and security
 
+Core can serve a managed or administrator-provided certificate, accept HTTP on a private hop behind a trusted HTTPS proxy, or serve explicitly configured private HTTP. **Settings → TLS & Certificates** shows the effective mode and its configuration source. [Transport modes and proxy configuration](docs/SERVER_TLS.md)
+
 Core serves the web console and authenticated REST and ConnectRPC APIs. It stores registry records, check definitions, results, and audit history in SQLite or PostgreSQL. The shared health executor enforces the deployment’s outbound policy. Distributed agents also enforce their own local execution policy before checking a service.
 
 Use SQLite on a local filesystem with one Core instance. Select PostgreSQL explicitly for multiple Core replicas or higher write concurrency. Persist `/data` for SQLite and for managed server TLS even when the database is PostgreSQL. Review TLS verification, backup restoration and migration compatibility before upgrading an existing deployment. [Deployment guide](docs/DEPLOYMENT.md) · [Storage](docs/STORAGE.md)
@@ -48,7 +51,9 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 ### Install an Agent
 
-Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download install.sh](https://github.com/oamm/alauda/releases/latest/download/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.10.0 install.sh](https://github.com/oamm/alauda/releases/download/v0.10.0/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+
+After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Any assigned check requires a replacement Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
 
 Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_CORE_URL` set to the reachable HTTPS origin. Provision the Core server CA to the Agent hosts. To issue managed Agent client certificates, configure the separate Agent CA and its custody key, then initialize it from **Settings → Agent identity**. [Agent identity setup](docs/AGENT_IDENTITY.md)
 

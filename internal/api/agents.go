@@ -23,6 +23,12 @@ import (
 
 const agentsAPI = settingsAPI + "/agents"
 
+type agentDeletionInput struct {
+	Confirmed             bool    `json:"confirmed"`
+	ExpectedCheck         *string `json:"expectedCheck"`
+	AcknowledgeAssignment bool    `json:"acknowledgeAssignment,omitempty"`
+}
+
 func agentBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return boundedAgentBody(w, r, v, 4096)
 }
@@ -44,8 +50,9 @@ func agentPermissions(r *http.Request) map[string]bool {
 	p, _ := auth.PrincipalFromContext(r.Context())
 	out := map[string]bool{}
 	for _, key := range []string{"enroll", "manage", "revoke", "assign"} {
-		out[key] = auth.HasScope(p.Scopes, auth.Scope("agents."+key))
+		out[key] = r.TLS != nil && auth.HasScope(p.Scopes, auth.Scope("agents."+key))
 	}
+	out["delete"] = out["manage"] && out["revoke"]
 	out["audit"] = auth.HasScope(p.Scopes, "security.audit.read")
 	return out
 }
@@ -70,7 +77,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				publicError(w, 403, "permission_denied", "Human administrative authorization required.", nil)
 				return
 			}
-			if r.Method != "GET" && (r.TLS == nil || !enabled && !strings.HasSuffix(pattern, "/revoke") && !strings.HasSuffix(pattern, "/disable")) {
+			if r.Method != "GET" && (r.TLS == nil || !enabled && r.Method != "DELETE" && !strings.HasSuffix(pattern, "/revoke") && !strings.HasSuffix(pattern, "/disable")) {
 				publicError(w, 503, "agents_disabled", "Distributed monitoring requires enabled HTTPS transport.", nil)
 				return
 			}
@@ -108,7 +115,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 					modes = append(modes, agentwire.External)
 				}
 			}
-			writeJSON(w, 200, map[string]any{"certificateModes": modes, "enrollmentMinutes": certificates.minutes, "agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "permissions": agentPermissions(r)})
+			writeJSON(w, 200, map[string]any{"certificateModes": modes, "enrollmentMinutes": certificates.minutes, "agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "serverCARequired": cfg.Server.TLSModeSetting == "auto", "permissions": agentPermissions(r)})
 		}
 	})
 	manage("POST "+agentsAPI+"/enrollments", func(w http.ResponseWriter, r *http.Request) {
@@ -186,9 +193,40 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			writeJSON(w, 200, a)
 		}
 	})
+	manage("PUT "+agentsAPI+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var input struct{ Name string }
+		if agentBody(w, r, &input) && !adminError(w, db.RenameAgent(r.Context(), adminActor(r), r.PathValue("id"), input.Name)) {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	manage("DELETE "+agentsAPI+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !agentPermissions(r)["delete"] {
+			adminError(w, storage.ErrAdminPermission)
+			return
+		}
+		var input agentDeletionInput
+		if !agentBody(w, r, &input) {
+			return
+		}
+		if !input.Confirmed || input.ExpectedCheck == nil {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
+		if !adminError(w, db.DeleteAgent(r.Context(), adminActor(r), r.PathValue("id"), *input.ExpectedCheck, input.AcknowledgeAssignment)) {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
 	manage("GET "+agentsAPI+"/options/checks/{check}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		id := r.PathValue("check")
+		// Resolve the check before returning assignment or tombstone metadata.
+		if _, err := storage.NewHealthRepository(db).GetHealthCheckTarget(ctx, id); adminError(w, err) {
+			return
+		}
+		reassign, err := db.CheckRequiresAgentReassignment(ctx, id)
+		if adminError(w, err) {
+			return
+		}
 		rows, e := db.Agents(ctx, id, "", "", 100, 0)
 		if adminError(w, e) {
 			return
@@ -207,7 +245,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				choices = append(choices, a)
 			}
 		}
-		writeJSON(w, 200, map[string]any{"agents": choices, "canAssign": enabled && r.TLS != nil && agentPermissions(r)["assign"]})
+		writeJSON(w, 200, map[string]any{"agents": choices, "canAssign": enabled && r.TLS != nil && agentPermissions(r)["assign"], "requiresReassignment": reassign})
 	})
 	manage("GET "+agentsAPI+"/{id}/audit", func(w http.ResponseWriter, r *http.Request) {
 		if !agentPermissions(r)["audit"] {
@@ -326,7 +364,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				http.Error(w, "Invalid agent certificate", 401)
 				return
 			}
-			if peer.Status == "Revoked" {
+			if peer.Status == "Revoked" || peer.Status == "Deleted" {
 				http.Error(w, "AgentIdentityRevoked", 410)
 				return
 			}
@@ -375,6 +413,19 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				return
 			}
 			id, e := db.EnrollAgent(ctx, hash, verifier, in)
+			if errors.Is(e, sql.ErrNoRows) {
+				agentID, code, err := db.AgentInvitation(ctx, hash, agentwire.Legacy, now.Unix())
+				if errors.Is(err, sql.ErrNoRows) {
+					code = "EnrollmentTokenInvalid"
+				} else if adminError(w, err) {
+					return
+				}
+				if code == "" {
+					code = "EnrollmentTokenUnavailable"
+				}
+				rejectAgentEnrollment(w, r, http.StatusUnauthorized, code, agentID)
+				return
+			}
 			if reject(e) {
 				return
 			}

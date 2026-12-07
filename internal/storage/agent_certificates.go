@@ -56,9 +56,13 @@ func (d *Database) CreateAgentCA(ctx context.Context, actor AdminActor, pem, env
 }
 
 func (d *Database) ManagedInvitation(ctx context.Context, hash string, now int64) (id, result string, err error) {
+	return d.AgentInvitation(ctx, hash, agentwire.Managed, now)
+}
+
+func (d *Database) AgentInvitation(ctx context.Context, hash, mode string, now int64) (id, result string, err error) {
 	var storedHash, status string
 	var expiry int64
-	err = d.QueryRow(ctx, "SELECT id,COALESCE(enrollment_hash,''),enrollment_expires,status,invitation_result FROM monitoring_agents WHERE identity_mode='Managed' AND (enrollment_hash=? OR enrollment_receipt=?)", hash, hash).Scan(&id, &storedHash, &expiry, &status, &result)
+	err = d.QueryRow(ctx, "SELECT id,COALESCE(enrollment_hash,''),enrollment_expires,status,invitation_result FROM monitoring_agents WHERE identity_mode=? AND status<>'Deleted' AND (enrollment_hash=? OR enrollment_receipt=?)", mode, hash, hash).Scan(&id, &storedHash, &expiry, &status, &result)
 	if err != nil {
 		return "", "", err
 	}
@@ -152,14 +156,14 @@ func (d *Database) ActivateAgentCertificate(ctx context.Context, actor AdminActo
 
 func (d *Database) AgentPublicCertificate(ctx context.Context, id string) (string, error) {
 	var cert string
-	q, args := appendEnvironmentAccess(ctx, "SELECT certificate_pem FROM monitoring_agents WHERE id=? AND certificate_pem<>''", "environment_id", []any{id})
+	q, args := appendEnvironmentAccess(ctx, "SELECT certificate_pem FROM monitoring_agents WHERE id=? AND status<>'Deleted' AND certificate_pem<>''", "environment_id", []any{id})
 	err := d.QueryRow(ctx, q, args...).Scan(&cert)
 	return cert, err
 }
 
 func (d *Database) CertificateCounts(ctx context.Context) (map[string]int, error) {
 	now := time.Now().Unix()
-	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? AND certificate_expires<=? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires BETWEEN 1 AND ? THEN 1 END),COUNT(CASE WHEN status='Revoked' AND identity_mode<>'Legacy' THEN 1 END),COUNT(CASE WHEN status='Enabled' AND enrollment_hash IS NOT NULL AND enrollment_expires>? AND identity_mode='Managed' THEN 1 END) FROM monitoring_agents WHERE 1=1", "environment_id", []any{now, now, now + 7*86400, now, now})
+	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? AND certificate_expires<=? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires BETWEEN 1 AND ? THEN 1 END),COUNT(CASE WHEN status='Revoked' AND identity_mode<>'Legacy' THEN 1 END),COUNT(CASE WHEN status='Enabled' AND enrollment_hash IS NOT NULL AND enrollment_expires>? AND identity_mode='Managed' THEN 1 END) FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", []any{now, now, now + 7*86400, now, now})
 	var valid, expiring, expired, revoked, pending int
 	err := d.QueryRow(ctx, q, args...).Scan(&valid, &expiring, &expired, &revoked, &pending)
 	return map[string]int{"valid": valid, "expiring": expiring, "expired": expired, "revoked": revoked, "pending": pending}, err

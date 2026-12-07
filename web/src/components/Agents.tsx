@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { FilterX, Plus, RefreshCw, Server, Terminal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  FilterX,
+  Plus,
+  RefreshCw,
+  Server,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import {
   restRequest,
   type Environment,
@@ -11,6 +18,7 @@ import {
   ActionMenu,
   Alert,
   Button,
+  Checkbox,
   Dialog,
   DialogBody,
   DialogContent,
@@ -48,12 +56,14 @@ import {
   type AgentLifecycleAction,
 } from "./AgentDetails";
 import {
+  agentReadiness,
   agentsURL,
   matchesAgent,
   useAgentInventory,
   type AgentFilter,
 } from "./agent-inventory";
 import type { AgentCertificate } from "./AgentIdentitySettings";
+import { AgentEnrollment } from "./AgentEnrollment";
 import "./agents.css";
 
 export { agentsURL };
@@ -82,6 +92,7 @@ export type Agent = {
   lastHeartbeat: number;
   connectivity: string;
   readiness: string;
+  inventoryStatus?: string;
   hostname: string;
   architecture: string;
   version: string;
@@ -108,7 +119,6 @@ type Run = {
     networkLatencyMs: number | null;
   };
 };
-const seconds = (n: number) => (n ? new Date(n * 1000).toLocaleString() : "—");
 export async function testAgent(
   agent: Agent,
   target: { host: string; port: number; protocol: string },
@@ -178,7 +188,10 @@ const cards: Array<{ filter: AgentFilter; definition: StatusDefinition }> = [
     definition: { role: "neutral", label: "Total agents", icon: Server },
   },
   { filter: "online", definition: resolveStatus("connectivity", "Online") },
-  { filter: "offline", definition: resolveStatus("connectivity", "Offline") },
+  {
+    filter: "offline",
+    definition: resolveStatus("connectivity", "Unexpectedly offline"),
+  },
   {
     filter: "restricted",
     definition: resolveStatus("readiness", "Restricted"),
@@ -188,6 +201,7 @@ const cards: Array<{ filter: AgentFilter; definition: StatusDefinition }> = [
     definition: resolveStatus("configuration", "Disabled"),
   },
   { filter: "pending", definition: resolveStatus("enrollment", "Pending") },
+  { filter: "revoked", definition: resolveStatus("certificate", "Revoked") },
 ];
 const pageSize = 25;
 
@@ -228,7 +242,6 @@ export function Agents({
   const [page, setPage] = useState(1);
   const [action, setAction] = useState<"" | "add" | AgentLifecycleAction>("");
   const [target, setTarget] = useState<Agent>();
-  const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [environment, setEnvironment] = useState("");
   const [minutes, setMinutes] = useState(15);
@@ -237,6 +250,8 @@ export function Agents({
   const [expires, setExpires] = useState(0);
   const [bearer, setBearer] = useState("");
   const [invited, invite] = useState("");
+  const [enrollmentGeneration, setEnrollmentGeneration] = useState(0);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
@@ -261,11 +276,8 @@ export function Agents({
     revision + refreshRevision,
     true,
   );
-  const pending = useAdminData<Agent>(
-    invited ? agentsURL + "/" + invited : "",
-    revision,
-    true,
-  ).data;
+  const clearBearer = useCallback(() => setBearer(""), []);
+  const refreshConnected = useCallback(() => refresh((value) => value + 1), []);
   const audit = useAdminData<AgentAudit[]>(
     mayInspect && permissions.audit
       ? agentsURL + "/" + selected + "/audit"
@@ -308,32 +320,10 @@ export function Agents({
       setExpires(0);
       setPublicCertificate("");
       invite("");
-      setStep(0);
       setName("");
       setError("");
     }
   }, [list.forbidden]);
-  useEffect(() => {
-    if (!invited || pending?.lastHeartbeat) return;
-    let count = 0;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) refresh((current) => current + 1);
-      if (++count >= 60) window.clearInterval(timer);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [invited, pending?.lastHeartbeat]);
-  useEffect(() => {
-    if (!bearer || !expires) return;
-    const timer = window.setTimeout(
-      () => setBearer(""),
-      Math.max(0, expires * 1000 - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [bearer, expires]);
-  useEffect(() => {
-    if (pending?.enrollment === "Consumed" || pending?.enrollment === "Revoked")
-      setBearer("");
-  }, [pending?.enrollment]);
 
   function choose(next: AgentFilter) {
     setStatus(next);
@@ -352,7 +342,6 @@ export function Agents({
     setExpires(0);
     setPublicCertificate("");
     invite("");
-    setStep(0);
     setName("");
     setError("");
   }
@@ -399,6 +388,10 @@ export function Agents({
 
   function confirmAction(next: AgentLifecycleAction, agent: Agent) {
     setTarget(agent);
+    select("");
+    setName(agent.name);
+    setEnvironment(agent.environmentId);
+    setAcknowledged(false);
     setPublicCertificate("");
     setError("");
     setAction(next);
@@ -418,16 +411,22 @@ export function Agents({
     (mode === "External"
       ? looksLikePublicCertificate(publicCertificate)
       : Number.isInteger(minutes) && minutes >= 1 && minutes <= maximumMinutes);
-  const coreOrigin =
-    "'" + (list.data?.coreUrl ?? "").replace(/'/g, "'\"'\"'") + "'";
-  const enrollmentCommand =
-    mode === "Managed"
-      ? "sudo alauda-agent enroll --core " + coreOrigin
-      : mode === "External"
-        ? "sudo alauda-agent enroll-external --core " +
-          coreOrigin +
-          " --certificate /path/to/chain.pem --key /path/to/client-key.pem"
-        : "sudo alauda-agent join --core " + coreOrigin;
+  async function replaceEnrollment(
+    id: string,
+    identityMode: AgentIdentityMode,
+  ) {
+    const result = await send<{
+      id: string;
+      enrollmentToken: string;
+      expiresAt: number;
+    }>(agentsURL + "/" + id + "/enrollment", "POST", { action: "Replace" });
+    setMode(identityMode);
+    invite(result.id);
+    setExpires(result.expiresAt);
+    setBearer(result.enrollmentToken);
+    setEnrollmentGeneration((generation) => generation + 1);
+    setAction("add");
+  }
 
   function menu(agent: Agent) {
     return (
@@ -462,7 +461,7 @@ export function Agents({
     return (
       <StatusIndicator
         domain="readiness"
-        status={agent.readiness}
+        status={agentReadiness(agent)}
         variant="badge"
       />
     );
@@ -792,27 +791,45 @@ export function Agents({
         }}
       >
         <DialogContent
-          className="agent-dialog"
+          className={
+            action === "add"
+              ? "agent-dialog agent-enrollment-dialog"
+              : "agent-dialog"
+          }
           dismissLocked={busy}
           dismissDirty={false}
         >
           <DialogHeader>
             <DialogTitle>
-              {action === "add"
-                ? ["Configure agent", "Install agent", "Enroll agent"][step]
-                : action === "replace-token"
-                  ? "Generate replacement enrollment token?"
-                  : action === "revoke-token"
-                    ? "Revoke enrollment token?"
-                    : action === "replace-certificate"
-                      ? "Replace external certificate?"
-                      : action + " agent?"}
+              {action === "add" ? (
+                <span className="agent-dialog-title">
+                  <span className="agent-dialog-icon">
+                    <Server size={17} aria-hidden="true" />
+                  </span>
+                  Enroll agent
+                </span>
+              ) : action === "delete" ? (
+                <span className="agent-dialog-title">
+                  <span className="agent-dialog-icon destructive">
+                    <Trash2 size={17} aria-hidden="true" />
+                  </span>
+                  Delete agent
+                </span>
+              ) : action === "edit" ? (
+                "Edit agent"
+              ) : action === "replace-token" ? (
+                "Generate replacement enrollment token?"
+              ) : action === "revoke-token" ? (
+                "Revoke enrollment token?"
+              ) : action === "replace-certificate" ? (
+                "Replace external certificate?"
+              ) : (
+                action + " agent?"
+              )}
             </DialogTitle>
             <DialogDescription>
               {action === "add"
-                ? mode === "External"
-                  ? "Use an externally issued client certificate for credentialless monitoring."
-                  : "Single-use enrollment token. Credentialless monitoring only. Local execution policy required."
+                ? "Connect an agent to your Alauda Core instance."
                 : target?.name}
             </DialogDescription>
           </DialogHeader>
@@ -823,7 +840,7 @@ export function Agents({
               </Alert>
             )}
             {action === "add" ? (
-              step === 0 ? (
+              !invited ? (
                 <>
                   <FormField label="Agent name">
                     <Input
@@ -885,77 +902,75 @@ export function Agents({
                     </FormField>
                   )}
                 </>
-              ) : step === 1 ? (
-                <>
-                  <p>
-                    Install an attested Linux AMD64 or ARM64 Agent from an
-                    Alauda product release. Follow the{" "}
-                    <a
-                      href="https://github.com/oamm/alauda/blob/main/docs/AGENT.md#install-an-official-release"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      installation and verification guide
-                    </a>
-                    .
-                  </p>
-                  {mode !== "Legacy" && (
-                    <p>
-                      If Core uses a private server CA, provision its trusted
-                      certificate before enrollment and pass{" "}
-                      <code>--server-ca PATH</code>.
-                    </p>
-                  )}
-                </>
               ) : (
-                <>
-                  <code className="agent-certificate-fingerprint">
-                    {enrollmentCommand}
-                  </code>
-                  {mode === "Managed" && (
-                    <p>
-                      Enter the token at the hidden prompt, or use{" "}
-                      <code>--token-stdin</code> with a protected input.
-                    </p>
-                  )}
-                  {bearer && (
-                    <>
-                      <FormField label="One-time enrollment token">
-                        <Input readOnly autoComplete="off" value={bearer} />
-                      </FormField>
-                      <Button
-                        onClick={() =>
-                          void navigator.clipboard
-                            .writeText(bearer)
-                            .catch(() =>
-                              setError("Copy the token from the field."),
-                            )
-                        }
-                      >
-                        Copy token
-                      </Button>
-                      <p>
-                        Keep the token private. Expires{" "}
-                        {seconds(expires || pending?.enrollmentExpires || 0)}.
-                      </p>
-                    </>
-                  )}
-                  {invited && (
-                    <p role="status">
-                      {pending?.lastHeartbeat
-                        ? "Authenticated heartbeat received."
-                        : pending?.enrollment === "Revoked"
-                          ? "Enrollment revoked."
-                          : !bearer &&
-                              expires > 0 &&
-                              expires * 1000 <= Date.now() &&
-                              pending?.enrollment !== "Consumed"
-                            ? "Enrollment token expired."
-                            : "Waiting for an authenticated agent heartbeat."}
-                    </p>
-                  )}
-                </>
+                <AgentEnrollment
+                  key={enrollmentGeneration}
+                  id={invited}
+                  name={name}
+                  environment={envName(environment)}
+                  mode={mode}
+                  advertisedCore={list.data?.coreUrl ?? ""}
+                  requiresCA={Boolean(list.data?.serverCARequired)}
+                  token={bearer}
+                  expires={expires}
+                  busy={busy}
+                  clearToken={clearBearer}
+                  onConnected={refreshConnected}
+                  regenerate={
+                    mayEnroll && mode !== "External"
+                      ? () => void work(() => replaceEnrollment(invited, mode))
+                      : undefined
+                  }
+                />
               )
+            ) : action === "edit" ? (
+              <FormField label="Agent name">
+                <Input
+                  value={name}
+                  maxLength={63}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </FormField>
+            ) : action === "delete" && target ? (
+              <>
+                <dl className="agent-enrollment-summary">
+                  <div>
+                    <dt>Environment</dt>
+                    <dd>{envName(target.environmentId)}</dd>
+                  </div>
+                  <div>
+                    <dt>Administrative status</dt>
+                    <dd>{target.administrativeStatus}</dd>
+                  </div>
+                  <div>
+                    <dt>Assigned health checks</dt>
+                    <dd>{target.assignedCheck ? 1 : 0}</dd>
+                  </div>
+                </dl>
+                <p>
+                  This action permanently removes the agent from inventory and
+                  invalidates its enrollment, credentials, and sessions.
+                  Historical results and audit events are preserved.
+                </p>
+                {target.assignedCheck && (
+                  <>
+                    <p>
+                      The assigned check will require reassignment and remain
+                      unavailable until a replacement Agent is assigned.
+                    </p>
+                    <label className="agent-inline-check">
+                      <Checkbox
+                        checked={acknowledged}
+                        onCheckedChange={(value) =>
+                          setAcknowledged(value === true)
+                        }
+                      />
+                      I understand the affected health check will require
+                      reassignment.
+                    </label>
+                  </>
+                )}
+              </>
             ) : action === "replace-certificate" ? (
               <FormField
                 label="Replacement public certificate chain"
@@ -982,17 +997,10 @@ export function Agents({
           </DialogBody>
           <DialogFooter>
             <Button variant="secondary" disabled={busy} onClick={close}>
-              Close
+              {action === "add" ? "Close" : "Cancel"}
             </Button>
             {action === "add" ? (
-              step < 2 ? (
-                <Button
-                  disabled={!mayEnroll || !validAgentForm}
-                  onClick={() => setStep(step + 1)}
-                >
-                  Continue
-                </Button>
-              ) : invited ? (
+              invited ? (
                 <Button
                   onClick={() => {
                     select(invited);
@@ -1023,6 +1031,7 @@ export function Agents({
                       invite(r.id);
                       setExpires(r.expiresAt ?? 0);
                       setBearer(r.enrollmentToken ?? "");
+                      setEnrollmentGeneration((generation) => generation + 1);
                       setPublicCertificate("");
                     })
                   }
@@ -1035,13 +1044,19 @@ export function Agents({
             ) : (
               <Button
                 variant={
-                  action === "revoke" || action === "revoke-token"
+                  action === "revoke" ||
+                  action === "revoke-token" ||
+                  action === "delete"
                     ? "danger"
                     : "primary"
                 }
                 disabled={
                   busy ||
                   !permittedAction ||
+                  (action === "edit" && !name.trim()) ||
+                  (action === "delete" &&
+                    Boolean(target?.assignedCheck) &&
+                    !acknowledged) ||
                   (action === "replace-certificate" &&
                     !looksLikePublicCertificate(publicCertificate))
                 }
@@ -1050,17 +1065,10 @@ export function Agents({
                   void work(async () => {
                     const path = agentsURL + "/" + target.id;
                     if (action === "replace-token") {
-                      const result = await send<{
-                        id: string;
-                        enrollmentToken: string;
-                        expiresAt: number;
-                      }>(path + "/enrollment", "POST", { action: "Replace" });
-                      setMode("Managed");
-                      invite(result.id);
-                      setExpires(result.expiresAt);
-                      setBearer(result.enrollmentToken);
-                      setStep(2);
-                      setAction("add");
+                      await replaceEnrollment(
+                        target.id,
+                        target.identityMode ?? "Legacy",
+                      );
                       return;
                     }
                     if (action === "revoke-token") {
@@ -1071,6 +1079,14 @@ export function Agents({
                       await send(path + "/certificate", "PUT", {
                         certificate: publicCertificate,
                       });
+                    } else if (action === "edit") {
+                      await send(path, "PUT", { name: name.trim() });
+                    } else if (action === "delete") {
+                      await send(path, "DELETE", {
+                        confirmed: true,
+                        expectedCheck: target.assignedCheck ?? "",
+                        acknowledgeAssignment: acknowledged,
+                      });
                     } else {
                       await send(path + "/" + action, "POST", {});
                     }
@@ -1079,7 +1095,11 @@ export function Agents({
                   });
                 }}
               >
-                Confirm
+                {action === "delete"
+                  ? "Delete agent"
+                  : action === "edit"
+                    ? "Save changes"
+                    : "Confirm"}
               </Button>
             )}
           </DialogFooter>

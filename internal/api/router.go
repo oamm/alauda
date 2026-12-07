@@ -86,7 +86,15 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
 	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), sender))
-	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode || cfg.Server.NativeTLS(), service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
+	var httpCookieHost string
+	if cfg.Server.TLSModeSetting == servertls.Disabled {
+		if ingress, err := servertls.NewIngress(servertls.Disabled, cfg.Server.PublicBaseURL, nil); err == nil {
+			httpCookieHost = ingress.HTTPHost()
+		}
+	}
+	secureCookie := !cfg.Server.DevMode || cfg.Server.NativeTLS() || cfg.Server.TLSMode() == servertls.External
+	registerAuthREST(apiMux, authHandler{secureCookie: secureCookie, httpCookieHost: httpCookieHost,
+		service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
 	registerRESTResources(apiMux, db, insights)
 	topology := config.DefaultServiceTopology()

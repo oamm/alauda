@@ -1,13 +1,20 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { APIError, restRequest } from "../api";
 import { Agents, agentsURL } from "./Agents";
+import {
+  AgentEnrollment,
+  agentJoinCommand,
+  enrollmentOrigin,
+} from "./AgentEnrollment";
 
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
@@ -41,7 +48,18 @@ beforeEach(() => {
 });
 
 it("shows connectivity independently of readiness and respects enrollment permission", async () => {
-  api.mockResolvedValue({ ...page, permissions: {} });
+  api.mockResolvedValue({
+    ...page,
+    permissions: {},
+    agents: [
+      {
+        ...agent,
+        enrollment: "Consumed",
+        lastHeartbeat: 1700000000,
+        registeredAt: 1700000000,
+      },
+    ],
+  });
   render(<Agents environments={environments} />);
   const row = await screen.findByRole("row", { name: /East probe/ });
   expect(within(row).getByText("Online")).toBeInTheDocument();
@@ -50,10 +68,15 @@ it("shows connectivity independently of readiness and respects enrollment permis
 });
 
 it("generates the invitation only on request and clears the one-time value on close", async () => {
+  userEvent.setup();
   const token = "fixture-one-time-invitation";
   api.mockImplementation(async (path) =>
     path.endsWith("/enrollments")
-      ? { id: agent.id, enrollmentToken: token }
+      ? {
+          id: agent.id,
+          enrollmentToken: token,
+          expiresAt: Math.floor(Date.now() / 1000) + 90,
+        }
       : path.endsWith("/a1")
         ? agent
         : page,
@@ -69,17 +92,23 @@ it("generates the invitation only on request and clears the one-time value on cl
   fireEvent.change(modal.getByLabelText("Environment"), {
     target: { value: "fixture" },
   });
-  fireEvent.click(modal.getByRole("button", { name: "Continue" }));
-  expect(
-    modal.getByRole("link", { name: "installation and verification guide" }),
-  ).toHaveAttribute(
-    "href",
-    "https://github.com/oamm/alauda/blob/main/docs/AGENT.md#install-an-official-release",
-  );
-  fireEvent.click(modal.getByRole("button", { name: "Continue" }));
   expect(api.mock.calls.some(([p]) => p.endsWith("/enrollments"))).toBe(false);
   fireEvent.click(modal.getByRole("button", { name: "Generate token" }));
-  expect(await modal.findByDisplayValue(token)).toBeVisible();
+  expect(await modal.findByDisplayValue(token)).toHaveAttribute(
+    "type",
+    "password",
+  );
+  expect(
+    modal.getByRole("link", { name: "Open official release artifacts" }),
+  ).toBeVisible();
+  expect(modal.getByText(/alauda-agent join --core/)).not.toHaveTextContent(
+    token,
+  );
+  fireEvent.click(modal.getByRole("button", { name: "Copy command" }));
+  await modal.findByRole("button", { name: "Copied" });
+  expect(await navigator.clipboard.readText()).toBe(
+    `sudo alauda-agent join --core 'https://core.example' --token '${token}'`,
+  );
   expect(
     api.mock.calls.filter(([p]) => p === agentsURL + "/enrollments"),
   ).toHaveLength(1);
@@ -126,7 +155,7 @@ it("counts the complete scope and separates administrative disablement from conn
   ).toHaveTextContent("1");
   expect(
     within(summary).getByRole("button", { name: /Restricted/ }),
-  ).toHaveTextContent("2");
+  ).toHaveTextContent("0");
   expect(
     within(summary).getByRole("button", { name: /Disabled/ }),
   ).toHaveTextContent("1");
@@ -286,20 +315,12 @@ it("prefers managed enrollment and sends only the selected public configuration"
   fireEvent.change(modal.getByLabelText("Environment"), {
     target: { value: "fixture" },
   });
-  fireEvent.click(modal.getByRole("button", { name: "Continue" }));
-  expect(
-    modal.getByRole("link", { name: "installation and verification guide" }),
-  ).toBeVisible();
-  expect(modal.getByText("--server-ca PATH")).toBeVisible();
-  fireEvent.click(modal.getByRole("button", { name: "Continue" }));
-  expect(modal.getByText(/alauda-agent enroll --core/)).toBeVisible();
   fireEvent.click(modal.getByRole("button", { name: "Generate token" }));
   expect(
     await modal.findByDisplayValue("synthetic-managed-invitation"),
   ).toBeVisible();
-  expect(
-    modal.getByText("Waiting for an authenticated agent heartbeat."),
-  ).toBeVisible();
+  expect(modal.getByText(/alauda-agent join --core.*--managed/)).toBeVisible();
+  expect(modal.getByText("Waiting for enrollment")).toBeVisible();
   expect(api).toHaveBeenCalledWith(
     agentsURL + "/enrollments",
     expect.objectContaining({
@@ -319,6 +340,7 @@ it("presents certificate validity independently from connectivity and revocation
     ...agent,
     identityMode: "Managed",
     certificateStatus: "Valid",
+    registeredAt: 1700000000,
     connectivity: "Offline",
     enrollment: "Consumed",
   };
@@ -348,4 +370,151 @@ it("presents certificate validity independently from connectivity and revocation
     await screen.findByRole("dialog", { name: "East probe" }),
   );
   expect(await drawer.findByText("Mutual TLS")).toBeVisible();
+});
+
+it("quotes every argument and validates the enrollment origin", () => {
+  expect(enrollmentOrigin("https://agent.example:9700/")).toBe(
+    "https://agent.example:9700",
+  );
+  for (const url of [
+    "http://agent.example",
+    "https://agent.example/path",
+    "https://user@agent.example",
+    "https://agent.example/?token=x",
+  ]) {
+    expect(enrollmentOrigin(url)).toBeUndefined();
+  }
+  expect(
+    agentJoinCommand({
+      core: "https://agent.example",
+      token: "fixture",
+      mode: "Managed",
+      ca: "/opt/a'b.pem",
+    }),
+  ).toBe(
+    `sudo alauda-agent join --core 'https://agent.example' --managed --token 'fixture' --server-ca '/opt/a'"` +
+      `'"'b.pem'`,
+  );
+});
+
+it("waits for an authenticated heartbeat after accepting enrollment", async () => {
+  vi.useFakeTimers();
+  try {
+    api.mockResolvedValueOnce({
+      ...agent,
+      enrollment: "Consumed",
+      connectivity: "Never connected",
+    });
+    api.mockResolvedValue({
+      ...agent,
+      enrollment: "Consumed",
+      connectivity: "Online",
+      lastHeartbeat: 1700000000,
+    });
+    const clearToken = vi.fn();
+    const onConnected = vi.fn();
+    render(
+      <AgentEnrollment
+        id="a1"
+        name="Fixture"
+        environment="Development"
+        mode="Managed"
+        advertisedCore="https://core.example"
+        requiresCA={false}
+        token="fixture-invitation"
+        expires={Date.now() / 1000 + 60}
+        busy={false}
+        clearToken={clearToken}
+        onConnected={onConnected}
+      />,
+    );
+    await act(async () => {});
+    expect(
+      screen.getByText("Waiting for authenticated heartbeat"),
+    ).toBeVisible();
+    expect(clearToken).toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(screen.getByText("Agent connected")).toBeVisible();
+    expect(onConnected).toHaveBeenCalledOnce();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(api).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("offers explicit replacement after expiry and clears the original token", () => {
+  const regenerate = vi.fn();
+  const clearToken = vi.fn();
+  render(
+    <AgentEnrollment
+      id="a1"
+      name="Fixture"
+      environment="Development"
+      mode="Managed"
+      advertisedCore="https://core.example"
+      requiresCA={false}
+      token="expired-fixture-invitation"
+      expires={Date.now() / 1000 - 5}
+      busy={false}
+      clearToken={clearToken}
+      onConnected={vi.fn()}
+      regenerate={regenerate}
+    />,
+  );
+  expect(clearToken).toHaveBeenCalledOnce();
+  expect(screen.getByText("Token expired")).toBeVisible();
+  expect(
+    screen.queryByDisplayValue("expired-fixture-invitation"),
+  ).not.toBeInTheDocument();
+  expect(regenerate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Generate new token" }));
+  expect(regenerate).toHaveBeenCalledOnce();
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("requires acknowledgement before deleting an assigned agent", async () => {
+  api.mockResolvedValue({
+    ...page,
+    agents: [{ ...agent, assignedCheck: "fixture-check" }],
+    permissions: { delete: true },
+  });
+  render(<Agents environments={environments} />);
+  fireEvent.keyDown(
+    (
+      await screen.findAllByRole("button", { name: "Actions for East probe" })
+    )[0],
+    { key: "Enter" },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete agent" }),
+  );
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Delete agent" }),
+  );
+  const confirm = dialog.getByRole("button", { name: "Delete agent" });
+  expect(confirm).toBeDisabled();
+  expect(
+    dialog.getByText(/wait|remain unavailable until a replacement/),
+  ).toBeVisible();
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      agentsURL + "/a1",
+      expect.objectContaining({
+        method: "DELETE",
+        body: JSON.stringify({
+          confirmed: true,
+          expectedCheck: "fixture-check",
+          acknowledgeAssignment: true,
+        }),
+      }),
+    ),
+  );
 });

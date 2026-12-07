@@ -1,0 +1,17 @@
+$kind: http-request
+name: Read server certificate activation state
+method: GET
+url: '{{baseUrl}}/api/v1/settings/tls/activation'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Activation status is non-cacheable and contains only public metadata", () => {
+        pm.response.to.have.status(200);
+        const view = pm.response.json();
+        pm.expect(view.timeoutSeconds).to.equal(180);
+        pm.expect(view.serverTime).to.be.a('number');
+        pm.expect(view.canConfirm).to.be.a('boolean');
+        pm.expect(pm.response.headers.get('Cache-Control')).to.include('no-store');
+        pm.expect(pm.response.text()).not.to.match(/PRIVATE KEY|candidatePem|confirmedPem|keyPem/i);
+      });

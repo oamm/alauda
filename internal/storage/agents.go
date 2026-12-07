@@ -23,6 +23,7 @@ type AgentView struct {
 	Registered        int64                          `json:"registeredAt"`
 	Heartbeat         int64                          `json:"lastHeartbeat"`
 	Connectivity      string                         `json:"connectivity"`
+	InventoryStatus   string                         `json:"inventoryStatus"`
 	Readiness         string                         `json:"readiness"`
 	Host              string                         `json:"hostname"`
 	Arch              string                         `json:"architecture"`
@@ -39,25 +40,15 @@ type AgentView struct {
 	RenewalOutcome    string                         `json:"renewalOutcome,omitempty"`
 }
 
-const agentColumns = "id,name,environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome"
+const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome"
 
 func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	var a AgentView
 	var pem, invitationResult string
 	var expires int64
 	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome)
-	a.Enrollment = "Pending"
 	now := time.Now().Unix()
-	switch {
-	case invitationResult == "EnrollmentTokenRevoked":
-		a.Enrollment = "Revoked"
-	case a.Registered != 0:
-		a.Enrollment = "Consumed"
-	case a.Status == "Revoked":
-		a.Enrollment = "Revoked"
-	case a.Expires <= now:
-		a.Enrollment = "Expired"
-	}
+	a.classify(invitationResult, expires, now)
 	a.CertificateStatus = "Unknown"
 	if certs, e := agentwire.Certificates(pem, 1); e == nil {
 		metadata := agentwire.Metadata(certs[0])
@@ -77,6 +68,23 @@ func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	case a.Enrollment == "Pending":
 		a.CertificateStatus = "Pending enrollment"
 	}
+	return a, err
+}
+
+// Inventory buckets are exclusive. A heartbeat and execution readiness remain
+// separate attributes even when they share one inventory bucket.
+func (a *AgentView) classify(invitationResult string, expires, now int64) {
+	a.Enrollment = "Pending"
+	switch {
+	case invitationResult == "EnrollmentTokenRevoked":
+		a.Enrollment = "Revoked"
+	case a.Registered != 0:
+		a.Enrollment = "Consumed"
+	case a.Status == "Revoked":
+		a.Enrollment = "Revoked"
+	case a.Expires <= now:
+		a.Enrollment = "Expired"
+	}
 	a.Connectivity = "Never connected"
 	if a.Heartbeat != 0 {
 		a.Connectivity = "Offline"
@@ -86,10 +94,25 @@ func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	}
 	if a.Status != "Enabled" {
 		a.Readiness = "Disabled"
+	} else if a.Enrollment == "Pending" {
+		a.Readiness = "Pending enrollment"
 	} else if a.Connectivity != "Online" {
 		a.Readiness = "Restricted"
 	}
-	return a, err
+	switch {
+	case a.Status == "Revoked":
+		a.InventoryStatus = "Revoked"
+	case a.Status == "Disabled":
+		a.InventoryStatus = "Disabled"
+	case a.Enrollment == "Pending":
+		a.InventoryStatus = "Pending"
+	case a.Connectivity == "Offline":
+		a.InventoryStatus = "Offline"
+	case a.Readiness == "Ready":
+		a.InventoryStatus = "Online"
+	default:
+		a.InventoryStatus = "Restricted"
+	}
 }
 
 var ErrAgentPolicy = errors.New("The current network policy denies this agent destination.")
@@ -99,29 +122,50 @@ type AgentCounts struct {
 	Online     int `json:"online"`
 	Offline    int `json:"offline"`
 	Restricted int `json:"restricted"`
+	Disabled   int `json:"disabled"`
+	Pending    int `json:"pending"`
+	Revoked    int `json:"revoked"`
 }
 
-func (d *Database) AgentCounts(ctx context.Context) (c AgentCounts, e error) {
-	now := time.Now().Unix() - 60
-	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(*),COUNT(CASE WHEN status='Enabled' AND heartbeat>? AND (identity_mode='Legacy' OR certificate_expires>"+strconv.FormatInt(time.Now().Unix(), 10)+") THEN 1 END),COUNT(CASE WHEN heartbeat>0 AND heartbeat<=? THEN 1 END),COUNT(CASE WHEN heartbeat<=? OR readiness<>'Ready' OR status<>'Enabled' THEN 1 END) FROM monitoring_agents WHERE 1=1", "environment_id", []any{now, now, now})
-	e = d.QueryRow(ctx, q, args...).Scan(&c.Total, &c.Online, &c.Offline, &c.Restricted)
-	return
+func (d *Database) AgentCounts(ctx context.Context) (AgentCounts, error) {
+	q, args := appendEnvironmentAccess(ctx, "SELECT status,enrollment_expires,registered,heartbeat,readiness,identity_mode,certificate_expires,invitation_result FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", nil)
+	rows, err := d.Query(ctx, q, args...)
+	if err != nil {
+		return AgentCounts{}, err
+	}
+	defer rows.Close()
+	now := time.Now().Unix()
+	buckets := map[string]int{}
+	total := 0
+	for rows.Next() {
+		var a AgentView
+		var expires int64
+		var invitationResult string
+		if err := rows.Scan(&a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.IdentityMode, &expires, &invitationResult); err != nil {
+			return AgentCounts{}, err
+		}
+		a.classify(invitationResult, expires, now)
+		buckets[a.InventoryStatus]++
+		total++
+	}
+	return AgentCounts{Total: total, Online: buckets["Online"], Offline: buckets["Offline"], Restricted: buckets["Restricted"],
+		Disabled: buckets["Disabled"], Pending: buckets["Pending"], Revoked: buckets["Revoked"]}, rows.Err()
 }
 func (d *Database) Agents(ctx context.Context, check, search, env string, limit, offset int) ([]AgentView, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE 1=1", "environment_id", nil)
+	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", nil)
 	if check != "" {
 		q += " AND (local_check=? OR assigned_check=?)"
 		args = append(args, check, check)
 	}
 	if search != "" {
-		q += " AND LOWER(name) LIKE LOWER(?)"
+		q += " AND LOWER(COALESCE(display_name,name)) LIKE LOWER(?)"
 		args = append(args, "%"+search+"%")
 	}
 	if env != "" {
 		q += " AND environment_id=?"
 		args = append(args, env)
 	}
-	q += " ORDER BY CASE WHEN assigned_check IS NULL THEN 1 ELSE 0 END,name,id LIMIT ? OFFSET ?"
+	q += " ORDER BY CASE WHEN assigned_check IS NULL THEN 1 ELSE 0 END,COALESCE(display_name,name),id LIMIT ? OFFSET ?"
 	rows, e := d.Query(ctx, q, append(args, limit, offset)...)
 	if e != nil {
 		return nil, e
@@ -138,8 +182,15 @@ func (d *Database) Agents(ctx context.Context, check, search, env string, limit,
 	return out, rows.Err()
 }
 func (d *Database) Agent(ctx context.Context, id string) (AgentView, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE id=?", "environment_id", []any{id})
+	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE id=? AND status<>'Deleted'", "environment_id", []any{id})
 	return scanAgent(d.QueryRow(ctx, q, args...))
+}
+
+func (d *Database) CheckRequiresAgentReassignment(ctx context.Context, check string) (bool, error) {
+	var required bool
+	q, args := appendEnvironmentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted'", "environment_id", []any{check})
+	err := d.QueryRow(ctx, "SELECT EXISTS("+q+")", args...).Scan(&required)
+	return required, err
 }
 func (d *Database) HasAssignedAgent(ctx context.Context) (bool, error) {
 	q, args := appendEnvironmentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check IS NOT NULL", "environment_id", nil)
@@ -193,7 +244,7 @@ func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in 
 		return
 	}
 	defer tx.Rollback()
-	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET enrollment_hash=NULL,registered=?,identity_hash=?,hostname=?,architecture=?,version=? WHERE enrollment_hash=? AND enrollment_expires>? AND status='Enabled' AND registered=0 AND identity_mode='Legacy'"+activeAgentEnvironment+" RETURNING id,name,environment_id", time.Now().Unix(), identity, in.Host, in.Architecture, in.Version, invite, time.Now().Unix()).Scan(&out.ID, &out.Name, &out.Environment)
+	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET enrollment_receipt=enrollment_hash,invitation_result='EnrollmentTokenConsumed',enrollment_hash=NULL,registered=?,identity_hash=?,hostname=?,architecture=?,version=? WHERE enrollment_hash=? AND enrollment_expires>? AND status='Enabled' AND registered=0 AND identity_mode='Legacy'"+activeAgentEnvironment+" RETURNING id,name,environment_id", time.Now().Unix(), identity, in.Host, in.Architecture, in.Version, invite, time.Now().Unix()).Scan(&out.ID, &out.Name, &out.Environment)
 	if e != nil {
 		return
 	}
@@ -226,7 +277,7 @@ func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, sta
 		if status == "Revoked" {
 			q += ", enrollment_receipt=COALESCE(enrollment_hash,enrollment_receipt),invitation_result=CASE WHEN enrollment_hash IS NOT NULL THEN 'EnrollmentTokenRevoked' ELSE invitation_result END, enrollment_hash=NULL,staged_fingerprint=NULL,staged_key_fingerprint=NULL,staged_pem='',staged_until=0,revoked=" + strconv.FormatInt(time.Now().Unix(), 10)
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, q+" WHERE id=? AND status<>'Revoked'", status, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, q+" WHERE id=? AND status IN ('Enabled','Disabled')", status, id)); e != nil {
 			return e
 		}
 		_, e := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id)
@@ -239,8 +290,21 @@ func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, chec
 			if e := lockCheckSource(ctx, tx, check); e != nil {
 				return e
 			}
+			// A deleted owner's reservation blocks Core until a replacement
+			// assignment commits. A cancelled lease may still run until expiry.
+			if _, err := tx.ExecContext(ctx, `UPDATE monitoring_agents SET assigned_check=NULL WHERE status='Deleted' AND assigned_check=?
+ AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs j WHERE j.agent_id=monitoring_agents.id AND j.state='Cancelled' AND j.deadline>?)`, check, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+			var reserved bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted')", check).Scan(&reserved); err != nil {
+				return err
+			}
+			if reserved {
+				return ErrAdminConflict
+			}
 		}
-		q := "UPDATE monitoring_agents SET assigned_check=?,next_due=0 WHERE id=? AND COALESCE(assigned_check,'')=?"
+		q := "UPDATE monitoring_agents SET assigned_check=?,next_due=0 WHERE id=? AND status<>'Deleted' AND COALESCE(assigned_check,'')=?"
 		args := []any{nullIfEmptyAudit(check), id, expected}
 		if check != "" {
 			q += " AND status='Enabled' AND readiness='Ready' AND heartbeat>? AND assigned_check IS NULL AND local_check=? AND config_rev=? AND NOT EXISTS(SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)"

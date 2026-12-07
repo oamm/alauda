@@ -134,8 +134,11 @@ func (s *Server) Start() error {
 		MaxHeaderBytes: 1 << 20, // 1MB
 	}
 
-	if options.Mode != servertls.Disabled {
+	if options.NativeTLS() {
 		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: tlsManager.GetCertificate, SessionTicketsDisabled: true}
+	}
+	if options.Mode == servertls.External {
+		s.server.Handler = options.Ingress.Wrap(mux)
 	}
 	if s.server.TLSConfig != nil && s.cfg.Agents.Enabled && s.cfg.Agents.Certificates.Enabled() {
 		// Enrollment needs server-authenticated TLS before an agent has a key.
@@ -149,6 +152,26 @@ func (s *Server) Start() error {
 		return fmt.Errorf("failed to listen on %s: %w", s.server.Addr, err)
 	}
 	s.listen = listener
+	if s.server.TLSConfig != nil {
+		s.server.ConnContext = servertls.TLSConnectionContext
+		listener = tlsManager.ActivationListener(listener, func(event servertls.ActivationEvent) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			actor, actorID := "deployment", ""
+			if event.Actor != "deployment" {
+				actor, actorID = "administrator", event.Actor
+			}
+			entry := storage.AuditLog{Actor: actor, ActorID: actorID, Action: "tls.activation." + event.State,
+				ResourceType: "server-tls", ResourceID: event.ID, ChangeDescription: event.Reason}
+			if event.State == "recovery_failed" {
+				entry.Status = "failure"
+				slog.Error("TLS activation recovery failed", "transaction", event.ID, "reason", event.Reason)
+			}
+			if _, err := audit.Create(ctx, entry); err != nil {
+				slog.Warn("Unable to record TLS activation event", "transaction", event.ID)
+			}
+		})
+	}
 	s.discoveryTracker.Start()
 
 	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), alerts.NewDeploymentSender(s.cfg.Alerts.WebhookTargets))
@@ -192,6 +215,10 @@ func (s *Server) Start() error {
 	}
 	if options.Mode == servertls.Auto {
 		fields = append(fields, "configuredSans", options.Hosts, "certificateDirectory", options.Directory)
+	}
+	if options.Mode == servertls.External {
+		fields = append(fields, "publicEndpoint", options.Ingress.PublicBaseURL(), "trustedProxies", options.Ingress.TrustedProxies(),
+			"externalTLS", "trusted proxy metadata required")
 	}
 	slog.Info("Server listening", fields...)
 	if err := serve(listener); err != nil && err != http.ErrServerClosed {

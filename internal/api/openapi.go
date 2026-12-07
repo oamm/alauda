@@ -262,6 +262,14 @@ func buildPublicOpenAPI() schemaMap {
 		paths[path].(schemaMap)[method] = op
 	}
 	addSecretContracts(schemas, add)
+	schemas["AgentDeletion"] = dtoSchema(reflect.TypeOf(agentDeletionInput{}))
+	schemas["AgentDeletion"].(schemaMap)["properties"].(schemaMap)["expectedCheck"] = stringSchema()
+	schemas["AgentRename"] = objectSchema(schemaMap{"name": stringSchema()}, "name")
+	add(agentsAPI+"/{id}", "put", "Change the display name of a scoped agent", "agents.manage", "", "204", "AgentRename", false, false)
+	add(agentsAPI+"/{id}", "delete", "Remove an agent and revoke its identity while preserving check history", "agents.manage and agents.revoke", "", "204", "AgentDeletion", false, false)
+	agentOperations := paths[agentsAPI+"/{id}"].(schemaMap)
+	agentOperations["put"].(schemaMap)["responses"].(schemaMap)["204"] = schemaMap{"description": "Agent renamed"}
+	agentOperations["delete"].(schemaMap)["responses"].(schemaMap)["204"] = schemaMap{"description": "Agent deleted from operational inventory"}
 	mergeStatusSchema := func(base, extension schemaMap) schemaMap {
 		properties := base["properties"].(schemaMap)
 		for key, value := range extension["properties"].(schemaMap) {

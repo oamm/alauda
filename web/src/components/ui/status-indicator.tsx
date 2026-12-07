@@ -236,6 +236,7 @@ const statuses = {
   },
   readiness: {
     ready: { role: "success", label: "Ready" },
+    "pending enrollment": { role: "information", label: "Pending enrollment", icon: Clock },
     restricted: { role: "warning", label: "Restricted", icon: ShieldAlert },
     disabled,
     unknown,

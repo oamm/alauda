@@ -39,24 +39,124 @@ Use exact ASCII DNS names or unscoped unicast IPv4/IPv6 addresses. List the iden
 
 | YAML under `server` | Environment override | Behavior |
 | --- | --- | --- |
-| `tlsMode` | `REGISTRY_TLS_MODE` | `auto`, `manual`, or `disabled` |
+| `tlsMode` | `REGISTRY_TLS_MODE` | `auto` (managed TLS), `manual` (custom TLS), `external` (proxy TLS), or `disabled` (HTTP only) |
 | `tlsHosts` | `REGISTRY_TLS_HOSTS` | Comma-separated SAN identities for automatic issuance |
 | `tlsDirectory` | `REGISTRY_TLS_DIRECTORY` | Dedicated directory. Defaults to `tls` beside the configured SQLite data path, including `/data/tls` in the image |
 | `tlsAutoRenew` | `REGISTRY_TLS_AUTO_RENEW` | Server leaf renewal defaults to enabled in managed mode |
 | `tlsCert` | `REGISTRY_TLS_CERT` | Manual PEM certificate chain |
 | `tlsKey` | `REGISTRY_TLS_KEY` | Manual PEM private key |
+| `publicBaseURL` | `REGISTRY_PUBLIC_BASE_URL` | Exact public origin, including a nondefault port. Required and HTTPS in external mode. An explicitly configured HTTP origin in disabled mode opts that host into HTTP browser sessions |
+| `trustedProxies` | `REGISTRY_TRUSTED_PROXIES` | Socket peer IP addresses or CIDRs trusted by external mode. The environment value is comma-separated |
 
 Environment overrides YAML. Changes to mode, SANs, certificate directory, renewal policy, or manual PEM files take effect on restart. An existing deployment without an explicit mode keeps its listener behavior. Both legacy PEM settings select manual HTTPS. Their absence selects HTTP. A partial or incompatible configuration fails startup.
 
 The `Server listening` diagnostic reports the bound address, selected protocol, TLS configuration source, and Core build. For native HTTPS it also reports the certificate source, expiry, and SANs. Managed mode includes its certificate directory. Run `registry probe --print-url` on the Core host to verify readiness and print the selected local origin. Settings shows the browser’s protocol separately from the transport Core observed. A TLS terminator can make those values differ.
 
-## Manual certificates and externally terminated TLS
+## Custom TLS certificates
 
 Set `server.tlsMode: manual` with both PEM paths, or use their environment equivalents. Mount the externally issued chain and key read-only in the container. Provision trust and SANs for the client-visible name. The certificate must be within its validity period and match the key. Restart Core after replacing manual material.
 
-For TLS termination at a trusted reverse proxy or Kubernetes Ingress, disable native TLS explicitly only when the backend hop is an authorized private HTTP connection. Restrict that hop with independent network controls and preserve the original Host for authenticated browser requests. Core relies on its native TLS connection for TLS-sensitive privileges. Forwarded protocol and client-certificate headers carry no authority. Agent certificate enrollment and authenticated agent requests can use direct TLS or TLS passthrough. Choose manual or managed HTTPS between proxy and Core when the backend hop also requires encryption.
+For standalone Docker, mount the certificate chain and private key read-only and make them readable by the Core container user. Set `ALAUDA_IMAGE` to the versioned image containing this feature.
 
-`server.tlsMode: disabled` or `REGISTRY_TLS_MODE=disabled` serves HTTP. Clients on an unencrypted hop can expose credentials and service data to observers. Keep HTTP on loopback or an isolated, authorized backend network. Core does not switch automatically to HTTP when a TLS configuration fails.
+```bash
+docker run -d --name alauda \
+  -p 9700:9700 -v alauda-data:/data \
+  --mount type=bind,src=/secure/alauda-tls,dst=/run/alauda-tls,readonly \
+  -e REGISTRY_TLS_MODE=manual \
+  -e REGISTRY_TLS_CERT=/run/alauda-tls/server.crt \
+  -e REGISTRY_TLS_KEY=/run/alauda-tls/server.key \
+  "$ALAUDA_IMAGE"
+```
+
+## External TLS termination
+
+Set `tlsMode: external` and configure the exact public HTTPS origin and the trusted proxy IPs or CIDRs as Core sees them. Core requires a trusted socket peer, a single `X-Forwarded-Proto: https` and a single `X-Forwarded-Host` matching the configured origin. The trusted proxy can also supply one client IP in `X-Forwarded-For` for audit and rate limiting. Omit that header if the proxy cannot reliably determine the client. Configure the last proxy hop to overwrite forwarding headers. Core rejects lists or conflicting values. RFC `Forwarded` and client-certificate headers are outside this trust contract.
+
+The proxy manages the public certificate, client trust and any HTTP-to-HTTPS redirects. The proxy-to-Core hop is unencrypted. Isolate it with a private network, loopback, a private service plus a network policy, or equivalent controls. Restrict trusted CIDRs to the proxy workloads or addresses. Avoid exposing the Core port directly. Core serves local `/healthz` and `/readyz` probes over HTTP without forwarding headers. Other requests require the configured ingress. The Settings view reports observed ingress metadata. Check the proxy certificate from the client network.
+
+### Standalone Docker with Nginx
+
+In this example Nginx runs on the Docker host. Core's published port is restricted to loopback. `<proxy-peer-IP-or-CIDR>` is the source seen **inside the Core container**. Docker bridge or NAT may translate the proxy's source to a bridge address. Substitute the verified address for your deployment.
+
+```bash
+docker run -d --name alauda \
+  -p 127.0.0.1:9700:9700 -v alauda-data:/data \
+  -e REGISTRY_TLS_MODE=external \
+  -e REGISTRY_PUBLIC_BASE_URL=https://alauda.example.com \
+  -e 'REGISTRY_TRUSTED_PROXIES=<proxy-peer-IP-or-CIDR>' \
+  "$ALAUDA_IMAGE"
+```
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name alauda.example.com;
+    ssl_certificate     /secure/ingress/fullchain.pem;
+    ssl_certificate_key /secure/ingress/private.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:9700;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_buffering off;
+    }
+}
+```
+
+Route only the intended host to this virtual server. Reject unexpected hosts at the proxy. If both services run in containers, connect them on a private Docker network and leave Core's port unpublished. Use the Core service name as Nginx's upstream and trust the actual proxy peer. [Nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+
+### Kubernetes Ingress
+
+Use a private ClusterIP Service pointing at Core's HTTP port. Configure Core with `REGISTRY_TLS_MODE=external`, `REGISTRY_PUBLIC_BASE_URL=https://alauda.example.com` and `REGISTRY_TRUSTED_PROXIES` set to the verified source addresses of the ingress controller. Set Core's readiness probe to HTTP `/readyz`. Apply network policy or equivalent ingress restrictions to permit the controller and the required health probes. On the controller, configure the forwarding headers described above and ensure client-supplied values are overwritten. If it cannot produce one authenticated client IP, have it omit `X-Forwarded-For` instead of forwarding a client-controlled chain.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: alauda
+spec:
+  ingressClassName: <your-controller-class>
+  tls:
+    - hosts: [alauda.example.com]
+      secretName: alauda-ingress-tls
+  rules:
+    - host: alauda.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: alauda
+                port:
+                  number: 9700
+```
+
+The named Secret holds the ingress certificate and key. The controller's configuration determines the actual last-hop source address and header behavior. [Kubernetes Ingress TLS documentation](https://kubernetes.io/docs/concepts/services-networking/ingress/#tls)
+
+## HTTP-only deployment
+
+`server.tlsMode: disabled` serves plain HTTP and preserves existing certificates. Traffic can expose credentials and service discovery information to network observers. Use a private interface or loopback. To explicitly authorize browser session cookies at a particular HTTP endpoint, set its HTTP origin as `publicBaseURL`. Upgrades without that opt-in preserve the existing cookie policy for legacy downstream TLS deployments.
+
+```bash
+docker run -d --name alauda \
+  -p 127.0.0.1:9700:9700 -v alauda-data:/data \
+  -e REGISTRY_TLS_MODE=disabled \
+  -e REGISTRY_PUBLIC_BASE_URL=http://127.0.0.1:9700 \
+  "$ALAUDA_IMAGE"
+```
+
+## Change transport modes
+
+Select a mode in **Settings → TLS & Certificates** to review the deployment requirements. Change the effective mode in the deployment YAML or environment and restart Core or recreate the container with the same persistent storage. Environment values override YAML. Retain the previous configuration and verify the new public endpoint before returning traffic. If the new listener cannot be reached, restore the previous deployment configuration and restart. Core never automatically redirects an authenticated session between transport modes.
+
+Switching modes changes the transport and the confirmation URL. It requires deployment configuration because a browser may lose access when the listener changes protocol. Managed certificate replacement still uses the server-owned 180-second activation and rollback transaction. Preserve the managed TLS directory, its lock marker and activation journal while running in either HTTP mode. Returning to Managed TLS reuses the original CA and reconciles any interrupted activation. Clear any manual PEM path settings when switching to `auto`.
+
+Agent enrollment and Agent API authentication require native TLS. When switching a Core with Agents enabled to external or HTTP-only mode, disable the Agent integration explicitly before the restart. Use native TLS, optionally with TLS passthrough, for Agent traffic. Application-managed provider credential entry and certificate activation also continue to require native TLS. The SDK verifies the public HTTPS certificate in external mode and keeps its existing explicit opt-in for remote authenticated HTTP.
 
 ## Agent and SDK trust
 
@@ -74,12 +174,23 @@ services.AddAlaudaClient(options =>
 
 The SDK still validates the hostname, validity, chain, and server authentication purpose. Private CA trust applies to the configured registry client. Its application configuration key is `Alauda:Security:TrustedCaCertificatePath`, with optional environment override `ALAUDA_TRUSTED_CA_CERTIFICATE_PATH`.
 
+## Safe certificate activation
+
+In **Settings → TLS & Certificates**, choose **Prepare certificate change**. Preparation validates the new leaf and keeps the confirmed certificate serving. The confirmation window begins only after you choose **Activate certificate**. Core persists the deadline and serves the candidate on new TLS handshakes for up to 180 seconds. Core verifies a fresh handshake against its actual listener before enabling confirmation. Confirmation must arrive from the same administrator on a non-resumed connection that Core recorded as using that candidate. Core gives existing connections a short grace period before closing connections that negotiated the previous certificate, including pooled HTTP/2 connections.
+
+The dialog can reconnect after a lost response and recover its transaction ID after a refresh if the browser can load the page. If the browser stops trusting the temporary certificate, keep the existing tab open while Core rolls back. A forced reload may show the browser's TLS error until Core restores the previous certificate. Closing a tab, logging out, or losing connectivity leaves the timer running. A Core restart reconciles any unconfirmed activation to the last confirmed identity, even if confirmation time remained.
+
+Managed renewal uses the existing server CA. To permit PEM replacement, configure `server.tlsActivationCAFile` or `REGISTRY_TLS_ACTIVATION_CA_FILE` with a Core-readable trust bundle approved by the deployment. Core checks the chain and certificate lifetime and requires the DNS and IP SANs to match the existing authorized identities. It never accepts a trust anchor from the browser. A confirmed deployment certificate supersedes managed renewal until a managed leaf is confirmed again. Manual and proxy-managed TLS retain their deployment workflows.
+
+A fresh Core handshake proves that its listener served the expected fingerprint under its configured trust policy. It does not prove trust in an individual browser, SDK, Agent, or reverse proxy. Provision any new trust before activation. Opening the endpoint in another tab is a manual check. The administrator still confirms in Settings over a connection Core bound to the verified candidate.
+
 ## Renewal, backup, and recovery
 
 - The dedicated CA uses ECDSA P-256, a ten-year validity, and server authentication trust. The server leaf uses a distinct key with a maximum 90-day lifetime. Core uses TLS 1.2 or later.
-- Keep one Core per managed TLS directory on local persistent storage. Core checks renewal at startup and hourly. The renewal window begins 30 days before the leaf expires. An authorized SAN change reissues the leaf on restart. An administrator can confirm immediate renewal in **Settings → TLS & Certificates**. New connections use the new certificate after atomic replacement. Existing connections can complete with their existing TLS session.
-- Back up the complete TLS directory and its adjacent `tls.lock` marker while Core is stopped. `ca.crt` is public. `ca.key` and the atomic `server.pem` bundle contain private keys. Keep backup copies encrypted and restrict restore access. Linux requires a private directory and private files. Windows restricts newly generated state to the process account and SYSTEM. Preserve private ACLs on restored folders and protect the parent directory and marker.
+- Keep one Core per managed TLS directory on local persistent storage. Core checks renewal at startup and hourly. The renewal window begins 30 days before the leaf expires. An authorized SAN change reissues the managed leaf on restart. Automatic and immediate managed renewal pause during certificate activation.
+- Back up the complete TLS directory and its adjacent `tls.lock` marker while Core is stopped. `ca.crt` is public. `ca.key`, `server.pem`, and the optional `activation.json` journal contain private keys. Keep backup copies encrypted and restrict restore access. Linux requires a private directory and private files. Windows restricts newly generated state to the process account and SYSTEM. Preserve private ACLs on restored folders and protect the parent directory and marker.
 - Restore the original CA pair and the matching server bundle together. Core refuses missing or corrupt material when it has evidence of a previous initialization. Losing both the certificate directory and its marker is indistinguishable from a new installation. Protect the mounted volume and its backups accordingly.
+- If Core reports recovery failure, stop it and preserve the complete protected TLS directory before making changes. Restore the last known-good snapshot of the directory and deployment trust configuration. To explicitly recover the original managed identity, move `activation.json` out of the directory to protected storage with Core stopped, keep `ca.crt` and `ca.key` in place, and restart in managed mode. Verify the expected CA fingerprint and listener before returning traffic. This discards the activation overlay and uses the original managed bundle or renews that leaf under the same CA if needed.
 - Plan CA replacement while the original CA is still valid. Create replacement material in a separate managed directory and distribute the new CA through a separately trusted channel. During the migration, clients that support multiple trust anchors can provision both. Switch Core to the replacement directory after confirming trust and retire the old root after the client migration. Keep the previous material protected for rollback. The agent identity CA is unaffected.
 - Use externally managed TLS for multiple Core replicas, or provision the same administrator-managed server certificate and securely distribute its private key to the replicas. Managed certificate directories are single-writer.
 
