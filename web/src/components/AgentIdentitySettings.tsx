@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Download, Fingerprint } from "lucide-react";
 import { DetailsList, errorText, send, useAdminData } from "./AdministrationUI";
 import { agentsURL } from "./agent-inventory";
@@ -38,8 +38,10 @@ export function certificateDate(timestamp: number) {
 
 export function CertificateMetadata({
   certificate,
+  fingerprint,
 }: {
   certificate: AgentCertificate;
+  fingerprint?: ReactNode;
 }) {
   const days = Math.max(
     0,
@@ -52,7 +54,7 @@ export function CertificateMetadata({
         ["Issuer", certificate.issuer || undefined],
         [
           "SHA-256 fingerprint",
-          <code className="agent-certificate-fingerprint">
+          fingerprint ?? <code className="agent-certificate-fingerprint">
             {certificate.fingerprint}
           </code>,
         ],

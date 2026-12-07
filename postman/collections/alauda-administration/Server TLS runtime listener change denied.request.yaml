@@ -1,0 +1,22 @@
+$kind: http-request
+name: Reject external termination without a public origin and trusted proxies
+method: POST
+url: '{{baseUrl}}/api/v1/settings/tls/activation/prepare'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: '{"transport":{"mode":"external"}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("External termination requires a validated ingress", () => {
+        pm.expect(pm.response.code).to.be.oneOf([400, 403, 409]);
+        pm.expect(pm.response.json().code).to.be.oneOf(["deployment_managed", "invalid_transport", "agents_native_https", "unsupported_transport"]);
+        const checks = pm.response.json().validation.requirements;
+        for (const code of ["public_endpoint", "proxy_trust"]) {
+          pm.expect(checks.some(check => check.code === code && check.status === "Blocking")).to.be.true;
+        }
+      });

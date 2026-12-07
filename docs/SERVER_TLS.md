@@ -4,7 +4,7 @@ Alauda can serve HTTPS directly on its existing Core port. Managed HTTPS uses a 
 
 ## Start a new single-Core installation
 
-Use a versioned Core image that includes managed TLS. This example binds the local host and authorizes both loopback identities. For remote access select the actual external DNS names and IP addresses in `REGISTRY_TLS_HOSTS` and publish the port at the intended ingress boundary.
+Use a versioned Core image that includes managed TLS. Managed HTTPS enables the native HTTPS transaction in Settings by default. The command here binds the local host and authorizes two loopback identities. For remote access select the actual external DNS names and IP addresses in `REGISTRY_TLS_HOSTS` and publish the port at the intended ingress boundary.
 
 ```sh
 docker volume create alauda-data
@@ -30,6 +30,7 @@ server:
   address: "0.0.0.0"
   port: 9700
   tlsMode: auto
+  tlsOwnership: application
   tlsHosts: ["alauda.example.com", "192.0.2.40", "2001:db8::40"]
   tlsDirectory: "./data/tls"
   tlsAutoRenew: true
@@ -40,6 +41,7 @@ Use exact ASCII DNS names or unscoped unicast IPv4/IPv6 addresses. List the iden
 | YAML under `server` | Environment override | Behavior |
 | --- | --- | --- |
 | `tlsMode` | `REGISTRY_TLS_MODE` | `auto` (managed TLS), `manual` (custom TLS), `external` (proxy TLS), or `disabled` (HTTP only) |
+| `tlsOwnership` | `REGISTRY_TLS_OWNERSHIP` | `deployment` or `application`. Application ownership is the default for supported listeners |
 | `tlsHosts` | `REGISTRY_TLS_HOSTS` | Comma-separated SAN identities for automatic issuance |
 | `tlsDirectory` | `REGISTRY_TLS_DIRECTORY` | Dedicated directory. Defaults to `tls` beside the configured SQLite data path, including `/data/tls` in the image |
 | `tlsAutoRenew` | `REGISTRY_TLS_AUTO_RENEW` | Server leaf renewal defaults to enabled in managed mode |
@@ -48,7 +50,9 @@ Use exact ASCII DNS names or unscoped unicast IPv4/IPv6 addresses. List the iden
 | `publicBaseURL` | `REGISTRY_PUBLIC_BASE_URL` | Exact public origin, including a nondefault port. Required and HTTPS in external mode. An explicitly configured HTTP origin in disabled mode opts that host into HTTP browser sessions |
 | `trustedProxies` | `REGISTRY_TRUSTED_PROXIES` | Socket peer IP addresses or CIDRs trusted by external mode. The environment value is comma-separated |
 
-Environment overrides YAML. Changes to mode, SANs, certificate directory, renewal policy, or manual PEM files take effect on restart. An existing deployment without an explicit mode keeps its listener behavior. Both legacy PEM settings select manual HTTPS. Their absence selects HTTP. A partial or incompatible configuration fails startup.
+Under deployment ownership, environment variables override YAML, and changes to listener and certificate configuration take effect on restart. An existing deployment without an explicit mode keeps its listener behavior. Both legacy PEM settings select manual HTTPS. Their absence selects HTTP. A partial or incompatible configuration fails startup.
+
+For delegated Docker deployments, mount the YAML file read-only at `/run/alauda/config.yaml`, set `REGISTRY_CONFIG=/run/alauda/config.yaml`, set `tlsDirectory: /data/tls`, and keep the data volume mounted at `/data`. Use the same Core port mapping for subsequent transport changes. Provision the public CA to clients before their first HTTPS login.
 
 The `Server listening` diagnostic reports the bound address, selected protocol, TLS configuration source, and Core build. For native HTTPS it also reports the certificate source, expiry, and SANs. Managed mode includes its certificate directory. Run `registry probe --print-url` on the Core host to verify readiness and print the selected local origin. Settings shows the browser’s protocol separately from the transport Core observed. A TLS terminator can make those values differ.
 
@@ -152,11 +156,21 @@ docker run -d --name alauda \
 
 ## Change transport modes
 
-Select a mode in **Settings → TLS & Certificates** to review the deployment requirements. Change the effective mode in the deployment YAML or environment and restart Core or recreate the container with the same persistent storage. Environment values override YAML. Retain the previous configuration and verify the new public endpoint before returning traffic. If the new listener cannot be reached, restore the previous deployment configuration and restart. Core never automatically redirects an authenticated session between transport modes.
+### Apply a transport change from Settings
 
-Switching modes changes the transport and the confirmation URL. It requires deployment configuration because a browser may lose access when the listener changes protocol. Managed certificate replacement still uses the server-owned 180-second activation and rollback transaction. Preserve the managed TLS directory, its lock marker and activation journal while running in either HTTP mode. Returning to Managed TLS reuses the original CA and reconciles any interrupted activation. Clear any manual PEM path settings when switching to `auto`.
+Settings uses the existing protected activation journal for Managed TLS, Custom TLS, External TLS termination and HTTP only. Each mode chooses the protocol for new connections on the same bound port. Deployment files and environment variables still supply the bootstrap configuration. Set `tlsOwnership: deployment` for a deployment-controlled listener. Native TLS remains mandatory when Agents are enabled.
 
-Agent enrollment and Agent API authentication require native TLS. When switching a Core with Agents enabled to external or HTTP-only mode, disable the Agent integration explicitly before the restart. Use native TLS, optionally with TLS passthrough, for Agent traffic. Application-managed provider credential entry and certificate activation also continue to require native TLS. The SDK verifies the public HTTPS certificate in external mode and keeps its existing explicit opt-in for remote authenticated HTTP.
+Select **Change transport mode**, choose the mode and enter the public origin clients will use. For external termination, provision HTTPS at the proxy first. Enter the actual proxy peer addresses, isolate its HTTP backend and overwrite incoming forwarding headers. For direct HTTP, choose a private origin explicitly. Anyone able to observe that connection can read its traffic. Browser or enterprise HTTPS-only policies can prevent HTTP access at a previously secured hostname.
+
+Managed TLS retains the existing CA and supports selecting approved SANs and automatic renewal. Upload a custom server certificate, its intermediates and matching private key over native HTTPS. From an HTTP backend, first switch to Managed TLS to import a new key, or reuse a previously confirmed custom pair. Core validates the chain against its system trust store or the explicit activation CA file, and checks the selected SANs. Provision client trust independently. Bootstrap certificates with wildcard-only identities need exact approved TLS names for management.
+
+Prepare and activate from the original origin. Core records the previous confirmed state and a 180-second deadline. It verifies the new Core listener locally. For an origin change, follow the candidate link and authenticate at that endpoint. External confirmation also requires a request through the configured HTTPS proxy. When activating direct HTTP from HTTPS, Core expires the initiating browser's Secure cookie and requires a separate HTTP session. Sign in again after rollback if needed. The preparing administrator must confirm before the deadline. Failed verification, deadline expiry or Core restart before confirmation restores the previous configuration.
+
+Keep the journal, CA, original server material and adjacent lock marker together on persistent storage. To return to bootstrap configuration, stop Core, archive `activation.json` in protected storage, and restart with the desired deployment settings. Restore the archived journal only with a compatible bootstrap mode, SAN policy and trust configuration.
+
+The Transport activation dialog validates a proposed mode before preparing the change. Core returns each blocking requirement, its configuration source, and a corrective action. An enabled `agents.enabled` requires Managed TLS or Custom TLS because Agent connections authenticate at the Core listener. Selecting an explicit HTTP origin with Agents disabled produces an unencrypted-transport warning and permits preparation when the remaining requirements pass.
+
+API clients can POST the transport candidate to `/api/v1/settings/tls/activation/prepare?validateOnly=true` using the same administrator authorization as preparation. This returns a sanitized `validation.requirements` list without opening a transaction. Preparation repeats validation against current state. Managed leaf issuance takes place during preparation, and Core probes the actual listener after activation.
 
 ## Agent and SDK trust
 
@@ -176,11 +190,11 @@ The SDK still validates the hostname, validity, chain, and server authentication
 
 ## Safe certificate activation
 
-In **Settings → TLS & Certificates**, choose **Prepare certificate change**. Preparation validates the new leaf and keeps the confirmed certificate serving. The confirmation window begins only after you choose **Activate certificate**. Core persists the deadline and serves the candidate on new TLS handshakes for up to 180 seconds. Core verifies a fresh handshake against its actual listener before enabling confirmation. Confirmation must arrive from the same administrator on a non-resumed connection that Core recorded as using that candidate. Core gives existing connections a short grace period before closing connections that negotiated the previous certificate, including pooled HTTP/2 connections.
+In **Settings → TLS & Certificates**, use **Prepare certificate change** for deployment-owned Managed TLS or the transport form for application-owned HTTPS. Preparation validates the new leaf and keeps the confirmed certificate serving. The confirmation window begins on activation. Core persists the deadline and serves the candidate on new TLS handshakes for up to 180 seconds. Core verifies a fresh handshake against its actual listener before enabling confirmation. Confirmation must arrive from the same administrator on a non-resumed connection that Core recorded as using that candidate. Core gives existing connections a short grace period before closing connections that negotiated the previous certificate, including pooled HTTP/2 connections.
 
 The dialog can reconnect after a lost response and recover its transaction ID after a refresh if the browser can load the page. If the browser stops trusting the temporary certificate, keep the existing tab open while Core rolls back. A forced reload may show the browser's TLS error until Core restores the previous certificate. Closing a tab, logging out, or losing connectivity leaves the timer running. A Core restart reconciles any unconfirmed activation to the last confirmed identity, even if confirmation time remained.
 
-Managed renewal uses the existing server CA. To permit PEM replacement, configure `server.tlsActivationCAFile` or `REGISTRY_TLS_ACTIVATION_CA_FILE` with a Core-readable trust bundle approved by the deployment. Core checks the chain and certificate lifetime and requires the DNS and IP SANs to match the existing authorized identities. It never accepts a trust anchor from the browser. A confirmed deployment certificate supersedes managed renewal until a managed leaf is confirmed again. Manual and proxy-managed TLS retain their deployment workflows.
+Managed renewal uses the existing server CA. To permit PEM replacement, configure `server.tlsActivationCAFile` or `REGISTRY_TLS_ACTIVATION_CA_FILE` with a Core-readable trust bundle approved by the deployment. Core checks the chain and certificate lifetime and requires the DNS and IP SANs to match the existing authorized identities. It never accepts a trust anchor from the browser. A confirmed deployment certificate supersedes managed renewal until a managed leaf is confirmed again. The deployment continues to provision mounted bootstrap keys and upstream proxy certificates.
 
 A fresh Core handshake proves that its listener served the expected fingerprint under its configured trust policy. It does not prove trust in an individual browser, SDK, Agent, or reverse proxy. Provision any new trust before activation. Opening the endpoint in another tab is a manual check. The administrator still confirms in Settings over a connection Core bound to the verified candidate.
 

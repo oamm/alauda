@@ -52,6 +52,53 @@ func TestServerTLSDevelopmentKeepsConfiguredHosts(t *testing.T) {
 	}
 }
 
+func TestServerTLSOwnershipAndBootstrap(t *testing.T) {
+	for _, key := range []string{"OWNERSHIP", "MODE", "HOSTS", "CERT", "KEY", "AUTO_RENEW"} {
+		t.Setenv("REGISTRY_TLS_"+key, "")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  tlsMode: auto\n  tlsHosts: [localhost, 127.0.0.1]\n  publicBaseURL: https://localhost:9700\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REGISTRY_CONFIG", path)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options, err := cfg.ServerTLS(); err != nil || !options.ApplicationManaged {
+		t.Fatal("managed HTTPS did not default to application ownership", err)
+	}
+	t.Setenv("REGISTRY_TLS_OWNERSHIP", "application")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options, err := cfg.ServerTLS(); err != nil || !options.ApplicationManaged ||
+		!slices.Equal(options.RequiredHosts, []string{"127.0.0.1", "localhost"}) {
+		t.Fatal("application ownership lost the probe or public identity", err)
+	}
+	for key, value := range map[string]string{"MODE": "auto", "HOSTS": "127.0.0.1,localhost", "AUTO_RENEW": "false"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("REGISTRY_TLS_"+key, value)
+			if _, err := Load(); err != nil {
+				t.Fatal("application ownership rejected its environment bootstrap", err)
+			}
+		})
+	}
+	t.Setenv("REGISTRY_TLS_OWNERSHIP", "deployment")
+	pinned, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options, err := pinned.ServerTLS(); err != nil || options.ApplicationManaged {
+		t.Fatal("explicit deployment ownership was ignored", err)
+	}
+	cfg.Server.TLSModeSetting = "disabled"
+	if _, err := cfg.ServerTLS(); err == nil {
+		t.Fatal("application ownership bootstrapped on an HTTP listener")
+	}
+}
+
 func TestServerTLSLegacyInference(t *testing.T) {
 	cfg := defaultConfig()
 	if cfg.Server.NativeTLS() {
@@ -64,6 +111,21 @@ func TestServerTLSLegacyInference(t *testing.T) {
 	cfg.Server.TLSKey = "server.key"
 	if _, err := cfg.ServerTLS(); err != nil || !cfg.Server.NativeTLS() {
 		t.Fatal("legacy TLS changed")
+	}
+}
+
+func TestInferredTLSOwnershipPreservesLegacyPublicOrigin(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Server.TLSModeSetting = "auto"
+	cfg.Server.TLSHosts = []string{"localhost"}
+	cfg.Server.PublicBaseURL = "https://ingress.example.test"
+	options, err := cfg.ServerTLS()
+	if err != nil || options.ApplicationManaged {
+		t.Fatal("implicit delegation broke a legacy configuration with its own public ingress", err)
+	}
+	cfg.Server.TLSOwnership = "application"
+	if _, err := cfg.ServerTLS(); err == nil {
+		t.Fatal("explicit delegation accepted an unverified public identity")
 	}
 }
 
@@ -112,4 +174,28 @@ func TestExternalTLSConfiguration(t *testing.T) {
 	if err != nil || options.NativeTLS() || options.Ingress.HTTPHost() != "[::1]:9700" {
 		t.Fatal("explicit HTTP listener requires no certificate files", err)
 	}
+}
+
+func TestAgentTransportRequirementSource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REGISTRY_CONFIG", path)
+	t.Setenv("REGISTRY_AGENTS_ENABLED", "")
+	check := func(want string) {
+		t.Helper()
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		options, err := cfg.ServerTLS()
+		if err != nil || options.Origins["agentsEnabled"] != want {
+			t.Fatalf("Agent source = %q, want %q, err = %v", options.Origins["agentsEnabled"], want, err)
+		}
+	}
+	check("Core default")
+	if err := os.WriteFile(path, []byte("agents:\n  enabled: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("Deployment YAML (agents.enabled)")
+	t.Setenv("REGISTRY_AGENTS_ENABLED", "false")
+	check("Environment variable REGISTRY_AGENTS_ENABLED")
 }

@@ -1,11 +1,6 @@
 # Configuration Reference
 
-Configuration precedence is:
-
-1. CLI flags for `registry`
-2. Environment variables
-3. YAML file from `REGISTRY_CONFIG` or `config.yaml`
-4. Built-in defaults
+Internal process values resolve from deployment enforcement, saved application overrides, explicit CLI flags or environment variables, YAML, and built-in defaults, in that order. Deployment-controlled properties are resolved during startup. [Configuration inventory and ownership](CONFIGURATION_INVENTORY.md)
 
 ## Core Settings
 
@@ -39,7 +34,7 @@ rateLimit:
 
 ### Core transport
 
-`server.tlsMode` selects `auto`, `manual`, `external`, or `disabled`. Change it through deployment configuration and restart Core. In external mode, specify an HTTPS origin in `server.publicBaseURL` and the proxy's source IP addresses or CIDRs in `server.trustedProxies`. The environment overrides are `REGISTRY_TLS_MODE`, `REGISTRY_PUBLIC_BASE_URL`, and `REGISTRY_TRUSTED_PROXIES` (comma-separated). [Transport configuration, deployment examples, and recovery](SERVER_TLS.md)
+`server.tlsMode` selects `auto`, `manual`, `external`, or `disabled`. Settings can activate all four modes on the same bound port. Set `server.tlsOwnership: deployment` or `REGISTRY_TLS_OWNERSHIP=deployment` to keep deployment ownership. A confirmed transport transaction persists the listener protocol, public origin and trusted proxies. In external mode, specify an HTTPS origin in `server.publicBaseURL` and the proxy's source IP addresses or CIDRs in `server.trustedProxies`. The deployment overrides are `REGISTRY_TLS_MODE`, `REGISTRY_PUBLIC_BASE_URL`, and `REGISTRY_TRUSTED_PROXIES` (comma-separated). [Transport configuration, deployment examples, and recovery](SERVER_TLS.md)
 
 ## Discovery Insights
 
@@ -120,10 +115,12 @@ The server validates the storage provider, positive health scheduler values, tok
 
 ## Health Monitoring
 
-Alauda applies default-deny outbound policies to Health Checks. An empty `health.allowedNetworks` blocks outbound service connections. Nonempty CIDRs establish a deployment ceiling. Standalone DNS probes require an exact name in `health.allowedDnsNames`. Use `health.allowedNetworksAsBoundary: true` to require explicit managed rules within that ceiling. `health.allowedPorts` can restrict the destination ports. Existing `health.resultRetentionHours` values seed the persisted retention policy. See [Network security and data retention](ADMINISTRATION.md).
+Health Checks use Default deny unless an administrator explicitly selects Default allow for eligible Core checks. `health.allowedNetworks` defines the deployment ceiling in either mode. An empty ceiling blocks outbound service connections. Standalone DNS probes require an exact name in `health.allowedDnsNames`. Use `health.allowedNetworksAsBoundary: true` to use CIDRs solely as the ceiling. `health.allowedPorts` can restrict destination ports. Existing `health.resultRetentionHours` values seed the persisted retention policy. See [Network security and data retention](ADMINISTRATION.md).
 
 ## Optional Infisical integration
 
-Secret resolution requires `server.devMode: true`, `auth.enabled: true`, and `secretProviders.enableDevelopmentResolution: true`. Append deployment profiles to `secretProviders.authenticationProfiles` in the YAML loaded by Core. Profiles authorize an exact Infisical HTTPS origin, one authentication method, and the permitted resource scope. Invalid or duplicate profiles and profiles missing credentials are unavailable.
+Register application-managed credentials in Settings on native Core HTTPS. An exact **Secret provider HTTPS** Allow rule for the host, port, Alauda environment, and Core is required within the existing deployment network limits. The application binds encrypted credentials to the chosen origin, authentication method, and access scope. Provider registration, connection verification, replacement, and retirement apply at runtime.
 
-Deployment credentials are supplied through the environment variables referenced in the profile. Direct entry requires native Core HTTPS, a valid `ALAUDA_INFISICAL_CUSTODY_KEY`, and all four scope lists. Restart Core to apply deployment configuration or environment changes. Provider registration, direct credential replacement, and reference changes apply at runtime. [Profile examples, environment variables, and deployment steps](EXTERNAL_SECRET_PROVIDERS.md)
+Individual secret resolution and authenticated health checks still require isolated development configuration with `server.devMode: true`, `auth.enabled: true`, and `secretProviders.enableDevelopmentResolution: true`. Existing deployment profiles use `secretProviders.authenticationProfiles` and the credentials supplied through their referenced environment variables. Direct scope declarations under `secretProviders.applicationCredentials.connections` retain their deployment limits.
+
+Core can initialize its encryption key in the persistent data directory. A deployment-managed `keyFile` takes precedence over the legacy `ALAUDA_INFISICAL_CUSTODY_KEY`. Changes to deployment profiles and key files require a Core restart. [Provider registration, deployment options, and key recovery](EXTERNAL_SECRET_PROVIDERS.md)

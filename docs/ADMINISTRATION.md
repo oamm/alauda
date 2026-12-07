@@ -2,7 +2,7 @@
 
 ## Outbound policy
 
-Core uses the same evaluator for scheduled checks, saved checks run manually, incident verification and the Health Check editor test. Policy applies to outbound Health connections. DNS record checks use Core’s configured resolver. The registry’s database, authentication, alert delivery and control plane connections have their own configuration. Alauda has no remote Health Check executor in this implementation. Application-key reporters continue to report observations.
+Core uses the same evaluator for scheduled checks, saved checks run manually, incident verification and the Health Check editor test. Policy applies to outbound Health connections. DNS record checks use Core’s configured resolver. The registry’s database, authentication, alert delivery and control plane connections have their own configuration. Agents require explicit Core authorization and their independently installed executor policy. Application-key reporters continue to report observations.
 
 The evaluator applies these rules in order.
 
@@ -10,17 +10,19 @@ The evaluator applies these rules in order.
 2. Deployment restrictions from `health.allowedNetworks` and `health.allowedPorts`.
 3. Matching enabled, unexpired Deny rules.
 4. Matching enabled, unexpired Allow rules, including explicit deployment CIDRs.
-5. Default deny.
+5. The application default for eligible Core Health Check connections.
 
 Rules require one complete match across destination, port, provider, environment, service and source. The backend derives the provider from the operation executing the check. Custom rules take effect on Core without restart. Every execution reads a coherent database snapshot and reads again after waiting for a connection slot. Core fails closed if it cannot read that snapshot or its local deployment fingerprint differs from the active deployment fingerprint.
 
-A hostname evaluation can return `Indeterminate`. A real check resolves DNS once, evaluates every address and connects to an authorized numeric address. Hostname rules alone authorize public addresses. Private addresses require an applicable IP/CIDR authorization or deployment CIDR. Core preserves hostname-based TLS verification. HTTP redirect following remains disabled. Loopback requires an explicit deployment CIDR.
+**Default deny** applies to upgraded and new databases. With boundary-only deployment configuration, unmatched Core destinations are denied. **Default allow** permits an unmatched Core health connection only after the protected destination, deployment network and port, and matching Deny checks permit it. DNS checks still require exact names from `health.allowedDnsNames`. Agent and standalone executor checks and secret-provider HTTPS keep their existing authorization requirements. Change the fallback in **Security → Network policies → Effective security configuration**. The change requires an unscoped administrator, the current policy version, and explicit confirmation when switching to Default allow. Saving records the actor, time, old mode, new mode and scope in the audit log. Upgrade every Core replica before enabling Default allow so they all apply the same fallback.
+
+Open **Evaluate policy** from the page header, a rule, a blocked destination, or an authorized health diagnostic. The evaluator reads the current policy snapshot without DNS or a connection. Its trace shows the stages reached by the same engine Core uses at runtime. A preliminary hostname evaluation can return `Indeterminate`. A real check resolves DNS, authorizes every returned address, then dials a pinned numeric address. Core preserves hostname-based TLS verification. HTTP redirects remain disabled. Loopback requires an explicit deployment CIDR. An Agent evaluation covers Core-side authorization. The assigned agent and its installed executor apply their own checks when a job runs.
 
 ### Transition from `health.allowedNetworks`
 
-Alauda reads this setting from the mounted YAML selected by `REGISTRY_CONFIG` or `--config`. A nonempty list is an upper bound for all addresses and provides the same explicit CIDR authorizations as before, subject to protected address checks and new explicit denials. Security displays the normalized CIDRs as immutable **Deployment** rules. Core deduplicates equivalent CIDRs, synchronizes the configuration revision and records deployment changes in Audit log. Existing port restrictions remain mandatory. Set `health.allowedNetworksAsBoundary: true` to keep the CIDR ceiling while requiring a separate managed Allow rule. This is an explicit deployment transition. Create managed rules for existing required destinations before switching. The example configuration contains no pre-authorized destinations.
+Alauda reads this setting from the YAML selected by `REGISTRY_CONFIG` or `--config`. A nonempty list is an upper bound for all addresses and provides inherited CIDR authorizations under the existing default deployment configuration. Set `health.allowedNetworksAsBoundary: true` to use the CIDRs solely as the ceiling. In Default deny, create scoped Allow rules for required destinations before switching to boundary-only mode. **View configuration** shows the effective normalized CIDRs and the read-only deployment source. Core deduplicates equivalent CIDRs, synchronizes the configuration revision and records deployment changes in Audit log. Port restrictions remain mandatory.
 
-An empty legacy list previously allowed public outbound destinations implicitly. The managed policy uses default deny. Before updating an installation that relies on the public fallback, inventory public checks and plan explicit, scoped authorizations. An empty deployment ceiling blocks managed connections. Add the authorized CIDRs to the deployment before enabling managed rules. Standalone DNS checks require an exact name in `health.allowedDnsNames`. Coordinate deployment configuration changes across all Core instances during rollout.
+An empty deployment ceiling blocks outbound service connections in both modes. Add the authorized CIDRs to the deployment before enabling managed rules. Standalone DNS checks require an exact name in `health.allowedDnsNames`. Coordinate deployment configuration changes across all Core instances during rollout.
 
 ### Authorize PostgreSQL at 192.168.0.109
 
@@ -30,11 +32,11 @@ An empty legacy list previously allowed public outbound destinations implicitly.
 4. Read the refreshed effective decision. A protected restriction, a deployment ceiling or an explicit Deny can still prevent the connection.
 5. Run **Test check** again. The evaluator reports authorization. The Health Check reports actual network reachability and the PostgreSQL protocol response.
 
-Blocked destinations groups persisted PolicyDenied health results by check, instance, destination, scope, reason, matching rule and policy version. The form’s test preview uses its existing read-only execution flow. Automated checks, saved runs and incident verification contribute to the historical projection when they record a result.
+Blocked destinations groups recorded policy denials by normalized host, port, protocol, service, environment, execution source and reason. The details dialog lists individual occurrences and retains their original policy revisions and rule IDs. **Review** opens a separate evaluation of the current policy. Automated checks, saved runs and incident verification contribute when they record a result. Migration `039_network_policy_default.sql` adds the fallback to the existing policy revision row and leaves historical results and rules intact.
 
 ## Retention and maintenance
 
-General displays the storage provider, health worker count and scheduling interval, per-destination concurrency and Discovery insights configuration. These values come from the deployment and require a Core restart to change.
+General shows application and build information, storage, listener protocol and log level. **View diagnostics** shows effective internal process values and sources. See [legacy override migration](CONFIGURATION_INVENTORY.md).
 
 | Dataset | Initial retention | Strategy |
 | --- | --- | --- |
@@ -78,9 +80,12 @@ All paths use the `/api/v1` prefix. Global administrative resources require an u
 | POST `/security/network-policies` | `security.policies.create` | Create a normalized custom rule, HTTP 201. |
 | GET `/security/network-policies/{id}` | `security.policies.read` | Read rule details, including immutable rules. |
 | PUT, DELETE `/security/network-policies/{id}` | `security.policies.update`, `security.policies.delete` | Require the current version and justification. |
+| GET `/security/network-policies/configuration` | `security.policies.read` | Effective fallback, deployment boundary metadata, protected status and policy version. |
+| PUT `/security/network-policies/configuration` | `admin` | Accepts `defaultAction` (`Deny` or `Allow`), `policyVersion` and `confirmed`. Confirmation is required for the transition to `Allow`. |
 | POST `/security/network-policies/preview` | `security.policies.evaluate` | Validate a draft and return overlap, scope and deployment warnings. |
-| POST `/security/network-policies/evaluate` | `security.policies.evaluate` | Evaluate host, port, protocol, environmentId, serviceId and executionSource. No network test. |
+| POST `/security/network-policies/evaluate` | `security.policies.evaluate` | Evaluate host, port, protocol, environmentId, serviceId and executionSource. Returns the decision and trace without establishing connectivity. |
 | GET `/security/blocked-destinations` | `security.policies.read` | Filter by search, environmentId, source, reason and hours, up to 168 hours. |
+| GET `/security/blocked-destinations/attempts` | `security.policies.read` | Paginated occurrences for an exact group identified by host, port, protocol, serviceId, environmentId, source and reason. |
 | GET `/security/audit`, `/security/audit/{id}` | `security.audit.read` | List or read audit entries. Use from, to, actor, action, resourceType and status filters. |
 | GET `/settings` | `settings.read` | Read supported, non-sensitive deployment settings. |
 | GET `/settings/retention`, `/settings/retention/{dataset}` | `retention.read` | Read persisted policies and dataset-defined strategy. |

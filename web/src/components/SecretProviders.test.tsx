@@ -36,7 +36,7 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/settings/secret-providers");
 });
 
-it("explains a missing profile and offers setup without a standalone inventory", async () => {
+it("opens application-managed registration when no deployment profiles exist", async () => {
   api.mockImplementation(async (path) =>
     path.endsWith("/profiles")
       ? {
@@ -44,6 +44,10 @@ it("explains a missing profile and offers setup without a standalone inventory",
           profiles: [],
           capabilities: ["secrets.providers.manage"],
           status: "Not configured",
+          credentialManagement: {
+            runtimeDirect: true,
+            registrationAvailable: true,
+          },
         }
       : { items: [], nextPageToken: "" },
   );
@@ -51,30 +55,26 @@ it("explains a missing profile and offers setup without a standalone inventory",
   expect(
     await screen.findByText("No secret providers configured"),
   ).toBeInTheDocument();
-  fireEvent.click(screen.getAllByRole("button", { name: "Add provider" })[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Add provider" }));
   const modal = within(
     screen.getByRole("dialog", { name: "Add secret provider" }),
   );
   expect(
-    modal.getByText("No authentication profiles available"),
-  ).toBeInTheDocument();
-  expect(modal.getByRole("button", { name: "Test connection" })).toBeDisabled();
-  expect(modal.getByRole("button", { name: "Save provider" })).toBeDisabled();
-  fireEvent.click(
-    modal.getByRole("button", { name: "View setup instructions" }),
-  );
-  const setup = within(
-    screen.getByRole("dialog", { name: "Infisical configuration guide" }),
-  );
-  expect(
-    setup.getByText(
-      /clientSecretEnvironmentVariable: ALAUDA_INFISICAL_DEV_CLIENT_SECRET/,
-    ),
-  ).toBeInTheDocument();
-  fireEvent.click(setup.getByRole("button", { name: "Close" }));
-  expect(
-    modal.queryByRole("button", { name: "View authentication profiles" }),
+    modal.queryByText("No authentication profiles available"),
   ).not.toBeInTheDocument();
+  expect(modal.getByLabelText("Credential source")).toHaveValue(
+    "Configure credentials",
+  );
+  expect(modal.getByLabelText("Infisical server URL")).toHaveValue("");
+  expect(modal.getByLabelText("Client ID")).toBeEnabled();
+  expect(modal.getByLabelText("Client secret")).toBeEnabled();
+  expect(modal.getByRole("button", { name: "Test connection" })).toBeDisabled();
+  expect(modal.getByRole("button", { name: "Add provider" })).toBeDisabled();
+  fireEvent.change(modal.getByLabelText("Authentication method"), {
+    target: { value: "TokenAuth" },
+  });
+  expect(modal.getByLabelText("Access token")).toBeEnabled();
+  expect(modal.queryByLabelText("Client secret")).not.toBeInTheDocument();
 });
 
 it("offers standalone Docker first and shows instructions for only the selected deployment", async () => {
@@ -83,6 +83,11 @@ it("offers standalone Docker first and shows instructions for only the selected 
   const guide = within(
     screen.getByRole("dialog", { name: "Infisical configuration guide" }),
   );
+  expect(guide.getByText("1. Configure credentials in Alauda")).toBeVisible();
+  expect(
+    guide.getByText("Advanced deployment configuration").closest("details"),
+  ).not.toHaveAttribute("open");
+  await user.click(guide.getByText("Advanced deployment configuration"));
   const mechanism = guide.getByRole("combobox", {
     name: "Deployment mechanism",
   });
@@ -111,8 +116,9 @@ it("copies only placeholder YAML for the selected method and shows its required 
   const guide = within(
     screen.getByRole("dialog", { name: "Infisical configuration guide" }),
   );
+  await user.click(guide.getByText("Advanced deployment configuration"));
   const profileChoice = guide.getByRole("combobox", {
-    name: "Credential profile",
+    name: "Credential setup",
   });
   const copy = guide.getByRole("button", { name: "Copy profile YAML" });
 
@@ -128,25 +134,17 @@ it("copies only placeholder YAML for the selected method and shows its required 
     "accessTokenEnvironmentVariable: ALAUDA_INFISICAL_DEV_ACCESS_TOKEN",
   );
 
-  for (const [profile, method] of [
-    ["directUniversal", "UniversalAuth"],
-    ["directToken", "TokenAuth"],
-  ]) {
-    await user.selectOptions(profileChoice, profile);
-    expect(
-      guide.getByText("ALAUDA_INFISICAL_CUSTODY_KEY", { exact: true }),
-    ).toBeVisible();
-    expect(
-      guide.getByText(/random 32-byte key encoded in standard Base64/),
-    ).toBeVisible();
-    await user.click(copy);
-    const text = await navigator.clipboard.readText();
-    expect(text).toContain("authenticationMethod: " + method);
-    expect(text).toContain("direct: true");
-    expect(text).toContain('tlsKey: "<core-private-key-path>"');
-    expect(text).not.toContain("ALAUDA_INFISICAL_");
-    expect(text).not.toContain("EnvironmentVariable");
-  }
+  await user.selectOptions(profileChoice, "application");
+  expect(
+    guide.getByText("ALAUDA_INFISICAL_CUSTODY_KEY", { exact: true }),
+  ).toBeVisible();
+  await user.click(copy);
+  const text = await navigator.clipboard.readText();
+  expect(text).toContain("applicationCredentials:");
+  expect(text).toContain("connections:");
+  expect(text).toContain('tlsKey: "<core-private-key-path>"');
+  expect(text).not.toContain("ALAUDA_INFISICAL_");
+  expect(text).not.toContain("authenticationProfiles:");
   expect(guide.getByRole("status")).toHaveTextContent("Profile YAML copied.");
 });
 
@@ -173,6 +171,9 @@ it("shows why unavailable deployment credentials are disabled inside the provide
   fireEvent.click(screen.getAllByRole("button", { name: "Add provider" })[0]);
   const modal = within(
     screen.getByRole("dialog", { name: "Add secret provider" }),
+  );
+  expect(modal.getByLabelText("Credential source")).toHaveValue(
+    "Deployment credentials",
   );
   expect(
     modal.getByText(
@@ -211,6 +212,9 @@ it("uses the profile origin, narrows the scope, and discards outdated connection
     />,
   );
   const modal = within(screen.getByRole("dialog"));
+  expect(modal.getByLabelText("Credential source")).toHaveValue(
+    "Deployment credentials",
+  );
   fireEvent.change(modal.getByLabelText("Deployment authentication profile"), {
     target: { value: "lab" },
   });
@@ -224,6 +228,7 @@ it("uses the profile origin, narrows the scope, and discards outdated connection
   fireEvent.change(modal.getByLabelText("Display name"), {
     target: { value: "Redis monitoring" },
   });
+  fireEvent.click(modal.getByRole("button", { name: "Add mapping" }));
   fireEvent.change(modal.getByLabelText("Alauda environment"), {
     target: { value: "dev" },
   });
@@ -233,14 +238,9 @@ it("uses the profile origin, narrows the scope, and discards outdated connection
   fireEvent.change(modal.getByLabelText("Infisical environment"), {
     target: { value: "lab" },
   });
-  fireEvent.change(modal.getByLabelText("Allowed secret path"), {
-    target: { value: "/" },
-  });
-  expect(modal.getByRole("button", { name: "Save provider" })).toBeDisabled();
-  fireEvent.change(modal.getByLabelText("Allowed secret path"), {
-    target: { value: "/monitoring/redis" },
-  });
+  expect(modal.queryByLabelText("Allowed secret path")).not.toBeInTheDocument();
   fireEvent.click(modal.getByRole("button", { name: "Test connection" }));
+  fireEvent.click(await modal.findByText("Verification details"));
   await waitFor(() =>
     expect(modal.getByText("Scope authorization")).toBeVisible(),
   );
@@ -248,10 +248,10 @@ it("uses the profile origin, narrows the scope, and discards outdated connection
   const body = api.mock.calls.find(([url]) => url.endsWith("/test"))?.[1]?.body;
   expect(JSON.parse(String(body))).toMatchObject({
     endpoint: profile.endpoint,
-    providerEnvironment: "lab",
+    environmentMappings: [{ environmentId: "dev", providerEnvironment: "lab" }],
   });
-  fireEvent.change(modal.getByLabelText("Allowed secret path"), {
-    target: { value: "/monitoring/other" },
+  fireEvent.change(modal.getByLabelText("Infisical environment"), {
+    target: { value: "outside" },
   });
   expect(modal.queryByText("Scope authorization")).not.toBeInTheDocument();
 });
@@ -281,7 +281,9 @@ it("defaults to direct credentials only when authorized and clears masked values
     />,
   );
   const modal = within(screen.getByRole("dialog"));
-  expect(modal.getByLabelText("Credential source")).toHaveValue("Direct");
+  expect(modal.getByLabelText("Credential source")).toHaveValue(
+    "Configure credentials",
+  );
   expect(modal.getByRole("switch", { name: "Enabled" })).toBeChecked();
   const secret = modal.getByLabelText("Client secret");
   expect(secret).toHaveAttribute("type", "password");
@@ -333,11 +335,19 @@ it("requires replacement when editing a direct provider's approved scope", () =>
     />,
   );
   const modal = within(screen.getByRole("dialog"));
-  expect(modal.getByText("Credentials configured")).toBeVisible();
+  expect(modal.getByText("Stored credentials")).toBeVisible();
+  fireEvent.click(modal.getByRole("button", { name: "Replace credentials" }));
+  const replacement = within(
+    screen.getByRole("dialog", { name: "Replace credentials" }),
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(replacement.getByLabelText("Client secret")).toHaveValue("");
+  fireEvent.click(replacement.getByRole("button", { name: "Cancel" }));
   expect(modal.queryByLabelText("Client secret")).not.toBeInTheDocument();
-  fireEvent.change(modal.getByLabelText("Allowed secret path"), {
-    target: { value: "/monitoring/redis" },
+  expect(modal.queryByLabelText("Allowed secret path")).not.toBeInTheDocument();
+  fireEvent.change(modal.getByLabelText("Infisical project ID"), {
+    target: { value: "" },
   });
   expect(modal.getByLabelText("Client secret")).toHaveValue("");
-  expect(modal.getByRole("button", { name: "Save provider" })).toBeDisabled();
+  expect(modal.getByRole("button", { name: "Save changes" })).toBeDisabled();
 });

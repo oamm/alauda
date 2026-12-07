@@ -65,6 +65,32 @@ func TestDirectCustodyBindsOriginScopeAndProvider(t *testing.T) {
 	}
 }
 
+func TestCiphertextBoundToExplicitMappingPairs(t *testing.T) {
+	profile, p := directFixture("https://infisical.example", "TokenAuth")
+	profile.Environments = append(profile.Environments, "qa")
+	profile.ProviderEnvironments = append(profile.ProviderEnvironments, "stage")
+	p.Mappings = []EnvironmentMapping{{Environment: "dev", Remote: "test"}, {Environment: "qa", Remote: "stage"}}
+	p.NormalizeMappings()
+	vault := NewCustody(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	var err error
+	p.CredentialEnvelope, err = vault.Seal(p, profile, Credentials{AccessToken: "fixture-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Mappings[0].Remote, p.Mappings[1].Remote = p.Mappings[1].Remote, p.Mappings[0].Remote
+	p.NormalizeMappings()
+	if !p.Valid(profile) {
+		t.Fatal("fixture should permit either upstream environment")
+	}
+	if _, err = vault.Open(p, profile); err == nil {
+		t.Fatal("swapped mapping pairs retained access to ciphertext")
+	}
+	p.Mappings[1].Environment = p.Mappings[0].Environment
+	if p.Valid(profile) {
+		t.Fatal("duplicate local environment accepted")
+	}
+}
+
 func TestDirectInfisicalAuthenticatesWithReplacementAndToken(t *testing.T) {
 	for _, method := range []string{"UniversalAuth", "TokenAuth"} {
 		t.Run(method, func(t *testing.T) {
@@ -154,7 +180,7 @@ func TestManagedTokenAuthUsesOnlyItsAuthorizedDeploymentVariable(t *testing.T) {
 		t.Fatal("valid managed Token Auth rejected")
 	}
 	adapter := NewInfisical(profile, nil)
-	if token, err := adapter.login(context.Background(), provider, false); err != nil || token != "test-machine-token" {
+	if token, err := adapter.login(context.Background(), provider, profile, false); err != nil || token != "test-machine-token" {
 		t.Fatal("managed token unavailable")
 	}
 	profile.ClientIDEnv = "ALAUDA_INFISICAL_TEST_CLIENT_ID"
@@ -162,7 +188,7 @@ func TestManagedTokenAuthUsesOnlyItsAuthorizedDeploymentVariable(t *testing.T) {
 		t.Fatal("ambiguous credential configuration accepted")
 	}
 	t.Setenv(adapter.profile.AccessTokenEnv, "")
-	if _, err := adapter.login(context.Background(), provider, false); err != Code("AuthenticationProfileUnavailable") {
+	if _, err := adapter.login(context.Background(), provider, profile, false); err != Code("AuthenticationProfileUnavailable") {
 		t.Fatal(err)
 	}
 }

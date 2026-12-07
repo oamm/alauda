@@ -17,7 +17,6 @@ import {
   Fingerprint,
   Monitor,
   Shield,
-  ListChecks,
   ShieldOff,
   ClipboardList,
   type LucideIcon,
@@ -73,13 +72,13 @@ const groups: Record<AdminArea, SectionGroup[]> = {
           icon: Fingerprint,
         },
         { id: "sessions", title: "Sessions", icon: Monitor },
+        { id: "credential-management", title: "Credential management", icon: KeyRound },
       ],
     },
     {
       name: "Network security",
       items: [
         { id: "network-policies", title: "Network policies", icon: Shield },
-        { id: "policy-evaluator", title: "Policy evaluator", icon: ListChecks },
         {
           id: "blocked-destinations",
           title: "Blocked destinations",
@@ -111,7 +110,8 @@ const legacy: Record<AdminArea, Record<string, string>> = {
     tokens: "api-tokens",
     keys: "application-keys",
     network: "network-policies",
-    evaluator: "policy-evaluator",
+    evaluator: "network-policies",
+    "policy-evaluator": "network-policies",
     blocked: "blocked-destinations",
     audit: "audit-log",
   },
@@ -126,6 +126,8 @@ export function administrationRoute(area: AdminArea, location: string) {
     : "";
   const requested =
     !suffix || suffix === "overview" ? (query.get("tab") ?? suffix) : suffix;
+  if (area === "security" && ["evaluator", "policy-evaluator"].includes(requested))
+    query.set("evaluate", "1");
   if (
     area === "settings" &&
     /(?:^|\/)(?:authentication-)?profiles$/.test(requested)
@@ -189,10 +191,12 @@ export function AdministrationLayout({
   area,
   children,
   status,
+  description,
 }: {
   area: AdminArea;
   children: ReactNode;
   status?: ReactNode;
+  description?: string;
 }) {
   const location = useAdministrationLocation();
   const leaf = administrationRoute(area, location);
@@ -277,12 +281,15 @@ export function AdministrationLayout({
         aria-labelledby="administration-view-title"
       >
         <div className="admin-section-heading">
-          <h1 id="administration-view-title" tabIndex={-1} ref={title}>
-            {leaf.title}
-          </h1>
+          <div>
+            <h1 id="administration-view-title" tabIndex={-1} ref={title}>
+              {leaf.title}
+            </h1>
+            {description && <p className="admin-section-description">{description}</p>}
+          </div>
           <div className="admin-section-actions">
             {status}
-            <div ref={setActions} />
+            <div className="admin-section-action-buttons" ref={setActions} />
           </div>
         </div>
         <ContextualActionsContext.Provider value={actions}>

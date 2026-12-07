@@ -5,6 +5,7 @@ import (
 	"github.com/company/service-registry/internal/secrets"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -31,10 +32,12 @@ type Monitor struct {
 	executor *Executor
 	cfg      MonitorConfig
 
-	cancel  context.CancelFunc
-	done    chan struct{}
-	once    sync.Once
-	started bool
+	cancel     context.CancelFunc
+	done       chan struct{}
+	once       sync.Once
+	started    bool
+	interval   atomic.Int64
+	reschedule chan struct{}
 }
 
 func NewMonitor(store Store, executor *Executor, cfg MonitorConfig) *Monitor {
@@ -53,11 +56,24 @@ func NewMonitor(store Store, executor *Executor, cfg MonitorConfig) *Monitor {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = cfg.QueueCapacity
 	}
-	return &Monitor{
-		store:    store,
-		executor: executor,
-		cfg:      cfg,
-		done:     make(chan struct{}),
+	monitor := &Monitor{
+		store:      store,
+		executor:   executor,
+		cfg:        cfg,
+		done:       make(chan struct{}),
+		reschedule: make(chan struct{}, 1),
+	}
+	monitor.interval.Store(int64(cfg.CheckInterval))
+	return monitor
+}
+
+func (m *Monitor) SetCheckInterval(interval time.Duration) {
+	if interval <= 0 || m.interval.Swap(int64(interval)) == int64(interval) {
+		return
+	}
+	select {
+	case m.reschedule <- struct{}{}:
+	default:
 	}
 }
 
@@ -97,7 +113,7 @@ func (m *Monitor) Stop() {
 }
 
 func (m *Monitor) schedule(ctx context.Context, queue chan<- Target) {
-	ticker := time.NewTicker(m.cfg.CheckInterval)
+	ticker := time.NewTicker(time.Duration(m.interval.Load()))
 	defer ticker.Stop()
 
 	m.enqueueDue(ctx, queue)
@@ -105,6 +121,8 @@ func (m *Monitor) schedule(ctx context.Context, queue chan<- Target) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.reschedule:
+			ticker.Reset(time.Duration(m.interval.Load()))
 		case <-ticker.C:
 			m.enqueueDue(ctx, queue)
 		}

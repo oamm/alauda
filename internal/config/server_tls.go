@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,11 +39,23 @@ func (c *Config) ServerTLS() (servertls.Options, error) {
 	s := c.Server
 	mode := s.TLSMode()
 	ingress, err := servertls.NewIngress(mode, s.PublicBaseURL, s.TrustedProxies)
-	options := servertls.Options{Mode: mode, Ingress: ingress}
+	options := servertls.Options{Mode: mode, Ingress: ingress, RequireNative: c.Agents.Enabled, Origins: s.TLSOrigins}
 	if err != nil {
 		return options, err
 	}
-	if s.TLSActivationCAFile != "" && mode == servertls.Manual {
+	switch s.TLSOwnership {
+	case "":
+		options.ApplicationManaged = true
+	case servertls.DeploymentManaged:
+	case servertls.ApplicationManaged:
+		if mode == servertls.Disabled && s.PublicBaseURL != "" && ingress.HTTPHost() == "" {
+			return options, errors.New("HTTP browser administration requires an explicit HTTP public origin")
+		}
+		options.ApplicationManaged = true
+	default:
+		return options, errors.New("server.tlsOwnership must be deployment or application")
+	}
+	if s.TLSActivationCAFile != "" && mode == servertls.Manual && !options.ApplicationManaged {
 		return options, errors.New("server.tlsActivationCAFile requires managed TLS")
 	}
 	switch options.Mode {
@@ -65,16 +78,42 @@ func (c *Config) ServerTLS() (servertls.Options, error) {
 			return options, err
 		}
 		options.Hosts = hosts
+		if options.ApplicationManaged {
+			options.RequiredHosts = []string{hosts[0]}
+			origins := []string{s.PublicBaseURL}
+			if c.Agents.Enabled {
+				origins = append(origins, c.Agents.CoreURL)
+			}
+			for _, origin := range origins {
+				if origin == "" {
+					continue
+				}
+				parsed, err := url.Parse(origin)
+				if err != nil || parsed.Scheme != "https" {
+					if s.TLSOwnership == "" {
+						options.ApplicationManaged, options.RequiredHosts = false, nil
+						options.DelegationIssue = "Core requires HTTPS public and Agent origins to delegate administration of its managed listener. Check server.publicBaseURL and agents.coreUrl."
+						break
+					}
+					return options, errors.New("application-managed transport requires HTTPS public and Agent origins")
+				}
+				required, err := servertls.NormalizeHosts([]string{parsed.Hostname()})
+				if err != nil || !slices.Contains(hosts, required[0]) {
+					if s.TLSOwnership == "" {
+						options.ApplicationManaged, options.RequiredHosts = false, nil
+						options.DelegationIssue = "The public or Agent origin hostname is missing from server.tlsHosts. Core requires the bootstrap certificate to cover these identities before delegating administration."
+						break
+					}
+					return options, errors.New("server.tlsHosts must include the configured public and Agent origin hostnames")
+				}
+				if !slices.Contains(options.RequiredHosts, required[0]) {
+					options.RequiredHosts = append(options.RequiredHosts, required[0])
+				}
+			}
+		}
 		options.ActivationCAFile = s.TLSActivationCAFile
 		options.AutoRenew = s.TLSAutoRenew == nil || *s.TLSAutoRenew
-		options.Directory = s.TLSDirectory
-		if options.Directory == "" {
-			path := c.Storage.Path
-			if path == "" || path == ":memory:" {
-				path = "./data/registry.db"
-			}
-			options.Directory = filepath.Join(filepath.Dir(path), "tls")
-		}
+
 	case servertls.Manual:
 		if !s.NativeTLS() {
 			return options, errors.New("server.tlsMode manual requires both server.tlsCert and server.tlsKey")
@@ -85,12 +124,49 @@ func (c *Config) ServerTLS() (servertls.Options, error) {
 	default:
 		return options, errors.New("server.tlsMode must be disabled, auto, manual, or external")
 	}
+	if mode != servertls.Auto && options.ApplicationManaged {
+		options.ActivationCAFile = s.TLSActivationCAFile
+		names := slices.Clone(s.TLSHosts)
+		if c.Agents.Enabled {
+			if agent, err := url.Parse(c.Agents.CoreURL); err == nil && agent.Hostname() != "" {
+				names = append(names, agent.Hostname())
+				options.RequiredHosts = append(options.RequiredHosts, agent.Hostname())
+			}
+		}
+		if origin, err := url.Parse(ingress.PublicBaseURL()); err == nil && origin.Hostname() != "" {
+			names = append(names, origin.Hostname())
+		}
+		if len(names) == 0 && mode != servertls.Manual {
+			names = []string{"127.0.0.1", "localhost"}
+			if bind := s.Address; bind != "" && !net.ParseIP(bind).IsUnspecified() {
+				names = append(names, bind)
+			}
+		}
+		if len(names) > 0 {
+			options.Hosts, err = servertls.NormalizeHosts(names)
+			if err != nil {
+				return options, err
+			}
+			options.RequiredHosts, _ = servertls.NormalizeHosts(append(options.RequiredHosts, options.Hosts[0]))
+		}
+	}
+	if options.ApplicationManaged || mode == servertls.Auto {
+		options.Directory = s.TLSDirectory
+		if options.Directory == "" {
+			path := c.Storage.Path
+			if path == "" || path == ":memory:" {
+				path = "./data/registry.db"
+			}
+			options.Directory = filepath.Join(filepath.Dir(path), "tls")
+		}
+	}
 	return options, nil
 }
 
 func (s *ServerConfig) applyTLSEnvironment() error {
 	s.TLSOrigins = map[string]string{
 		"mode":      "legacy inference",
+		"ownership": "default",
 		"hosts":     "deployment configuration",
 		"directory": "application data directory",
 		"autoRenew": "default",
@@ -103,6 +179,13 @@ func (s *ServerConfig) applyTLSEnvironment() error {
 	}
 	if s.TLSAutoRenew != nil {
 		s.TLSOrigins["autoRenew"] = "deployment configuration"
+	}
+	if s.TLSOwnership != "" {
+		s.TLSOrigins["ownership"] = "deployment configuration"
+	}
+	if value := os.Getenv("REGISTRY_TLS_OWNERSHIP"); value != "" {
+		s.TLSOwnership = value
+		s.TLSOrigins["ownership"] = "environment variable"
 	}
 	if value := os.Getenv("REGISTRY_TLS_MODE"); value != "" {
 		s.TLSModeSetting = value

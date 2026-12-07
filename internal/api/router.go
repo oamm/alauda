@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/company/service-registry/internal/alerts"
@@ -28,15 +27,19 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 
 // RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
 func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
-	registerRoutes(mux, db, cfg, tracker, nil, executors...)
+	registerRoutes(mux, db, cfg, tracker, nil, nil, executors...)
 }
 
 // RegisterServerRoutes installs API routes with the listener's certificate manager.
-func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor) {
-	registerRoutes(mux, db, cfg, tracker, manager, executor)
+func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor, settings ...*storage.OperationalSettings) {
+	var operational *storage.OperationalSettings
+	if len(settings) > 0 {
+		operational = settings[0]
+	}
+	registerRoutes(mux, db, cfg, tracker, manager, operational, executor)
 }
 
-func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executors ...*health.Executor) {
+func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, operational *storage.OperationalSettings, executors ...*health.Executor) {
 	insights := config.DefaultDiscoveryInsights()
 	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
 		insights = cfg.DiscoveryInsights
@@ -68,17 +71,23 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 		executor = health.NewPolicyExecutor(cfg.Health.CorePolicy(db))
 	}
 	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
-	var custody *secrets.Custody
-	if resolution && cfg.Server.NativeTLS() {
-		custody = secrets.NewCustody(os.Getenv("ALAUDA_INFISICAL_CUSTODY_KEY"))
-	}
-	catalog, profiles := deploymentProfiles(cfg.SecretProviders.AuthenticationProfiles, resolution, custody != nil)
+	declarations := append(cfg.SecretProviders.ApplicationCredentials.Profiles(), cfg.SecretProviders.AuthenticationProfiles...)
+	protection := loadProviderCustody(db, cfg, declarations, resolution)
+	custody := protection.key
+	catalog, profiles := deploymentProfiles(declarations, resolution, custody != nil)
 	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
 	for id, profile := range profiles {
 		credentials.Adapters[id] = secrets.NewInfisical(profile, executor.ProviderClient).UseCustody(custody)
 	}
+	var applicationVerifier *secrets.Infisical
+	if protection.runtime && custody != nil {
+		applicationVerifier = secrets.NewInfisical(secrets.Profile{Direct: true, Runtime: true}, executor.ProviderClient).UseCustody(custody)
+		if resolution {
+			credentials.ApplicationAdapter = applicationVerifier
+		}
+	}
 	executor.SetCredentialRuntime(credentials)
-	registerSecretAdministration(apiMux, db, credentials, catalog, executor, resolution, custody)
+	registerSecretAdministration(apiMux, db, credentials, catalog, executor, resolution, protection, applicationVerifier)
 	sender := alerts.NewDeploymentSender(cfg.Alerts.WebhookTargets)
 	registerConnectHandlers(mux, db, secure, insights, executor, sender)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
@@ -105,9 +114,12 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	registerHealthMonitoring(apiMux, db, executor, cfg.Agents.Enabled)
 	registerReportedHealth(apiMux, db)
 	registerAgents(mux, apiMux, db, cfg, executor)
-	registerAdministration(apiMux, db, cfg, executor)
+	registerAdministration(apiMux, db, cfg, executor, operational)
+	if operational != nil {
+		registerOperationalSettings(apiMux, operational)
+	}
 	if manager != nil {
-		registerServerTLS(apiMux, manager, cfg.Server.TLSOrigins, auditRepo)
+		registerServerTLS(apiMux, manager, cfg.Server.TLSOrigins, auditRepo, cookieName)
 	}
 	registerServiceStatus(mux, apiMux, db)
 

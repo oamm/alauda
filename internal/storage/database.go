@@ -301,6 +301,11 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	if _, err := tx.ExecContext(ctx, up); err != nil {
 		return err
 	}
+	if name == "041_secret_environment_mappings.sql" {
+		if err := migrateSecretMappings(ctx, tx); err != nil {
+			return err
+		}
+	}
 	var categoryReport ClassificationReport
 	if name == categoryMigration {
 		categoryReport, err = finishCategoryMigration(ctx, tx)

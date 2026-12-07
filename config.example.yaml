@@ -1,3 +1,6 @@
+# Optional: keep listed operational values under deployment enforcement.
+# enforceOperational: ["server.logLevel", "health.workerCount"]
+
 server:
   address: "0.0.0.0"
   port: 9700
@@ -5,6 +8,7 @@ server:
   devMode: true
   # Enable managed HTTPS for a new installation after configuring client trust.
   # tlsMode: auto
+  # tlsOwnership: deployment # Optional: enforce deployment ownership of the listener.
   # tlsHosts: ["localhost", "127.0.0.1", "::1"]
   # tlsDirectory: "./data/tls"
   # tlsAutoRenew: true
@@ -115,16 +119,16 @@ secretProviders:
   #     allowedProjects: ["<infisical-project-id>"]
   #     allowedProviderEnvironments: ["dev"]
   #     allowedSecretPaths: ["/monitoring"]
-  # Optional direct credential entry. Append to authenticationProfiles above.
-  # Requires server.tlsCert, server.tlsKey, auth.enabled and a 32-byte base64
-  # ALAUDA_INFISICAL_CUSTODY_KEY supplied separately by the deployment.
-  #   - id: infisical-direct-development
-  #     name: Development monitoring
-  #     direct: true
-  #     type: Infisical
-  #     authenticationMethod: TokenAuth # or UniversalAuth
-  #     allowedProviderUrl: https://app.infisical.com
-  #     allowedEnvironments: ["<alauda-environment-id>"]
-  #     allowedProjects: ["<infisical-project-id>"]
-  #     allowedProviderEnvironments: ["dev"]
-  #     allowedSecretPaths: ["/monitoring"]
+  # Application-managed registration requires native Core TLS, auth and explicit scopes.
+  # applicationCredentials:
+  #   allowRegistration: true # false prevents registration and replacement
+  #   automaticKeyFile: ./data/security/infisical-custody.key
+  #   # keyFile: <protected-mounted-base64-key-file> # overrides the legacy environment key
+  #   # previousKeyFile: <protected-previous-key-file> # maintenance only
+  #   connections:
+  #     - id: infisical-development
+  #       allowedProviderUrl: https://app.infisical.com
+  #       allowedEnvironments: ["<alauda-environment-id>"]
+  #       allowedProjects: ["<infisical-project-id>"]
+  #       allowedProviderEnvironments: ["dev"]
+  #       allowedSecretPaths: ["/monitoring"]

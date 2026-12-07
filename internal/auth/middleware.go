@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/company/service-registry/internal/problem"
 	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/servertls"
 	"net/http"
 	"strings"
 )
@@ -44,7 +45,7 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 		secret := bearerToken(r.Header.Get("Authorization"))
 		credentialType := "bearer"
 		if secret == "" {
-			if cookie, err := r.Cookie(cookieName); err == nil {
+			if cookie, err := r.Cookie(RequestCookieName(r, cookieName)); err == nil {
 				secret = cookie.Value
 				credentialType = "session"
 			}
@@ -235,4 +236,11 @@ func bearerToken(header string) string {
 		return ""
 	}
 	return strings.TrimSpace(strings.TrimPrefix(header, prefix))
+}
+
+func RequestCookieName(r *http.Request, name string) string {
+	if servertls.RuntimeHTTP(r) {
+		return name + "_http"
+	}
+	return name
 }

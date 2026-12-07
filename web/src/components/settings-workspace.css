@@ -6,6 +6,10 @@
   min-width: 0;
 }
 
+.settings-content.settings-overview {
+  max-width: none;
+}
+
 .settings-card {
   display: grid;
   gap: 12px;
@@ -88,3 +92,8 @@
     margin-inline-start: 0;
   }
 }
+
+.deployment-summary {display:flex; flex-wrap:wrap; gap:16px 40px; margin:12px 0}
+.deployment-summary dt,.settings-diagnostics dt {color:var(--text-muted)}
+.settings-diagnostics {width:min(800px, calc(100vw - 2rem));max-width:800px}
+.settings-diagnostics dl > div {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}

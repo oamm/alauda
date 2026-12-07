@@ -34,24 +34,37 @@ type Server struct {
 	listen           net.Listener
 	monitor          *health.Monitor
 	discoveryTracker *discovery.Tracker
+	logLevel         *slog.LevelVar
 }
 
 // New creates a new registry server
 func New(db *storage.Database, cfg *config.Config, webFS fs.FS) *Server {
-	var tracker *discovery.Tracker
-	if cfg.DiscoveryInsights.Enabled {
-		tracker = discovery.NewTracker(db, cfg.DiscoveryInsights.FlushInterval, cfg.DiscoveryInsights.ConsumerTracking)
-	}
 	return &Server{
-		db:               db,
-		cfg:              cfg,
-		webFS:            webFS,
-		discoveryTracker: tracker,
+		db:    db,
+		cfg:   cfg,
+		webFS: webFS,
 	}
 }
 
+func (s *Server) SetLogLevel(level *slog.LevelVar) { s.logLevel = level }
+
 // Start starts the server
 func (s *Server) Start() error {
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelInit()
+	operational, err := storage.OpenOperationalSettings(initCtx, s.db, s.cfg)
+	if err != nil {
+		return fmt.Errorf("initialize Core operational settings: %w", err)
+	}
+	cfg := *s.cfg
+	cfg.Health.WorkerCount = operational.WorkerCount()
+	cfg.DiscoveryInsights.Enabled = operational.DiscoveryEnabled()
+	cfg.DiscoveryInsights.FlushInterval = operational.StartupDuration(config.DiscoveryFlushProperty)
+	cfg.Server.ReadTimeout = operational.StartupDuration(config.ReadTimeoutProperty)
+	cfg.Server.WriteTimeout = operational.StartupDuration(config.WriteTimeoutProperty)
+	if cfg.DiscoveryInsights.Enabled {
+		s.discoveryTracker = discovery.NewTracker(s.db, cfg.DiscoveryInsights.FlushInterval, cfg.DiscoveryInsights.ConsumerTracking)
+	}
 	options, err := s.cfg.ServerTLS()
 	if err != nil {
 		return err
@@ -76,6 +89,7 @@ func (s *Server) Start() error {
 		return err
 	}
 	defer tlsManager.Close()
+	options.ApplicationManaged = tlsManager.ApplicationManaged()
 	if event != "" {
 		record(event, nil)
 	}
@@ -110,9 +124,7 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	executor := health.NewPolicyExecutor(s.cfg.Health.CorePolicy(s.db))
-	initCtx, cancelInit := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancelInit()
+	executor := health.NewPolicyExecutor(cfg.Health.CorePolicy(s.db))
 	if err := s.db.RecordNetworkDeployment(initCtx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules()); err != nil {
 		return fmt.Errorf("initialize network policy: %w", err)
 	}
@@ -123,18 +135,18 @@ func (s *Server) Start() error {
 	if err := s.db.InitializeRetention(initCtx, legacyHours); err != nil {
 		return fmt.Errorf("initialize retention: %w", err)
 	}
-	api.RegisterServerRoutes(mux, s.db, s.cfg, s.discoveryTracker, tlsManager, executor)
+	api.RegisterServerRoutes(mux, s.db, &cfg, s.discoveryTracker, tlsManager, executor, operational)
 
 	// Create HTTP server
 	s.server = &http.Server{
 		Addr:           net.JoinHostPort(s.cfg.Server.Address, strconv.Itoa(s.cfg.Server.Port)),
 		Handler:        mux,
-		ReadTimeout:    s.cfg.Server.ReadTimeout,
-		WriteTimeout:   s.cfg.Server.WriteTimeout,
+		ReadTimeout:    cfg.Server.ReadTimeout,
+		WriteTimeout:   cfg.Server.WriteTimeout,
 		MaxHeaderBytes: 1 << 20, // 1MB
 	}
 
-	if options.NativeTLS() {
+	if options.NativeTLS() || options.ApplicationManaged {
 		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: tlsManager.GetCertificate, SessionTicketsDisabled: true}
 	}
 	if options.Mode == servertls.External {
@@ -177,10 +189,17 @@ func (s *Server) Start() error {
 	alertEngine := alerts.NewEngine(storage.NewAlertRepository(s.db), alerts.NewDeploymentSender(s.cfg.Alerts.WebhookTargets))
 	healthRepo := storage.NewHealthRepositoryWithAlerts(s.db, alertEngine)
 	s.monitor = health.NewMonitor(healthStore{repo: healthRepo}, executor, health.MonitorConfig{
-		WorkerCount:   s.cfg.Health.WorkerCount,
+		WorkerCount:   cfg.Health.WorkerCount,
 		CheckInterval: s.cfg.Health.CheckInterval,
 		QueueCapacity: s.cfg.Health.CheckQueueCapacity,
 		BatchSize:     s.cfg.Health.CheckQueueCapacity,
+	})
+	operational.SetLiveConsumer(func(level slog.Level, interval time.Duration, perDestination int) {
+		if s.logLevel != nil {
+			s.logLevel.Set(level)
+		}
+		s.monitor.SetCheckInterval(interval)
+		executor.SetPerDestinationLimit(perDestination)
 	})
 	s.monitor.Start(context.Background())
 	defer s.monitor.Stop()
@@ -188,6 +207,9 @@ func (s *Server) Start() error {
 	cleanupDone := make(chan struct{})
 	go func() { defer close(cleanupDone); s.db.RunRetention(cleanupCtx) }()
 	defer func() { cancelCleanup(); <-cleanupDone }()
+	operationalDone := make(chan struct{})
+	go func() { defer close(operationalDone); operational.Run(cleanupCtx) }()
+	defer func() { cancelCleanup(); <-operationalDone }()
 	renewalDone := make(chan struct{})
 	go func() {
 		defer close(renewalDone)
@@ -202,23 +224,26 @@ func (s *Server) Start() error {
 		protocol, source = "https", "administrator-provided PEM"
 		serve = func(l net.Listener) error { return s.server.ServeTLS(l, "", "") }
 	}
+	if options.ApplicationManaged {
+		s.server.TLSConfig.NextProtos = []string{"h2", "http/1.1"}
+		cfgTLS := s.server.TLSConfig.Clone()
+		listener = tlsManager.TransportListener(listener, cfgTLS)
+		s.server.Handler = tlsManager.TransportHandler(mux)
+		serve = s.server.Serve
+	}
 	if options.Mode == servertls.Auto {
 		source = "managed directory"
 	}
+	state := tlsManager.Status(time.Now())
+	if !state.HTTPS {
+		protocol, source = "http", "none"
+	} else if state.CertificateSource != "" {
+		source = state.CertificateSource
+	}
 	build := buildinfo.Current()
-	fields := []any{"address", listener.Addr().String(), "protocol", protocol, "tlsMode", options.Mode,
-		"certificateSource", source, "version", build.Version, "revision", build.Commit,
-		"configurationSource", s.cfg.Server.TLSOrigins}
-	if cert := tlsManager.Status(time.Now()).Certificate; cert != nil {
-		fields = append(fields, "certificateExpiresAt", time.Unix(cert.ExpiresAt, 0).UTC(),
-			"dnsSans", cert.DNSNames, "ipSans", cert.IPAddresses)
-	}
-	if options.Mode == servertls.Auto {
-		fields = append(fields, "configuredSans", options.Hosts, "certificateDirectory", options.Directory)
-	}
-	if options.Mode == servertls.External {
-		fields = append(fields, "publicEndpoint", options.Ingress.PublicBaseURL(), "trustedProxies", options.Ingress.TrustedProxies(),
-			"externalTLS", "trusted proxy metadata required")
+	fields := []any{"address", listener.Addr().String(), "protocol", protocol, "tlsMode", state.Mode, "certificateSource", source, "version", build.Version, "revision", build.Commit}
+	if cert := state.Certificate; cert != nil {
+		fields = append(fields, "certificateExpiresAt", time.Unix(cert.ExpiresAt, 0).UTC(), "dnsSans", cert.DNSNames, "ipSans", cert.IPAddresses)
 	}
 	slog.Info("Server listening", fields...)
 	if err := serve(listener); err != nil && err != http.ErrServerClosed {

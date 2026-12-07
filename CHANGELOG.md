@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.11.0](docs/releases/v0.11.0.md) (2026-12-07)
+
+- Refine network policy administration and expose effective deployment boundaries.
+- Add structured transport activation diagnostics and runtime listener transitions.
+- Consolidate Infisical providers around explicit environment mappings and keep internal Core settings read-only.
+
 ## [0.10.0](docs/releases/v0.10.0.md) (2026-12-07)
 
 - Add external TLS termination with an explicit public HTTPS origin and trusted proxy addresses. HTTP listener modes preserve existing certificate material.

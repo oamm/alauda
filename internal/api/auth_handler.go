@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/company/service-registry/internal/auth"
+	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -60,7 +61,7 @@ func (h authHandler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	h.auditLogin(r, user.Username, true)
 	secure := h.cookieSecure(r)
-	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: created.Secret, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, Expires: created.Session.ExpiresAt})
+	http.SetCookie(w, &http.Cookie{Name: auth.RequestCookieName(r, h.cookie()), Value: created.Secret, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, Expires: created.Session.ExpiresAt})
 	// Keep the token field for registryctl and other automation clients; browsers use the HttpOnly cookie.
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "token": created.Secret, "expiresAt": created.Session.ExpiresAt, "mustChangePassword": user.MustChangePassword})
 }
@@ -100,7 +101,7 @@ func (h authHandler) logout(w http.ResponseWriter, r *http.Request) {
 	if ok && principal.SessionID != "" {
 		_ = h.repo.RevokeSession(r.Context(), principal.SessionID)
 	}
-	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, Secure: h.cookieSecure(r), MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: auth.RequestCookieName(r, h.cookie()), Value: "", Path: "/", HttpOnly: true, Secure: h.cookieSecure(r), MaxAge: -1, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -133,12 +134,15 @@ func (h authHandler) password(w http.ResponseWriter, r *http.Request) {
 	if principal.SessionID != "" {
 		_ = h.repo.RevokeSession(r.Context(), principal.SessionID)
 	}
-	http.SetCookie(w, &http.Cookie{Name: h.cookie(), Value: "", Path: "/", HttpOnly: true, Secure: h.cookieSecure(r), MaxAge: -1, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: auth.RequestCookieName(r, h.cookie()), Value: "", Path: "/", HttpOnly: true, Secure: h.cookieSecure(r), MaxAge: -1, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h authHandler) cookieSecure(r *http.Request) bool {
-	return r.TLS != nil || h.secureCookie && (h.httpCookieHost == "" || !strings.EqualFold(r.Host, h.httpCookieHost))
+	if servertls.RuntimeHTTP(r) {
+		return false
+	}
+	return servertls.ExternalIngressVerified(r.Context()) || r.TLS != nil || h.secureCookie && (h.httpCookieHost == "" || !strings.EqualFold(r.Host, h.httpCookieHost))
 }
 
 func (h authHandler) cookie() string {

@@ -28,6 +28,20 @@ const catalog = {
   ],
   services: [{ id: "postgres", name: "postgres", displayName: "Postgres" }],
 };
+const networkConfiguration = {
+  defaultAction: "Deny",
+  policyVersion: "4",
+  canConfigure: true,
+  protectedDestinations: "Enforced",
+  deploymentBoundary: {
+    status: "Enforced",
+    origin: "Core deployment configuration",
+    key: "health.allowedNetworks",
+    networks: ["192.0.2.0/24"],
+    boundaryOnly: true,
+    executionSource: "Core",
+  },
+};
 const policy = {
   datasetKey: "health-executions",
   name: "Health executions",
@@ -47,28 +61,30 @@ it("paginates and filters network policies on the server", async () => {
   window.history.replaceState({}, "", "/security?tab=network");
   api.mockImplementation(
     async (path) =>
-      (path.includes("blocked-destinations")
-        ? { items: [], nextPageToken: "" }
-        : {
-            items: [
-              {
-                id: "system",
-                name: "Protected",
-                destination: "Metadata",
-                ports: "*",
-                action: "Deny",
-                origin: "System",
-                enabled: true,
-                isSystemManaged: true,
-                environmentId: "*",
-                executionSource: "*",
-              },
-            ],
-            allowRules: 0,
-            denyRules: 1,
-            blockedAttempts: 3,
-            nextPageToken: "25",
-          }) as never,
+      (path.endsWith("/configuration")
+        ? networkConfiguration
+        : path.includes("blocked-destinations")
+          ? { items: [], nextPageToken: "" }
+          : {
+              items: [
+                {
+                  id: "system",
+                  name: "Protected",
+                  destination: "Metadata",
+                  ports: "*",
+                  action: "Deny",
+                  origin: "System",
+                  enabled: true,
+                  isSystemManaged: true,
+                  environmentId: "*",
+                  executionSource: "*",
+                },
+              ],
+              allowRules: 0,
+              denyRules: 1,
+              blockedAttempts: 3,
+              nextPageToken: "25",
+            }) as never,
   );
   render(<SecurityAdministration catalog={catalog} />);
   await screen.findByRole("table", { name: "Outbound network policies" });
@@ -94,6 +110,79 @@ it("paginates and filters network policies on the server", async () => {
   );
 });
 
+it("stages additional filters and preserves explicit all-source scope when applying and clearing chips", async () => {
+  window.history.replaceState({}, "", "/security/network-policies");
+  api.mockImplementation(async (path) =>
+    path.endsWith("/configuration")
+      ? networkConfiguration
+      : { items: [], nextPageToken: "" },
+  );
+  render(<SecurityAdministration catalog={catalog} />);
+  const getQueries = () =>
+    api.mock.calls
+      .map(([path]) => new URL(path, window.location.origin))
+      .filter(
+        (url) =>
+          url.pathname.endsWith("/network-policies") &&
+          url.searchParams.has("summary"),
+      );
+  fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+  let popover = within(
+    screen.getByRole("dialog", { name: "Additional rule filters" }),
+  );
+  fireEvent.change(popover.getByLabelText("Execution source"), {
+    target: { value: "*" },
+  });
+  expect(getQueries().some((url) => url.searchParams.has("source"))).toBe(
+    false,
+  );
+  fireEvent.click(popover.getByRole("button", { name: "Apply" }));
+  await waitFor(() =>
+    expect(getQueries().slice(-1)[0]?.searchParams.get("source")).toBe("*"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Filters (1)" }));
+  popover = within(
+    screen.getByRole("dialog", { name: "Additional rule filters" }),
+  );
+  fireEvent.click(popover.getByRole("button", { name: "Reset" }));
+  expect(popover.getByLabelText("Execution source")).toHaveValue("");
+  fireEvent.keyDown(popover.getByLabelText("Execution source"), {
+    key: "Escape",
+  });
+  expect(
+    await screen.findByRole("button", {
+      name: "Remove Execution source filter",
+    }),
+  ).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Remove Execution source filter" }),
+  );
+  await waitFor(() =>
+    expect(getQueries().slice(-1)[0]?.searchParams.has("source")).toBe(false),
+  );
+  expect(
+    screen.queryByRole("button", { name: "Clear all" }),
+  ).not.toBeInTheDocument();
+});
+
+it("distinguishes unavailable configuration and activity from confirmed empty results", async () => {
+  window.history.replaceState({}, "", "/security/network-policies");
+  api.mockImplementation(async (path) => {
+    if (
+      path.endsWith("/configuration") ||
+      path.includes("blocked-destinations")
+    )
+      throw new Error("Fixture unavailable");
+    return { items: [], nextPageToken: "", policyVersion: "4" };
+  });
+  render(<SecurityAdministration catalog={catalog} />);
+  expect(await screen.findByText("Configuration unavailable")).toBeVisible();
+  expect(screen.queryByText("Security enforced")).toBeNull();
+  expect(screen.queryByText("No networks authorized")).toBeNull();
+  expect(screen.queryByText("No blocked destinations")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+});
+
 it("invalidates an evaluated decision when the destination changes", async () => {
   api.mockResolvedValue({
     decision: "Denied",
@@ -116,13 +205,143 @@ it("invalidates an evaluated decision when the destination changes", async () =>
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
-  expect(await screen.findByText("NoMatchingAllowRule")).toBeVisible();
-  expect(screen.getByText("Not tested")).toBeVisible();
+  expect(await screen.findByText("Not tested")).toBeVisible();
+  fireEvent.click(screen.getByText("Technical details"));
+  expect(screen.getByText("NoMatchingAllowRule")).toBeVisible();
   fireEvent.change(screen.getByRole("textbox", { name: "Destination" }), {
     target: { value: "192.0.2.11" },
   });
   expect(screen.queryByText("NoMatchingAllowRule")).not.toBeInTheDocument();
   expect(api).toHaveBeenCalledTimes(1);
+});
+
+it("opens the integrated evaluator from a legacy URL and redirects to Network policies", async () => {
+  window.history.replaceState({}, "", "/security/policy-evaluator");
+  api.mockImplementation(async (path) =>
+    path.endsWith("/configuration")
+      ? networkConfiguration
+      : { items: [], nextPageToken: "" },
+  );
+  render(<SecurityAdministration catalog={catalog} />);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Evaluate network policy",
+  });
+  expect(window.location.pathname).toBe("/security/network-policies");
+  expect(
+    screen.queryByRole("link", { name: "Policy evaluator" }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Close" }),
+  );
+  expect(window.location.search).toBe("");
+});
+
+it("requires explicit confirmation to save Default allow", async () => {
+  window.history.replaceState({}, "", "/security/network-policies");
+  let state = networkConfiguration;
+  api.mockImplementation(async (path, options) => {
+    if (!path.endsWith("/configuration"))
+      return { items: [], nextPageToken: "" };
+    if (options?.method === "PUT") {
+      expect(JSON.parse(String(options.body))).toEqual({
+        defaultAction: "Allow",
+        policyVersion: "4",
+        confirmed: true,
+      });
+      state = { ...state, defaultAction: "Allow", policyVersion: "5" };
+    }
+    return state;
+  });
+  render(<SecurityAdministration catalog={catalog} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Configure" }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Configure default network policy" }),
+  );
+  fireEvent.click(dialog.getByRole("radio", { name: /Default allow/ }));
+  expect(dialog.getByText("More permissive authorization")).toBeVisible();
+  const save = dialog.getByRole("button", { name: "Save configuration" });
+  expect(save).toBeDisabled();
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+  expect(await screen.findAllByText("Default allow")).toHaveLength(2);
+});
+
+it("reviews a historical block using only connection fields and recommends the deployment boundary", async () => {
+  window.history.replaceState({}, "", "/security/blocked-destinations");
+  const input = {
+    host: "192.0.2.10",
+    port: 5432,
+    protocol: "postgres",
+    environmentId: "development",
+    serviceId: "postgres",
+    executionSource: "Core",
+  };
+  const blocked = {
+    ...input,
+    service: "Postgres",
+    environment: "Development",
+    reason: "DeploymentNetworkDenied",
+    attempts: 3,
+    policyVersion: "1",
+    lastSeenUtc: "2026-12-06T22:00:00Z",
+  };
+  api.mockImplementation(async (path, options) => {
+    if (path.endsWith("/configuration")) return networkConfiguration;
+    if (path.endsWith("/evaluate")) {
+      expect(JSON.parse(String(options?.body))).toEqual(input);
+      return {
+        destination: { host: input.host },
+        decision: "Denied",
+        reasonCode: "DeploymentNetworkDenied",
+        policyOrigin: "Deployment",
+        setting: "health.allowedNetworks",
+        executionSource: "Core",
+        trace: [
+          {
+            layer: "Deployment network boundary",
+            status: "Denied",
+            origin: "Deployment",
+          },
+          {
+            layer: "Explicit Allow rules",
+            status: "Not reached",
+            origin: "Network policies",
+          },
+        ],
+      };
+    }
+    return {
+      items: path.includes("blocked-destinations") ? [blocked] : [],
+      nextPageToken: "",
+    };
+  });
+  render(<SecurityAdministration catalog={catalog} />);
+  fireEvent.keyDown(
+    await screen.findByRole("button", { name: "Actions for 192.0.2.10:5432" }),
+    { key: "Enter" },
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Review" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Evaluate network policy" }),
+  );
+  expect(dialog.getByLabelText("Destination")).toHaveValue(input.host);
+  fireEvent.click(dialog.getByRole("button", { name: "Evaluate policy" }));
+  expect(await dialog.findByText("Not reached")).toBeVisible();
+  expect(
+    dialog.queryByRole("button", { name: "Create Allow rule" }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(
+    dialog.getByRole("button", { name: "View deployment configuration" }),
+  );
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(
+    screen.getByRole("dialog", { name: "Deployment network boundary" }),
+  ).toBeVisible();
 });
 
 it("uses a non-destructive preview and independently confirms a retention reduction", async () => {
@@ -215,7 +434,7 @@ it("keeps General and public status settings on separate history-backed routes",
     </StatusAdministration.Provider>,
   );
 
-  expect(await screen.findByText("10 seconds")).toBeVisible();
+  expect(await screen.findByRole("button", {name:"View diagnostics"})).toBeVisible();
   expect(
     screen.queryByRole("heading", { name: "Public access" }),
   ).not.toBeInTheDocument();

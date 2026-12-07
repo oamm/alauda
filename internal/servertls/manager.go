@@ -15,6 +15,8 @@ import (
 )
 
 type Manager struct {
+	mounted          *tls.Certificate
+	policy           atomic.Pointer[listenerPolicy]
 	options          Options
 	lock             *os.File
 	root             *os.Root
@@ -35,10 +37,16 @@ type Manager struct {
 }
 
 func Open(options Options, now time.Time) (*Manager, string, error) {
+	if options.Mode == Auto {
+		hosts, err := NormalizeHosts(options.Hosts)
+		if err != nil {
+			return nil, "", err
+		}
+		options.Hosts = hosts
+	}
 	m := &Manager{options: options}
 	switch options.Mode {
 	case Disabled, External:
-		return m, "", nil
 	case Manual:
 		cert, err := tls.LoadX509KeyPair(options.CertFile, options.KeyFile)
 		if err != nil {
@@ -48,14 +56,24 @@ func Open(options Options, now time.Time) (*Manager, string, error) {
 			return nil, "", errors.New("manual TLS certificate is expired or not yet valid; provision a valid PEM pair")
 		}
 		m.current.Store(&cert)
-		return m, "", nil
+		m.confirmed = &cert
+		m.mounted = &cert
+		if options.ApplicationManaged && len(options.Hosts) == 0 {
+			names, e := NormalizeHosts(certificateHosts(cert.Leaf))
+			if e != nil {
+				m.options.ApplicationManaged = false
+				m.options.DelegationIssue = "Core could not derive authorized listener identities from the mounted certificate. Configure exact DNS or IP identities in server.tlsHosts."
+			} else {
+				m.options.Hosts = names
+				m.options.RequiredHosts = names[:1]
+			}
+		}
 	case Auto:
 	default:
 		return nil, "", errors.New("invalid TLS mode")
 	}
-	if err := m.openManaged(); err != nil {
-		m.Close()
-		return nil, "", err
+	if options.ApplicationManaged {
+		m.approvedRoots, _ = x509.SystemCertPool()
 	}
 	if options.ActivationCAFile != "" {
 		m.approvedRoots = x509.NewCertPool()
@@ -63,6 +81,21 @@ func Open(options Options, now time.Time) (*Manager, string, error) {
 			m.Close()
 			return nil, "", err
 		}
+	}
+	if options.Mode != Auto {
+		if !m.options.ApplicationManaged {
+			return m, "", nil
+		}
+		// Bootstrap deployments do not need writable certificate storage until their first change.
+		if _, err := os.Lstat(options.Directory + ".lock"); errors.Is(err, os.ErrNotExist) {
+			if _, err = os.Lstat(options.Directory); errors.Is(err, os.ErrNotExist) {
+				return m, "", nil
+			}
+		}
+	}
+	if err := m.openManaged(); err != nil {
+		m.Close()
+		return nil, "", err
 	}
 	event, err := m.startManaged(now)
 	if err != nil {
@@ -73,11 +106,11 @@ func Open(options Options, now time.Time) (*Manager, string, error) {
 }
 
 func (m *Manager) openManaged() error {
-	hosts, err := NormalizeHosts(m.options.Hosts)
+	_, err := NormalizeHosts(m.options.Hosts)
 	if err != nil {
 		return err
 	}
-	m.options.Hosts = hosts
+
 	if m.options.Directory == "" {
 		return errors.New("managed TLS requires a dedicated certificate directory")
 	}
@@ -144,6 +177,9 @@ func (m *Manager) startManaged(now time.Time) (string, error) {
 		}
 		ca.key = nil
 		m.ca = ca
+		if m.mounted != nil {
+			cert = m.mounted
+		}
 		m.confirmed = cert
 		m.current.Store(cert)
 		return "initialized", m.markInitialized()
@@ -163,6 +199,9 @@ func (m *Manager) startManaged(now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if m.mounted != nil {
+		cert = m.mounted
+	}
 	m.confirmed = cert
 	m.current.Store(cert)
 	if err := m.markInitialized(); err != nil {
@@ -171,18 +210,22 @@ func (m *Manager) startManaged(now time.Time) (string, error) {
 	if err := m.loadActivation(now); err != nil {
 		return "", err
 	}
-	if m.activationError != "" || m.activation.ConfirmedExternal {
+	if !nativeMode(m.confirmedTransport().Mode) {
+		return "", nil
+	}
+	if m.activationError != "" || m.activation.ConfirmedExternal || m.confirmed == m.mounted {
 		if !now.Before(m.current.Load().Leaf.NotAfter) {
 			return "", errors.New("no valid confirmed TLS certificate; follow the local recovery procedure")
 		}
 		return "", nil
 	}
 	cert = m.current.Load()
+	settings := m.confirmedTransport()
 	switch {
-	case !slices.Equal(certificateHosts(cert.Leaf), m.options.Hosts):
-		return "hosts_changed", m.Renew(now)
-	case m.options.AutoRenew && !now.Before(cert.Leaf.NotAfter.Add(-RenewalWindow)):
-		return "renewed", m.Renew(now)
+	case settings.Mode == Auto && !slices.Equal(certificateHosts(cert.Leaf), settings.Hosts):
+		return "hosts_changed", m.renewLocked(now)
+	case settings.AutoRenew && !now.Before(cert.Leaf.NotAfter.Add(-RenewalWindow)):
+		return "renewed", m.renewLocked(now)
 	case !now.Before(cert.Leaf.NotAfter):
 		return "", errors.New("managed TLS server certificate has expired; enable automatic renewal or restore valid material")
 	default:
@@ -210,12 +253,16 @@ func (m *Manager) loadAuthority(now time.Time) (*authority, error) {
 	return parseAuthority(cert, key, now)
 }
 
-func (m *Manager) Renew(now time.Time) (err error) {
+func (m *Manager) Renew(now time.Time) error {
 	if m.options.Mode != Auto {
 		return errors.New("server certificate renewal requires managed TLS")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.renewLocked(now)
+}
+
+func (m *Manager) renewLocked(now time.Time) (err error) {
 	if m.closed {
 		return errors.New("managed TLS is shutting down")
 	}
@@ -235,7 +282,7 @@ func (m *Manager) Renew(now time.Time) (err error) {
 	if !bytes.Equal(ca.certificate.Raw, m.ca.certificate.Raw) {
 		return errors.New("managed TLS authority changed on disk; restore the active CA or perform a planned trust migration")
 	}
-	bundle, cert, err := ca.issue(m.options.Hosts, now)
+	bundle, cert, err := ca.issue(m.confirmedTransport().Hosts, now)
 	if err != nil {
 		return err
 	}
@@ -256,7 +303,7 @@ func (m *Manager) Renew(now time.Time) (err error) {
 }
 
 func (m *Manager) Run(ctx context.Context, record func(error)) {
-	if m.options.Mode != Auto || !m.options.AutoRenew {
+	if !m.options.ApplicationManaged && (m.options.Mode != Auto || !m.options.AutoRenew) {
 		return
 	}
 	ticker := time.NewTicker(time.Hour)
@@ -266,10 +313,16 @@ func (m *Manager) Run(ctx context.Context, record func(error)) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if !now.Before(m.current.Load().Leaf.NotAfter.Add(-RenewalWindow)) {
-				if err := m.Renew(now); !errors.Is(err, ErrActivationConflict) {
-					record(err)
-				}
+			m.mu.Lock()
+			due := !m.closed && m.activationError == "" && m.confirmedTransport().Mode == Auto && m.confirmedTransport().AutoRenew && !m.activation.pending() &&
+				!m.activation.ConfirmedExternal && !now.Before(m.current.Load().Leaf.NotAfter.Add(-RenewalWindow))
+			var err error
+			if due {
+				err = m.renewLocked(now)
+			}
+			m.mu.Unlock()
+			if due {
+				record(err)
 			}
 		}
 	}
@@ -290,6 +343,8 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 }
 
 func (m *Manager) PublicCA() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.ca == nil {
 		return nil
 	}
@@ -313,3 +368,5 @@ func (m *Manager) Close() {
 		m.lock.Close()
 	}
 }
+
+func (m *Manager) ApplicationManaged() bool { return m.options.ApplicationManaged }

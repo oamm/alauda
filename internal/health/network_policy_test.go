@@ -13,6 +13,7 @@ import (
 
 type testPolicyProvider struct {
 	rules  []NetworkRule
+	mode   string
 	err    error
 	calls  int
 	onRead func(int) []NetworkRule
@@ -24,7 +25,64 @@ func (p *testPolicyProvider) NetworkPolicy(context.Context) (PolicySnapshot, err
 	if p.onRead != nil {
 		rules = p.onRead(p.calls)
 	}
-	return PolicySnapshot{Version: "42", Rules: rules}, p.err
+	return PolicySnapshot{Version: "42", Rules: rules, DefaultAction: p.mode}, p.err
+}
+
+func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
+	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: "192.168.0.109", Port: 5432, Protocol: "postgres"},
+		EnvironmentID: "dev", ServiceID: "postgres", Source: "Core"}
+	allow := testRule()
+	deny := allow
+	deny.ID, deny.Name, deny.Action = "deny", "Scoped denial", "Deny"
+	for _, mode := range []string{"Deny", "Allow"} {
+		for _, test := range []struct {
+			name, destination, source, protocol, decision, reason string
+			port                                                  int32
+			rules                                                 []NetworkRule
+			stage                                                 int
+			status                                                string
+		}{
+			{"explicit allow", scope.Host, "Core", "postgres", "Allowed", "DestinationAllowed", 5432, []NetworkRule{allow}, traceAllow, "Passed"},
+			{"deny before allow", scope.Host, "Core", "postgres", "Denied", "ExplicitDenyRule", 5432, []NetworkRule{allow, deny}, traceDeny, "Denied"},
+			{"protected", "169.254.169.254", "Core", "postgres", "Denied", "ExplicitDenyRule", 5432, nil, traceProtected, "Denied"},
+			{"outside ceiling", "192.168.1.109", "Core", "postgres", "Denied", "DeploymentNetworkDenied", 5432,
+				[]NetworkRule{{ID: "wide", Action: "Allow", DestinationType: "CIDR", Destination: "192.168.0.0/16", Ports: "*", Protocol: "*", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}}, traceDeployment, "Denied"},
+			{"port boundary", scope.Host, "Core", "postgres", "Denied", "PortNotAllowed", 5000, nil, traceDeployment, "Denied"},
+			{"agent stays explicit", scope.Host, "Agent", "tcp", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Not applicable"},
+			{"provider grant stays explicit", scope.Host, "Core", "secret-provider-https", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Not applicable"},
+			{"hostname requires evidence", "db.example", "Core", "postgres", "Indeterminate", "ResolutionRequired", 5432, []NetworkRule{allow}, traceDeployment, "Indeterminate"},
+		} {
+			t.Run(mode+"/"+test.name, func(t *testing.T) {
+				e := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{rules: test.rules, mode: mode}, BoundaryOnly: true,
+					Networks: []string{"192.168.0.0/24"}, Ports: []int{5432}})
+				resolver := &staticResolver{}
+				e.resolver = resolver
+				e.dialContext = func(context.Context, string, string) (net.Conn, error) {
+					t.Fatal("Policy evaluation dialed the network")
+					return nil, nil
+				}
+				target := scope
+				target.Host, target.Port, target.Source, target.Protocol = test.destination, test.port, test.source, test.protocol
+				explanation, err := e.ExplainPolicy(t.Context(), target)
+				decision, decisionErr := e.EvaluatePolicy(t.Context(), target)
+				if err != nil || decisionErr != nil || explanation.Decision != test.decision || explanation.ReasonCode != test.reason ||
+					explanation.Connectivity != "NotTested" || resolver.calls != 0 || decision.DiagnosticPolicy != explanation.DiagnosticPolicy {
+					t.Fatalf("explanation=%+v shared decision=%+v err=%v", explanation, decision, err)
+				}
+				if explanation.Trace[test.stage].Status != test.status {
+					t.Fatalf("trace misrepresents the reached stage: %+v", explanation.Trace)
+				}
+				if test.stage == traceDeployment && test.status == "Denied" && explanation.Trace[traceAllow].Status != "Not reached" {
+					t.Fatal("a possible Allow was evaluated after deployment denial")
+				}
+			})
+		}
+		e := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{mode: mode}, BoundaryOnly: true, Networks: []string{"192.168.0.0/24"}})
+		result, err := e.ExplainPolicy(t.Context(), scope)
+		if err != nil || mode == "Allow" && result.ReasonCode != "DefaultAllow" || mode == "Deny" && result.ReasonCode != "NoMatchingAllowRule" {
+			t.Fatalf("mode %s: %+v %v", mode, result, err)
+		}
+	}
 }
 func testRule() NetworkRule {
 	return NetworkRule{ID: "rule", Name: "Scoped database", Justification: "Monitor registered database", Action: "Allow",
@@ -120,6 +178,32 @@ func TestManagedPolicyDNSAndRevocation(t *testing.T) {
 	result = ResultDiagnostic(e.Execute(context.Background(), scope))
 	if result.ReasonCode != "AgentUnavailable" {
 		t.Fatalf("diagnostic=%+v", result)
+	}
+}
+
+func TestNetworkDefaultChangeIsRecheckedBeforeDial(t *testing.T) {
+	provider := &testPolicyProvider{mode: "Allow"}
+	provider.onRead = func(read int) []NetworkRule {
+		if read == 2 {
+			provider.mode = "Deny"
+		}
+		return nil
+	}
+	e := NewPolicyExecutor(TargetPolicy{Provider: provider, BoundaryOnly: true, Networks: []string{"192.0.2.0/24"}})
+	resolver := &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}
+	e.resolver = resolver
+	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("execution dialed after the default authorization was revoked")
+		return nil, nil
+	}
+	check := &v1.HealthCheck{Type: ParseProviderType("tcp"), TimeoutSeconds: 2}
+	s := Target{Check: check, Address: "FIXTURE.EXAMPLE.", Port: 443, EnvironmentID: "dev", ServiceID: "fixture", Source: "Core"}
+	result := ResultDiagnostic(e.Execute(t.Context(), s))
+	if resolver.calls != 1 || result.Policy == nil || result.Policy.ReasonCode != "NoMatchingAllowRule" {
+		t.Fatalf("did not recheck the default after DNS: %+v", result)
+	}
+	if result.Target.Host != "fixture.example" {
+		t.Fatalf("blocked observation did not record the normalized policy host: %+v", result.Target)
 	}
 }
 

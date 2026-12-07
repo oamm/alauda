@@ -23,6 +23,7 @@ type Infisical struct {
 	slots                   chan struct{}
 	renewal                 chan struct{}
 	mu                      sync.Mutex
+	tokenScope              string
 	token                   string
 	expiryTimer             *time.Timer
 	expiry, window, blocked time.Time
@@ -102,7 +103,7 @@ func (i *Infisical) request(ctx context.Context, p Provider, method, route, toke
 				return nil
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				resp.Body.Close()
-				if token == "" || i.profile.Method == "TokenAuth" && resp.StatusCode == http.StatusUnauthorized {
+				if token == "" || p.Method == "TokenAuth" && resp.StatusCode == http.StatusUnauthorized {
 					Metrics.AuthFailures.Add(1)
 					return Code("SecretProviderAuthenticationFailed")
 				}
@@ -149,7 +150,7 @@ func (i *Infisical) request(ctx context.Context, p Provider, method, route, toke
 	}
 	return Code("SecretProviderUnavailable")
 }
-func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, error) {
+func (i *Infisical) login(ctx context.Context, p Provider, profile Profile, force bool) (string, error) {
 	select {
 	case i.renewal <- struct{}{}:
 		defer func() { <-i.renewal }()
@@ -161,15 +162,15 @@ func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, 
 		credentials, draft := ctx.Value(draftCredentialsKey{}).(Credentials)
 		if !draft {
 			var err error
-			credentials, err = i.custody.Open(p, i.profile)
+			credentials, err = i.custody.Open(p, profile)
 			if err != nil {
 				return "", err
 			}
 		}
-		if !credentials.Valid(i.profile.Method) {
+		if !credentials.Valid(profile.Method) {
 			return "", Code("SecretProviderConfigurationInvalid")
 		}
-		if i.profile.Method == "TokenAuth" {
+		if profile.Method == "TokenAuth" {
 			return credentials.AccessToken, nil
 		}
 		id, secret = credentials.ClientID, credentials.ClientSecret
@@ -186,9 +187,10 @@ func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, 
 		return "", Code("AuthenticationProfileUnavailable")
 	}
 	i.mu.Lock()
-	cached, expiry := i.token, i.expiry
+	scope := Digest([]any{p.ID, p.Revision, profile.Stamp(), p.NetworkEnvironment(), p.Project, p.Mappings})
+	cached, expiry, cachedScope := i.token, i.expiry, i.tokenScope
 	i.mu.Unlock()
-	if !i.profile.Direct && !force && time.Now().Before(expiry) {
+	if !i.profile.Direct && !force && cachedScope == scope && time.Now().Before(expiry) {
 		return cached, nil
 	}
 	data, _ := json.Marshal(map[string]string{"clientId": id, "clientSecret": secret})
@@ -209,6 +211,7 @@ func (i *Infisical) login(ctx context.Context, p Provider, force bool) (string, 
 		return res.AccessToken, nil
 	}
 	i.mu.Lock()
+	i.tokenScope = scope
 	i.token = res.AccessToken
 	i.expiry = time.Now().Add(time.Duration(min(res.ExpiresIn, 3600))*time.Second - time.Second)
 	if i.expiryTimer != nil {
@@ -229,7 +232,7 @@ func (i *Infisical) begin(ctx context.Context, p Provider, profile Profile) (con
 	if !p.Enabled {
 		return nil, nil, Code("SecretProviderDisabled")
 	}
-	if profile.Stamp() != i.profile.Stamp() || !p.Valid(profile) {
+	if i.profile.Runtime != profile.Runtime || !profile.Runtime && profile.Stamp() != i.profile.Stamp() || !p.Valid(profile) {
 		return nil, nil, Code("SecretProviderConfigurationInvalid")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
@@ -247,7 +250,7 @@ func (i *Infisical) Verify(ctx context.Context, p Provider, profile Profile) err
 		return err
 	}
 	defer done()
-	_, err = i.login(ctx, p, true)
+	_, err = i.login(ctx, p, profile, true)
 	if err == nil && profile.Method == "TokenAuth" {
 		// Infisical publishes an unauthenticated readiness endpoint. Verify
 		// transport without disclosing the token or reading a secret.
@@ -264,17 +267,22 @@ func (i *Infisical) Resolve(ctx context.Context, e Entry, profile Profile) (valu
 	if err := e.Authorize(profile, e.Reference.Destination); err != nil {
 		return nil, err
 	}
+	r := e.Reference
+	remote, mapped := e.Provider.Mapping(r.Destination.Environment)
+	if !mapped {
+		return nil, Code("SecretBindingDenied")
+	}
+	e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
 	ctx, done, err := i.begin(ctx, e.Provider, profile)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	token, err := i.login(ctx, e.Provider, false)
+	token, err := i.login(ctx, e.Provider, profile, false)
 	if err != nil {
 		return nil, err
 	}
-	r := e.Reference
-	query := url.Values{"projectId": {r.Project}, "environment": {r.ProviderEnvironment}, "secretPath": {r.Path}, "type": {"shared"}, "includeImports": {"false"}, "expandSecretReferences": {"false"}, "viewSecretValue": {"true"}}
+	query := url.Values{"projectId": {e.Provider.Project}, "environment": {remote}, "secretPath": {r.Path}, "type": {"shared"}, "includeImports": {"false"}, "expandSecretReferences": {"false"}, "viewSecretValue": {"true"}}
 	var res struct {
 		Secret struct {
 			Workspace, Environment, SecretPath, SecretKey, SecretValue, Type string
@@ -286,7 +294,7 @@ func (i *Infisical) Resolve(ctx context.Context, e Entry, profile Profile) (valu
 		return nil, err
 	}
 	s := res.Secret
-	if s.Workspace != r.Project || s.Environment != r.ProviderEnvironment || s.SecretPath != r.Path || s.SecretKey != r.Key || s.Type != "shared" || s.SecretValueHidden || s.SecretValue == "" || len(s.SecretValue) > 8192 {
+	if s.Workspace != e.Provider.Project || s.Environment != remote || s.SecretPath != r.Path || s.SecretKey != r.Key || s.Type != "shared" || s.SecretValueHidden || s.SecretValue == "" || len(s.SecretValue) > 8192 {
 		return nil, Code("SecretResolutionFailed")
 	}
 	return []byte(s.SecretValue), nil

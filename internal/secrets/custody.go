@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -22,7 +23,7 @@ type Credentials struct {
 
 func (c Credentials) Valid(method string) bool {
 	safe := func(s string, max int) bool {
-		return len(s) > 0 && len(s) <= max && !strings.ContainsAny(s, " \r\n\t\x00")
+		return len(s) > 0 && len(s) <= max && s != "Configured" && !strings.ContainsAny(s, " \r\n\t\x00•") && !strings.HasPrefix(s, "****")
 	}
 	switch method {
 	case "UniversalAuth":
@@ -34,8 +35,27 @@ func (c Credentials) Valid(method string) bool {
 }
 
 type Custody struct {
-	aead   cipher.AEAD
-	prefix string
+	aead     cipher.AEAD
+	prefix   string
+	previous *Custody
+}
+
+func (c *Custody) KeyVersion() string {
+	if c == nil {
+		return ""
+	}
+	return strings.TrimSuffix(c.prefix, ".")
+}
+
+var envelopeVersion = regexp.MustCompile(`^v1\.[a-f0-9]{16}\.`)
+
+func CredentialKeyVersion(envelope string) string {
+	return strings.TrimSuffix(envelopeVersion.FindString(envelope), ".")
+}
+
+func (c *Custody) CanRead(envelope string) bool {
+	version := CredentialKeyVersion(envelope)
+	return c != nil && version != "" && (version == c.KeyVersion() || version == c.previous.KeyVersion())
 }
 
 // NewCustody fails closed for missing or invalid deployment keys.
@@ -58,6 +78,9 @@ func NewCustody(encoded string) *Custody {
 }
 
 func CredentialContext(p Provider, profile Profile) string {
+	if len(p.Mappings) > 1 {
+		return Digest([]any{"alauda:infisical:credential:v2", p.ID, profile.Stamp(), p.Endpoint, p.Method, p.Project, p.Mappings, p.Path, p.Source})
+	}
 	return Digest([]string{"alauda:infisical:credential:v1", p.ID, profile.Stamp(), p.Endpoint, p.Method, p.Environment, p.Project, p.ProviderEnvironment, p.Path, p.Source})
 }
 
@@ -81,6 +104,9 @@ func (c *Custody) Seal(p Provider, profile Profile, input Credentials) (string, 
 func (c *Custody) Open(p Provider, profile Profile) (Credentials, error) {
 	var out Credentials
 	unavailable := Code("ProviderCredentialsUnavailable")
+	if c != nil && c.previous != nil && strings.HasPrefix(p.CredentialEnvelope, c.previous.prefix) {
+		return c.previous.Open(p, profile)
+	}
 	if c == nil || !profile.Direct || !p.Valid(profile) || !strings.HasPrefix(p.CredentialEnvelope, c.prefix) {
 		return out, unavailable
 	}

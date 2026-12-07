@@ -584,12 +584,31 @@ export const credentialCapabilities = [
   "admin",
 ] as const;
 
+export type TransportValidation = {
+  currentMode: string;
+  requestedMode: string;
+  currentEndpoint?: string;
+  candidateEndpoint?: string;
+  requirements: {
+    code: string;
+    title: string;
+    status: "Passed" | "Warning" | "Blocking" | "Not applicable" | "Not evaluated";
+    explanation: string;
+    expected?: string;
+    actual?: string;
+    property?: string;
+    source: string;
+    action?: string;
+  }[];
+};
+
 export class APIError extends Error {
   constructor(
     message: string,
     public readonly status: number,
     public readonly code?: string,
     public readonly fields: Record<string, string[]> = {},
+    public readonly validation?: TransportValidation,
   ) {
     super(message);
     this.name = "APIError";
@@ -627,6 +646,7 @@ async function responseError(
       response.status,
       data.code,
       fields,
+      Array.isArray(data.validation?.requirements) ? data.validation : undefined,
     );
   } catch {
     const readable = text.trim();
@@ -673,7 +693,8 @@ export async function requestTLSActivation<T>(path: string, init: RequestInit = 
   const timeout = AbortSignal.timeout(5000);
   const response = await fetch(`/api/v1/settings/tls/activation${path}`, {
     ...init,
-    credentials: "include",
+    credentials: "same-origin",
+    redirect: "error",
     cache: "no-store",
     signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
     headers: { "Content-Type": "application/json", ...authHeaders() },

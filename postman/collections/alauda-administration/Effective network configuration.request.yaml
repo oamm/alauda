@@ -1,0 +1,18 @@
+$kind: http-request
+name: Read effective network security configuration
+method: GET
+url: '{{baseUrl}}/api/v1/security/network-policies/configuration'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Authorized configuration read returns the outbound policy and deployment boundary", () => {
+        pm.response.to.have.status(200);
+        const reply = pm.response.json();
+        pm.expect(["Allow", "Deny"]).to.include(reply.defaultAction);
+        pm.expect(reply.policyVersion).to.be.a("string");
+        pm.expect(reply.protectedDestinations).to.equal("Enforced");
+        pm.expect(reply.deploymentBoundary.key).to.equal("health.allowedNetworks");
+        pm.expect(reply.deploymentBoundary.networks).to.be.an("array");
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+      });

@@ -23,7 +23,7 @@ import "./administration.css";
 export const networkURL = "/api/v1/security/network-policies";
 export const settingsURL = "/api/v1/settings";
 export const maintenanceURL = settingsURL + "/maintenance";
-export type Option = { value: string; label: string };
+export type Option = { value: string; label: string; disabled?: boolean };
 export type Page<T> = { items: T[]; nextPageToken: string };
 export const options = (...labels: string[]) =>
   labels.map((label) => ({ value: label, label }));
@@ -130,7 +130,7 @@ export function useAdminPage<T>(
       </div>
     </div>
   );
-  return { ...result, pagination: result.data?.items.length ? pagination : null };
+  return { ...result, offset: (tokens.length - 1) * Number(size), pagination: result.data?.items.length ? pagination : null };
 }
 
 export function Choice({
@@ -164,7 +164,7 @@ export function Choice({
           </option>
         )}
         {choices.map((o) => (
-          <option key={o.value} value={o.value}>
+          <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}

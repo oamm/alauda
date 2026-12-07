@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
 	"time"
 
 	"github.com/company/service-registry/internal/buildinfo"
+	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
@@ -262,6 +264,14 @@ func buildPublicOpenAPI() schemaMap {
 		paths[path].(schemaMap)[method] = op
 	}
 	addSecretContracts(schemas, add)
+	addNetworkContracts(schemas, paths, add)
+	operationalValue := dtoSchema(reflect.TypeOf(storage.OperationalValue{}))
+	operationalProperty := dtoSchema(reflect.TypeOf(config.OperationalProperty{}))
+	maps.Copy(operationalValue["properties"].(schemaMap), operationalProperty["properties"].(schemaMap))
+	operationalValue["required"] = append(operationalValue["required"].([]string), operationalProperty["required"].([]string)...)
+	schemas["OperationalSetting"] = operationalValue
+	schemas["OperationalSettings"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}, "canEdit": schemaMap{"type": "boolean"}, "items": arraySchema(schemaRef("OperationalSetting"))}, "revision", "canEdit", "items")
+	add(operationalPath, "get", "Read effective, pending, and bootstrap Core settings", "settings.read", "OperationalSettings", "200", "", false, false)
 	schemas["AgentDeletion"] = dtoSchema(reflect.TypeOf(agentDeletionInput{}))
 	schemas["AgentDeletion"].(schemaMap)["properties"].(schemaMap)["expectedCheck"] = stringSchema()
 	schemas["AgentRename"] = objectSchema(schemaMap{"name": stringSchema()}, "name")

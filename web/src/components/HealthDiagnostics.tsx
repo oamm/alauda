@@ -1,12 +1,11 @@
 import { useContext, useEffect, useState } from "react";
 import { Activity } from "lucide-react";
 import type { HealthDiagnostic, HealthPreview } from "../api";
-import { NetworkRuleDialog, PolicyAccess, PolicyEvaluator, type Connection, type Decision } from "./NetworkSecurity";
+import { NetworkRuleDialog, PolicyAccess, PolicyEvaluatorDialog, type Connection, type Decision } from "./NetworkSecurity";
 import { errorText, networkURL, send, State } from "./AdministrationUI";
 import { formatTimestamp } from "../utils/format";
 import {
   Button,
-  Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle,
   ExecutionStatus,
   HealthStatus,
   StatusIndicator,
@@ -466,12 +465,7 @@ function HealthPolicyActions({diagnostic}: {diagnostic:HealthDiagnostic}){
         destination:connection.host,ports:String(connection.port),protocol:connection.protocol,environmentId:connection.environmentId,
         executionSource:source,serviceId:connection.serviceId,name:`${connection.protocol} ${connection.host}`,
       }} onClose={()=>setShow(undefined)} onSaved={()=>void onSaved()}/>}
-      {show==="evaluate"&&<Dialog open onOpenChange={open=>{if(!open)setShow(undefined);}}>
-        <DialogContent size="lg"><DialogHeader><DialogTitle>Policy evaluator</DialogTitle>
-          <DialogDescription>Evaluate the Health Check destination.</DialogDescription></DialogHeader>
-          <DialogBody><PolicyEvaluator initial={connection} catalog={catalog}/></DialogBody>
-        </DialogContent>
-      </Dialog>}
+      {show==="evaluate"&&<PolicyEvaluatorDialog initial={connection} catalog={catalog} onClose={()=>setShow(undefined)}/>}
     </>}
   </div>;
 }

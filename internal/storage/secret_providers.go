@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +16,82 @@ import (
 
 type providerDocument struct {
 	secrets.Provider
-	Ciphertext string `json:"credentialEnvelope,omitempty"`
+	Ciphertext          string     `json:"credentialEnvelope,omitempty"`
+	CredentialRevision  int64      `json:"credentialRevision,omitempty"`
+	CredentialUpdatedAt *time.Time `json:"credentialUpdatedAt,omitempty"`
+	CredentialUpdatedBy string     `json:"credentialUpdatedBy,omitempty"`
+}
+
+// Backfill only mapping metadata. Do not rewrite approvals, revisions, ciphertext or audit history.
+func migrateSecretMappings(ctx context.Context, tx *Tx) error {
+	last := ""
+	for {
+		var id, raw, environment string
+		err := tx.QueryRowContext(ctx, "SELECT id,document,environment_id FROM secret_providers WHERE id>? ORDER BY id LIMIT 1", last).Scan(&id, &raw, &environment)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		last = id
+		var p secrets.Provider
+		if err = json.Unmarshal([]byte(raw), &p); err != nil {
+			return err
+		}
+		remote, err := legacyRemoteEnvironment(ctx, tx, id, environment, p.ProviderEnvironment)
+		if err != nil {
+			return err
+		}
+		var doc map[string]json.RawMessage
+		if err = json.Unmarshal([]byte(raw), &doc); err != nil {
+			return err
+		}
+		doc["environmentMappings"], err = json.Marshal([]secrets.EnvironmentMapping{{Environment: environment, Remote: remote}})
+		if err != nil {
+			return err
+		}
+		updated, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE secret_providers SET document=? WHERE id=?", string(updated), id); err != nil {
+			return err
+		}
+	}
+}
+
+// A legacy deployment profile could leave the remote environment to its references.
+func legacyRemoteEnvironment(ctx context.Context, tx *Tx, providerID, environment, remote string) (string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT document FROM secret_references WHERE provider_id=?", providerID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ref secrets.Reference
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal([]byte(raw), &ref); err != nil {
+			return "", err
+		}
+		if ref.Destination.Environment != environment || ref.ProviderEnvironment == "" || remote != "" && ref.ProviderEnvironment != remote {
+			return "", fmt.Errorf("provider %s has conflicting reference environments: separate the affected references into independent providers before upgrading", providerID)
+		}
+		remote = ref.ProviderEnvironment
+	}
+	return remote, rows.Err()
+}
+
+func encodeProvider(p secrets.Provider) string {
+	// Old Core versions can read single-environment documents. A shared provider has no scalar scope.
+	if len(p.Mappings) > 1 {
+		p.Environment, p.ProviderEnvironment = "", ""
+	}
+	raw, _ := json.Marshal(providerDocument{p, p.CredentialEnvelope, p.CredentialRevision, p.CredentialUpdatedAt, p.CredentialUpdatedBy})
+	return string(raw)
 }
 
 func decodeProvider(raw string, out *secrets.Provider) error {
@@ -23,7 +100,11 @@ func decodeProvider(raw string, out *secrets.Provider) error {
 		return err
 	}
 	*out = document.Provider
+	out.NormalizeMappings()
 	out.CredentialEnvelope = document.Ciphertext
+	out.CredentialRevision = document.CredentialRevision
+	out.CredentialUpdatedAt = document.CredentialUpdatedAt
+	out.CredentialUpdatedBy = document.CredentialUpdatedBy
 	return nil
 }
 
@@ -44,6 +125,9 @@ func (d *Database) SecretProvider(ctx context.Context, id string) (secrets.Provi
 		if at.Valid {
 			t, _ := time.Parse(time.RFC3339Nano, at.String)
 			p.VerifiedAt = &t
+			if status == "Connected" {
+				p.LastSuccess = p.VerifiedAt
+			}
 		}
 	}
 	return p, err
@@ -58,6 +142,7 @@ func (d *Database) SecretEntry(ctx context.Context, id string) (secrets.Entry, e
 	if err == nil {
 		err = json.Unmarshal([]byte(r), &e.Reference)
 	}
+	e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
 	return e, err
 }
 func (d *Database) SecretBinding(ctx context.Context, id string) (secrets.Binding, error) {
@@ -85,7 +170,7 @@ func secretEnabled(v bool) int {
 	return 0
 }
 func (d *Database) CandidateSecretEntries(ctx context.Context, environment, service string) ([]secrets.Entry, error) {
-	rows, err := d.Query(ctx, "SELECT p.document,r.document FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id WHERE r.environment_id=? AND r.service_id=? AND r.enabled=1 AND p.enabled=1 ORDER BY r.name,r.id", environment, service)
+	rows, err := d.Query(ctx, "SELECT p.document,r.document FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id WHERE r.environment_id=? AND r.service_id=? AND r.enabled=? AND p.enabled=? ORDER BY r.name,r.id", environment, service, secretEnabled(true), secretEnabled(true))
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +188,7 @@ func (d *Database) CandidateSecretEntries(ctx context.Context, environment, serv
 		if err = json.Unmarshal([]byte(r), &e.Reference); err != nil {
 			return nil, err
 		}
+		e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
 		entries = append(entries, e)
 	}
 	return entries, rows.Err()
@@ -118,7 +204,14 @@ func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, 
 		args = append(args, "%"+search+"%")
 	}
 	if environment != "" {
-		q += " AND environment_id=?"
+		switch {
+		case refs:
+			q += " AND environment_id=?"
+		case d.provider == "postgres":
+			q += " AND EXISTS (SELECT 1 FROM jsonb_array_elements(document::jsonb->'environmentMappings') m WHERE m->>'environmentId'=?)"
+		default:
+			q += " AND EXISTS (SELECT 1 FROM json_each(document,'$.environmentMappings') m WHERE json_extract(m.value,'$.environmentId')=?)"
+		}
 		args = append(args, environment)
 	}
 	if status != "" {
@@ -167,12 +260,14 @@ func (d *Database) SaveSecretProvider(ctx context.Context, actor AdminActor, p s
 }
 
 func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor AdminActor, p secrets.Provider, profile secrets.Profile, remove bool, seal func(secrets.Provider) (string, error)) (secrets.Provider, error) {
+	legacyInput := p.Mappings == nil
+	p.NormalizeMappings()
 	if !remove && !p.Valid(profile) {
 		if p.ID == "" || p.Enabled {
 			return p, ErrAdminInvalid
 		}
 		existing, err := d.SecretProvider(ctx, p.ID)
-		if err != nil || existing.Revision != p.Revision {
+		if err != nil || existing.Revision != p.Revision || !legacyInput && !slices.Equal(existing.Mappings, p.Mappings) {
 			return p, ErrAdminConflict
 		}
 		existing.Enabled = false
@@ -183,6 +278,11 @@ func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor 
 		return p, err
 	}
 	defer tx.Rollback()
+	if !remove && seal != nil {
+		if err := requireCredentialRegistration(ctx, tx); err != nil {
+			return p, err
+		}
+	}
 	if !remove {
 		if p.Valid(profile) {
 			p.Type, p.Method = profile.Type, profile.Method
@@ -202,29 +302,137 @@ func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor 
 	if create {
 		p.ID = uuid.NewString()
 	}
+	var previous secrets.Provider
+	var verifiedAt any
+	if !remove && !create {
+		if _, err := tx.ExecContext(ctx, "UPDATE secret_providers SET revision=revision WHERE id=? AND revision=?", p.ID, prior); err != nil {
+			return p, err
+		}
+		var raw, verification string
+		var at sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT document,verification,verified_at FROM secret_providers WHERE id=? AND revision=?", p.ID, prior).Scan(&raw, &verification, &at); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				err = ErrAdminConflict
+			}
+			return p, err
+		}
+		if err := decodeProvider(raw, &previous); err != nil {
+			return p, err
+		}
+		if legacyInput && len(previous.Mappings) > 1 || previous.Path != "/" && p.Path != previous.Path && !strings.HasPrefix(p.Path, previous.Path+"/") {
+			return p, ErrAdminConflict
+		}
+		if !slices.Equal(previous.Mappings, p.Mappings) || previous.Path != p.Path || previous.Project != p.Project {
+			if err := validateProviderReferences(ctx, tx, p); err != nil {
+				return p, err
+			}
+		}
+		p.CredentialRevision, p.CredentialUpdatedAt, p.CredentialUpdatedBy = previous.CredentialRevision, previous.CredentialUpdatedAt, previous.CredentialUpdatedBy
+		if p.CredentialSource == previous.CredentialSource && p.Profile == previous.Profile && secrets.CredentialContext(p, profile) == secrets.CredentialContext(previous, profile) && p.CredentialEnvelope == previous.CredentialEnvelope {
+			p.Verification = verification
+			if at.Valid {
+				verifiedAt = at.String
+				t, err := time.Parse(time.RFC3339Nano, at.String)
+				if err == nil {
+					p.VerifiedAt = &t
+				}
+			}
+		}
+	}
+	action := "update"
 	if !remove && seal != nil {
 		p.CredentialEnvelope, err = seal(p)
 		if err != nil {
 			return p, err
 		}
+		updateCredentialMetadata(&p, actor)
+		p.Verification = p.CredentialVerification
+		p.VerifiedAt = nil
+		verifiedAt = nil
+		if p.Verification != "" {
+			p.VerifiedAt = p.CredentialUpdatedAt
+			verifiedAt = p.VerifiedAt.Format(time.RFC3339Nano)
+		}
+		action = "credentials.register"
+		if previous.CredentialEnvelope != "" {
+			action = "credentials.replace"
+		}
+	} else if !remove && !create && previous.CredentialSource != p.CredentialSource {
+		p.CredentialEnvelope = ""
+		updateCredentialMetadata(&p, actor)
+		action = "credentials.source_change"
 	}
 	if !remove && p.Enabled && profile.Direct && p.CredentialEnvelope == "" {
 		return p, ErrAdminInvalid
 	}
-	raw, _ := json.Marshal(providerDocument{Provider: p, Ciphertext: p.CredentialEnvelope})
+	raw := encodeProvider(p)
 	var result sql.Result
-	action := "update"
 	switch {
 	case remove:
 		action = "delete"
 		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?)", p.ID, prior, p.ID)
 	case create:
-		action = "create"
-		result, err = tx.ExecContext(ctx, "INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled) VALUES(?,?,?,?,?,?)", p.ID, p.Revision, string(raw), p.Name, p.Environment, secretEnabled(p.Enabled))
+		if seal == nil {
+			action = "create"
+		}
+		result, err = tx.ExecContext(ctx, "INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled,verification,verified_at) VALUES(?,?,?,?,?,?,?,?)", p.ID, p.Revision, raw, p.Name, p.Environment, secretEnabled(p.Enabled), p.Verification, verifiedAt)
 	default:
-		result, err = tx.ExecContext(ctx, "UPDATE secret_providers SET document=?,revision=?,name=?,environment_id=?,enabled=?,verification='',verified_at=NULL WHERE id=? AND revision=?", string(raw), p.Revision, p.Name, p.Environment, secretEnabled(p.Enabled), p.ID, prior)
+		result, err = tx.ExecContext(ctx, "UPDATE secret_providers SET document=?,revision=?,name=?,environment_id=?,enabled=?,verification=?,verified_at=? WHERE id=? AND revision=?", raw, p.Revision, p.Name, p.Environment, secretEnabled(p.Enabled), p.Verification, verifiedAt, p.ID, prior)
 	}
 	return p, finishSecretMutation(ctx, tx, actor, result, err, action, "secret_provider", p.ID, p.Revision)
+}
+
+func validateProviderReferences(ctx context.Context, tx *Tx, p secrets.Provider) error {
+	rows, err := tx.QueryContext(ctx, "SELECT document FROM secret_references WHERE provider_id=?", p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var doc string
+		var ref secrets.Reference
+		if err = rows.Scan(&doc); err == nil {
+			err = json.Unmarshal([]byte(doc), &ref)
+		}
+		if err != nil {
+			return err
+		}
+		if !ref.Valid(p) {
+			return fmt.Errorf("%w: a secret reference uses this project, environment mapping or path. Review dependent references before changing the provider", ErrAdminConflict)
+		}
+	}
+	return rows.Err()
+}
+
+func updateCredentialMetadata(p *secrets.Provider, actor AdminActor) {
+	now := time.Now().UTC()
+	p.CredentialRevision++
+	p.CredentialUpdatedAt = &now
+	p.CredentialUpdatedBy = actor.Name
+}
+
+func (d *Database) RemoveProviderCredentials(ctx context.Context, actor AdminActor, id string, revision int64) (secrets.Provider, error) {
+	p, err := d.SecretProvider(ctx, id)
+	if err != nil {
+		return p, err
+	}
+	if p.Revision != revision {
+		return p, ErrAdminConflict
+	}
+	if p.Enabled || p.CredentialSource != "Direct" || p.CredentialEnvelope == "" {
+		return p, ErrAdminInvalid
+	}
+	tx, err := d.BeginTx(ctx)
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+	p.Revision++
+	p.CredentialEnvelope, p.Verification = "", ""
+	p.VerifiedAt, p.LastSuccess = nil, nil
+	updateCredentialMetadata(&p, actor)
+	res, err := tx.ExecContext(ctx, "UPDATE secret_providers SET document=?,revision=?,verification='',verified_at=NULL WHERE id=? AND revision=? AND enabled=?", encodeProvider(p), p.Revision, id, revision, secretEnabled(false))
+	return p, finishSecretMutation(ctx, tx, actor, res, err, "credentials.remove", "secret_provider", id, p.Revision)
 }
 func (d *Database) SaveSecretReference(ctx context.Context, actor AdminActor, r secrets.Reference, profile secrets.Profile, action string) (secrets.Reference, error) {
 	tx, err := d.BeginTx(ctx)
@@ -248,13 +456,22 @@ func (d *Database) SaveSecretReference(ctx context.Context, actor AdminActor, r 
 		}
 		var p secrets.Provider
 		var raw string
+		if _, err = tx.ExecContext(ctx, "UPDATE secret_providers SET revision=revision WHERE id=?", r.ProviderID); err != nil {
+			return r, err
+		}
 		if err = tx.QueryRowContext(ctx, "SELECT document FROM secret_providers WHERE id=?", r.ProviderID).Scan(&raw); err != nil {
 			return r, err
 		}
 		if err = decodeProvider(raw, &p); err != nil {
 			return r, err
 		}
-		if !r.Valid(p) || !p.Valid(profile) || !profile.AllowsProviderEnvironment(r.ProviderEnvironment) || !p.Enabled && (r.Enabled || prior == 0) {
+		if r.Project == "" {
+			r.Project = p.Project
+		}
+		if r.ProviderEnvironment == "" {
+			r.ProviderEnvironment, _ = p.Mapping(r.Destination.Environment)
+		}
+		if !profile.AllowsPath(r.Path) || !r.Valid(p) || !p.Valid(profile) || !profile.AllowsProviderEnvironment(r.ProviderEnvironment) || !p.Enabled && (r.Enabled || prior == 0) {
 			return r, ErrAdminInvalid
 		}
 		if err = validateNetworkScope(ctx, tx, r.Destination.Environment, r.Destination.Service); err != nil {
@@ -300,7 +517,7 @@ func finishSecretMutation(ctx context.Context, tx *Tx, actor AdminActor, res sql
 		return ErrAdminConflict
 	}
 	status := "success"
-	if strings.HasPrefix(action, "verify.") && action != "verify.Connected" {
+	if strings.HasPrefix(action, "verify.") && action != "verify.Connected" && action != "verify.Connectivity verified" {
 		status = "failure"
 	}
 	if err = adminAudit(ctx, tx, actor, kind+"."+action, kind, id, "Credential access metadata changed.", status, nil, map[string]any{"revision": revision}); err != nil {
@@ -363,7 +580,7 @@ func (d *Database) SecretEvent(ctx context.Context, e secrets.Event) error {
 	}
 	defer tx.Rollback()
 	status := "success"
-	if e.Outcome != "Passed" && e.Outcome != "Attempted" {
+	if e.Outcome != "Passed" && e.Outcome != "Attempted" && e.Outcome != "ProviderAuthenticationNotVerified" {
 		status = "denied"
 	}
 	if err = adminAudit(ctx, tx, AdminActor{Name: e.Actor, CorrelationID: e.ExecutionID}, e.Action, "secret_access", e.Reference, "Authenticated monitoring.", status, nil, e); err != nil {

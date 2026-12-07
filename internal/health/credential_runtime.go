@@ -19,11 +19,12 @@ import (
 )
 
 type CredentialRuntime struct {
-	cleartextGrants []CleartextCredentialGrant
-	minimumTLSMode  string
-	Store           secrets.Store
-	Profiles        map[string]secrets.Profile
-	Adapters        map[string]secrets.Adapter
+	cleartextGrants    []CleartextCredentialGrant
+	minimumTLSMode     string
+	Store              secrets.Store
+	Profiles           map[string]secrets.Profile
+	Adapters           map[string]secrets.Adapter
+	ApplicationAdapter secrets.Adapter
 }
 
 func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
@@ -34,7 +35,21 @@ func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
 	e.credentials = r
 }
 func (e *Executor) SupportsCredentials() bool {
-	return e.credentials != nil && len(e.credentials.Adapters) > 0
+	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil)
+}
+
+func (r *CredentialRuntime) Profile(p secrets.Provider) secrets.Profile {
+	if r.ApplicationAdapter != nil && p.Profile == secrets.RuntimeProfileID {
+		return p.ApplicationProfile()
+	}
+	return r.Profiles[p.Profile]
+}
+
+func (r *CredentialRuntime) Adapter(p secrets.Provider) secrets.Adapter {
+	if p.Profile == secrets.RuntimeProfileID {
+		return r.ApplicationAdapter
+	}
+	return r.Adapters[p.Profile]
 }
 
 func secretProviderScope(p secrets.Provider, origin *url.URL) ConnectionScope {
@@ -42,7 +57,7 @@ func secretProviderScope(p secrets.Provider, origin *url.URL) ConnectionScope {
 	if origin.Port() != "" {
 		port, _ = strconv.Atoi(origin.Port())
 	}
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.Environment, ServiceID: "secret-provider:" + p.ID, Source: "Core"}
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.NetworkEnvironment(), ServiceID: "secret-provider:" + p.ID, Source: "Core"}
 }
 
 // CheckProviderPolicy validates the known destination without resolving DNS or dialing.
@@ -55,7 +70,21 @@ func (e *Executor) CheckProviderPolicy(ctx context.Context, p secrets.Provider) 
 	if err != nil || d.Decision == "Denied" {
 		return secrets.Code("SecretBindingDenied")
 	}
+	if p.Profile == secrets.RuntimeProfileID {
+		snapshot, err := e.snapshot(ctx)
+		if err != nil || !applicationProviderAllowed(secretProviderScope(p, u), snapshot, time.Now()) {
+			return secrets.Code("SecretBindingDenied")
+		}
+	}
 	return nil
+}
+
+func applicationProviderAllowed(scope ConnectionScope, snapshot PolicySnapshot, now time.Time) bool {
+	return slices.ContainsFunc(snapshot.Rules, func(rule NetworkRule) bool {
+		return rule.Action == "Allow" && rule.Protocol == scope.Protocol && rule.Source == "Core" &&
+			rule.EnvironmentID == scope.EnvironmentID && rule.Ports == strconv.Itoa(int(scope.Port)) &&
+			rule.DestinationType != "CIDR" && rule.MatchesDestination(scope.Host) && rule.scopeMatches(scope, now)
+	})
 }
 
 // Provider traffic has its own HTTPS policy scope. Every request obtains a fresh
@@ -75,7 +104,9 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		scope := secretProviderScope(p, u)
 		ip, _ := netip.ParseAddr(host)
 		snapshot, err := e.snapshot(ctx)
-		if err != nil || e.evaluate(scope, ip, snapshot, time.Now()).Decision == "Denied" {
+		now := time.Now()
+		if err != nil || e.evaluate(scope, ip, snapshot, now).Decision == "Denied" ||
+			p.Profile == secrets.RuntimeProfileID && !applicationProviderAllowed(scope, snapshot, now) {
 			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			return nil, secrets.Code("SecretBindingDenied")
 		}
@@ -93,11 +124,12 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 				return err
 			}
 			snap, err := e.snapshot(ctx)
-			if err != nil {
+			now := time.Now()
+			if err != nil || p.Profile == secrets.RuntimeProfileID && !applicationProviderAllowed(scope, snap, now) {
 				return secrets.Code("SecretBindingDenied")
 			}
 			for _, a := range ips {
-				if e.evaluate(scope, a, snap, time.Now()).Decision != "Allowed" {
+				if e.evaluate(scope, a, snap, now).Decision != "Allowed" {
 					return secrets.Code("SecretBindingDenied")
 				}
 			}
@@ -205,7 +237,7 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		if entry.Reference.Role != role || entry.Reference.Approval != stamp {
 			return entry, secrets.Code("SecretBindingRevisionMismatch")
 		}
-		return entry, entry.Authorize(r.Profiles[entry.Provider.Profile], dest)
+		return entry, entry.Authorize(r.Profile(entry.Provider), dest)
 	}
 	out.credential, err = load(b.CredentialID, b.CredentialStamp, "credential")
 	if err != nil {
@@ -318,12 +350,12 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		if err := event(entry, "secret.access", "Attempted"); err != nil {
 			return nil, secrets.Code("SecretAccessDenied")
 		}
-		adapter := r.Adapters[entry.Provider.Profile]
+		adapter := r.Adapter(entry.Provider)
 		if adapter == nil {
 			return nil, secrets.Code("AuthenticationProfileUnavailable")
 		}
 		resolveCtx := secrets.WithGuard(ctx, func() error { _, err := verify(); return err })
-		v, err := adapter.Resolve(resolveCtx, entry, r.Profiles[entry.Provider.Profile])
+		v, err := adapter.Resolve(resolveCtx, entry, r.Profile(entry.Provider))
 		status := "Passed"
 		if err != nil {
 			status = string(secrets.Diagnostic(err))
