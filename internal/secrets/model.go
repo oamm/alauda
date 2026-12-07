@@ -21,6 +21,7 @@ import (
 
 type Profile struct {
 	Direct               bool     `yaml:"direct,omitempty" json:"-"`
+	Runtime              bool     `yaml:"-" json:"-"`
 	Environments         []string `yaml:"allowedEnvironments,omitempty" json:"-"`
 	Projects             []string `yaml:"allowedProjects,omitempty" json:"-"`
 	Paths                []string `yaml:"allowedSecretPaths,omitempty" json:"-"`
@@ -65,7 +66,8 @@ func (p Profile) Valid() bool {
 			return false
 		}
 	}
-	validOrigin := u.Scheme == "https" && u.User == nil && u.Hostname() != "" && address.ValidateHost(u.Hostname()) == nil && p.Endpoint == "https://"+u.Host && nameRE.MatchString(p.ID) && p.Type == "Infisical"
+	validID := nameRE.MatchString(p.ID) || p.Runtime && p.ID == RuntimeProfileID
+	validOrigin := u.Scheme == "https" && u.User == nil && u.Hostname() != "" && address.ValidateHost(u.Hostname()) == nil && p.Endpoint == "https://"+u.Host && validID && p.Type == "Infisical"
 	if !validOrigin {
 		return false
 	}
@@ -109,30 +111,72 @@ type Lifecycle struct {
 	CreatedBy string    `json:"createdBy"`
 	UpdatedBy string    `json:"updatedBy"`
 }
+type EnvironmentMapping struct {
+	Environment string `json:"environmentId"`
+	Remote      string `json:"providerEnvironment"`
+}
+
 type Provider struct {
+	Mappings []EnvironmentMapping `json:"environmentMappings,omitempty"`
+	// ExecutionEnvironment comes from an authorized reference or a server-selected verification scope.
+	ExecutionEnvironment string `json:"-"`
 	Lifecycle
-	CredentialSource    string     `json:"credentialSource,omitempty"`
-	CredentialEnvelope  string     `json:"-"`
-	ReferenceCount      int        `json:"referenceCount"`
-	Type                string     `json:"providerType"`
-	Method              string     `json:"authenticationMethod"`
-	LastSuccess         *time.Time `json:"lastSuccessfulAt,omitempty"`
-	ID                  string     `json:"id"`
-	Name                string     `json:"name"`
-	Description         string     `json:"description"`
-	Profile             string     `json:"profileId"`
-	Endpoint            string     `json:"endpoint"`
-	Environment         string     `json:"environmentId"`
-	Project             string     `json:"projectId"`
-	ProviderEnvironment string     `json:"providerEnvironment,omitempty"`
-	Path                string     `json:"pathScope"`
-	Source              string     `json:"executionSource"`
-	Enabled             bool       `json:"enabled"`
-	Timeout             int        `json:"timeoutSeconds"`
-	Retries             int        `json:"maxRetries"`
-	Revision            int64      `json:"revision"`
-	VerifiedAt          *time.Time `json:"lastVerifiedAt,omitempty"`
-	Verification        string     `json:"verification,omitempty"`
+	CredentialSource       string     `json:"credentialSource,omitempty"`
+	CredentialEnvelope     string     `json:"-"`
+	CredentialRevision     int64      `json:"-"`
+	CredentialUpdatedAt    *time.Time `json:"-"`
+	CredentialUpdatedBy    string     `json:"-"`
+	CredentialVerification string     `json:"-"`
+	ReferenceCount         int        `json:"referenceCount"`
+	Type                   string     `json:"providerType"`
+	Method                 string     `json:"authenticationMethod"`
+	LastSuccess            *time.Time `json:"lastSuccessfulAt,omitempty"`
+	ID                     string     `json:"id"`
+	Name                   string     `json:"name"`
+	Description            string     `json:"description"`
+	Profile                string     `json:"profileId"`
+	Endpoint               string     `json:"endpoint"`
+	Environment            string     `json:"environmentId,omitempty"`
+	Project                string     `json:"projectId"`
+	ProviderEnvironment    string     `json:"providerEnvironment,omitempty"`
+	Path                   string     `json:"pathScope"`
+	Source                 string     `json:"executionSource"`
+	Enabled                bool       `json:"enabled"`
+	Timeout                int        `json:"timeoutSeconds"`
+	Retries                int        `json:"maxRetries"`
+	Revision               int64      `json:"revision"`
+	VerifiedAt             *time.Time `json:"lastVerifiedAt,omitempty"`
+	Verification           string     `json:"verification,omitempty"`
+}
+
+// NormalizeMappings projects the first mapping into the legacy API and index fields.
+func (p *Provider) NormalizeMappings() {
+	if p.Mappings == nil && p.Environment != "" {
+		p.Mappings = []EnvironmentMapping{{p.Environment, p.ProviderEnvironment}}
+	}
+	if len(p.Mappings) > 0 {
+		slices.SortFunc(p.Mappings, func(a, b EnvironmentMapping) int { return strings.Compare(a.Environment, b.Environment) })
+		p.Environment, p.ProviderEnvironment = p.Mappings[0].Environment, p.Mappings[0].Remote
+	}
+}
+
+func (p Provider) Mapping(environment string) (string, bool) {
+	if p.Mappings == nil {
+		return p.ProviderEnvironment, environment != "" && environment == p.Environment && p.ProviderEnvironment != ""
+	}
+	for _, m := range p.Mappings {
+		if m.Environment == environment && m.Remote != "" {
+			return m.Remote, true
+		}
+	}
+	return "", false
+}
+
+func (p Provider) NetworkEnvironment() string {
+	if p.ExecutionEnvironment != "" {
+		return p.ExecutionEnvironment
+	}
+	return p.Environment
 }
 
 func validPath(s string) bool {
@@ -149,7 +193,20 @@ func validPath(s string) bool {
 	}
 	return true
 }
+func (p Profile) AllowsPath(value string) bool {
+	return validPath(value) && (len(p.Paths) == 0 || slices.ContainsFunc(p.Paths, func(root string) bool { return root == "/" || value == root || strings.HasPrefix(value, root+"/") }))
+}
 func (p Provider) Valid(profile Profile) bool {
+	seen := map[string]bool{}
+	for _, m := range p.Mappings {
+		if seen[m.Environment] || !nameRE.MatchString(m.Environment) || !profile.AllowsProviderEnvironment(m.Remote) || len(profile.Environments) > 0 && !slices.Contains(profile.Environments, m.Environment) {
+			return false
+		}
+		seen[m.Environment] = true
+	}
+	if p.Mappings != nil && (len(p.Mappings) == 0 || p.Mappings[0].Environment != p.Environment || p.Mappings[0].Remote != p.ProviderEnvironment) {
+		return false
+	}
 	if profile.Direct {
 		if p.CredentialSource != "Direct" || !profile.AllowsProviderEnvironment(p.ProviderEnvironment) {
 			return false
@@ -166,7 +223,7 @@ func (p Provider) Valid(profile Profile) bool {
 	if len(profile.Environments) > 0 && !slices.Contains(profile.Environments, p.Environment) || len(profile.Projects) > 0 && !slices.Contains(profile.Projects, p.Project) {
 		return false
 	}
-	if len(profile.Paths) > 0 && !slices.ContainsFunc(profile.Paths, func(root string) bool { return root == "/" || p.Path == root || strings.HasPrefix(p.Path, root+"/") }) {
+	if p.Path != "/" && !profile.AllowsPath(p.Path) {
 		return false
 	}
 	return profile.Valid() && p.Profile == profile.ID && p.Endpoint == profile.Endpoint && len(strings.TrimSpace(p.Name)) > 0 && len(p.Name) <= 100 && len(p.Description) <= 500 && p.Source == "Core" && nameRE.MatchString(p.Environment) && nameRE.MatchString(p.Project) && validPath(p.Path) && p.Timeout >= 1 && p.Timeout <= 30 && p.Retries >= 0 && p.Retries <= 2
@@ -217,10 +274,11 @@ type Reference struct {
 }
 
 func (r Reference) Valid(p Provider) bool {
-	if p.ProviderEnvironment != "" && r.ProviderEnvironment != p.ProviderEnvironment {
+	remote, mapped := p.Mapping(r.Destination.Environment)
+	if !mapped || r.ProviderEnvironment != remote {
 		return false
 	}
-	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Environment == p.Environment && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (r.Destination.Protocol != "https" || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
+	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (r.Destination.Protocol != "https" || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
 }
 
 type Entry struct {
@@ -243,7 +301,7 @@ func (e Entry) Authorize(profile Profile, dest Destination) error {
 		return Code("SecretReferenceDisabled")
 	case !e.Provider.Valid(profile):
 		return Code("AuthenticationProfileUnavailable")
-	case !profile.AllowsProviderEnvironment(e.Reference.ProviderEnvironment):
+	case !profile.AllowsPath(e.Reference.Path) || !profile.AllowsProviderEnvironment(e.Reference.ProviderEnvironment):
 		return Code("SecretBindingDenied")
 	case !e.Reference.Valid(e.Provider) || e.Reference.Destination != dest:
 		return Code("SecretBindingDenied")

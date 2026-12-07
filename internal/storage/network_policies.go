@@ -41,7 +41,7 @@ func adminAudit(ctx context.Context, tx *Tx, actor AdminActor, action, resource,
 }
 
 func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT p.version,p.deployment_fingerprint,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
+	rows, err := d.Query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
 	if err != nil {
 		return health.PolicySnapshot{}, err
 	}
@@ -50,7 +50,7 @@ func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, er
 	for rows.Next() {
 		var version int64
 		var raw sql.NullString
-		if err = rows.Scan(&version, &out.DeploymentFingerprint, &raw); err != nil {
+		if err = rows.Scan(&version, &out.DeploymentFingerprint, &out.DefaultAction, &raw); err != nil {
 			return out, err
 		}
 		out.Version = strconv.FormatInt(version, 10)
@@ -69,6 +69,45 @@ func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, er
 		return out, errors.New("missing network policy revision")
 	}
 	return out, nil
+}
+
+func (d *Database) SetNetworkDefault(ctx context.Context, actor AdminActor, action string, version int64, confirmed bool) error {
+	if (action != "Deny" && action != "Allow") || version < 1 {
+		return ErrAdminInvalid
+	}
+	tx, err := d.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Lock the same revision row used by rule edits and deployment sync.
+	result, err := tx.ExecContext(ctx, "UPDATE network_policy_revision SET version=version WHERE id=1 AND version=?", version)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(ErrAdminConflict, err)
+	}
+	var before string
+	if err = tx.QueryRowContext(ctx, "SELECT default_action FROM network_policy_revision WHERE id=1").Scan(&before); err != nil {
+		return err
+	}
+	if before == action {
+		return tx.Commit()
+	}
+	if action == "Allow" && !confirmed {
+		return fmt.Errorf("%w Confirm the transition to Default allow.", ErrAdminInvalid)
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET default_action=?,version=version+1 WHERE id=1", action); err != nil {
+		return err
+	}
+	if err = adminAudit(ctx, tx, actor, "default.update", "network_policy", "default",
+		"Default outbound network policy changed.", "success",
+		map[string]string{"mode": before, "scope": "Core health checks"},
+		map[string]string{"mode": action, "scope": "Core health checks"}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint string, rules []health.NetworkRule) error {

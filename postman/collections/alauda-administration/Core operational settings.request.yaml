@@ -1,0 +1,22 @@
+$kind: http-request
+name: Read effective and pending Core operational settings
+method: GET
+url: '{{baseUrl}}/api/v1/settings/operational'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Core exposes only supported operational properties", () => {
+        pm.response.to.have.status(200);
+        const view = pm.response.json();
+        const keys = ["server.logLevel", "server.readTimeout", "server.writeTimeout", "health.checkInterval", "health.perDestination", "health.workerCount", "discoveryInsights.enabled", "discoveryInsights.flushInterval"];
+        pm.expect(view.items.map(item => item.key)).to.have.members(keys);
+        pm.expect(view.canEdit).to.equal(false);
+        pm.expect(view.revision).to.be.a("number");
+        for (const item of view.items) {
+          pm.expect(item.effective).to.be.a("string");
+          pm.expect(item.bootstrap).to.be.a("string");
+          if (item.pending !== undefined) pm.expect(item.behavior).to.equal("restart");
+        }
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+      });

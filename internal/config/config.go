@@ -31,18 +31,22 @@ type Config struct {
 		Certificates AgentCertificatesConfig `yaml:"certificates"`
 	} `yaml:"agents"`
 	SecretProviders struct {
-		EnableDevelopmentResolution bool              `yaml:"enableDevelopmentResolution"`
-		AuthenticationProfiles      []secrets.Profile `yaml:"authenticationProfiles"`
+		EnableDevelopmentResolution bool                                `yaml:"enableDevelopmentResolution"`
+		AuthenticationProfiles      []secrets.Profile                   `yaml:"authenticationProfiles"`
+		ApplicationCredentials      secrets.ApplicationCredentialConfig `yaml:"applicationCredentials"`
 	} `yaml:"secretProviders"`
-	Server            ServerConfig            `yaml:"server"`
-	Storage           StorageConfig           `yaml:"storage"`
-	Health            HealthConfig            `yaml:"health"`
-	Telemetry         TelemetryConfig         `yaml:"telemetry"`
-	Alerts            AlertsConfig            `yaml:"alerts"`
-	Auth              AuthConfig              `yaml:"auth"`
-	RateLimit         RateLimitConfig         `yaml:"rateLimit"`
-	DiscoveryInsights DiscoveryInsightsConfig `yaml:"discoveryInsights"`
-	ServiceTopology   ServiceTopologyConfig   `yaml:"serviceTopology"`
+	Server              ServerConfig            `yaml:"server"`
+	Storage             StorageConfig           `yaml:"storage"`
+	Health              HealthConfig            `yaml:"health"`
+	Telemetry           TelemetryConfig         `yaml:"telemetry"`
+	Alerts              AlertsConfig            `yaml:"alerts"`
+	Auth                AuthConfig              `yaml:"auth"`
+	RateLimit           RateLimitConfig         `yaml:"rateLimit"`
+	DiscoveryInsights   DiscoveryInsightsConfig `yaml:"discoveryInsights"`
+	ServiceTopology     ServiceTopologyConfig   `yaml:"serviceTopology"`
+	EnforceOperational  []string                `yaml:"enforceOperational"`
+	EnforcedOperational map[string]bool         `yaml:"-"`
+	OperationalOrigins  map[string]string       `yaml:"-"`
 }
 
 type ServiceTopologyConfig struct {
@@ -80,6 +84,7 @@ type ServerConfig struct {
 	TLSCert             string            `yaml:"tlsCert"`
 	TLSKey              string            `yaml:"tlsKey"`
 	TLSModeSetting      string            `yaml:"tlsMode"`
+	TLSOwnership        string            `yaml:"tlsOwnership"`
 	TLSHosts            []string          `yaml:"tlsHosts"`
 	TLSDirectory        string            `yaml:"tlsDirectory"`
 	TLSActivationCAFile string            `yaml:"tlsActivationCAFile"`
@@ -166,6 +171,8 @@ type RateLimitConfig struct {
 // Load loads configuration from file or environment variables
 func Load() (*Config, error) {
 	cfg := defaultConfig()
+	var rawConfig []byte
+	agentsSource := "Core default"
 
 	// Try to load from file if specified
 	configFile := os.Getenv("REGISTRY_CONFIG")
@@ -181,15 +188,40 @@ func Load() (*Config, error) {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, errors.New("invalid deployment YAML; check its syntax and field types")
 		}
-		var legacyStorage struct {
+		var explicitFields struct {
+			Agents struct {
+				Enabled *bool `yaml:"enabled"`
+			} `yaml:"agents"`
 			Health struct {
 				RetentionHours *int `yaml:"resultRetentionHours"`
 			} `yaml:"health"`
 		}
-		if err := yaml.Unmarshal(data, &legacyStorage); err != nil {
-			return nil, errors.New("invalid health retention configuration in deployment YAML")
+		if err := yaml.Unmarshal(data, &explicitFields); err != nil {
+			return nil, errors.New("invalid explicit field in deployment YAML")
 		}
-		cfg.Health.ResultRetentionExplicit = legacyStorage.Health.RetentionHours != nil
+		cfg.Health.ResultRetentionExplicit = explicitFields.Health.RetentionHours != nil
+		if explicitFields.Agents.Enabled != nil {
+			agentsSource = "Deployment YAML (agents.enabled)"
+		}
+		rawConfig = data
+	}
+
+	cfg.OperationalOrigins = map[string]string{}
+	if err := cfg.operationalSources(rawConfig); err != nil {
+		return nil, errors.New("invalid deployment YAML while resolving operational settings")
+	}
+	enforced := cfg.EnforceOperational
+	if value, present := os.LookupEnv("REGISTRY_ENFORCE_OPERATIONAL"); present {
+		enforced = strings.FieldsFunc(value, func(r rune) bool { return r == ',' })
+	}
+	cfg.EnforcedOperational = map[string]bool{}
+	known := cfg.OperationalState().Bootstrap
+	for _, key := range enforced {
+		key = strings.TrimSpace(key)
+		if _, ok := known[key]; !ok {
+			return nil, errors.New("enforceOperational contains an unsupported property")
+		}
+		cfg.EnforcedOperational[key] = true
 	}
 
 	// Override with environment variables
@@ -210,18 +242,21 @@ func Load() (*Config, error) {
 	if err := cfg.Server.applyTLSEnvironment(); err != nil {
 		return nil, err
 	}
+	cfg.Server.TLSOrigins["agentsEnabled"] = agentsSource
 	if enabled := os.Getenv("REGISTRY_AGENTS_ENABLED"); enabled != "" {
 		parsed, err := strconv.ParseBool(enabled)
 		if err != nil {
 			return nil, errors.New("REGISTRY_AGENTS_ENABLED must be a boolean")
 		}
 		cfg.Agents.Enabled = parsed
+		cfg.Server.TLSOrigins["agentsEnabled"] = "Environment variable REGISTRY_AGENTS_ENABLED"
 	}
 	if origin := os.Getenv("REGISTRY_AGENTS_CORE_URL"); origin != "" {
 		cfg.Agents.CoreURL = origin
 	}
 	if logLevel := os.Getenv("REGISTRY_LOG_LEVEL"); logLevel != "" {
 		cfg.Server.LogLevel = logLevel
+		cfg.OperationalOrigins[LogLevelProperty] = "Environment variable"
 	}
 	if dev := os.Getenv("REGISTRY_DEV_MODE"); dev != "" {
 		if parsed, err := strconv.ParseBool(dev); err == nil {
@@ -246,6 +281,7 @@ func Load() (*Config, error) {
 	if workers := os.Getenv("REGISTRY_HEALTH_WORKERS"); workers != "" {
 		if parsed, err := strconv.Atoi(workers); err == nil && parsed > 0 {
 			cfg.Health.WorkerCount = parsed
+			cfg.OperationalOrigins[WorkerCountProperty] = "Environment variable"
 		}
 	}
 	if telemetry := os.Getenv("REGISTRY_TELEMETRY_ENABLED"); telemetry != "" {

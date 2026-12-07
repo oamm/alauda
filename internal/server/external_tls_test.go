@@ -80,8 +80,9 @@ func TestExternalTLSRealReverseProxy(t *testing.T) {
 		t.Fatal("incorrect external transport status", err)
 	}
 	res.Body.Close()
+	transportRequest(t, proxy.Client(), "POST", proxy.URL+"/api/v1/settings/tls/activation/prepare", `{"keyPem":"fixture"}`, nil, 403).Body.Close()
 	res = transportRequest(t, proxy.Client(), http.MethodPost, proxy.URL+"/api/v1/settings/tls/activation/prepare", "{}",
-		map[string]string{"Origin": proxy.URL}, 403)
+		map[string]string{"Origin": proxy.URL}, 400)
 	res.Body.Close()
 	res = transportRequest(t, proxy.Client(), http.MethodGet, proxy.URL+"/api/v1", "", nil, http.StatusTemporaryRedirect)
 	if location := res.Header.Get("Location"); location != "/api/v1/" {

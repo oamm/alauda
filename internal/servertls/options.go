@@ -12,10 +12,12 @@ import (
 )
 
 const (
-	Auto     = "auto"
-	Manual   = "manual"
-	External = "external"
-	Disabled = "disabled"
+	Auto               = "auto"
+	Manual             = "manual"
+	External           = "external"
+	Disabled           = "disabled"
+	DeploymentManaged  = "deployment"
+	ApplicationManaged = "application"
 )
 
 type Options struct {
@@ -23,6 +25,11 @@ type Options struct {
 	ActivationCAFile                   string
 	Hosts                              []string
 	AutoRenew                          bool
+	Origins                            map[string]string
+	RequireNative                      bool
+	DelegationIssue                    string // reason Core could not infer administration from the bootstrap identities
+	ApplicationManaged                 bool
+	RequiredHosts                      []string
 	Ingress                            Ingress
 	activationTimeout                  time.Duration // tests use a short real deadline
 }

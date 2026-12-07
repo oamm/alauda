@@ -57,7 +57,7 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 	items := []referenceChoice{}
 	for _, entry := range entries {
 		dest, err := a.runtime.CredentialDestination(t, entry.Reference)
-		if err == nil && entry.Authorize(a.runtime.Profiles[entry.Provider.Profile], dest) == nil {
+		if err == nil && entry.Authorize(a.runtime.Profile(entry.Provider), dest) == nil {
 			ref := entry.Reference
 			items = append(items, referenceChoice{ref.ID, ref.Name, ref.Role, ref.Approval, dest.Operation, entry.Provider.Name, dest})
 		}
@@ -66,26 +66,20 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 }
 func (a secretAdmin) testDraft(w http.ResponseWriter, r *http.Request) {
 	var input providerInput
-	if !adminDecode(w, r, &input) {
+	if !decodeProviderInput(w, r, &input) {
 		return
 	}
 	p := input.Provider
-	profile := a.runtime.Profiles[p.Profile]
-	if !a.prepareProvider(w, r, &p, profile, input.Credentials) {
+	if !a.providerDefaults(w, r, &p) {
 		return
 	}
-	ctx := r.Context()
-	if profile.Direct && p.ID != "" {
-		ctx = secrets.WithGuard(ctx, func() error {
-			live, err := a.db.SecretProvider(r.Context(), p.ID)
-			if err != nil || live.Revision != p.Revision {
-				return secrets.Code("SecretBindingRevisionMismatch")
-			}
-			return nil
-		})
+	profile := a.prepareProfile(&p)
+	if !a.prepareProvider(w, r, &p, profile, &input) {
+		return
 	}
+	ctx := a.providerDraftContext(r.Context(), p, input.Credentials)
 	if input.Credentials != nil {
-		ctx = secrets.WithDraftCredentials(ctx, *input.Credentials)
+		p.Enabled = true
 	}
 	actor := adminActor(r)
 	event := secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: "draft", Environment: p.Environment, Source: "Core", Action: "secret.provider.test", Outcome: "Attempted"}

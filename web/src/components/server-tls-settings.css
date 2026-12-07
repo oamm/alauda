@@ -1,0 +1,255 @@
+.tls-settings {
+  container-type: inline-size;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.tls-summary,
+.tls-settings-columns,
+.tls-settings-stack {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  align-items: start;
+}
+
+.tls-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  align-items: stretch;
+}
+
+.tls-summary-item {
+  min-width: 0;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+
+.tls-summary dt {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.tls-summary dd {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tls-settings-columns,
+.tls-settings-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tls-settings-panel,
+.tls-transport-form {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.tls-settings-panel {
+  padding: 16px;
+}
+
+.tls-settings-panel h2,
+.tls-technical-details summary {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tls-settings-panel h3,
+.tls-transport-form legend {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tls-settings .server-transport-option {
+  min-width: 0;
+}
+
+.tls-transport-form fieldset {
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+
+.tls-host-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tls-host-options label,
+.tls-renew-toggle,
+.tls-fingerprint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tls-host-options small {
+  margin-inline-start: 6px;
+  color: var(--text-muted);
+}
+
+.tls-fingerprint details {
+  min-width: 0;
+}
+
+.tls-technical-details summary,
+.tls-fingerprint summary {
+  cursor: pointer;
+}
+
+.tls-technical-details[open] > summary {
+  margin-bottom: 12px;
+}
+
+@container (min-width: 670px) {
+  .tls-summary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 690px) {
+  .tls-settings-columns {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+}
+
+@container (max-width: 299px) {
+  .tls-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tls-settings .server-transport-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.tls-settings-panel button {
+  justify-self: start;
+}
+.tls-settings-panel .server-transport-option {
+  justify-self: stretch;
+}
+@container (min-width:690px) {
+  .tls-management {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+@container (max-width:480px) {
+  .tls-settings .server-transport-modes,
+  .tls-summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tls-settings-panel .admin-details > div {
+  grid-template-columns: minmax(105px, 32%) minmax(0, 1fr);
+}
+.tls-transport-form input[type="url"],
+.tls-transport-form input[type="text"] {
+  max-width: 32rem;
+}
+
+.alauda-dialog.transport-activation-dialog[data-size="lg"] {
+  width: min(820px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+}
+.transport-validation {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.transport-endpoints {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  background: var(--surface-muted);
+  padding: 12px 16px;
+  border-radius: var(--radius-panel);
+}
+.transport-endpoints > div {
+  display: grid;
+  gap: 3px;
+}
+.transport-endpoints span,
+.transport-endpoints small,
+.validation-secondary,
+.transport-validation dt {
+  color: var(--text-muted);
+}
+.transport-validation ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.transport-validation li {
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+}
+.transport-validation li > svg {
+  align-self: start;
+  margin-top: 3px;
+}
+.transport-validation p,
+.transport-validation dd,
+.transport-validation h3 {
+  margin: 0;
+}
+.transport-validation li p {
+  color: var(--text-secondary);
+}
+.transport-validation dl {
+  margin: 6px 0;
+}
+.transport-validation dl div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: 8px;
+}
+.transport-validation [data-state="Blocking"] :is(.validation-status, svg) {
+  color: var(--danger-text);
+}
+.transport-validation [data-state="Warning"] :is(.validation-status, svg) {
+  color: var(--warning-text);
+}
+.transport-validation [data-state="Passed"] :is(.validation-status, svg) {
+  color: var(--success-text);
+}
+.validation-secondary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 0.8125rem;
+}
+.validation-secondary svg {
+  flex-shrink: 0;
+}
+.transport-activation-dialog .alauda-dialog-footer {
+  flex-wrap: wrap;
+}
+@media (max-width: 520px) {
+  .transport-endpoints {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .transport-validation dl div {
+    grid-template-columns: 4.8em minmax(0, 1fr);
+  }
+}

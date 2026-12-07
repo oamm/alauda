@@ -34,9 +34,29 @@ func Probe(ctx context.Context, cfg *config.Config) (string, error) {
 	scheme := "http"
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
+	overlay, err := servertls.ProbeSettings(options)
+	if err != nil {
+		return "", err
+	}
+	if overlay != nil {
+		options.Mode = overlay.Mode
+		options.Hosts = overlay.Hosts
+	}
 	if options.NativeTLS() {
 		scheme = "https"
-		if err := configureProbeTrust(options, transport); err != nil {
+		if overlay != nil && overlay.Mode == servertls.Manual {
+			if len(overlay.Hosts) == 0 {
+				return "", errors.New("missing probe identity")
+			}
+			var roots *x509.CertPool
+			if options.ActivationCAFile != "" {
+				roots = x509.NewCertPool()
+				if err := servertls.AddActivationRoots(roots, options.ActivationCAFile); err != nil {
+					return "", err
+				}
+			}
+			transport.TLSClientConfig = &tls.Config{ServerName: overlay.Hosts[0], RootCAs: roots, MinVersion: tls.VersionTLS12}
+		} else if err := configureProbeTrust(options, transport); err != nil {
 			return "", err
 		}
 	}
@@ -73,8 +93,11 @@ func configureProbeTrust(options servertls.Options, t *http.Transport) error {
 	}
 	name := ""
 	if options.Mode == servertls.Auto {
+		if len(options.Hosts) == 0 {
+			return errors.New("missing managed probe identity")
+		}
 		name = options.Hosts[0]
-		if options.ActivationCAFile != "" {
+		if !options.ApplicationManaged && options.ActivationCAFile != "" {
 			if err := servertls.AddActivationRoots(roots, options.ActivationCAFile); err != nil {
 				return err
 			}

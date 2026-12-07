@@ -9,6 +9,60 @@ import (
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 )
 
+type cadenceStore struct {
+	Store
+	wakeup chan struct{}
+}
+
+func (s cadenceStore) ListDueHealthCheckTargets(context.Context, int) ([]Target, error) {
+	select {
+	case s.wakeup <- struct{}{}:
+	default:
+	}
+	return nil, nil
+}
+
+func TestMonitorAppliesNewCadenceWithoutRestart(t *testing.T) {
+	calls := make(chan struct{}, 1)
+	monitor := NewMonitor(cadenceStore{wakeup: calls}, nil, MonitorConfig{CheckInterval: time.Hour})
+	monitor.Start(t.Context())
+	defer monitor.Stop()
+	wait := func() {
+		t.Helper()
+		select {
+		case <-calls:
+		case <-time.After(time.Second):
+			t.Fatal("scheduler did not use the new interval")
+		}
+	}
+	wait()
+	monitor.SetCheckInterval(10 * time.Millisecond)
+	wait()
+}
+
+func TestExecutorAppliesNewDestinationLimitToQueuedChecks(t *testing.T) {
+	executor := NewPolicyExecutor(TargetPolicy{Concurrency: 4, PerDestination: 1})
+	first, ok := executor.acquire(t.Context(), "127.0.0.1")
+	if !ok {
+		t.Fatal("failed to claim initial slot")
+	}
+	defer first()
+	queued := make(chan func(), 1)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	go func() { release, _ := executor.acquire(ctx, "127.0.0.1"); queued <- release }()
+	executor.SetPerDestinationLimit(2)
+	select {
+	case release := <-queued:
+		if release == nil {
+			t.Fatal("new limit did not permit a queued check")
+		}
+		release()
+	case <-ctx.Done():
+		t.Fatal("new limit did not wake queued checks")
+	}
+}
+
 func TestMonitorExecutesDueChecksWithWorkers(t *testing.T) {
 	store := &fakeStore{
 		targets: []Target{{

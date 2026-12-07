@@ -46,15 +46,19 @@ func administrationScope(method, path string) Scope {
 		return "security.policies.evaluate"
 	case path == networkPath+"/preview":
 		return "security.policies.evaluate"
+	case path == networkPath+"/configuration" && method != http.MethodGet:
+		return ScopeAdmin
 	case strings.HasPrefix(path, networkPath+"/") && method == http.MethodPut:
 		return "security.policies.update"
 	case strings.HasPrefix(path, networkPath+"/") && method == http.MethodDelete:
 		return "security.policies.delete"
-	case path == networkPath || strings.HasPrefix(path, networkPath+"/") || path == "/api/v1/security/blocked-destinations":
+	case path == networkPath || strings.HasPrefix(path, networkPath+"/") || path == "/api/v1/security/blocked-destinations" || path == "/api/v1/security/blocked-destinations/attempts":
 		return "security.policies.read"
 	case strings.HasPrefix(path, "/api/v1/security/audit"):
 		return "security.audit.read"
 	case path == settingsPath && method == http.MethodGet:
+		return "settings.read"
+	case path == settingsPath+"/operational" && method == http.MethodGet:
 		return "settings.read"
 	case path == settingsPath+"/retention/preview":
 		return "retention.preview"

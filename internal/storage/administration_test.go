@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +66,86 @@ func TestPolicyVersionAndAuditAtomic(t *testing.T) {
 	}
 	if seen["create"] != 1 || seen["disable"] != 1 || seen["deployment.sync"] != 1 {
 		t.Fatalf("unexpected audit actions: %v", seen)
+	}
+}
+
+func TestNetworkPolicyUpgradeAndBlockedHistory(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			var db *Database
+			path := filepath.Join(t.TempDir(), "network.db")
+			if driver == "postgres" {
+				db = openPostgresContractDB(t, ctx)
+			} else {
+				var err error
+				db, err = NewDatabase(ctx, path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { db.Close() })
+			}
+			if err := runMigrationsBefore(ctx, db, "039_network_policy_default.sql"); err != nil {
+				t.Fatal(err)
+			}
+			actor := AdminActor{Name: "admin", CorrelationID: "network-upgrade"}
+			oldRule := health.NetworkRule{Name: "Existing rule", Justification: "Existing network grant", Action: "Allow", Destination: "192.0.2.8", DestinationType: "IP", Ports: "5432", Protocol: "postgres", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}
+			rule, err := db.SaveNetworkRule(ctx, actor, "", oldRule, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.RunMigrations(ctx); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := db.NetworkPolicy(ctx)
+			if err != nil || snapshot.DefaultAction != "Deny" || snapshot.Version != "2" || len(snapshot.Rules) != 1 || snapshot.Rules[0].ID != rule.ID {
+				t.Fatalf("upgrade changed policy: %+v %v", snapshot, err)
+			}
+			if err := db.SetNetworkDefault(ctx, actor, "Allow", 2, true); err != nil {
+				t.Fatal(err)
+			}
+			if driver == "sqlite" {
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				db, err = NewDatabase(ctx, path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if snapshot, err = db.NetworkPolicy(ctx); err != nil || snapshot.DefaultAction != "Allow" || snapshot.Version != "3" {
+				t.Fatalf("persisted default missing: %+v %v", snapshot, err)
+			}
+			check := createTestHealthCheck(t, ctx, db)
+			now := time.Now().UTC()
+			for i, host := range []string{"DB.EXAMPLE.", "db.example", "other.example"} {
+				raw, err := json.Marshal(health.Diagnostic{
+					Target: health.DiagnosticTarget{Host: host, Port: 5432, Protocol: "postgres"},
+					Policy: &health.DiagnosticPolicy{ReasonCode: "ExplicitDenyRule", Version: fmt.Sprint(i + 1), MatchedRuleID: fmt.Sprintf("rule-%d", i)},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result := resultAt(false, now.Add(time.Duration(i)*time.Second))
+				result.ErrorType = "policy_denied"
+				result.Metadata = map[string]string{"diagnostics": string(raw)}
+				if _, err := NewHealthRepository(db).RecordHealthResult(ctx, check, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			since := now.Add(-time.Hour)
+			groups, err := db.BlockedDestinations(ctx, BlockedFilters{Since: since, Search: "db.example"}, 25, 0)
+			if err != nil || len(groups) != 1 || groups[0].Attempts != 2 || groups[0].PolicyVersion != "2" {
+				t.Fatalf("grouped results=%+v err=%v", groups, err)
+			}
+			history, err := db.BlockedAttempts(ctx, groups[0], since, 25, 0)
+			if err != nil || len(history) != 2 || history[0].PolicyVersion != "2" || history[1].PolicyVersion != "1" {
+				t.Fatalf("historic evidence=%+v err=%v", history, err)
+			}
+			if count, err := db.BlockedAttemptCount(ctx, since); err != nil || count != 3 {
+				t.Fatalf("aggregation changed evidence: %d %v", count, err)
+			}
+		})
 	}
 }
 

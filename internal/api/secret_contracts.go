@@ -1,8 +1,11 @@
 package api
 
 import (
-	"github.com/company/service-registry/internal/secrets"
+	"maps"
 	"reflect"
+
+	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/storage"
 )
 
 func addSecretContracts(schemas schemaMap, add func(string, string, string, string, string, string, string, bool, bool)) {
@@ -23,12 +26,33 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		schemas[name+"Page"] = objectSchema(schemaMap{"items": arraySchema(schemaRef(name)), "nextPageToken": stringSchema()}, "items", "nextPageToken")
 	}
 	providerInput := schemas["SecretProviderInput"].(schemaMap)["properties"].(schemaMap)
+	providerInput["environmentMappings"].(schemaMap)["description"] = "Explicit Alauda environment IDs and Infisical environment identifiers for this project. Each local ID may appear once."
+	for _, key := range []string{"environmentId", "providerEnvironment", "pathScope"} {
+		providerInput[key].(schemaMap)["deprecated"] = true
+	}
+	for _, key := range []string{"projectId", "providerEnvironment"} {
+		schemas["SecretReferenceInput"].(schemaMap)["properties"].(schemaMap)[key].(schemaMap)["description"] = "Derived from the selected provider and local environment. A supplied value must match."
+	}
 	credentialFields := schemaMap{}
 	for _, field := range []string{"clientId", "clientSecret", "accessToken"} {
 		credentialFields[field] = schemaMap{"type": "string", "writeOnly": true}
 	}
 	providerInput["credentials"] = objectSchema(credentialFields)
-	schemas["CredentialProfiles"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("AuthenticationProfile")), "directProfiles": arraySchema(schemaRef("AuthenticationProfile")), "profiles": arraySchema(schemaRef("AuthenticationProfile")), "status": stringSchema(), "resolutionEnabled": schemaMap{"type": "boolean"}, "capabilities": arraySchema(stringSchema()), "providerCapabilities": dtoSchema(reflect.TypeOf(map[string]secrets.Capabilities{}))}, "items", "profiles", "status", "resolutionEnabled", "capabilities", "providerCapabilities")
+	providerProps := dtoSchema(reflect.TypeOf(providerView{}))["properties"].(schemaMap)
+	for _, property := range providerProps {
+		property.(schemaMap)["readOnly"] = true
+	}
+	maps.Copy(schemas["SecretProvider"].(schemaMap)["properties"].(schemaMap), providerProps)
+	policySchema := dtoSchema(reflect.TypeOf(storage.CredentialPolicy{}))
+	capabilities := dtoSchema(reflect.TypeOf(credentialCapabilities{}))
+	maps.Copy(capabilities["properties"].(schemaMap), policySchema["properties"].(schemaMap))
+	for _, key := range []string{"allowRegistration", "revision"} {
+		capabilities["required"] = append(capabilities["required"].([]string), key)
+	}
+	schemas["CredentialManagement"] = capabilities
+	schemas["CredentialRegistrationPolicy"] = policySchema
+	schemas["RemoveProviderCredentials"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}, "confirmed": schemaMap{"type": "boolean", "enum": []bool{true}}}, "revision", "confirmed")
+	schemas["CredentialProfiles"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("AuthenticationProfile")), "directProfiles": arraySchema(schemaRef("AuthenticationProfile")), "profiles": arraySchema(schemaRef("AuthenticationProfile")), "status": stringSchema(), "resolutionEnabled": schemaMap{"type": "boolean"}, "capabilities": arraySchema(stringSchema()), "providerCapabilities": dtoSchema(reflect.TypeOf(map[string]secrets.Capabilities{})), "credentialManagement": schemaRef("CredentialManagement")}, "items", "profiles", "status", "resolutionEnabled", "capabilities", "providerCapabilities", "credentialManagement")
 	schemas["CredentialChoices"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("CredentialChoice"))}, "items")
 	schemas["CredentialBindingState"] = objectSchema(schemaMap{"binding": schemaRef("CredentialBinding"), "stale": schemaMap{"type": "boolean"}, "choices": arraySchema(schemaRef("CredentialChoice")), "configurationRevision": stringSchema(), "checkUpdatedAt": stringSchema()}, "binding", "stale", "choices", "configurationRevision", "checkUpdatedAt")
 	schemas["SecretTestResult"] = objectSchema(schemaMap{"result": stringSchema()}, "result")
@@ -38,7 +62,11 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 	schemas["SecretUsages"] = objectSchema(schemaMap{"items": arraySchema(stringSchema())}, "items")
 	for _, s := range []struct{ path, name, manage string }{{providersPath, "SecretProvider", "secrets.providers.manage"}, {referencesPath, "SecretReference", "secrets.references.manage"}} {
 		add(s.path, "get", "List registered metadata", "secrets.read", s.name+"Page", "200", "", false, true)
-		add(s.path, "post", "Register metadata", s.manage, s.name, "200", s.name+"Input", false, false)
+		summary := "Register metadata"
+		if s.path == providersPath {
+			summary = "Register a deployment provider or encrypted direct credentials for an approved HTTPS origin"
+		}
+		add(s.path, "post", summary, s.manage, s.name, "200", s.name+"Input", false, false)
 		add(s.path+"/{id}", "put", "Replace metadata at the supplied revision", s.manage, s.name, "200", s.name+"Input", false, false)
 		add(s.path+"/{id}", "delete", "Remove unused metadata", s.manage, s.name, "200", "SecretRevision", false, false)
 		testScope := s.manage
@@ -49,8 +77,11 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		}
 		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, testResult, "200", "SecretRevision", false, false)
 	}
-	add(providersPath+"/profiles", "get", "List deployment profiles and capabilities", "secrets.read", "CredentialProfiles", "200", "", false, false)
-	add(providersPath+"/test", "post", "Verify a proposed provider profile", "secrets.providers.manage", "ProviderConnectionTest", "200", "SecretProviderInput", false, false)
+	add(providersPath+"/profiles", "get", "List deployment profiles and runtime registration capabilities", "secrets.read", "CredentialProfiles", "200", "", false, false)
+	add(providersPath+"/test", "post", "Verify a proposed provider connection", "secrets.providers.manage", "ProviderConnectionTest", "200", "SecretProviderInput", false, false)
+	add(providersPath+"/{id}/credentials", "delete", "Remove credentials from a disabled provider over Core HTTPS", "secrets.providers.manage", "SecretProvider", "200", "RemoveProviderCredentials", false, false)
+	add(credentialManagementPath, "get", "Read credential registration policy and encryption status", "admin", "CredentialManagement", "200", "", false, false)
+	add(credentialManagementPath, "put", "Change credential registration policy over Core HTTPS", "admin", "CredentialManagement", "200", "CredentialRegistrationPolicy", false, false)
 	add(referencesPath+"/{id}/approve", "post", "Approve the current reference and provider revisions", "secrets.bindings.approve", "SecretReference", "200", "SecretRevision", false, false)
 	for _, base := range []string{providersPath, referencesPath} {
 		add(base+"/{id}/usages", "get", "List referencing checks", "secrets.read", "SecretUsages", "200", "", false, false)

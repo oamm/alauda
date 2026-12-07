@@ -58,11 +58,13 @@ type NetworkDecision struct {
 	Source        string           `json:"executionSource"`
 	Connectivity  string           `json:"networkConnectivity"`
 	Message       string           `json:"message"`
+	Trace         []PolicyStage    `json:"trace,omitempty"`
 }
 
 type PolicySnapshot struct {
 	Version               string
 	DeploymentFingerprint string
+	DefaultAction         string
 	Rules                 []NetworkRule
 }
 
@@ -240,6 +242,26 @@ func AgentAddress(host string) bool {
 }
 
 func (e *Executor) EvaluatePolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
+	return e.evaluatePolicy(ctx, c, nil)
+}
+
+// ExplainPolicy performs the same checks as execution's policy evaluator using
+// only the supplied host and the current policy snapshot.
+func (e *Executor) ExplainPolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
+	trace := newPolicyTrace()
+	result, err := e.evaluatePolicy(ctx, c, trace)
+	if err == nil {
+		for i := range trace {
+			if trace[i].Status == "Not reached" {
+				trace[i].Message = "An earlier stage determined the decision or requires additional evidence."
+			}
+		}
+		result.Trace = trace
+	}
+	return result, err
+}
+
+func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace) (NetworkDecision, error) {
 	host, err := normalizeHost(c.Host)
 	if err != nil {
 		return NetworkDecision{}, err
@@ -256,7 +278,17 @@ func (e *Executor) EvaluatePolicy(ctx context.Context, c ConnectionScope) (Netwo
 	if err != nil {
 		return NetworkDecision{}, ErrNetworkPolicyUnavailable
 	}
-	return e.evaluate(c, ip, s, time.Now()), nil
+	if c.Source == "Agent" {
+		trace.set(traceSource, "Passed", "The target meets the Core-side Agent address and protocol requirements.", "")
+	} else {
+		trace.set(traceSource, "Not applicable", "This connection uses Core.", "")
+		trace.set(traceLocal, "Not applicable", "This connection uses Core.", "")
+	}
+	result := e.evaluateConnection(c, ip, s, time.Now(), trace)
+	if c.Source == "Agent" && result.Decision == "Allowed" {
+		trace.set(traceLocal, "Indeterminate", "The assigned agent and its installed executor policy are checked independently during execution.", "")
+	}
+	return result, nil
 }
 
 func (e *Executor) snapshot(ctx context.Context) (PolicySnapshot, error) {
@@ -271,6 +303,10 @@ func (e *Executor) snapshot(ctx context.Context) (PolicySnapshot, error) {
 }
 
 func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, now time.Time) NetworkDecision {
+	return e.evaluateConnection(c, ip, s, now, nil)
+}
+
+func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s PolicySnapshot, now time.Time, trace policyTrace) NetworkDecision {
 	ip = ip.Unmap()
 	d := NetworkDecision{Destination: c.DiagnosticTarget, EnvironmentID: c.EnvironmentID, ServiceID: c.ServiceID, Source: c.Source, Connectivity: "NotTested"}
 	result := func(decision, reason, origin, setting, message string) NetworkDecision {
@@ -279,6 +315,7 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 		return d
 	}
 	protected := func(reason, message string) NetworkDecision {
+		trace.set(traceProtected, "Denied", message, "Protected destinations")
 		out := result("Denied", reason, "System", "built-in destination restrictions", message)
 		out.MatchedRuleID, out.MatchedRuleName = "system:protected", "Protected destinations"
 		return out
@@ -294,7 +331,13 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 			return protected("AddressRangeDenied", "Loopback requires explicit deployment authorization.")
 		}
 	}
+	if ip.IsValid() {
+		trace.set(traceProtected, "Passed", "The supplied address is outside protected ranges.", "")
+	} else {
+		trace.set(traceProtected, "Indeterminate", "Returned addresses must be checked against protected ranges.", "")
+	}
 	if e.invalidPolicy {
+		trace.set(traceDeployment, "Denied", "The deployment policy is invalid.", "")
 		return result("Denied", "PolicyConfigurationError", "Deployment", "health outbound policy", "The deployment policy is invalid.")
 	}
 	if c.Protocol == "dns" {
@@ -311,19 +354,27 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 		return result("Allowed", "ResolverOnly", "System", "", "Only the Core resolver is used.")
 	}
 	if len(e.prefixes) == 0 {
+		trace.set(traceDeployment, "Denied", "No deployment networks authorize outbound connections.", "")
 		return result("Denied", "DeploymentNetworkDenied", "Deployment", "health.allowedNetworks", "The deployment has not authorized outbound destination networks.")
 	}
 	if len(e.ports) > 0 && !e.ports[int(c.Port)] {
+		trace.set(traceDeployment, "Denied", "The port is outside health.allowedPorts.", "Deployment port restriction")
 		out := result("Denied", "PortNotAllowed", "Deployment", "health.allowedPorts", "The port is outside the deployment allowlist.")
 		out.MatchedRuleID, out.MatchedRuleName = "deployment:ports", "Deployment port restriction"
 		return out
 	}
 	if ip.IsValid() && len(e.prefixes) > 0 && !e.inAllowedRange(ip) {
+		trace.set(traceDeployment, "Denied", "The address is outside health.allowedNetworks.", "")
 		reason := "DeploymentNetworkDenied"
 		if e.provider == nil {
 			reason = "NoMatchingAllowRule"
 		}
 		return result("Denied", reason, "Deployment", "health.allowedNetworks", "The address is outside the deployment allowlist.")
+	}
+	if ip.IsValid() {
+		trace.set(traceDeployment, "Passed", "The address and port meet the deployment limits.", "")
+	} else {
+		trace.set(traceDeployment, "Indeterminate", "The port meets the deployment limits. Resolved addresses still need authorization.", "")
 	}
 	decisionFromRule := func(rule NetworkRule, decision, reason string) NetworkDecision {
 		out := result(decision, reason, rule.Origin, "network policies", fmt.Sprintf("%s by an explicit network policy.", decision))
@@ -336,13 +387,20 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 			continue
 		}
 		if rule.Action == "Deny" && rule.matches(c.Host, ip) {
+			trace.set(traceDeny, "Denied", "An active Deny rule matches the connection.", rule.Name)
 			return decisionFromRule(rule, "Denied", "ExplicitDenyRule")
 		}
 		if rule.Action == "Allow" {
 			candidate = candidate || rule.DestinationType != "Hostname" || rule.matches(c.Host, ip)
 		}
 	}
-	if !ip.IsValid() && (candidate || !e.boundaryOnly && len(e.prefixes) > 0) {
+	if ip.IsValid() {
+		trace.set(traceDeny, "Passed", "No active Deny rule matches.", "")
+	} else {
+		trace.set(traceDeny, "Indeterminate", "No active Deny matches the hostname. IP rules depend on DNS results.", "")
+	}
+	defaultAllow := s.DefaultAction == "Allow" && c.Source == "Core" && c.Protocol != "secret-provider-https"
+	if !ip.IsValid() && (candidate || !e.boundaryOnly && len(e.prefixes) > 0 || defaultAllow) {
 		return result("Indeterminate", "ResolutionRequired", "System", "", "The resolved addresses require validation before connecting.")
 	}
 	for _, rule := range s.Rules {
@@ -352,20 +410,33 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 		if rule.DestinationType == "Hostname" && (ip.IsPrivate() || carrierRange.Contains(ip) || !ip.IsGlobalUnicast()) && !e.inAllowedRange(ip) {
 			continue
 		}
+		trace.set(traceAllow, "Passed", "An active Allow rule matches the connection.", rule.Name)
 		return decisionFromRule(rule, "Allowed", "DestinationAllowed")
 	}
+	trace.set(traceAllow, "Not applicable", "No active Allow rule matches.", "")
 	if c.Source != "Agent" && ip.IsValid() && e.inAllowedRange(ip) && !e.boundaryOnly {
 		out := result("Allowed", "DestinationAllowed", "Deployment", "health.allowedNetworks", "The address matches an explicit deployment authorization.")
 		for _, prefix := range e.prefixes {
 			if prefix.Contains(ip) {
 				out.MatchedRuleID = "deployment:" + prefix.String()
 				out.MatchedRuleName = prefix.String()
+				trace.set(traceInherited, "Passed", "The deployment prefix is also an inherited Core authorization.", prefix.String())
 				break
 			}
 		}
 		return out
 	}
-	return result("Denied", "NoMatchingAllowRule", "Default", "health.allowedNetworks", "No active policy allows this destination.")
+	trace.set(traceInherited, "Not applicable", "No inherited deployment authorization applies.", "")
+	if defaultAllow && ip.IsValid() {
+		trace.set(traceDefault, "Passed", "Default allow authorizes this Core destination within the mandatory limits.", "")
+		return result("Allowed", "DefaultAllow", "Default", "default network policy", "The destination is within mandatory limits and no explicit Deny rule matches.")
+	}
+	if c.Source == "Agent" || c.Protocol == "secret-provider-https" {
+		trace.set(traceDefault, "Not applicable", "This source or protocol retains its existing authorization requirements.", "")
+		return result("Denied", "NoMatchingAllowRule", "Default", "network policies", "This connection requires an applicable network authorization.")
+	}
+	trace.set(traceDefault, "Denied", "Default deny requires an applicable Allow rule.", "")
+	return result("Denied", "NoMatchingAllowRule", "Default", "default network policy", "No active policy allows this destination.")
 }
 
 func (e *Executor) DeploymentFingerprint() string { return e.deploymentFingerprint }

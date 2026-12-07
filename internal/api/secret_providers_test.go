@@ -12,7 +12,7 @@ import (
 
 func TestSecretAdministrationRequiresExplicitIdentityAndScope(t *testing.T) {
 	mux := http.NewServeMux()
-	registerSecretAdministration(mux, nil, &health.CredentialRuntime{Profiles: map[string]secrets.Profile{"safe": {ID: "safe", ClientSecretEnv: "ALAUDA_INFISICAL_CANARY_SECRET"}}}, nil, nil, false, nil)
+	registerSecretAdministration(mux, nil, &health.CredentialRuntime{Profiles: map[string]secrets.Profile{"safe": {ID: "safe", ClientSecretEnv: "ALAUDA_INFISICAL_CANARY_SECRET"}}}, nil, nil, false, providerCustody{}, nil)
 	for _, route := range []struct {
 		path, method string
 		scope        auth.Scope

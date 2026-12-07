@@ -164,6 +164,17 @@ func runServer(cmd *cobra.Command, args []string) error {
 		slog.Error("Failed to load config", slog.Any("error", err))
 		return err
 	}
+	if cmd.Flags().Changed("log-level") {
+		cfg.Server.LogLevel, _ = cmd.Flags().GetString("log-level")
+		cfg.OperationalOrigins[config.LogLevelProperty] = "Command line"
+	}
+	level, err := config.ParseLogLevel(cfg.Server.LogLevel)
+	if err != nil {
+		return err
+	}
+	var logLevel slog.LevelVar
+	logLevel.Set(level)
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: &logLevel})))
 
 	// Initialize telemetry
 	tp, err := telemetry.NewTracerProvider(cfg.Telemetry)
@@ -209,6 +220,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	// Create server
 	srv := server.New(db, cfg, webstatic.FileSystem())
+	srv.SetLogLevel(&logLevel)
 
 	// Start server
 	errChan := make(chan error, 1)

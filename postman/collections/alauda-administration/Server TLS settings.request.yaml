@@ -12,6 +12,15 @@ scripts:
         const tls = pm.response.json();
         pm.expect(tls.mode).to.be.oneOf(["disabled", "auto", "manual", "external"]);
         pm.expect(tls.https).to.be.a("boolean");
+        pm.expect(tls.ownership).to.be.oneOf(["deployment", "application"]);
+        pm.expect(tls.runtimeSettings).to.be.a("boolean");
+        if (tls.ownership === "application") {
+          pm.expect(tls.https).to.equal(["auto","manual"].includes(tls.mode));
+          pm.expect(tls.allowedHosts).to.be.a("array").and.not.be.empty;
+          pm.expect(tls.requiredHosts).to.be.a("array").and.not.be.empty;
+        } else {
+          pm.expect(tls.canManageTransport).to.equal(false);
+        }
         pm.expect(tls.connectionProtocol).to.be.oneOf(["http", "https"]);
         if (tls.connectionProtocol === "https") pm.expect(tls.tlsVersion).to.be.oneOf(["TLS 1.2", "TLS 1.3"]);
         else pm.expect(tls).not.to.have.property("tlsVersion");

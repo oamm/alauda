@@ -2,16 +2,29 @@
 
 Core admite tres fuentes complementarias de evidencia. Los checks existentes siguen usando su configuración credentialless. Un check de instancia con objetivo `OperationalHealth` puede utilizar referencias externas aprobadas. Los reportes de aplicaciones mantienen su identidad, caducidad y observaciones independientes.
 
-## Optional Infisical integration
+## Configurar Infisical desde Settings
 
-Alauda inicia con SQLite o PostgreSQL sin configurar Infisical. Abra **Settings → Secret providers**. El formulario muestra las credenciales compatibles del despliegue y explica los perfiles deshabilitados, inválidos o sin credenciales. **Secret references** es un destino separado dentro de Settings. Core carga perfiles y límites al iniciar.
+Alauda inicia con SQLite o PostgreSQL sin configurar Infisical. Abra **Settings → Secret providers → Add provider** y mantenga **Configure credentials**. El alta o reemplazo no requiere un perfil, variables de Infisical, cambios a YAML ni reiniciar Core. La regla de red y el alcance se aplican en caliente.
+
+1. En **Security → Network policies**, autorice el hostname o IP exacto y el puerto con una regla **Allow** de **Secret provider HTTPS**, para el entorno Alauda y el ejecutor **Core**, con **All services**. El destino debe estar dentro de los límites existentes del despliegue. Una política general de Allow no autoriza este tráfico.
+2. Escriba el origen HTTPS autorizado y seleccione **Universal Auth** (Client ID y Client Secret) o **Token Auth** (access token). Introduzca el ID del proyecto y asocie explícitamente cada ID de entorno de Alauda con su identificador de Infisical. Autorice la conexión en cada entorno. Core cifra las credenciales antes de guardarlas y vincula el cifrado al proveedor, origen, método y alcance. **Security → Credential management** muestra el estado de la clave.
+3. Ejecute **Test connection** y guarde. Universal Auth verifica el login. Token Auth verifica conectividad HTTPS sin enviar el token. La lectura de un secreto y su autorización requieren una referencia individual aprobada y un ejecutor compatible. El registro y los tests de conexión están disponibles sin habilitar la resolución de secretos en Core.
+4. En **Secret references**, configure una referencia a un secreto concreto y apruebe su destino. **Test access** y los health checks autenticados siguen sujetos al modo de resolución aislado descrito abajo. Al reemplazar credenciales, vuelva a aprobar las referencias y vincule de nuevo los checks afectados.
+
+## Actualización de proveedores existentes
+
+La migración 041 actualiza los documentos en una transacción en SQLite y PostgreSQL. Conserva los ID, revisiones, credenciales cifradas, verificaciones, aprobaciones y vínculos a checks. Cada asociación conserva su entorno de Alauda. Si el proveedor antiguo delegaba el entorno remoto a las referencias, la migración usa el identificador explícito de esas referencias. Si no hay referencias ni identificador remoto, complete la asociación antes de utilizarla. Si las referencias de un mismo entorno local apuntan a varios entornos remotos, la migración se revierte e identifica al proveedor. Con la versión anterior, separe esas referencias entre proveedores independientes y vuelva a aprobar y vincular los checks afectados antes de reintentar.
+
+El límite de carpeta anterior sigue vigente aunque el formulario ya no lo edite. Los límites de carpeta del perfil de despliegue se comprueban también en cada referencia. La API acepta la asociación antigua de un solo entorno si incluye el identificador remoto. Para modificar un proveedor compartido envíe `environmentMappings`, con `environmentId` y `providerEnvironment` en cada fila. Las referencias pueden omitir `projectId` y `providerEnvironment`: Core los obtiene de la asociación y rechaza los valores incompatibles. Actualice todas las réplicas antes de administrar proveedores compartidos.
+
+## Configuración avanzada de despliegue
 
 ### 1. Requisitos de seguridad
 
-La resolución requiere un Core aislado para pruebas con `server.devMode: true`, `auth.enabled: true` y `secretProviders.enableDevelopmentResolution: true`. Es el mismo requisito para un contenedor y para cualquier otro despliegue. Core en producción no registra adaptadores y tampoco deben suministrársele credenciales de Infisical.
+La resolución requiere un Core aislado para pruebas con `server.devMode: true`, `auth.enabled: true` y `secretProviders.enableDevelopmentResolution: true`. Es el mismo requisito para un contenedor y para cualquier otro despliegue. Core en producción puede guardar y verificar la autenticación de una conexión registrada desde Settings. La lectura de secretos y el uso de esas credenciales en checks permanecen deshabilitados en producción.
 
 - Cree una Machine Identity dedicada a la monitorización. **Universal Auth** usa el Client ID y el Client Secret. **Token Auth** usa un access token emitido para esa identidad. Conceda lectura de los secretos concretos en el proyecto, entorno y rutas necesarios. [Universal Auth de Infisical](https://infisical.com/docs/documentation/platform/identities/universal-auth) · [Token Auth de Infisical](https://infisical.com/docs/documentation/platform/identities/token-auth)
-- Configure el origen HTTPS exacto de Infisical Cloud o de su instalación self-hosted, con el puerto si corresponde. Use un origen sin credenciales, ruta, query ni barra final. Core valida la identidad y la cadena del certificado y rechaza redirecciones. Para una CA privada, incorpórela al almacén de confianza de Core o indique su archivo PEM con `health.tlsRootCAFile`.
+- Configure el origen HTTPS exacto de Infisical Cloud o de su instalación self-hosted, con el puerto si corresponde. Use un origen sin credenciales, ruta, query ni barra final. Core valida la identidad y la cadena del certificado y rechaza redirecciones. Para una CA privada de Infisical, incorpórela al almacén de confianza del proceso Core. `health.tlsRootCAFile` configura los checks del servicio monitorizado.
 - Mantenga el proveedor dentro de los límites de red y puerto del despliegue. En **Security → Network policies**, autorice **Secret provider HTTPS** para el hostname, puerto, entorno Alauda y ejecutor **Core**, con **All services**. Autorice por separado el servicio monitorizado con su protocolo y destino. Los bloqueos del despliegue y las reglas Deny siguen vigentes.
 - **Configure credentials** requiere HTTPS de confianza hasta el listener nativo de Core y una clave de custodia válida. Si utiliza un proxy, configure passthrough TLS o HTTPS verificado entre el proxy y Core. Una solicitud HTTP en Core carece del transporte exigido aunque el navegador use HTTPS.
 
@@ -43,7 +56,7 @@ secretProviders:
 
 Para Token Auth administrado, use `authenticationMethod: TokenAuth` y `accessTokenEnvironmentVariable: ALAUDA_INFISICAL_DEV_ACCESS_TOKEN` en lugar de las dos referencias de Universal Auth. Si configura ambos métodos, utilice un ID distinto para cada perfil. Los nombres de las variables de credenciales comienzan por `ALAUDA_INFISICAL_` y su sufijo contiene de 1 a 80 caracteres entre `A-Z`, `0-9` y `_`.
 
-Para autorizar la entrada directa desde Alauda, declare un perfil con `direct: true` y las cuatro listas de alcance. En este flujo el YAML no contiene referencias a las variables del Client ID, Client Secret ni access token. Indique el certificado y la clave privada mediante rutas accesibles para Core. El ejemplo usa Token Auth. Para Universal Auth, cree un perfil propio con `authenticationMethod: UniversalAuth`.
+Para imponer límites adicionales desde el despliegue, declare una conexión bajo `applicationCredentials.connections` con las cuatro listas de alcance. Estas conexiones y los perfiles heredados con `direct: true` conservan sus restricciones y deshabilitan el alta de orígenes desde Settings fuera de esos límites. Conserve el ID de cada conexión para preservar la política y el acceso a credenciales ya cifradas.
 
 ```yaml
 server:
@@ -54,17 +67,17 @@ auth:
   enabled: true
 secretProviders:
   enableDevelopmentResolution: true
-  authenticationProfiles:
-    - id: infisical-direct-token
-      direct: true
-      type: Infisical
-      authenticationMethod: TokenAuth
-      allowedProviderUrl: https://app.infisical.com
-      allowedEnvironments: ["<alauda-environment-id>"]
-      allowedProjects: ["<infisical-project-id>"]
-      allowedProviderEnvironments: ["<infisical-environment-slug>"]
-      allowedSecretPaths: ["/monitoring"]
+  applicationCredentials:
+    connections:
+      - id: infisical-monitoring
+        allowedProviderUrl: https://app.infisical.com
+        allowedEnvironments: ["<alauda-environment-id>"]
+        allowedProjects: ["<infisical-project-id>"]
+        allowedProviderEnvironments: ["<infisical-environment-slug>"]
+        allowedSecretPaths: ["/monitoring"]
 ```
+
+**Security → Credential management** muestra la política efectiva. La opción de registro inicia habilitada cuando se cumplen el alcance, HTTPS y custodia. `applicationCredentials.allowRegistration: false` impone una prohibición de despliegue. El control en Security puede restringir registro y reemplazo en caliente. Ambos controles conservan el uso de credenciales existentes dentro de los límites vigentes. La configuración de conexiones y archivos de claves se lee al iniciar Core. El alta y el reemplazo que usan una conexión autorizada se aplican sin reinicio.
 
 ### 3. Variables de entorno
 
@@ -76,9 +89,15 @@ Suministre los valores al proceso Core mediante el mecanismo protegido de su des
 | `ALAUDA_INFISICAL_DEV_CLIENT_ID` | Client ID emitido por Universal Auth, como valor individual. | Tratar como credencial | Obligatoria para el ejemplo de Universal Auth administrado. |
 | `ALAUDA_INFISICAL_DEV_CLIENT_SECRET` | Client Secret emitido por Universal Auth. | Secreto | Obligatoria para el ejemplo de Universal Auth administrado. |
 | `ALAUDA_INFISICAL_DEV_ACCESS_TOKEN` | Token de la Machine Identity emitido por Infisical, sin espacios ni saltos de línea. | Secreto | Obligatoria para el ejemplo de Token Auth administrado. |
-| `ALAUDA_INFISICAL_CUSTODY_KEY` | Clave aleatoria de 32 bytes, codificada en Base64 estándar. | Clave de cifrado | Obligatoria para **Configure credentials**. Un valor ausente o inválido inhabilita este flujo. |
+| `ALAUDA_INFISICAL_CUSTODY_KEY` | Clave aleatoria de 32 bytes, codificada en Base64 estándar. | Clave de cifrado | Fuente opcional heredada; se usa si no hay `applicationCredentials.keyFile`. Un valor inválido bloquea la custodia. |
 
 Proteja los valores de las credenciales y la clave de custodia. Manténgalos fuera del YAML, repositorio, historial de comandos, logs y backups de la base de datos. En Docker, restrinja el acceso al daemon y a los metadatos del contenedor. La clave de custodia protege las credenciales de la Machine Identity con AES-256-GCM. Conserve una copia protegida de la clave por separado. La restauración requiere la clave original y la autorización de despliegue compatible. Core puede descifrar las credenciales si tiene acceso a la clave. Los valores recuperados de los secretos monitorizados no se guardan en la base.
+
+#### Encryption key files
+
+Core prefers `secretProviders.applicationCredentials.keyFile`, then the legacy environment key, then an automatically managed key. An invalid higher-priority source blocks custody. Supply a deployment-managed key as a single standard Base64 value encoding 32 cryptographically random bytes. A protected file mount can persist across image upgrades and can be read-only. On Unix use mode `0400` or `0600`, or `0440` with a dedicated group. On Windows restrict ACL access to the Core account, SYSTEM and Administrators. Use a different key from the Agent CA custody key.
+
+Automatic custody uses `applicationCredentials.automaticKeyFile` or `security/infisical-custody.key` next to the configured Core data path. With the default Docker data volume this is `/data/security/infisical-custody.key`. Preserve that volume even when PostgreSQL holds the database. The database stores a safe identifier to detect a replaced or missing automatic key. Core initializes a key only when native HTTPS and the registration policy permit it and no prior key or encrypted records exist. All replicas sharing one database need the same primary and previous keys. Use a deployment-managed key supplied identically to every replica for that setup.
 
 ### 4. Aplicar la configuración
 
@@ -89,11 +108,15 @@ Core carga los perfiles, los límites, TLS y la clave de custodia al iniciar. Ap
 1. Actualice el YAML de Alauda en el montaje existente. Si incorpora un montaje, apunte `REGISTRY_CONFIG` a la ruta interna y use acceso de solo lectura para el YAML y los archivos TLS.
 2. Si solo cambió el contenido del YAML montado, reinicie el contenedor existente. Si cambian las variables, los montajes u otras opciones del contenedor, recréelo con la misma imagen publicada y la configuración existente. Un reinicio reutiliza las variables con las que se creó el contenedor. [Docker container restart](https://docs.docker.com/reference/cli/docker/container/restart/) · [Docker container run](https://docs.docker.com/reference/cli/docker/container/run/)
 3. Antes de recrear, haga un respaldo y preserve cualquier dato que resida solo en la capa escribible del contenedor. Vuelva a conectar el mismo volumen o bind mount de datos, o la misma base externa, y conserve redes, puertos, política de reinicio y demás opciones. La imagen oficial usa `/data` para SQLite por defecto.
-4. Si habilita TLS nativo en Core, actualice clientes, proxy y comprobaciones de salud para utilizar el HTTPS de confianza. El health check predeterminado de la imagen consulta `/healthz` por HTTP y requiere un ajuste en ese caso.
+4. Si habilita TLS nativo en Core, actualice clientes, proxy y comprobaciones de salud externas para utilizar HTTPS de confianza. Monte el key file de solo lectura para custodia administrada por el despliegue, o conserve el volumen persistente de Core para custodia automática. [TLS del servidor](SERVER_TLS.md)
 
 #### Docker Compose
 
 Actualice el YAML montado y las variables protegidas del servicio Core en su configuración Compose existente. Reinicie el servicio si solo cambió el contenido del YAML. Si cambian variables o propiedades del contenedor, ejecute `docker compose up -d --no-deps --no-build <servicio-core>` desde su proyecto habitual y sustituya `<servicio-core>` por el nombre del servicio. Conserve la imagen publicada, los volúmenes, las redes y los puertos del despliegue. [Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up/)
+
+#### Kubernetes
+
+Mount the YAML and a Kubernetes Secret volume in the existing Core workload. Point `applicationCredentials.keyFile` at the projected file. Choose `defaultMode: 0400` when the Core account owns the file or `0440` with a dedicated readable group. Keep the key accessible only to the Core workload. Roll out all replicas with the same key settings after a custody change. With ingress termination, use verified TLS upstream or TLS passthrough so Core receives HTTPS. Keep the existing database or persistent volume.
 
 #### Otros despliegues
 
@@ -101,16 +124,22 @@ Actualice el YAML y el entorno con su gestor actual y reinicie el proceso Core p
 
 ### 5. Registrar y verificar el proveedor
 
-1. Abra **Settings → Secret providers → Add provider**. Para **Use deployment credentials**, seleccione el perfil cargado. Para **Configure credentials**, elija el método autorizado e ingrese el Client ID y Client Secret o el access token en el formulario HTTPS. Seleccione el proyecto, entorno y ruta aprobados.
+1. Abra **Settings → Secret providers → Add provider**. Para **Use deployment credentials**, seleccione el perfil cargado. Para **Configure credentials**, elija el método autorizado e ingrese el Client ID y Client Secret o el access token en el formulario HTTPS. Seleccione el proyecto y sus asociaciones de entornos.
 2. Ejecute **Test connection** y guarde el proveedor. Universal Auth verifica el login sin leer secretos. Token Auth verifica HTTPS con `GET /api/status` sin enviar el token. La autenticación y el acceso de ese token se comprueban con una referencia individual aprobada.
 3. En **Secret references**, guarde la referencia al secreto individual, haga aprobar el binding del destino y ejecute **Test access**. Solo después asigne las referencias al check. El adaptador lee por nombre y deshabilita imports y expansión de referencias. [Login de Universal Auth](https://infisical.com/docs/api-reference/endpoints/universal-auth/login) · [Lectura individual](https://infisical.com/docs/api-reference/endpoints/secrets/read)
 
-Registrar el proveedor, reemplazar credenciales directas, aprobar bindings y cambiar referencias son operaciones en caliente. Un cambio de método, origen o alcance exige credenciales nuevas. Una edición sin reemplazo conserva el cifrado existente. Cambiar la revisión del proveedor requiere volver a aprobar los bindings afectados. Reemplace manualmente los tokens vencidos o revocados. Cambiar la clave de custodia no vuelve a cifrar registros existentes. Si pierde la clave original, suministre una nueva y reemplace las credenciales desde Alauda.
+Registrar el proveedor, reemplazar credenciales directas, aprobar bindings y cambiar referencias son operaciones en caliente. Un cambio de método, origen o alcance exige credenciales nuevas. Una edición sin reemplazo conserva el cifrado existente. Cambiar la revisión del proveedor requiere volver a aprobar los bindings afectados. Reemplace manualmente los tokens vencidos o revocados. Para retirar credenciales, deshabilite el proveedor y confirme **Remove credentials**, o cambie a un perfil de despliegue válido. Las referencias y los checks se conservan.
+
+### Key backup, recovery and rotation
+
+Back up the key separately from the database. Protect the backup and record the corresponding key version and trusted connection configuration. A disk snapshot of the entire Core volume may also contain the automatic key. Treat it as a key backup. Restoring a database without its original key preserves ciphertext and reports **Recovery required**, while unrelated registry operations remain available. Restore the matching key and restart Core, or provision a new `keyFile` explicitly and replace the affected credentials using their authorized scopes. If compromise is suspected, revoke the old Machine Identity credentials in Infisical as well. Encryption at rest cannot protect credentials from a compromised Core with access to the key.
+
+Use a maintenance window for key rotation. Stop or quiesce every Core sharing the database and take a protected database backup and separate backups of both keys. Provision the new protected file as `keyFile` and the original protected file as `previousKeyFile`. Start Core with the same two files on every replica and confirm the key version in Security. Replace each stored credential through its normal verification and replacement workflow. Reapprove affected references and verify representative checks. The previous key remains eligible for reads while records are migrated. If interrupted, resume with the same two keys and use **Key rotation** to identify whether previous-key records remain. Keep both keys until that count and the unavailable count are zero. Remove the previous key from deployed configuration and restart Core. Retain the matching protected backups for the recovery period. When rolling back after any writes under the new key, keep both keys or restore the matching database backup. Online key rotation is unavailable.
 
 ## Ejemplo de Redis con TLS
 
-1. En **Settings → Secret Providers → Providers**, registre la conexión con el perfil del despliegue. Especifique el proyecto, el entorno de Infisical, la carpeta y el entorno de Alauda. La URL se hereda del perfil. **Test connection** valida Universal Auth y registra las etapas verificadas. El alcance de lectura queda sin verificar hasta una prueba explícita de una referencia aprobada. El estado de verificación en la tabla caduca tras cinco minutos.
-2. En **Secret references**, cree una referencia de tipo **credential** al password del usuario de monitorización. Seleccione el mismo proyecto, el entorno de Infisical, por ejemplo `dev`, la carpeta `/monitoring/redis` y el nombre `REDIS_MONITOR_PASSWORD`.
+1. En **Settings → Secret providers**, registre la conexión con el perfil del despliegue. Especifique el proyecto y asocie el entorno de Alauda con el identificador de Infisical. La URL se hereda del perfil. **Test connection** valida Universal Auth y registra las etapas verificadas. El alcance de lectura queda sin verificar hasta una prueba explícita de una referencia aprobada. El estado de verificación en la tabla caduca tras cinco minutos.
+2. En **Secret references**, cree una referencia de tipo **credential** al password del usuario de monitorización. Seleccione el proveedor y el entorno de Alauda asociado a `dev`. Introduzca la carpeta `/monitoring/redis` y el nombre `REDIS_MONITOR_PASSWORD`.
 3. Seleccione el servicio Alauda, **Redis · AUTH and PING**, el hostname exacto y el puerto del listener TLS. Si Redis utiliza un usuario ACL específico, registre otra referencia de tipo **username** para el mismo destino.
 4. Un administrador con `secrets.bindings.approve` revisa los datos y selecciona **Approve destination binding** para cada referencia. **Test access** comprueba la lectura de una referencia aprobada y devuelve un código de resultado.
 5. En un Health Check de **instancia**, seleccione **Redis**, el endpoint registrado, **Verified TLS**, **Operational health** y **External secret provider**. Seleccione las referencias aprobadas. **Test check** utiliza el borrador y **Save changes** vincula la configuración persistente. Durante el guardado, una configuración externa sin vinculación válida queda bloqueada.
@@ -146,6 +175,8 @@ Todas las rutas de gestión utilizan el prefijo `/api/v1/settings`. Requieren id
 | GET /secret-providers, GET /secret-references | Listados paginados de metadatos, secrets.read |
 | POST /secret-providers, PUT o DELETE /secret-providers/{id} | Alta, cambio o baja con revisión, secrets.providers.manage |
 | POST /secret-providers/test, POST /secret-providers/{id}/test | Login de Universal Auth o conectividad HTTPS para Token Auth, con diagnóstico por etapa, secrets.providers.manage |
+| DELETE /secret-providers/{id}/credentials | Elimina credenciales de un proveedor deshabilitado con revisión y confirmación explícita por HTTPS, secrets.providers.manage |
+| GET, PUT /api/v1/security/credential-management | Consulta del estado de cifrado y cambio de política de registro con revisión por HTTPS, admin |
 | POST /secret-references, PUT o DELETE /secret-references/{id} | Alta, cambio o baja con revisión, secrets.references.manage |
 | POST /secret-references/{id}/approve | Aprueba la revisión persistida y su destino, secrets.bindings.approve |
 | POST /secret-references/{id}/test | Lectura autorizada de prueba con respuesta sanitizada, secrets.references.manage y secrets.use |
@@ -161,5 +192,7 @@ Los checks guardan `metadata.authenticationMode` con `None` implícito para los 
 ## Persistencia y operación
 
 La migración aditiva `034_external_secret_providers.sql` crea `secret_providers`, `secret_references` y `health_secret_bindings`. El entorno de Infisical del proveedor se guarda como metadato opcional en el JSON existente. Las conexiones anteriores conservan el entorno autorizado de cada referencia hasta que se acote el proveedor. Las claves foráneas protegen las dependencias. Los índices cubren el proveedor, el ámbito servicio/entorno y el uso de referencias. Las definiciones, autorizaciones, revisiones, verificaciones y atribución administrativa son metadatos. Los resultados siguen la retención de Health y la evidencia de acceso sigue la auditoría protegida. La migración conserva todos los checks y sus resultados. Instalarla con cero perfiles mantiene el monitoreo credentialless.
+
+Migration `038_provider_credential_policy.sql` adds registration policy and the automatic key marker to existing application settings. It preserves provider IDs, credential ciphertext, references, and audit history on SQLite and PostgreSQL. Application-managed responses return fixed **Configured** markers and safe timestamps and revisions. The API has no retrieval operation for provider credentials.
 
 En caso de `SecretBindingRevisionMismatch`, actualice los detalles de proveedor y referencia, revise el destino, apruebe y guarde de nuevo. Para `AuthenticationProfileUnavailable`, compruebe que todas las réplicas carguen el mismo perfil y que el proceso reciba las credenciales externas que requiere el método o la clave de custodia en el flujo directo. En `SecretAccessDenied` revise por separado RBAC, las políticas de salida y el acceso de la Machine Identity al proyecto, entorno y carpeta. Para incidentes TLS, compruebe SAN, caducidad, SNI y CA de confianza en el ejecutor.

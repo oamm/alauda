@@ -91,12 +91,6 @@
 .admin-table {
   font-size: 13px;
 }
-.secret-providers .admin-table {
-  min-inline-size: 980px;
-}
-.secret-providers .admin-table td {
-  overflow-wrap: normal;
-}
 .admin-table th {
   height: 34px;
   white-space: nowrap;
@@ -322,7 +316,45 @@ body:has(.admin-policy-modal, .admin-retention-modal)
   .os-scrollbar {
   visibility: hidden;
 }
+.credential-management-rows {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  margin: 0;
+}
 
+.credential-management-rows > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
+
+.credential-management-rows > div + div {
+  border-block-start: 1px solid var(--border);
+}
+
+.credential-management-rows dt {
+  font-weight: 600;
+}
+
+.credential-management-rows small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.credential-management-rows dd {
+  margin: 0;
+  text-align: end;
+}
+
+.credential-policy-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .server-transport-modes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));

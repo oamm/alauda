@@ -1,0 +1,465 @@
+/* The page adapts to the space left by both navigation columns. */
+.network-policies {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+  container-type: inline-size;
+}
+.network-panel {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  padding: var(--space-card);
+}
+.network-panel-heading,
+.network-table-footer,
+.network-filter-chips,
+.network-filter-actions,
+.network-confirmation,
+.network-decision {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.network-panel-heading,
+.network-table-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.network-panel-heading {
+  margin-bottom: var(--space-4);
+}
+.network-panel-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.network-panel-heading p,
+.network-config-rows p,
+.network-empty p,
+.network-boundary-note p {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin: 2px 0 0;
+}
+.network-count,
+.network-table-footer,
+.network-unsaved {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.network-policies .admin-metrics {
+  gap: var(--space-4);
+}
+.network-policies .admin-metrics[data-count="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.network-policies .admin-metric {
+  height: auto;
+  min-height: 98px;
+  padding: var(--space-4);
+}
+.network-policies .admin-metric strong {
+  font-size: 23px;
+  line-height: 1.25;
+}
+.network-config-rows {
+  border-top: 1px solid var(--border);
+}
+.network-config-rows > div {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 72px;
+  padding: var(--space-3) 0;
+  font-size: 13px;
+}
+.network-config-rows > div + div {
+  border-top: 1px solid var(--border);
+}
+.network-config-rows > div:last-child {
+  padding-bottom: 0;
+}
+.network-config-rows h3 {
+  margin: 0 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.network-setting-icon {
+  display: grid;
+  place-items: center;
+  height: 38px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  border-radius: var(--radius-panel);
+}
+.network-config-rows strong {
+  font-weight: 500;
+}
+:is(.network-policies, .network-default-dialog) [data-tone="warning"] {
+  color: var(--warning-text);
+}
+:is(.network-policies, .network-default-dialog) [data-tone="success"] {
+  color: var(--success-text);
+}
+.network-default-dialog [data-tone="danger"] {
+  color: var(--danger-text);
+}
+.network-code-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.network-code-list code {
+  overflow-wrap: anywhere;
+}
+.network-toolbar {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(145px, 0.52fr) minmax(
+      110px,
+      0.34fr
+    ) auto;
+  gap: var(--space-3);
+  align-items: end;
+  margin-bottom: var(--space-4);
+}
+.network-toolbar > *,
+.network-filter-popover > * {
+  min-width: 0;
+}
+.network-toolbar :is(button, input, select),
+.network-filter-popover :is(select, button) {
+  min-height: 36px;
+}
+.network-filter-popover.alauda-options {
+  width: min(320px, calc(100vw - 24px));
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.network-filter-actions {
+  justify-content: space-between;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+.network-filter-chips {
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+.network-policies .admin-table td {
+  height: 52px;
+}
+.network-policies .admin-table :is(th, td):last-child {
+  text-align: end;
+}
+.network-rule-name {
+  display: grid;
+  gap: 2px;
+  min-width: 132px;
+  max-width: 28rem;
+  overflow-wrap: anywhere;
+}
+.network-rule-name strong {
+  font-weight: 600;
+}
+.network-rule-name :is(code, small) {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.network-table-footer {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+.network-table-footer small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.network-table-footer .admin-pagination {
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+.network-table-footer .admin-pagination label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.network-table-footer .alauda-field {
+  width: auto;
+  white-space: nowrap;
+}
+.network-table-footer .alauda-field > span:first-child {
+  flex: none;
+}
+.network-table-footer select {
+  min-width: 4.5rem;
+  width: auto;
+}
+.network-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  min-height: 112px;
+  text-align: center;
+  border-top: 1px solid var(--border);
+}
+.network-empty svg {
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.network-empty strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.alauda-dialog.network-evaluator-dialog[data-size="lg"] {
+  width: min(1040px, 94vw);
+  max-width: 94vw;
+}
+.alauda-dialog.network-config-dialog[data-size="lg"] {
+  width: min(720px, 94vw);
+  max-width: 94vw;
+}
+.network-evaluator-dialog .admin-evaluator {
+  grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+  gap: 20px;
+  align-items: start;
+}
+.network-evaluator-dialog .admin-evaluator > section {
+  border: 0;
+  padding: 0;
+}
+.network-evaluator-dialog .admin-evaluator > section + section {
+  border-inline-start: 1px solid var(--border);
+  border-radius: 0;
+  padding-inline-start: 20px;
+}
+.network-policy-trace {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.network-policy-trace li {
+  padding: 8px 0;
+  border-block-end: 1px solid var(--border);
+}
+
+.network-policy-trace li > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.network-policy-trace p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.network-recommendation h4,
+.network-evaluator-dialog h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.network-mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+}
+.network-default-dialog .network-mode-options .network-mode-card {
+  position: relative;
+  display: grid;
+  align-items: start;
+  align-content: start;
+  gap: 8px;
+  padding: var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-panel);
+  cursor: pointer;
+}
+.network-mode-card:hover {
+  background: var(--surface-hover);
+}
+.network-mode-card:has(:checked) {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.network-mode-card:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.network-mode-card input[type="radio"] {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.network-mode-card span {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.network-mode-card strong {
+  display: block;
+  font-size: 15px;
+  color: var(--text);
+  margin-bottom: 3px;
+}
+.network-mode-card small {
+  color: var(--text-secondary);
+  margin-top: 6px;
+}
+.network-mode-icon {
+  color: var(--text-secondary);
+}
+.network-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 13px;
+}
+.network-preview-table caption {
+  text-align: start;
+  font-size: 15px;
+  font-weight: 600;
+  padding-bottom: 8px;
+}
+.network-preview-table :is(th, td) {
+  text-align: start;
+  border-bottom: 1px solid var(--border);
+  padding: 7px 10px;
+}
+.network-preview-table thead {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.network-preview-table th[scope="row"] {
+  font-weight: 400;
+}
+.network-decision svg,
+.network-boundary-note svg {
+  flex: none;
+}
+.network-boundary-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--surface-muted);
+  border-radius: var(--radius-panel);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.network-boundary-note svg {
+  margin-top: 2px;
+}
+.network-unsaved {
+  margin-inline-end: auto;
+}
+.network-default-dialog .alauda-dialog-footer {
+  flex-wrap: wrap;
+}
+.network-default-dialog .alauda-dialog-body {
+  gap: var(--space-4);
+}
+@container (max-width:920px) {
+  .network-policies .admin-metrics[data-count="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:760px) {
+  .network-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .network-toolbar > button {
+    justify-self: start;
+  }
+}
+@container (max-width:470px) {
+  .network-policies .admin-metrics[data-count="4"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .network-panel {
+    padding: var(--space-4);
+  }
+  .network-config-rows > div {
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+  .network-config-rows > div > :last-child:not(:nth-child(2)) {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .network-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .network-table-footer .admin-pagination {
+    justify-content: start;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 760px) {
+  .network-evaluator-dialog .admin-evaluator {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .network-evaluator-dialog .admin-evaluator > section + section {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+    padding-inline-start: 0;
+    padding-block-start: 16px;
+  }
+}
+@media (max-width: 540px) {
+  .network-mode-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .network-default-dialog .alauda-dialog-body {
+    padding: var(--space-4);
+  }
+}
+
+.network-deployment-details .admin-details,
+.network-rule-details .admin-details {
+  margin: 0;
+}
+.network-deployment-details .admin-details > div,
+.network-rule-details .admin-details > div {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.network-deployment-details h3 {
+  margin: 0 0 8px;
+}
+.network-deployment-guidance {
+  background: var(--surface-muted);
+  padding: 12px 16px;
+  border-radius: var(--radius-panel);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.admin-policy-modal .admin-editor-config h3:not(:first-child) {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 16px;
+}
+.admin-policy-modal .admin-editor-preview {
+  align-content: start;
+}
+.admin-policy-modal .alauda-dialog-footer {
+  align-items: center;
+  row-gap: 8px;
+}

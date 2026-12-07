@@ -39,8 +39,18 @@ func NewIngress(mode, baseURL string, trustedProxies []string) (Ingress, error) 
 	if mode != External {
 		return ingress, nil
 	}
-	if ingress.origin == "" || len(trustedProxies) == 0 || len(trustedProxies) > 64 {
-		return ingress, errors.New("external TLS requires server.publicBaseURL and 1 to 64 server.trustedProxies addresses or CIDRs")
+	if ingress.origin == "" {
+		return ingress, errors.New("external TLS requires an HTTPS public endpoint")
+	}
+	var err error
+	ingress.proxies, err = parseTrustedProxies(trustedProxies)
+	return ingress, err
+}
+
+func parseTrustedProxies(trustedProxies []string) ([]netip.Prefix, error) {
+	var proxies []netip.Prefix
+	if len(trustedProxies) == 0 || len(trustedProxies) > 64 {
+		return nil, errors.New("external TLS requires 1 to 64 server.trustedProxies addresses or CIDRs")
 	}
 	for _, candidate := range trustedProxies {
 		value := strings.TrimSpace(candidate)
@@ -48,17 +58,17 @@ func NewIngress(mode, baseURL string, trustedProxies []string) (Ingress, error) 
 		if err != nil {
 			ip, parseErr := netip.ParseAddr(value)
 			if parseErr != nil || ip.Zone() != "" {
-				return Ingress{}, errors.New("server.trustedProxies must contain valid proxy IP addresses or CIDRs")
+				return nil, errors.New("server.trustedProxies must contain valid proxy IP addresses or CIDRs")
 			}
 			ip = ip.Unmap()
 			prefix = netip.PrefixFrom(ip, ip.BitLen())
 		}
 		if prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix.Addr().IsUnspecified() || prefix.Addr().IsMulticast() {
-			return Ingress{}, errors.New("server.trustedProxies must name specific proxy addresses or networks")
+			return nil, errors.New("server.trustedProxies must name specific proxy addresses or networks")
 		}
-		ingress.proxies = append(ingress.proxies, prefix.Masked())
+		proxies = append(proxies, prefix.Masked())
 	}
-	return ingress, nil
+	return proxies, nil
 }
 
 func canonicalAuthority(u *url.URL, scheme string) (string, bool) {

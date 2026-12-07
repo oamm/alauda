@@ -32,7 +32,7 @@ export type DeploymentProfile = {
 
 const reasons: Record<string, string> = {
   CustodyUnavailable:
-    "Direct configuration requires native Core HTTPS and a valid deployment custody key.",
+    "Restore the original encryption key or configure a protected key file.",
   SecureTransportRequired:
     "Use a trusted HTTPS connection that reaches Core over TLS to configure credentials.",
   CoreResolutionDisabled:
@@ -88,14 +88,9 @@ const profileExamples = {
     method: "TokenAuth",
     direct: false,
   },
-  directUniversal: {
-    label: "Configure credentials / Universal Auth",
-    method: "UniversalAuth",
-    direct: true,
-  },
-  directToken: {
-    label: "Configure credentials / Token Auth",
-    method: "TokenAuth",
+  application: {
+    label: "Configure credentials in Alauda",
+    method: "",
     direct: true,
   },
 } as const;
@@ -116,14 +111,29 @@ function profileYAML({
         '  tlsKey: "<core-private-key-path>"',
       ]
     : [];
-  const profileCredentials = direct
-    ? ["      direct: true"]
-    : method === "TokenAuth"
+  const profileCredentials =
+    method === "TokenAuth"
       ? ["      accessTokenEnvironmentVariable: " + accessToken]
       : [
           "      clientIdEnvironmentVariable: " + clientId,
           "      clientSecretEnvironmentVariable: " + clientSecret,
         ];
+  const declaration = direct
+    ? [
+        "  applicationCredentials:",
+        "    connections:",
+        "      - id: infisical-monitoring",
+        "        allowedProviderUrl: https://app.infisical.com",
+      ]
+    : [
+        "  authenticationProfiles:",
+        "    - id: infisical-monitoring",
+        "      type: Infisical",
+        "      authenticationMethod: " + method,
+        "      allowedProviderUrl: https://app.infisical.com",
+        ...profileCredentials,
+      ];
+  const indentation = direct ? "        " : "      ";
   return [
     "server:",
     "  devMode: true",
@@ -132,22 +142,20 @@ function profileYAML({
     "  enabled: true",
     "secretProviders:",
     "  enableDevelopmentResolution: true",
-    "  authenticationProfiles:",
-    "    - id: infisical-monitoring",
-    "      type: Infisical",
-    "      authenticationMethod: " + method,
-    "      allowedProviderUrl: https://app.infisical.com",
-    ...profileCredentials,
-    '      allowedEnvironments: ["<alauda-environment-id>"]',
-    '      allowedProjects: ["<infisical-project-id>"]',
-    '      allowedProviderEnvironments: ["<infisical-environment-slug>"]',
-    '      allowedSecretPaths: ["/monitoring"]',
+    ...declaration,
+    ...[
+      'allowedEnvironments: ["<alauda-environment-id>"]',
+      'allowedProjects: ["<infisical-project-id>"]',
+      'allowedProviderEnvironments: ["<infisical-environment-slug>"]',
+      'allowedSecretPaths: ["/monitoring"]',
+    ].map((line) => indentation + line),
   ].join("\n");
 }
 
 const deploymentOptions = {
   standalone: "Docker standalone",
   compose: "Docker Compose",
+  kubernetes: "Kubernetes",
   other: "Other deployments",
 } as const;
 
@@ -178,7 +186,8 @@ export function ProviderSetupGuide({ close }: { close: () => void }) {
     >
       <DialogContent
         size="lg"
-        className="secret-provider-dialog secret-provider-guide"
+        placement="right"
+        className="secret-provider-guide"
         dismissDirty={false}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -191,26 +200,26 @@ export function ProviderSetupGuide({ close }: { close: () => void }) {
             guide
           </DialogTitle>
           <DialogDescription>
-            Configure Infisical for an existing Alauda Core deployment.
+            Register an Infisical connection from Settings.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="secret-guide-body">
           <section className="secret-section">
             <h3 ref={firstHeading} tabIndex={-1}>
-              1. Security prerequisites
+              1. Configure credentials in Alauda
             </h3>
             <p>
-              Secret resolution is available only on authenticated Core in
-              development mode. Use an isolated deployment and a dedicated
-              Infisical Machine Identity with read access limited to the
-              project, environment, and paths you need.
+              In Settings / Secret providers, select Add secret provider and
+              leave Configure credentials selected. Choose Universal Auth for a
+              Machine Identity client ID and secret, or Token Auth for an access
+              token.
             </p>
             <ul className="secret-guide-list">
               <li>
                 Use the exact Infisical HTTPS origin, including the port if
                 needed. Core verifies the certificate and hostname and rejects
-                redirects. For a private CA, configure{" "}
-                <code>health.tlsRootCAFile</code> in Core.
+                redirects. For a private Infisical CA, provision trust in the
+                Core process trust store.
               </li>
               <li>
                 Keep the provider within the deployment network and port limits.
@@ -228,204 +237,217 @@ export function ProviderSetupGuide({ close }: { close: () => void }) {
             </ul>
           </section>
           <section className="secret-section">
-            <div className="admin-heading secret-guide-heading">
-              <h3>2. Core configuration</h3>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void copyYAML()}
-              >
-                Copy profile YAML
-              </Button>
-            </div>
+            <h3>2. Set the access scope and verify</h3>
             <p>
-              Merge the settings into the YAML Core already loads via{" "}
-              <code>--config</code> or <code>REGISTRY_CONFIG</code>. Append the
-              profile to the existing list and give it a unique ID. Replace the
-              placeholders and confirm the origin and secret path.
+              Enter the approved HTTPS origin and Infisical project. Map each authorized
+              Alauda environment to its Infisical identifier. Set the folder and key on each secret reference. Alauda encrypts provider credentials
+              before saving and keeps its key separately on persistent storage.
+              Saved credentials cannot be retrieved.
             </p>
-            <FormField
-              label="Credential profile"
-              className="secret-guide-choice"
-            >
-              <Select
-                value={profile}
-                onChange={(event) => {
-                  setProfile(event.target.value as ProfileExample);
-                  setNotice("");
-                }}
-              >
-                {Object.entries(profileExamples).map(([value, { label }]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            <pre className="secret-code">
-              <code>{yaml}</code>
-            </pre>
             <p>
-              The four scope lists limit the permitted projects, environments,
-              and paths. All four are required for <code>direct: true</code>.
-              The Alauda environment ID and the Infisical environment slug
-              identify different environments.
+              Test connection verifies the Machine Identity login for Universal
+              Auth. Token Auth checks HTTPS without sending the token. A
+              successful connection test does not verify access to a secret.
             </p>
           </section>
           <section className="secret-section">
-            <h3>3. Environment variables</h3>
+            <h3>3. Register an approved secret reference</h3>
             <p>
-              Supply sensitive values through your deployment's protected
-              environment. Use the names referenced by your profiles. Keep their
-              values out of YAML, commands, and logs.
+              Add an individual reference under Secret references and have its
+              destination binding approved. Test access and authenticated health
+              checks use the existing isolated development resolution mode.
+              Registration and replacement take effect immediately.
             </p>
-            <dl className="secret-guide-variables">
-              <div>
-                <dt>
-                  <code>REGISTRY_CONFIG</code>
-                </dt>
-                <dd>
-                  Optional, non-sensitive path to the YAML as seen by Core. Omit
-                  it when <code>--config</code> already selects the file.
-                </dd>
+          </section>
+          <details className="secret-section">
+            <summary>Advanced deployment configuration</summary>
+            <section className="secret-section">
+              <div className="admin-heading secret-guide-heading">
+                <h3>Core configuration</h3>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyYAML()}
+                >
+                  Copy profile YAML
+                </Button>
               </div>
-              {example.direct ? (
+              <p>
+                Merge the settings into the YAML Core already loads via{" "}
+                <code>--config</code> or <code>REGISTRY_CONFIG</code>. Append
+                the connection or profile to the existing list and give it a
+                unique ID. Replace the placeholders and confirm the origin and
+                secret path.
+              </p>
+              <FormField
+                label="Credential setup"
+                className="secret-guide-choice"
+              >
+                <Select
+                  value={profile}
+                  onChange={(event) => {
+                    setProfile(event.target.value as ProfileExample);
+                    setNotice("");
+                  }}
+                >
+                  {Object.entries(profileExamples).map(([value, { label }]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              <pre className="secret-code">
+                <code>{yaml}</code>
+              </pre>
+              <p>
+                The four scope lists limit the permitted projects, environments,
+                and paths. All four are required when authorizing direct
+                credentials through a deployment connection. The Alauda
+                environment ID and the Infisical environment slug identify
+                different environments.
+              </p>
+            </section>
+            <section className="secret-section">
+              <h3>Environment variables</h3>
+              <p>
+                {example.direct
+                  ? "Application-managed registration uses a protected, persistent key and needs no provider-specific environment variables."
+                  : "Supply credential variables through your deployment's protected environment. Keep their values out of YAML, commands, and logs."}
+              </p>
+              <dl className="secret-guide-variables">
                 <div>
                   <dt>
-                    <code>{custodyKey}</code>
+                    <code>REGISTRY_CONFIG</code>
                   </dt>
                   <dd>
-                    Required for direct credential entry. Supply a sensitive
-                    random 32-byte key encoded in standard Base64. Keep it
-                    outside the database and its backups.
+                    Optional, non-sensitive path to the YAML as seen by Core.
+                    Omit it when <code>--config</code> already selects the file.
                   </dd>
                 </div>
-              ) : example.method === "TokenAuth" ? (
-                <div>
-                  <dt>
-                    <code>{accessToken}</code>
-                  </dt>
-                  <dd>
-                    Required for this deployment profile. Supply the sensitive
-                    Machine Identity access token issued by Infisical as a
-                    single token without spaces.
-                  </dd>
-                </div>
-              ) : (
-                <>
+                {example.direct ? (
                   <div>
                     <dt>
-                      <code>{clientId}</code>
+                      <code>{custodyKey}</code>
                     </dt>
                     <dd>
-                      Required for this deployment profile. Supply the Machine
-                      Identity client ID issued by Infisical as a single value.
-                      Treat it as sensitive.
+                      Optional legacy override. Prefer a protected persistent
+                      automatic key or set{" "}
+                      <code>applicationCredentials.keyFile</code> to a mounted
+                      standard Base64 file containing a random 32-byte key. Back
+                      up the key separately from the database.
                     </dd>
                   </div>
+                ) : example.method === "TokenAuth" ? (
                   <div>
                     <dt>
-                      <code>{clientSecret}</code>
+                      <code>{accessToken}</code>
                     </dt>
                     <dd>
                       Required for this deployment profile. Supply the sensitive
-                      Universal Auth client secret as issued by Infisical.
+                      Machine Identity access token issued by Infisical as a
+                      single token without spaces.
                     </dd>
                   </div>
-                </>
-              )}
-            </dl>
-          </section>
-          <section className="secret-section">
-            <h3>4. Apply configuration</h3>
-            <FormField
-              label="Deployment mechanism"
-              className="secret-guide-choice"
-            >
-              <Select
-                value={deployment}
-                onChange={(event) =>
-                  setDeployment(
-                    event.target.value as keyof typeof deploymentOptions,
-                  )
-                }
+                ) : (
+                  <>
+                    <div>
+                      <dt>
+                        <code>{clientId}</code>
+                      </dt>
+                      <dd>
+                        Required for this deployment profile. Supply the Machine
+                        Identity client ID issued by Infisical as a single
+                        value. Treat it as sensitive.
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <code>{clientSecret}</code>
+                      </dt>
+                      <dd>
+                        Required for this deployment profile. Supply the
+                        sensitive Universal Auth client secret as issued by
+                        Infisical.
+                      </dd>
+                    </div>
+                  </>
+                )}
+              </dl>
+            </section>
+            <section className="secret-section">
+              <h3>Apply deployment changes</h3>
+              <FormField
+                label="Deployment mechanism"
+                className="secret-guide-choice"
               >
-                {Object.entries(deploymentOptions).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            {deployment === "standalone" ? (
-              <ul className="secret-guide-list">
-                <li>
-                  <strong>Restart the existing container</strong> when only the
-                  contents of its mounted Core YAML changed and the container
-                  settings stay the same.
-                </li>
-                <li>
-                  <strong>Recreate the container</strong> when you change
-                  environment variables, mounts, or other container settings.
-                  Provision the variables through the protected deployment
-                  environment. Reuse the same image and preserve the database or
-                  data volume, networks, published ports, and existing runtime
-                  options.
-                </li>
-                <li>
-                  Back up data before recreating the container and preserve data
-                  kept in its writable layer. If you enable native Core HTTPS,
-                  review the published port, proxy, and health probe settings.
-                </li>
-              </ul>
-            ) : deployment === "compose" ? (
+                <Select
+                  value={deployment}
+                  onChange={(event) =>
+                    setDeployment(
+                      event.target.value as keyof typeof deploymentOptions,
+                    )
+                  }
+                >
+                  {Object.entries(deploymentOptions).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              {deployment === "standalone" ? (
+                <ul className="secret-guide-list">
+                  <li>
+                    <strong>Restart the existing container</strong> when only
+                    the contents of its mounted Core YAML changed and the
+                    container settings stay the same.
+                  </li>
+                  <li>
+                    <strong>Recreate the container</strong> when you change
+                    environment variables, mounts, or other container settings.
+                    Provision the variables through the protected deployment
+                    environment. Reuse the same image and preserve the database
+                    or data volume, networks, published ports, and existing
+                    runtime options.
+                  </li>
+                  <li>
+                    Back up data before recreating the container and preserve
+                    data kept in its writable layer. If you enable native Core
+                    HTTPS, review the published port, proxy, and health probe
+                    settings.
+                  </li>
+                </ul>
+              ) : deployment === "compose" ? (
+                <p>
+                  Update the existing service's mounted YAML and provision the
+                  variables through its protected environment. Restart the
+                  service for YAML-content changes. Recreate only the Core
+                  service when its environment or container settings change.
+                  Keep the published image, volumes, networks, and ports.
+                </p>
+              ) : deployment === "kubernetes" ? (
+                <p>
+                  Update the existing Core configuration and roll out the
+                  workload. Use a persistent volume for an automatic key, or
+                  mount a Kubernetes Secret as a read-only key file. All Core
+                  replicas sharing a database must receive the same primary key.
+                  Keep the HTTPS trust boundary to Core intact.
+                </p>
+              ) : (
+                <p>
+                  Update the YAML and provision the variables through the
+                  existing deployment manager. Restart or replace the Core
+                  process so it receives both. Preserve the same data and
+                  runtime settings.
+                </p>
+              )}
               <p>
-                Update the existing service's mounted YAML and provision the
-                variables through its protected environment. Restart the service
-                for YAML-content changes. Recreate only the Core service when
-                its environment or container settings change. Keep the published
-                image, volumes, networks, and ports.
+                Core loads profiles at startup. Apply deployment changes to each
+                Core instance before using the profile.
               </p>
-            ) : (
-              <p>
-                Update the YAML and provision the variables through the existing
-                deployment manager. Restart or replace the Core process so it
-                receives both. Preserve the same data and runtime settings.
-              </p>
-            )}
-            <p>
-              Core loads profiles at startup. Apply deployment changes to each
-              Core instance before using the profile.
-            </p>
-          </section>
-          <section className="secret-section">
-            <h3>5. Register and verify</h3>
-            <ol className="secret-guide-list">
-              <li>
-                In <strong>Settings / Secret providers</strong>, choose{" "}
-                <strong>Add provider</strong>. Select{" "}
-                <strong>Use deployment credentials</strong> or{" "}
-                <strong>Configure credentials</strong>, then choose the
-                authorized Universal Auth or Token Auth profile. Enter
-                credentials only for the direct workflow.
-              </li>
-              <li>
-                Run <strong>Test connection</strong> and save the provider.
-                Universal Auth verifies login. Token Auth verifies HTTPS
-                connectivity without sending the token.
-              </li>
-              <li>
-                In <strong>Secret references</strong>, add an individual secret
-                reference and have its destination binding approved. Use{" "}
-                <strong>Test access</strong> to verify access to that secret
-                before assigning it to a health check.
-              </li>
-            </ol>
-            <p>
-              Registration, direct credential replacement, and reference changes
-              take effect at runtime.
-            </p>
-          </section>
+            </section>
+          </details>
         </DialogBody>
         <DialogFooter className="secret-guide-footer">
           <span role="status">{notice}</span>

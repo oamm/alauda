@@ -7,9 +7,11 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/storage"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -18,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +28,16 @@ import (
 )
 
 func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
+	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth"} {
+		t.Run(source, func(t *testing.T) { testPersistedRedisCredentialBindingExecution(t, source) })
+	}
+}
+
+func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
+	t.Helper()
+	applicationManaged := source != "deployment"
+	runtimeRegistration := strings.HasPrefix(source, "Runtime")
+	tokenAuth := strings.HasSuffix(source, "TokenAuth")
 	f := newPublicFixture(t)
 	const canary = "fixture-password-7z9"
 	var logs bytes.Buffer
@@ -48,8 +61,19 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 	inf := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/auth/universal-auth/login":
+			if tokenAuth {
+				t.Error("Token Auth attempted Universal Auth login")
+			}
 			fmt.Fprint(w, `{"accessToken":"test-provider-session","expiresIn":600,"tokenType":"Bearer"}`)
+		case "/api/status":
+			if !tokenAuth || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected authentication on connectivity probe")
+			}
+			fmt.Fprint(w, `{}`)
 		case "/api/v4/secrets/MONITOR":
+			if r.Header.Get("Authorization") != "Bearer test-provider-session" {
+				t.Error("approved secret read did not authenticate")
+			}
 			gets.Add(1)
 			fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/redis","secretKey":"MONITOR","secretValue":"%s","type":"shared"}}`, canary)
 		default:
@@ -88,12 +112,42 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 	defer func() { redis.Close(); <-done }()
 	port := redis.Addr().(*net.TCPAddr).Port
 	p := secrets.Profile{ID: "deployment", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_FIXTURE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_FIXTURE_SECRET"}
-	t.Setenv(p.ClientIDEnv, "test-client")
-	t.Setenv(p.ClientSecretEnv, "test-bootstrap")
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
 	cfg.Server.DevMode = true
 	cfg.SecretProviders.EnableDevelopmentResolution = true
-	cfg.SecretProviders.AuthenticationProfiles = []secrets.Profile{p}
+	if applicationManaged {
+		t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", "")
+		cfg.Server.TLSCert, cfg.Server.TLSKey = "fixture.crt", "fixture.key"
+		cfg.SecretProviders.ApplicationCredentials = secrets.ApplicationCredentialConfig{
+			AutomaticKeyFile: filepath.Join(t.TempDir(), "security", "custody.key"),
+			Connections: []secrets.CredentialConnection{{ID: "monitoring", Endpoint: inf.URL,
+				Environments: []string{f.environmentID}, Projects: []string{"project"},
+				ProviderEnvironments: []string{"prod"}, Paths: []string{"/redis"}}},
+		}
+		if runtimeRegistration {
+			cfg.SecretProviders.ApplicationCredentials.Connections = nil
+			p.ID, p.Method = "", "UniversalAuth"
+			if tokenAuth {
+				p.Method = "TokenAuth"
+			}
+			if _, err := f.db.SaveNetworkRule(t.Context(), storage.AdminActor{Name: "fixture"}, "", health.NetworkRule{
+				Name: "Infisical origin", Justification: "Isolated integration fixture", Action: "Allow",
+				DestinationType: "IP", Destination: "127.0.0.1", Ports: strings.TrimPrefix(inf.URL, "https://127.0.0.1:"),
+				Protocol: "secret-provider-https", EnvironmentID: f.environmentID, ServiceID: health.All, Source: "Core", Enabled: true,
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			p = cfg.SecretProviders.ApplicationCredentials.Profiles()[0]
+			if tokenAuth {
+				p = cfg.SecretProviders.ApplicationCredentials.Profiles()[1]
+			}
+		}
+	} else {
+		t.Setenv(p.ClientIDEnv, "test-client")
+		t.Setenv(p.ClientSecretEnv, "test-bootstrap")
+		cfg.SecretProviders.AuthenticationProfiles = []secrets.Profile{p}
+	}
 	roots := x509.NewCertPool()
 	roots.AddCert(inf.Certificate())
 	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
@@ -106,7 +160,11 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 			raw, _ := json.Marshal(input)
 			body = string(raw)
 		}
-		w := f.request(method, path, body)
+		r := httptest.NewRequest(method, "https://fixture.example"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+f.token)
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
 		if w.Code != code {
 			t.Fatalf("%s %s returned %d: %.500s", method, path, w.Code, w.Body.String())
 		}
@@ -120,8 +178,33 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 		}
 	}
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"redis","address":"127.0.0.1"},"endpoints":[{"name":"redis","kind":"redis","port":%d}]}`, port)))
-	provider := secrets.Provider{Name: "Production", Profile: p.ID, Endpoint: inf.URL, Project: "project", Path: "/redis", Environment: f.environmentID, Source: "Core", Enabled: true, Timeout: 3}
-	req("POST", providersPath, provider, 200, &provider)
+	provider := secrets.Provider{Name: "Production", Profile: p.ID, Endpoint: inf.URL, Project: "project", ProviderEnvironment: "prod", Path: "/redis", Environment: f.environmentID, Source: "Core", Enabled: true, Timeout: 3}
+	if applicationManaged {
+		provider.CredentialSource = "Direct"
+		provider.Method = p.Method
+		provider.ProviderEnvironment = "prod"
+		credentials := secrets.Credentials{ClientID: "test-client", ClientSecret: "test-bootstrap"}
+		expectedVerification := "Connected"
+		if tokenAuth {
+			credentials = secrets.Credentials{AccessToken: "test-provider-session"}
+			expectedVerification = "Connectivity verified"
+		}
+		req("POST", providersPath, providerInput{Provider: provider, Credentials: &credentials}, 200, &provider)
+		if provider.Verification != expectedVerification {
+			t.Fatal("saved provider verification does not match its evidence")
+		}
+		// Recreate the HTTP API, adapter and key handle while preserving the
+		// database and persistent key file.
+		f.mux = http.NewServeMux()
+		RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
+	} else {
+		other, err := storage.NewEnvironmentRepository(f.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "other", Name: "Other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider.Mappings = []secrets.EnvironmentMapping{{Environment: other.Id, Remote: "other"}, {Environment: f.environmentID, Remote: "prod"}}
+		req("POST", providersPath, provider, 200, &provider)
+	}
 	reference := secrets.Reference{Name: "Monitoring password", ProviderID: provider.ID, Project: "project", ProviderEnvironment: "prod", Key: "MONITOR", Path: "/redis", Enabled: true, Role: "credential", Destination: secrets.Destination{Protocol: "redis", Host: "127.0.0.1", Port: port, Source: "Core", Service: f.serviceID, Environment: f.environmentID, Operation: "RedisPing"}}
 	req("POST", referencesPath, reference, 200, &reference)
 	req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
@@ -183,9 +266,13 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 	req("GET", providersPath+"/profiles", nil, 200, nil)
 	var verification secrets.ConnectionTest
 	req("POST", providersPath+"/test", provider, 200, &verification)
-	if verification.Result != "Passed" || verification.VerifiedAt.IsZero() || len(verification.Stages) != 7 ||
+	expectedResult, expectedAuthenticationStage := "Passed", "Passed"
+	if tokenAuth {
+		expectedResult, expectedAuthenticationStage = "ProviderAuthenticationNotVerified", "Not executed"
+	}
+	if verification.Result != expectedResult || verification.VerifiedAt.IsZero() || len(verification.Stages) != 7 ||
 		verification.Stages[1].Status != "Passed" || verification.Stages[3].Status != "Passed" ||
-		verification.Stages[4].Status != "Passed" || verification.Stages[5].Status != "Passed" ||
+		verification.Stages[4].Status != "Passed" || verification.Stages[5].Status != expectedAuthenticationStage ||
 		verification.Stages[6].Status != "Not executed" || gets.Load() != 1 {
 		t.Fatalf("connection verification did not preserve transport evidence or performed a secret read: %+v", verification)
 	}

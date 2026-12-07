@@ -4,11 +4,11 @@ import { AdministrationLayout, administrationRoute, useAdministrationLocation } 
 import { ApplicationInformation } from "./ApplicationBuild";
 import { AgentIdentitySettings } from "./AgentIdentitySettings";
 import { ServerTLSSettings } from "./ServerTLSSettings";
+import { OperationalSettings } from "./OperationalSettings";
 import {
   ActionMenu,
   Alert,
   Button,
-  Card,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -147,69 +147,12 @@ function bytes(value?: number) {
   }).format(value / (value >= 2 ** 30 ? 2 ** 30 : 2 ** 20));
 }
 
-const durationUnits: Record<string, string> = {
-  h: "hour",
-  m: "minute",
-  s: "second",
-  ms: "millisecond",
-  "\u00b5s": "microsecond",
-  ns: "nanosecond",
-};
-
-function deploymentValue(name: string, value: string | number | boolean) {
-  if (typeof value === "boolean") return value ? "Enabled" : "Disabled";
-  if (name !== "Health scheduling interval" || typeof value !== "string")
-    return value;
-  return value.replace(
-    /(\d+(?:\.\d+)?)(ms|\u00b5s|ns|h|m|s)/g,
-    (_, amount: string, unit: string, offset: number) =>
-      (offset ? " " : "") +
-      amount +
-      " " +
-      durationUnits[unit] +
-      (Number(amount) === 1 ? "" : "s"),
-  );
-}
-
 function GeneralSettings() {
-  const result =
-    useAdminData<
-      Page<{
-        name: string;
-        value: string | number | boolean;
-        origin: string;
-        requiresRestart: boolean;
-      }>
-    >(settingsURL);
-
-  return (
-    <div className="settings-content">
-      <ApplicationInformation />
-      <Card
-        className="settings-card shadow-none"
-        aria-labelledby="deployment-configuration-title"
-      >
-        <h2 id="deployment-configuration-title">
-          Effective deployment configuration
-        </h2>
-        <p className="settings-supporting">
-          Your deployment manages these read-only values.
-        </p>
-        <AdminTable
-          label="Deployment configuration"
-          columns={["Setting", "Value", "Managed by", "Changes"]}
-          error={result.error}
-          loading={result.loading}
-          rows={(result.data?.items ?? []).map((item) => [
-            item.name,
-            deploymentValue(item.name, item.value),
-            item.origin,
-            item.requiresRestart ? "Requires restart" : "Live",
-          ])}
-        />
-      </Card>
-    </div>
-  );
+  const result = useAdminData<Page<{name: string; value: string | number | boolean; origin: string}>>(settingsURL);
+  return <div className="settings-content settings-overview">
+    <ApplicationInformation />
+    <OperationalSettings deployment={result.data?.items} error={result.error} />
+  </div>;
 }
 
 function ImpactDetails({ impact, hours }: { impact?: Impact; hours: number }) {
@@ -1286,7 +1229,7 @@ export function SettingsWorkspace() {
     if (schedule.data) setEditing(schedule.data);
   };
   return (
-    <AdministrationLayout area="settings">
+    <AdministrationLayout area="settings" description={tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." : tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments." : tab === "secret-references" ? "Define secret locations for authorized health checks." : undefined}>
       {tab === "general" && <GeneralSettings />}
       {tab === "public-status" && <PublicStatusSettings />}
       {tab === "agent-identity" && <AgentIdentitySettings />}

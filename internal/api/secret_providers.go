@@ -2,13 +2,14 @@ package api
 
 import (
 	"errors"
+	"net/http"
+	"slices"
+	"strings"
+
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
-	"net/http"
-	"slices"
-	"strings"
 )
 
 const providersPath = settingsAPI + "/secret-providers"
@@ -16,16 +17,18 @@ const referencesPath = settingsAPI + "/secret-references"
 const bindingsPath = settingsAPI + "/secret-bindings"
 
 type secretAdmin struct {
-	db         *storage.Database
-	runtime    *health.CredentialRuntime
-	catalog    []deploymentProfile
-	executor   *health.Executor
-	resolution bool
-	custody    *secrets.Custody
+	db                  *storage.Database
+	runtime             *health.CredentialRuntime
+	catalog             []deploymentProfile
+	executor            *health.Executor
+	resolution          bool
+	custody             *secrets.Custody
+	protection          providerCustody
+	applicationVerifier *secrets.Infisical
 }
 
-func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runtime *health.CredentialRuntime, catalog []deploymentProfile, executor *health.Executor, resolution bool, custody *secrets.Custody) {
-	a := secretAdmin{db: db, runtime: runtime, catalog: catalog, executor: executor, resolution: resolution, custody: custody}
+func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runtime *health.CredentialRuntime, catalog []deploymentProfile, executor *health.Executor, resolution bool, protection providerCustody, verifier *secrets.Infisical) {
+	a := secretAdmin{db: db, runtime: runtime, catalog: catalog, executor: executor, resolution: resolution, custody: protection.key, protection: protection, applicationVerifier: verifier}
 	route := func(pattern string, f http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			p, ok := auth.PrincipalFromContext(r.Context())
@@ -47,6 +50,9 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 		}
 	}
 	route("POST "+providersPath+"/{id}/test", a.test)
+	route("DELETE "+providersPath+"/{id}/credentials", a.removeCredentials)
+	route("GET "+credentialManagementPath, a.credentialManagement)
+	route("PUT "+credentialManagementPath, a.credentialManagement)
 	route("POST "+referencesPath+"/{id}/test", a.test)
 	route("POST "+referencesPath+"/{id}/approve", a.save)
 	route("GET "+referencesPath+"/{id}/usages", a.usages)
@@ -54,6 +60,24 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 	route("GET "+bindingsPath+"/{id}", a.binding)
 	route("PUT "+bindingsPath+"/{id}", a.binding)
 	route("DELETE "+bindingsPath+"/{id}", a.binding)
+}
+
+func (a secretAdmin) providerProfile(p secrets.Provider) secrets.Profile {
+	if a.protection.runtime && p.Profile == secrets.RuntimeProfileID {
+		return p.ApplicationProfile()
+	}
+	return a.runtime.Profiles[p.Profile]
+}
+
+func (a secretAdmin) prepareProfile(p *secrets.Provider) secrets.Profile {
+	p.NormalizeMappings()
+	if p.Path == "" {
+		p.Path = "/"
+	}
+	if p.CredentialSource == "Direct" && p.Profile == "" {
+		p.Profile = secrets.RuntimeProfileID
+	}
+	return a.providerProfile(*p)
 }
 func (a secretAdmin) profiles(w http.ResponseWriter, r *http.Request) {
 	items, direct := []deploymentProfile{}, []deploymentProfile{}
@@ -97,7 +121,15 @@ func (a secretAdmin) profiles(w http.ResponseWriter, r *http.Request) {
 	for _, p := range append(append([]deploymentProfile{}, items...), direct...) {
 		adapters[p.ID] = a.runtime.Adapters[p.ID].Capabilities()
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "directProfiles": direct, "profiles": catalog, "resolutionEnabled": a.resolution, "status": status, "capabilities": caps, "providerCapabilities": adapters})
+	var management credentialCapabilities
+	if a.db != nil {
+		var err error
+		management, err = a.credentialCapabilities(r)
+		if adminError(w, err) {
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "directProfiles": direct, "profiles": catalog, "resolutionEnabled": a.resolution, "status": status, "capabilities": caps, "providerCapabilities": adapters, "credentialManagement": management})
 }
 func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 	size, offset, ok := adminPage(w, r)
@@ -121,7 +153,7 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 			if adminError(w, err) {
 				return
 			}
-			if e.Authorize(a.runtime.Profiles[e.Provider.Profile], e.Reference.Destination) != nil {
+			if e.Authorize(a.providerProfile(e.Provider), e.Reference.Destination) != nil {
 				e.Reference.Approval = ""
 			}
 			if err := a.db.QueryRow(r.Context(), "SELECT COUNT(*) FROM health_secret_bindings WHERE credential_id=? OR username_id=?", id, id).Scan(&e.Reference.UsedBy); adminError(w, err) {
@@ -136,7 +168,7 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 			if err := a.db.QueryRow(r.Context(), "SELECT COUNT(*) FROM secret_references WHERE provider_id=?", id).Scan(&p.ReferenceCount); adminError(w, err) {
 				return
 			}
-			out = append(out, p)
+			out = append(out, a.providerView(p))
 		}
 	}
 	writeJSON(w, 200, adminItems(out, size, offset))
@@ -148,7 +180,7 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 	actor := adminActor(r)
 	if strings.HasPrefix(r.URL.Path, providersPath) {
 		var input providerInput
-		if !adminDecode(w, r, &input) {
+		if !decodeProviderInput(w, r, &input) {
 			return
 		}
 		p := input.Provider
@@ -157,30 +189,42 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.ID = id
+		if !del && !a.providerDefaults(w, r, &p) {
+			return
+		}
+		profile := a.prepareProfile(&p)
 		var seal func(secrets.Provider) (string, error)
 		if !del {
-			profile := a.runtime.Profiles[p.Profile]
 			if id != "" && !p.Enabled && input.Credentials == nil && (!p.Valid(profile) || profile.Direct && a.custody == nil || !profile.Direct && !profile.CredentialsConfigured()) {
 				// Keep the disable operation available after a profile or key is withdrawn.
 				live, err := a.db.SecretProvider(ctx, id)
 				if adminError(w, err) {
 					return
 				}
-				if p.Revision != live.Revision {
+				if p.Revision != live.Revision || input.Mappings != nil && !slices.Equal(p.Mappings, live.Mappings) {
 					adminError(w, storage.ErrAdminConflict)
 					return
 				}
 				p = live
 				p.Enabled = false
 			} else {
-				if !a.prepareProvider(w, r, &p, profile, input.Credentials) {
+				if !a.prepareProvider(w, r, &p, profile, &input) {
 					return
 				}
-				if err := a.executor.CheckProviderPolicy(ctx, p); err != nil {
-					publicError(w, 403, "SecretBindingDenied", "The provider endpoint is outside the outbound network policy.", nil)
+				if err := a.checkMappedPolicies(ctx, p); err != nil {
+					message := "The provider endpoint is outside the outbound network policy."
+					if profile.Runtime {
+						message = "Authorize this exact host, port, and Alauda environment with a Secret provider HTTPS Allow rule for Core. Deployment network limits and Deny rules still apply."
+					}
+					publicError(w, 403, "SecretBindingDenied", message, nil)
 					return
 				}
 				if input.Credentials != nil {
+					status, ok := a.verifyProviderWrite(w, r, p, *input.Credentials)
+					if !ok {
+						return
+					}
+					p.CredentialVerification = status
 					seal = func(saved secrets.Provider) (string, error) {
 						return a.custody.Seal(saved, profile, *input.Credentials)
 					}
@@ -190,9 +234,9 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 			adminError(w, storage.ErrAdminInvalid)
 			return
 		}
-		out, err := a.db.SaveSecretProviderWithCredentials(ctx, actor, p, a.runtime.Profiles[p.Profile], del, seal)
+		out, err := a.db.SaveSecretProviderWithCredentials(ctx, actor, p, profile, del, seal)
 		if !adminError(w, err) {
-			writeJSON(w, 200, out)
+			writeJSON(w, 200, a.providerView(out))
 		}
 		return
 	}
@@ -223,7 +267,7 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		if adminError(w, err) {
 			return
 		}
-		profile = a.runtime.Profiles[p.Profile]
+		profile = a.providerProfile(p)
 		if profile.Direct && (ref.Enabled || action == "approve") {
 			if _, err := a.custody.Open(p, profile); err != nil {
 				publicError(w, 422, "ProviderCredentialsUnavailable", "The provider credentials are unavailable.", nil)
@@ -262,6 +306,9 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 			adminError(w, storage.ErrAdminConflict)
 			return
 		}
+		if p.CredentialSource == "Direct" && !requireProviderHTTPS(w, r) {
+			return
+		}
 		guarded := secrets.WithGuard(ctx, func() error {
 			live, err := a.db.SecretProvider(ctx, p.ID)
 			if err != nil || !live.Enabled || live.Revision != p.Revision {
@@ -270,10 +317,7 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 		result := a.verifyProvider(guarded, p)
-		status := result.Result
-		if status == "Passed" {
-			status = "Connected"
-		}
+		status := providerVerification(result.Result)
 		if !adminError(w, a.db.VerifySecretProvider(ctx, actor, p, status)) {
 			writeJSON(w, 200, result)
 		}
@@ -292,14 +336,17 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 			adminError(w, storage.ErrAdminConflict)
 			return
 		}
-		profile := a.runtime.Profiles[entry.Provider.Profile]
+		if entry.Provider.CredentialSource == "Direct" && !requireProviderHTTPS(w, r) {
+			return
+		}
+		profile := a.runtime.Profile(entry.Provider)
 		err = entry.Authorize(profile, entry.Reference.Destination)
-		event := secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: entry.Provider.ID, Reference: id, Source: "Core", Service: entry.Reference.Destination.Service, Environment: entry.Provider.Environment, Action: "secret.access.test", Outcome: "Attempted"}
+		event := secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: entry.Provider.ID, Reference: id, Source: "Core", Service: entry.Reference.Destination.Service, Environment: entry.Reference.Destination.Environment, Action: "secret.access.test", Outcome: "Attempted"}
 		if adminError(w, a.db.SecretEvent(ctx, event)) {
 			return
 		}
 		if err == nil {
-			adapter := a.runtime.Adapters[profile.ID]
+			adapter := a.runtime.Adapter(entry.Provider)
 			if adapter == nil {
 				err = secrets.Code("AuthenticationProfileUnavailable")
 			} else {

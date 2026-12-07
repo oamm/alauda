@@ -15,7 +15,7 @@ import (
 
 func fixture(url string) (Profile, Entry) {
 	profile := Profile{ID: "fixture", Type: "Infisical", Method: "UniversalAuth", Endpoint: url, ClientIDEnv: "ALAUDA_INFISICAL_TEST_ID", ClientSecretEnv: "ALAUDA_INFISICAL_TEST_SECRET"}
-	p := Provider{ID: "provider", Name: "Provider", Profile: profile.ID, Endpoint: url, Source: "Core", Environment: "prod", Project: "project", Path: "/checks", Enabled: true, Revision: 1, Timeout: 2}
+	p := Provider{ID: "provider", Name: "Provider", Profile: profile.ID, Endpoint: url, Source: "Core", Environment: "prod", ProviderEnvironment: "production", Project: "project", Path: "/checks", Enabled: true, Revision: 1, Timeout: 2}
 	r := Reference{ID: "ref", Name: "Redis", ProviderID: p.ID, Project: p.Project, ProviderEnvironment: "production", Path: "/checks/redis", Key: "REDIS_PASSWORD", Role: "credential", Revision: 1, Enabled: true, Destination: Destination{Service: "redis", Environment: "prod", Source: "Core", Host: "redis.example.com", Port: 6379, Protocol: "redis", Operation: "RedisPing"}}
 	e := Entry{p, r}
 	e.Reference.Approval = e.Stamp(profile)
@@ -109,6 +109,14 @@ func TestSecretBindingRestrictions(t *testing.T) {
 	if err := e.Authorize(p, e.Reference.Destination); err != nil {
 		t.Fatal(err)
 	}
+	bounded := p
+	bounded.Paths = []string{"/allowed", "/second"}
+	root := e
+	root.Provider.Path = "/"
+	root.Reference.Approval = root.Stamp(bounded)
+	if err := root.Authorize(bounded, root.Reference.Destination); !errors.Is(err, Code("SecretBindingDenied")) {
+		t.Fatal("reference exceeded deployment folder limit", err)
+	}
 	for _, change := range []func(*Entry){func(x *Entry) { x.Provider.Endpoint = "https://other.example.com" }, func(x *Entry) { x.Provider.Enabled = false }, func(x *Entry) { x.Reference.Enabled = false }, func(x *Entry) { x.Reference.Path = "/checks-other" }, func(x *Entry) { x.Reference.Path = "/checks/../redis" }, func(x *Entry) { x.Reference.Destination.Source = "Agent" }, func(x *Entry) { x.Reference.Destination.Environment = "other" }, func(x *Entry) { x.Reference.Revision++ }, func(x *Entry) { x.Provider.Revision++ }, func(x *Entry) { x.Reference.Key = "other" }} {
 		x := e
 		change(&x)
@@ -126,5 +134,66 @@ func TestSecretBindingRestrictions(t *testing.T) {
 	p.ClientSecretEnv = "PATH"
 	if p.Valid() {
 		t.Fatal("accepted arbitrary environment variable")
+	}
+}
+
+func TestInfisicalMappedExecution(t *testing.T) {
+	var logins, reads atomic.Int32
+	var scopes []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/universal-auth/login" {
+			logins.Add(1)
+			fmt.Fprintf(w, `{"accessToken":"session-%d","expiresIn":120,"tokenType":"Bearer"}`, logins.Load())
+			return
+		}
+		reads.Add(1)
+		remote := r.URL.Query().Get("environment")
+		if r.Header.Get("Authorization") != fmt.Sprintf("Bearer session-%d", logins.Load()) || (remote != "production" && remote != "test") {
+			t.Error("wrong credential scope")
+		}
+		fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":%q,"secretPath":"/checks/redis","secretKey":"REDIS_PASSWORD","type":"shared","secretValue":"fixture"}}`, remote)
+	}))
+	defer server.Close()
+	profile, e := fixture(server.URL)
+	t.Setenv(profile.ClientIDEnv, "fixture-id")
+	t.Setenv(profile.ClientSecretEnv, "fixture-secret")
+	e.Provider.Mappings = []EnvironmentMapping{{Environment: "prod", Remote: "production"}, {Environment: "qa", Remote: "test"}}
+	e.Provider.NormalizeMappings()
+	adapter := NewInfisical(profile, func(_ context.Context, p Provider) *http.Client {
+		scopes = append(scopes, p.NetworkEnvironment())
+		return server.Client()
+	})
+	resolve := func(local, remote string) error {
+		e.Reference.Destination.Environment = local
+		e.Reference.ProviderEnvironment = remote
+		e.Reference.Approval = e.Stamp(profile)
+		scopes = nil
+		value, err := adapter.Resolve(t.Context(), e, profile)
+		clear(value)
+		for _, scope := range scopes {
+			if scope != local {
+				t.Fatalf("dial evaluated for %s instead of %s", scope, local)
+			}
+		}
+		return err
+	}
+	for _, m := range e.Provider.Mappings {
+		for range 2 {
+			if err := resolve(m.Environment, m.Remote); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if logins.Load() != 2 || reads.Load() != 4 {
+		t.Fatalf("logins=%d reads=%d", logins.Load(), reads.Load())
+	}
+	for _, m := range []EnvironmentMapping{{Environment: "qa", Remote: "production"}, {Environment: "unmapped", Remote: "test"}} {
+		if err := resolve(m.Environment, m.Remote); !errors.Is(err, Code("SecretBindingDenied")) {
+			t.Fatal("accepted an unauthorized reference", err)
+		}
+	}
+	e.Provider.Enabled = false
+	if err := resolve("qa", "test"); !errors.Is(err, Code("SecretProviderDisabled")) || logins.Load() != 2 || reads.Load() != 4 {
+		t.Fatal("disabled or unauthorized mapping dialed", err)
 	}
 }

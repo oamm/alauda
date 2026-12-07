@@ -22,17 +22,35 @@ const networkAPI = "/api/v1/security/network-policies"
 const settingsAPI = "/api/v1/settings"
 const maintenanceAPI = settingsAPI + "/maintenance"
 
-type administration struct {
-	db        *storage.Database
-	executor  *health.Executor
-	cfg       *config.Config
-	mu        sync.Mutex
-	metrics   storage.StorageSnapshot
-	evaluator *rateLimiter
+type networkDefaultInput struct {
+	Action    string `json:"defaultAction"`
+	Version   string `json:"policyVersion"`
+	Confirmed bool   `json:"confirmed"`
 }
 
-func registerAdministration(mux *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor) {
+type networkConfigurationView struct {
+	DefaultAction         string                 `json:"defaultAction"`
+	PolicyVersion         string                 `json:"policyVersion"`
+	CanConfigure          bool                   `json:"canConfigure"`
+	DeploymentBoundary    health.NetworkBoundary `json:"deploymentBoundary"`
+	ProtectedDestinations string                 `json:"protectedDestinations"`
+}
+
+type administration struct {
+	db          *storage.Database
+	executor    *health.Executor
+	cfg         *config.Config
+	mu          sync.Mutex
+	metrics     storage.StorageSnapshot
+	evaluator   *rateLimiter
+	operational *storage.OperationalSettings
+}
+
+func registerAdministration(mux *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor, settings ...*storage.OperationalSettings) {
 	a := administration{db: db, executor: executor, cfg: cfg, evaluator: &rateLimiter{clients: map[string]*rateBucket{}, rate: 0.5, burst: 10, now: time.Now}}
+	if len(settings) > 0 {
+		a.operational = settings[0]
+	}
 	mux.HandleFunc("GET "+networkAPI, a.listNetwork)
 	mux.HandleFunc("POST "+networkAPI, a.saveNetwork)
 	mux.HandleFunc("GET "+networkAPI+"/{id}", a.networkDetail)
@@ -40,7 +58,10 @@ func registerAdministration(mux *http.ServeMux, db *storage.Database, cfg *confi
 	mux.HandleFunc("DELETE "+networkAPI+"/{id}", a.saveNetwork)
 	mux.HandleFunc("POST "+networkAPI+"/evaluate", a.evaluate)
 	mux.HandleFunc("POST "+networkAPI+"/preview", a.previewNetwork)
+	mux.HandleFunc("GET "+networkAPI+"/configuration", a.networkConfiguration)
+	mux.HandleFunc("PUT "+networkAPI+"/configuration", a.networkConfiguration)
 	mux.HandleFunc("GET /api/v1/security/blocked-destinations", a.blocked)
+	mux.HandleFunc("GET /api/v1/security/blocked-destinations/attempts", a.blockedAttempts)
 	mux.HandleFunc("GET /api/v1/security/audit", a.audit)
 	mux.HandleFunc("GET /api/v1/security/audit/{id}", a.audit)
 	mux.HandleFunc("GET "+settingsAPI, a.general)
@@ -166,13 +187,14 @@ func (a *administration) listNetwork(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(q.Get("search"))
 	items := []health.NetworkRule{}
 	allow, deny := 0, 0
+	boundaryOnly := a.executor.NetworkBoundary().BoundaryOnly
 	now := time.Now()
 	for _, rule := range rules {
 		status := networkStatus(rule, now)
 		if status == "Active" {
-			if rule.Action == "Allow" {
+			if rule.Action == "Allow" && !(rule.Origin == "Deployment" && boundaryOnly) {
 				allow++
-			} else {
+			} else if rule.Action == "Deny" {
 				deny++
 			}
 		}
@@ -195,6 +217,7 @@ func (a *administration) listNetwork(w http.ResponseWriter, r *http.Request) {
 	offset = min(offset, len(items))
 	page := adminItems(items[offset:min(len(items), offset+size+1)], size, offset)
 	page["allowRules"], page["denyRules"], page["policyVersion"] = allow, deny, s.Version
+	page["defaultAction"] = s.DefaultAction
 	if q.Get("summary") == "true" {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -252,7 +275,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, scope.ServiceID); adminError(w, err) {
 		return
 	}
-	result, err := a.executor.EvaluatePolicy(r.Context(), scope)
+	result, err := a.executor.ExplainPolicy(r.Context(), scope)
 	if errors.Is(err, health.ErrNetworkPolicyUnavailable) {
 		publicError(w, 503, "policy_unavailable", err.Error(), nil)
 		return
@@ -262,6 +285,41 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, result)
+}
+
+func (a *administration) networkConfiguration(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx := r.Context()
+	principal, _ := auth.PrincipalFromContext(ctx)
+	canConfigure := auth.HasScope(principal.Scopes, auth.ScopeAdmin)
+	if r.Method == http.MethodPut {
+		if !canConfigure {
+			adminError(w, storage.ErrAdminPermission)
+			return
+		}
+		var input networkDefaultInput
+		if !adminDecode(w, r, &input) {
+			return
+		}
+		version, err := strconv.ParseInt(input.Version, 10, 64)
+		if err != nil {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
+		if adminError(w, a.db.SetNetworkDefault(ctx, adminActor(r), input.Action, version, input.Confirmed)) {
+			return
+		}
+	}
+	snapshot, err := a.db.NetworkPolicy(ctx)
+	if adminError(w, err) {
+		return
+	}
+	boundary := a.executor.NetworkBoundary()
+	if snapshot.DeploymentFingerprint != "" && snapshot.DeploymentFingerprint != a.executor.DeploymentFingerprint() {
+		boundary.Status = "Deployment policy mismatch"
+	}
+	writeJSON(w, 200, networkConfigurationView{DefaultAction: snapshot.DefaultAction, PolicyVersion: snapshot.Version,
+		CanConfigure: canConfigure, DeploymentBoundary: boundary, ProtectedDestinations: "Enforced"})
 }
 
 func (a *administration) previewNetwork(w http.ResponseWriter, r *http.Request) {
@@ -291,20 +349,54 @@ func (a *administration) blocked(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	since, ok := blockedSince(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	filters := storage.BlockedFilters{Since: since, Search: q.Get("search"), Environment: q.Get("environmentId"), Source: q.Get("source"), Reason: q.Get("reason")}
+	items, err := a.db.BlockedDestinations(ctx, filters, size+1, offset)
+	if !adminError(w, err) {
+		writeJSON(w, 200, adminItems(items, size, offset))
+	}
+}
+
+func blockedSince(w http.ResponseWriter, r *http.Request) (time.Time, bool) {
 	hours := 24
-	if value := q.Get("hours"); value != "" {
+	if value := r.URL.Query().Get("hours"); value != "" {
 		parsed, err := strconv.Atoi(value)
 		if err != nil || parsed < 1 || parsed > 168 {
 			publicError(w, 400, "validation_failed", "Select a time window from 1 to 168 hours.", nil)
-			return
+			return time.Time{}, false
 		}
 		hours = parsed
 	}
+	return time.Now().Add(-time.Duration(hours) * time.Hour), true
+}
+
+func (a *administration) blockedAttempts(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	size, offset, ok := adminPage(w, r)
+	if !ok {
+		return
+	}
+	since, ok := blockedSince(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	port, err := strconv.Atoi(q.Get("port"))
+	key := storage.BlockedDestination{Host: q.Get("host"), Port: port, Protocol: q.Get("protocol"),
+		ServiceID: q.Get("serviceId"), EnvironmentID: q.Get("environmentId"), Source: q.Get("source"), Reason: q.Get("reason")}
+	if err != nil || port < 0 || port > 65535 || key.Host == "" || key.ServiceID == "" || key.EnvironmentID == "" || key.Source == "" {
+		adminError(w, storage.ErrAdminInvalid)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	filters := storage.BlockedFilters{Since: time.Now().Add(-time.Duration(hours) * time.Hour), Search: q.Get("search"), Environment: q.Get("environmentId"), Source: q.Get("source"), Reason: q.Get("reason")}
-	items, err := a.db.BlockedDestinations(ctx, filters, size+1, offset)
+	items, err := a.db.BlockedAttempts(ctx, key, since, size+1, offset)
 	if !adminError(w, err) {
 		writeJSON(w, 200, adminItems(items, size, offset))
 	}
@@ -345,13 +437,37 @@ func (a *administration) audit(w http.ResponseWriter, r *http.Request) {
 
 func (a *administration) general(w http.ResponseWriter, r *http.Request) {
 	values := []map[string]any{{"name": "Storage provider", "value": a.db.Provider(), "origin": "Deployment", "requiresRestart": true}}
-	if a.cfg != nil {
+	protocol := "HTTP"
+	if r.TLS != nil {
+		protocol = "HTTPS"
+	}
+	values = append(values, map[string]any{"name": "Core listener", "value": protocol, "origin": "Current connection"})
+	if a.operational != nil {
+		names := map[string]string{config.WorkerCountProperty: "Core health workers", config.CheckIntervalProperty: "Health scheduling interval", config.PerDestinationProperty: "Per-destination concurrency", config.DiscoveryEnabledProperty: "Discovery insights"}
+		for _, item := range a.operational.View().Items {
+			name := names[item.Key]
+			if name == "" {
+				continue
+			}
+			var value any
+			switch item.Key {
+			case config.CheckIntervalProperty:
+				t, _ := time.ParseDuration(item.Effective + "s")
+				value = t.String()
+			case config.DiscoveryEnabledProperty:
+				value = item.Effective == "true"
+			default:
+				value, _ = strconv.Atoi(item.Effective)
+			}
+			values = append(values, map[string]any{"name": name, "value": value, "origin": item.Source, "requiresRestart": item.Behavior == "restart"})
+		}
+	} else if a.cfg != nil {
 		values = append(values, map[string]any{"name": "Core health workers", "value": a.cfg.Health.WorkerCount, "origin": "Deployment", "requiresRestart": true},
 			map[string]any{"name": "Health scheduling interval", "value": a.cfg.Health.CheckInterval.String(), "origin": "Deployment", "requiresRestart": true},
 			map[string]any{"name": "Per-destination concurrency", "value": a.cfg.Health.PerDestination, "origin": "Deployment", "requiresRestart": true},
 			map[string]any{"name": "Discovery insights", "value": a.cfg.DiscoveryInsights.Enabled, "origin": "Deployment", "requiresRestart": true})
 	}
-	writeJSON(w, 200, map[string]any{"items": values})
+	writeJSON(w, 200, map[string]any{"items": values, "hasOperationalSettings": a.operational != nil})
 }
 
 func (a *administration) retention(w http.ResponseWriter, r *http.Request) {

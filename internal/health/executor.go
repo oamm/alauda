@@ -152,6 +152,21 @@ func (e *Executor) inAllowedRange(ip netip.Addr) bool {
 	return false
 }
 
+// SetPerDestinationLimit leaves running checks in place and wakes queued checks
+// so they can take available capacity under the new limit.
+func (e *Executor) SetPerDestinationLimit(value int) {
+	if value < 1 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.perDestination != value {
+		e.perDestination = value
+		close(e.available)
+		e.available = make(chan struct{})
+	}
+}
+
 func (e *Executor) acquire(ctx context.Context, target string) (func(), bool) {
 	select {
 	case e.global <- struct{}{}:
@@ -298,6 +313,9 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: target.Port, Protocol: d.Target.Protocol}, EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID, Source: e.source}
 	d.EnvironmentID, d.ServiceID = scope.EnvironmentID, scope.ServiceID
 	deny := func(stage int, decision NetworkDecision, started time.Time) *v1.HealthResult {
+		// Group equivalent destinations in security history. The configuration
+		// revision already records the original registered target.
+		d.Target.Host = scope.Host
 		d.Policy = &decision.DiagnosticPolicy
 		d.stage(stage, "Denied", decision.ReasonCode, started)
 		fail(result, "policy_denied", "PolicyDenied", decision.Message, "Unknown")

@@ -233,6 +233,7 @@ export function ApplicationInformation() {
           Copy build information
         </Button>
       </div>
+      <h2>Build information</h2>
       <div className="alauda-application-build-cards">
         <BuildInformationCard name="Core" build={core} pending={pending} />
         <BuildInformationCard name="Web" build={webBuild} />
