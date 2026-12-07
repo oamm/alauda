@@ -7,8 +7,7 @@ import {
   ServiceInstance,
 } from "../api";
 import { formatTimestamp } from "../utils/format";
-import { EmptyState } from "./OperationsUI";
-import { StatusIndicator } from "./ui/status-indicator";
+import { Button, EmptyState, StatusIndicator } from "./ui";
 import { getEndpointKindCapabilities } from "../lib/endpoint-form";
 
 type RuntimeTopologyProps = {
@@ -37,12 +36,13 @@ export function RuntimeTopology({
   if (deployments.length === 0) {
     return (
       <EmptyState
-            title="No instances"
-            description={`${serviceName} has catalog metadata, but no instance, endpoint, or health relationship is registered in the current scope.`}
+        variant="section"
+        title="No instances"
+        description={`${serviceName} has catalog metadata, but no instance, endpoint, or health relationship is registered in the current scope.`}
         action={
-          <button type="button" onClick={onRegisterRuntime}>
+          <Button onClick={onRegisterRuntime} variant="primary" size="sm">
             Add instance
-          </button>
+          </Button>
         }
       />
     );
@@ -74,12 +74,13 @@ export function RuntimeTopology({
             <div className="topology-children">
               {deploymentInstances.length === 0 ? (
                 <EmptyState
+                  variant="section"
                   title="No instances"
                   description="This environment has no concrete service instances yet."
                   action={
-                    <button type="button" onClick={onRegisterRuntime}>
+                    <Button onClick={onRegisterRuntime} variant="primary" size="sm">
                       Add instance
-                    </button>
+                    </Button>
                   }
                 />
               ) : (

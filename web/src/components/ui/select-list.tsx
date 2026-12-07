@@ -21,7 +21,7 @@ export function SelectList({
     0,
     options.findIndex((option) => option.value === value),
   );
-  const activeId = open ? `${id}-${active}` : undefined;
+  const activeId = open && options[active] ? `${id}-${active}` : undefined;
 
   useLayoutEffect(() => {
     if (activeId) {
@@ -30,8 +30,10 @@ export function SelectList({
   }, [activeId]);
 
   function select(index: number) {
+    const option = options[index];
+    if (!option) return;
     setOpen(false);
-    onChange(options[index].value);
+    onChange(option.value);
   }
 
   return (
@@ -45,12 +47,14 @@ export function SelectList({
       <Popover.Trigger
         {...field}
         type="button"
+        disabled={options.length === 0}
         role="combobox"
         data-dialog-value={value}
         aria-haspopup="listbox"
         aria-activedescendant={activeId}
         className="alauda-control alauda-select-list-trigger"
         onKeyDown={(event) => {
+          if (!options.length) return;
           switch (event.key) {
             case "ArrowDown":
             case "ArrowUp": {
@@ -73,6 +77,10 @@ export function SelectList({
               if (!open) return;
               select(active);
               break;
+            case "Escape":
+              if (!open) return;
+              setOpen(false);
+              break;
             case "Tab":
               if (open) setOpen(false);
               return;
@@ -83,7 +91,7 @@ export function SelectList({
         }}
       >
         <span id={valueId} className="alauda-select-list-value">
-          {options[selected].content}
+          {options[selected]?.content ?? "No options"}
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </Popover.Trigger>

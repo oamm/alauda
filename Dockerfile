@@ -95,7 +95,7 @@ USER registry
 EXPOSE 9700
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:9700/healthz || exit 1
+    CMD ["/usr/local/bin/registry", "probe"]
 
 ENTRYPOINT ["/usr/local/bin/registry"]
 CMD ["server"]

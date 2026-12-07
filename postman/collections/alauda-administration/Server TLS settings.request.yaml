@@ -1,0 +1,21 @@
+$kind: http-request
+name: Read native server TLS settings and certificate metadata
+order: 2720
+method: GET
+url: '{{baseUrl}}/api/v1/settings/tls'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Administrative TLS metadata contains no private material", () => {
+        pm.response.to.have.status(200);
+        const tls = pm.response.json();
+        pm.expect(tls.mode).to.be.oneOf(["disabled", "auto", "manual"]);
+        pm.expect(tls.https).to.be.a("boolean");
+        pm.expect(tls.connectionProtocol).to.be.oneOf(["http", "https"]);
+        if (tls.connectionProtocol === "https") pm.expect(tls.tlsVersion).to.be.oneOf(["TLS 1.2", "TLS 1.3"]);
+        else pm.expect(tls).not.to.have.property("tlsVersion");
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+        pm.expect(pm.response.text()).not.to.match(/PRIVATE KEY|tlsKey|keyFile/i);
+        if (tls.certificate) pm.expect(tls.certificate.fingerprint).to.match(/^[a-f0-9]{64}$/);
+      });

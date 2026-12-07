@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -20,6 +21,7 @@ import (
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -50,6 +52,33 @@ func New(db *storage.Database, cfg *config.Config, webFS fs.FS) *Server {
 
 // Start starts the server
 func (s *Server) Start() error {
+	options, err := s.cfg.ServerTLS()
+	if err != nil {
+		return err
+	}
+	audit := storage.NewAuditRepository(s.db)
+	record := func(action string, failure error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		entry := storage.AuditLog{Actor: "deployment", Action: "tls.server." + action, ResourceType: "server-tls", ResourceID: "core"}
+		if failure != nil {
+			entry.Status = "failure"
+			entry.ErrorMessage = failure.Error()
+			slog.Error("Server TLS lifecycle operation failed", "operation", action, "reason", failure.Error())
+		}
+		if _, err := audit.Create(ctx, entry); err != nil {
+			slog.Warn("Unable to record server TLS lifecycle audit event", "operation", action)
+		}
+	}
+	tlsManager, event, err := servertls.Open(options, time.Now())
+	if err != nil {
+		record("startup", err)
+		return err
+	}
+	defer tlsManager.Close()
+	if event != "" {
+		record(event, nil)
+	}
 	// Create HTTP mux
 	mux := http.NewServeMux()
 
@@ -94,21 +123,24 @@ func (s *Server) Start() error {
 	if err := s.db.InitializeRetention(initCtx, legacyHours); err != nil {
 		return fmt.Errorf("initialize retention: %w", err)
 	}
-	api.RegisterRoutesWithDiscovery(mux, s.db, s.cfg, s.discoveryTracker, executor)
+	api.RegisterServerRoutes(mux, s.db, s.cfg, s.discoveryTracker, tlsManager, executor)
 
 	// Create HTTP server
 	s.server = &http.Server{
-		Addr:           fmt.Sprintf("%s:%d", s.cfg.Server.Address, s.cfg.Server.Port),
+		Addr:           net.JoinHostPort(s.cfg.Server.Address, strconv.Itoa(s.cfg.Server.Port)),
 		Handler:        mux,
 		ReadTimeout:    s.cfg.Server.ReadTimeout,
 		WriteTimeout:   s.cfg.Server.WriteTimeout,
 		MaxHeaderBytes: 1 << 20, // 1MB
 	}
 
-	if s.cfg.Agents.Enabled && s.cfg.Agents.Certificates.Enabled() {
+	if options.Mode != servertls.Disabled {
+		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: tlsManager.GetCertificate, SessionTicketsDisabled: true}
+	}
+	if s.server.TLSConfig != nil && s.cfg.Agents.Enabled && s.cfg.Agents.Certificates.Enabled() {
 		// Enrollment needs server-authenticated TLS before an agent has a key.
 		// Agent handlers validate the actual client certificate and current authorization.
-		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+		s.server.TLSConfig.ClientAuth = tls.RequestClientCert
 	}
 
 	// Listen
@@ -133,14 +165,35 @@ func (s *Server) Start() error {
 	cleanupDone := make(chan struct{})
 	go func() { defer close(cleanupDone); s.db.RunRetention(cleanupCtx) }()
 	defer func() { cancelCleanup(); <-cleanupDone }()
-
-	slog.Info("Server listening", slog.String("address", s.server.Addr))
+	renewalDone := make(chan struct{})
+	go func() {
+		defer close(renewalDone)
+		tlsManager.Run(cleanupCtx, func(err error) { record("renewed", err) })
+	}()
+	defer func() { cancelCleanup(); <-renewalDone }()
 
 	// Start server (blocks until shutdown)
 	serve := s.server.Serve
-	if s.cfg.Server.TLSCert != "" || s.cfg.Server.TLSKey != "" {
-		serve = func(l net.Listener) error { return s.server.ServeTLS(l, s.cfg.Server.TLSCert, s.cfg.Server.TLSKey) }
+	protocol, source := "http", "none"
+	if s.server.TLSConfig != nil {
+		protocol, source = "https", "administrator-provided PEM"
+		serve = func(l net.Listener) error { return s.server.ServeTLS(l, "", "") }
 	}
+	if options.Mode == servertls.Auto {
+		source = "managed directory"
+	}
+	build := buildinfo.Current()
+	fields := []any{"address", listener.Addr().String(), "protocol", protocol, "tlsMode", options.Mode,
+		"certificateSource", source, "version", build.Version, "revision", build.Commit,
+		"configurationSource", s.cfg.Server.TLSOrigins}
+	if cert := tlsManager.Status(time.Now()).Certificate; cert != nil {
+		fields = append(fields, "certificateExpiresAt", time.Unix(cert.ExpiresAt, 0).UTC(),
+			"dnsSans", cert.DNSNames, "ipSans", cert.IPAddresses)
+	}
+	if options.Mode == servertls.Auto {
+		fields = append(fields, "configuredSans", options.Hosts, "certificateDirectory", options.Directory)
+	}
+	slog.Info("Server listening", fields...)
 	if err := serve(listener); err != nil && err != http.ErrServerClosed {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

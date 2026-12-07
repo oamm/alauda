@@ -1,15 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import {
-  CircleCheck,
-  CircleDashed,
-  CircleHelp,
-  CircleX,
-  LoaderCircle,
-  Lock,
-  PauseCircle,
-  ShieldAlert,
-  TriangleAlert,
-} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { APIError, restRequest } from "../api";
 import {
   Alert,
@@ -19,6 +9,8 @@ import {
   Input,
   Select,
   Skeleton,
+  StatusIndicator,
+  type StatusDefinition,
   Table,
   TableBody,
   TableCell,
@@ -218,13 +210,22 @@ export function Field({
 export function Metrics({
   items,
 }: {
-  items: { label: string; value: ReactNode; note?: ReactNode }[];
+  items: {
+    label: string;
+    value: ReactNode;
+    note?: ReactNode;
+    icon?: LucideIcon;
+    role?: StatusDefinition["role"];
+  }[];
 }) {
   return (
     <div className="admin-metrics" data-count={items.length}>
-      {items.map(({ label, value, note }) => (
+      {items.map(({ label, value, note, icon: Icon, role = "neutral" }) => (
         <div className="admin-metric" key={label}>
-          <span>{label}</span>
+          <span className="admin-metric-label" data-semantic-role={role}>
+            {Icon && <Icon aria-hidden="true" />}
+            {label}
+          </span>
           <strong>{value}</strong>
           {note && <small>{note}</small>}
         </div>
@@ -234,39 +235,7 @@ export function Metrics({
 }
 
 export function State({ value }: { value: string }) {
-  const [Icon, tone] =
-    value === "Protected"
-      ? [Lock, "neutral"]
-      : ["Allow", "Allowed", "Completed", "Active","Approved","Connected","Passed"].includes(value)
-        ? [CircleCheck, "success"]
-        : ["Deny", "Denied", "Failed","Authentication failed","Connection failed","Unavailable"].includes(value)
-          ? [CircleX, "danger"]
-          : ["Running", "Testing"].includes(value)
-            ? [LoaderCircle, "info"]
-            : value === "Not configured"
-              ? [CircleDashed, "neutral"]
-              : ["Access denied", "Credentials unavailable"].includes(value)
-                ? [TriangleAlert, "warning"]
-                : ["Not verified", "Configured"].includes(value)
-                  ? [CircleHelp, "info"]
-            : ["Paused", "Disabled", "Skipped"].includes(value)
-              ? [PauseCircle, "neutral"]
-              : [
-                    "Expired",
-                    "Invalid configuration",
-                    "Approval required",
-                    "Indeterminate",
-                    "Blocked",
-                    "Partially completed",
-                  ].includes(value)
-                ? [ShieldAlert, "warning"]
-                : [CircleHelp, "neutral"];
-  return (
-    <span className="admin-state" data-tone={tone}>
-      <Icon size={16} aria-hidden="true" />
-      {value}
-    </span>
-  );
+  return <StatusIndicator domain="administration" status={value} label={value} />;
 }
 
 export function AdminTable({

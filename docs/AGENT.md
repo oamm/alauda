@@ -23,7 +23,7 @@ agents:
 
 The deployment default disables distribution. Synchronize clocks. Verify ingress trust and firewall rules from the dedicated agent host. Allow only its Core and the intended dependency ports. The systemd unit limits capabilities, writable paths, tasks, file descriptors and memory. Agent and its child share the same OS identity. Root or compromise of that account can compromise the machine identity and falsify its observations. The unit does not implement an egress firewall.
 
-For a source checkout, the [local PowerShell launcher](DEVELOPMENT.md#enable-agents-for-local-development) accepts a trusted certificate, private key, and Agent origin for an opt-in HTTPS launch.
+For a source checkout, the [local PowerShell launcher](DEVELOPMENT.md#enable-agents-for-local-development) supports opt-in managed server TLS and Agent enrollment. It also accepts an existing server certificate and key.
 
 ## Install an official release
 

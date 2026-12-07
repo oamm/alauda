@@ -2,7 +2,7 @@
 
 ## Deployment options
 
-Run the verified versioned `oamm/alauda` image as a standalone Docker container with a persistent volume at `/data`. Supply Core configuration and TLS files as read-only mounts. [Standalone Docker](DOCKER.md)
+Run the verified versioned `oamm/alauda` image as a standalone Docker container with a persistent volume at `/data`. Use managed HTTPS to provision a dedicated server CA in that volume, or mount administrator-issued certificate files read-only. [Standalone Docker](DOCKER.md) · [TLS modes and migration](SERVER_TLS.md)
 
 An existing Compose deployment can reference the published image and retain its volumes and runtime settings. The `run-app.ps1` script and building with the repository's base Compose file are development workflows. [Development setup](DEVELOPMENT.md)
 

@@ -40,6 +40,23 @@ func main() {
 		RunE:  runServer,
 	}
 	rootCmd.AddCommand(serverCmd)
+	var printProbeURL bool
+	probeCmd := &cobra.Command{
+		Use: "probe", Short: "Verify local Core readiness and configured transport", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadCommandConfiguration(cmd)
+			if err != nil {
+				return err
+			}
+			origin, err := server.Probe(cmd.Context(), cfg)
+			if err == nil && printProbeURL {
+				fmt.Fprintln(cmd.OutOrStdout(), origin)
+			}
+			return err
+		},
+	}
+	probeCmd.Flags().BoolVar(&printProbeURL, "print-url", false, "Print the verified local listener URL")
+	rootCmd.AddCommand(probeCmd)
 
 	// Version command
 	versionCmd := &cobra.Command{

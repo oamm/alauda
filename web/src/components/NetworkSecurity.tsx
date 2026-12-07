@@ -2,9 +2,9 @@ import { AdministrationLayout, administrationRoute, navigateAdministration, useA
 import { createContext, useEffect, useState, type FormEvent } from "react";
 import {
   ArrowDown,
-  Lock,
   Plus,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   ShieldX,
 } from "lucide-react";
@@ -26,6 +26,8 @@ import {
   Drawer,
   DrawerContent,
   FormField,
+  resolveStatus,
+  StatusIndicator,
   Textarea,
 } from "./ui";
 import {
@@ -496,9 +498,10 @@ export function NetworkRuleDialog({
                   <fieldset className="admin-actions">
                     <legend>Action</legend>
                     {["Allow", "Deny"].map((v) => (
-                      <label key={v}>
+                      <label className="alauda-choice" key={v}>
                         <input
                           type="radio"
+                          className="alauda-radio"
                           name="action"
                           checked={rule.action === v}
                           onChange={() => set("action", v)}
@@ -576,9 +579,10 @@ export function NetworkRuleDialog({
                     />
                   </div>
                   {justification}
-                  <label>
+                  <label className="alauda-choice">
                     <input
                       type="checkbox"
+                      className="alauda-checkbox"
                       checked={rule.enabled}
                       onChange={(e) => set("enabled", e.target.checked)}
                     />{" "}
@@ -663,6 +667,8 @@ export function NetworkRuleDialog({
   );
 }
 
+const defaultPolicy = resolveStatus("policy", "default");
+
 function NetworkPolicies({
   catalog,
   review,
@@ -730,25 +736,28 @@ function NetworkPolicies({
         items={[
           {
             label: "Default policy",
-            value: (
-              <span className="admin-state">
-                <Shield size={18} /> Deny
-              </span>
-            ),
+            value: defaultPolicy.label,
+            icon: defaultPolicy.icon,
             note: "Explicit only",
           },
           {
             label: "Allow rules",
+            icon: ShieldCheck,
+            role: "success",
             value: summary?.allowRules ?? "—",
             note: "Active rules",
           },
           {
             label: "Deny rules",
+            icon: ShieldX,
+            role: "danger",
             value: summary?.denyRules ?? "—",
             note: "Active rules",
           },
           {
             label: "Blocked",
+            icon: ShieldAlert,
+            role: summary?.blockedAttempts ? "warning" : "neutral",
             value: summary?.blockedAttempts ?? "—",
             note: "Attempts in last 24h",
           },
@@ -836,17 +845,12 @@ function NetworkPolicies({
             ...scopes.environments(catalog.environments),
           ]),
           rule.executionSource === "*" ? "All" : rule.executionSource,
-          <span
-            className="admin-state"
-            data-tone={rule.action === "Allow" ? "success" : "danger"}
-          >
-            {rule.action === "Allow" ? (
-              <ShieldCheck size={16} />
-            ) : (
-              <ShieldX size={16} />
-            )}{" "}
-            {rule.action}
-          </span>,
+          <StatusIndicator
+            domain="policy"
+            status={rule.enabled ? rule.action : "disabled"}
+            label={rule.action}
+            variant="badge"
+          />,
           <State
             value={
               rule.isSystemManaged
@@ -898,7 +902,11 @@ function NetworkPolicies({
         rows={(recent.data?.items ?? []).map((row) => [
           <code>{target(row.host, row.port)}</code>,
           row.service,
-          row.reason,
+          <StatusIndicator
+            domain="policy"
+            status="blocked"
+            label={row.reason}
+          />,
           row.attempts,
           <Button size="sm" onClick={() => evaluate(row)}>
             Review
@@ -1093,7 +1101,11 @@ function BlockedDestinations({
           </Button>,
           row.service,
           row.environment,
-          row.reason,
+          <StatusIndicator
+            domain="policy"
+            status="blocked"
+            label={row.reason}
+          />,
           row.attempts,
           date(row.lastSeenUtc),
         ])}
@@ -1239,7 +1251,7 @@ export function SecurityAdministration({ catalog }: { catalog: PolicyContext }) 
   return (
     <AdministrationLayout area="security" status={
       enforcement.data?.policyVersion
-        ? <span className="admin-state"><Lock size={16} aria-hidden="true" /> Security enforced</span>
+        ? <StatusIndicator domain="policy" status="enforced" />
         : <span className="admin-secondary">{enforcement.loading ? "Checking policy" : "Policy status unavailable"}</span>
     }>
       {access && <SecurityWorkspace key={access} tab={access} environments={catalog.environments} />}

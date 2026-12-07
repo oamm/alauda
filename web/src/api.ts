@@ -661,6 +661,14 @@ export async function restRequest<T>(
   return response.json() as Promise<T>;
 }
 
+export async function getServerTLSAuthority(): Promise<string> {
+  const response = await authenticatedFetch(apiBaseUrl + "/api/v1/settings/tls/ca", {
+    headers: authHeaders(),
+  });
+  if (!response.ok) throw await responseError(response, "Unable to download the public CA certificate");
+  return response.text();
+}
+
 export async function getPublicServiceStatus<T>(signal: AbortSignal): Promise<T> {
   const response = await fetch(apiBaseUrl + "/api/v1/public/service-status", {
     signal, credentials: "omit", cache: "no-store",

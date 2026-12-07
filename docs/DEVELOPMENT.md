@@ -50,15 +50,30 @@ For bundled PostgreSQL, set `ALAUDA_DEV_POSTGRES_PASSWORD` in the environment or
 
 ### Enable Agents for local development
 
-Pass `-EnableAgents` to serve Core over HTTPS with Agent enrollment enabled. Supply the HTTPS origin reachable from the agent host, the Core certificate chain in PEM format, and its matching private key. The certificate must cover the origin's hostname or IP, and the browser and agent host must trust its issuer.
+Select the development listener with `-TlsMode disabled`, `-TlsMode auto`, or `-TlsMode manual`. The shell wrapper accepts `--tls-mode` with the same values. An ordinary launch keeps the existing HTTP default and respects any existing Core TLS configuration. To opt into managed HTTPS and Agent enrollment:
 
 ```powershell
-.\scripts\run-app.ps1 -EnableAgents -Address 0.0.0.0 -AgentCoreUrl "https://core.lab.example:9700" -TlsCert "C:\tls\core.pem" -TlsKey "C:\tls\core-key.pem"
+.\scripts\run-app.ps1 -TlsMode auto -EnableAgents
+# Equivalent: ./scripts/dev.sh --tls-mode auto --enable-agents
 ```
 
-Replace the example origin and credential paths with your own. Use the default loopback bind for same-host testing and a reachable interface for a separate agent. Restrict access to the development network. With a reverse proxy, use TLS passthrough or verified HTTPS on its connection to Core.
+Core serves `https://127.0.0.1:9700` and generates the server CA and certificate on first startup. Development certificates cover `localhost`, `127.0.0.1`, and `::1` alongside configured names and addresses. Add external identities through `server.tlsHosts`, `REGISTRY_TLS_HOSTS`, or the launcher’s comma-separated `-TlsHosts` option. The public CA is `ca.crt` under `<StoragePath>.tls`, by default `.artifacts/alauda-dev.db.tls`, unless `REGISTRY_TLS_DIRECTORY` selects a different directory. Keep that directory and its adjacent `.tls.lock` file to preserve trust across runs. Trust the public CA from the local filesystem in your browser before signing in. Provision the same public CA in the Linux Agent host's trust store for `join`, or pass its path to `enroll --server-ca` for client certificate enrollment. Keep the associated private keys on the Core host.
 
-Open the HTTPS URL printed by the script, sign in, and choose **Agents / Add agent**. The flags supply the Agent and TLS settings for this launch and use the existing Core YAML, database, and network policies. Use the [Agent operations guide](AGENT.md) to install the agent, join, and authorize a check.
+Use `-TlsMode auto` by itself to keep the current Agent configuration. `-ManagedTls` remains an alias for automatic mode. For an Agent on a separate Linux host, bind Core to a reachable interface and supply the origin that the Agent will use:
+
+```powershell
+.\scripts\run-app.ps1 -TlsMode auto -EnableAgents -Address 0.0.0.0 -AgentCoreUrl "https://core.lab.example:9700"
+```
+
+Replace the example hostname with the actual name or IP. The script adds that identity to the managed certificate. Restrict access to the development network. If you already have a trusted server certificate and matching key, use the manual HTTPS launch instead:
+
+```powershell
+.\scripts\run-app.ps1 -TlsMode manual -EnableAgents -Address 0.0.0.0 -AgentCoreUrl "https://core.lab.example:9700" -TlsCert "C:\tls\core.pem" -TlsKey "C:\tls\core-key.pem"
+```
+
+Open the HTTPS URL printed by the script, sign in, and choose **Agents / Add agent**. The flags supply the Agent and server TLS settings for this launch and use the existing Core YAML, database, and network policies. For **Alauda Managed** client certificates, separately configure the [Agent identity CA and custody key](AGENT_IDENTITY.md). For the existing individual-credential flow, see [Join and authorize an Agent](AGENT.md#join-with-an-existing-individual-credential-authorize-and-observe).
+
+The launcher prints the local URL after Core passes its readiness probe on the configured transport. If port 9700 is already in use, stop the previous local Core or pass a different `-Port`. An HTTP response from `/healthz` combined with a TLS protocol error on HTTPS usually means an HTTP listener already owns that port.
 
 ## Docker Compose
 
@@ -67,6 +82,8 @@ Start the SQLite stack and persist the database in the `registry_data` volume:
 ```sh
 docker compose up --build
 ```
+
+For managed HTTPS in this development stack, set `REGISTRY_TLS_MODE=auto` in the environment that launches Compose and run the same command. `REGISTRY_TLS_HOSTS` is optional for loopback development. The managed CA persists in `registry_data` and is available at `/data/tls/ca.crt` in the Core container.
 
 For a bundled PostgreSQL development instance, set `ALAUDA_DEV_POSTGRES_PASSWORD` and use:
 
@@ -90,7 +107,7 @@ For an existing container or a deployment without a checkout, use the [Infisical
 
 ### Application build identity
 
-`internal/buildinfo/VERSION` supplies the base version to Core and Web. A local build from the current base reports `0.6.1-dev`. A release build uses its SemVer tag without the `v` prefix, such as `0.6.1` or `0.6.1-rc.1`. The build channel is independent of Core runtime mode and registry environments.
+`internal/buildinfo/VERSION` supplies the base version to Core and Web. A local build appends `-dev`. A release build uses its SemVer tag without the `v` prefix. The build channel is independent of Core runtime mode and registry environments.
 
 `run-app.ps1` captures the Git revision and source state before generating assets, and passes them with a UTC timestamp to both builds. A plain Go build can read the embedded Go VCS revision and source state. A plain Vite build reads Git metadata when available. The build timestamp is included when supplied by the build tooling, keeping timestamps out of otherwise reproducible bundles. Version fields remain available independently of optional infrastructure and missing provenance fields are omitted.
 

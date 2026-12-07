@@ -113,17 +113,16 @@
   display: inline-flex;
   white-space: nowrap;
 }
-.admin-state[data-tone="success"] svg {
-  color: var(--success-indicator);
+.admin-metric-label {
+  display: flex;
+  align-items: center;
+  gap: var(--status-inline-gap);
 }
-.admin-state[data-tone="danger"] svg {
-  color: var(--danger-indicator);
-}
-.admin-state[data-tone="warning"] svg {
-  color: var(--warning-indicator);
-}
-.admin-state[data-tone="info"] svg {
-  color: var(--info-indicator);
+.admin-metric-label > svg {
+  flex-shrink: 0;
+  width: var(--icon-inline);
+  height: var(--icon-inline);
+  color: var(--semantic-indicator);
 }
 .admin-box,
 .admin-evaluator > section {

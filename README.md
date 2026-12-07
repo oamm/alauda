@@ -6,6 +6,8 @@ Alauda is a lightweight, self-hosted service registry and health monitoring plat
 
 [Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
+[Version 0.9.0 notes](docs/releases/v0.9.0.md) cover managed Core HTTPS, certificate renewal, and Web Console refinements.
+
 ## Service visibility
 
 ![Alauda Service Explorer showing a categorized catalog, discovery counts, inventory, and monitoring coverage](docs/assets/screenshots/alauda-service-inventory.png)
@@ -21,17 +23,18 @@ Screenshots use isolated demo data.
 
 ## Quick start
 
-Run a single Core instance with SQLite and a persistent volume. Set `ALAUDA_IMAGE` to the image version listed in the [latest official release](https://github.com/oamm/alauda/releases/latest).
+Run a single Core instance with SQLite and a persistent volume. Set `ALAUDA_IMAGE` to a Core build that includes managed TLS. To build the current source locally, use `docker build --target core --build-arg BUILD_VERSION=0.9.0 -t alauda:0.9.0 .` and set `ALAUDA_IMAGE=alauda:0.9.0`. Published versions are listed in [GitHub Releases](https://github.com/oamm/alauda/releases).
 
 ```sh
 docker volume create alauda-data
 docker run --name alauda -d \
   -p 127.0.0.1:9700:9700 \
   -v alauda-data:/data \
+  -e REGISTRY_TLS_MODE=auto -e REGISTRY_TLS_HOSTS=localhost,127.0.0.1,::1 \
   "$ALAUDA_IMAGE"
 ```
 
-Open `http://127.0.0.1:9700`. On first startup, Core writes a temporary `root` administrator credential to `/data/bootstrap-admin-credential`. Retrieve it through authorized container access and change the password on first sign-in. [Docker and bootstrap instructions](docs/DOCKER.md)
+Export the public CA with `docker cp alauda:/data/tls/ca.crt ./alauda-ca.crt` and establish client trust before signing in at `https://127.0.0.1:9700`. On first startup, Core writes a temporary `root` administrator credential to `/data/bootstrap-admin-credential`. Retrieve it through authorized container access and change the password on first sign-in. [Managed TLS and trust provisioning](docs/SERVER_TLS.md) · [Docker and bootstrap instructions](docs/DOCKER.md)
 
 For development from a source checkout, run `.\scripts\run-app.ps1` on Windows or `docker compose up --build`. The base Compose file starts Core with SQLite. [Development setup](docs/DEVELOPMENT.md)
 
@@ -39,13 +42,15 @@ For development from a source checkout, run `.\scripts\run-app.ps1` on Windows o
 
 Core serves the web console and authenticated REST and ConnectRPC APIs. It stores registry records, check definitions, results, and audit history in SQLite or PostgreSQL. The shared health executor enforces the deployment’s outbound policy. Distributed agents also enforce their own local execution policy before checking a service.
 
-Use SQLite on a local filesystem with one Core instance. Select PostgreSQL explicitly for multiple Core replicas or higher write concurrency. Persist `/data` when running SQLite in a container. Review TLS verification, backup restoration and migration compatibility before upgrading an existing deployment. [Deployment guide](docs/DEPLOYMENT.md) · [Storage](docs/STORAGE.md)
+Use SQLite on a local filesystem with one Core instance. Select PostgreSQL explicitly for multiple Core replicas or higher write concurrency. Persist `/data` for SQLite and for managed server TLS even when the database is PostgreSQL. Review TLS verification, backup restoration and migration compatibility before upgrading an existing deployment. [Deployment guide](docs/DEPLOYMENT.md) · [Storage](docs/STORAGE.md)
 
 Keep authentication enabled and configure trusted HTTPS for remote access. Review environment permissions and outbound destination rules before enabling checks. Agent certificate enrollment uses direct HTTPS or TLS passthrough. Its optional managed CA has separate key custody. Infisical is optional and credential resolution is limited to explicitly enabled authenticated development deployments. [Security architecture](docs/SECURITY_ARCHITECTURE.md) · [Agent enrollment and certificate recovery](docs/AGENT_IDENTITY.md) · [Infisical](docs/EXTERNAL_SECRET_PROVIDERS.md)
 
 ### Install an Agent
 
 Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download install.sh](https://github.com/oamm/alauda/releases/latest/download/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+
+Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_CORE_URL` set to the reachable HTTPS origin. Provision the Core server CA to the Agent hosts. To issue managed Agent client certificates, configure the separate Agent CA and its custody key, then initialize it from **Settings → Agent identity**. [Agent identity setup](docs/AGENT_IDENTITY.md)
 
 ## Integration and development
 

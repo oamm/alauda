@@ -3,6 +3,11 @@ server:
   port: 9700
   logLevel: "debug"
   devMode: true
+  # Enable managed HTTPS for a new installation after configuring client trust.
+  # tlsMode: auto
+  # tlsHosts: ["localhost", "127.0.0.1", "::1"]
+  # tlsDirectory: "./data/tls"
+  # tlsAutoRenew: true
 
 storage:
   provider: sqlite

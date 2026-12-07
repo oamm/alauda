@@ -317,9 +317,10 @@ function ReferenceEditor({
                 />
               )}
 
-              <label>
+              <label className="alauda-choice">
                 <input
                   type="checkbox"
+                  className="alauda-checkbox"
                   checked={item.enabled}
                   onChange={(e) => field("enabled", e.target.checked)}
                 />{" "}

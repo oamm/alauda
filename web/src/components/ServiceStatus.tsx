@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
-  CircleAlert,
-  CircleCheck,
-  CircleHelp,
   ExternalLink,
   Maximize,
   Minimize,
   RefreshCw,
-  TriangleAlert,
 } from "lucide-react";
 import { getPublicServiceStatus, restRequest } from "../api";
-import { Alert, Button, FormField, Input, LoadingState, Select } from "./ui";
+import {
+  Alert,
+  Button,
+  FormField,
+  Input,
+  LoadingState,
+  Select,
+  StatusIndicator,
+  resolveStatus,
+  semanticIcons,
+} from "./ui";
 import "./service-status.css";
 
 export const publicStatusPagePath = "/status";
@@ -60,12 +66,6 @@ type Snapshot<T> = {
     unavailable: number;
     unknown: number;
   };
-};
-const icons = {
-  Operational: CircleCheck,
-  Degraded: TriangleAlert,
-  Unavailable: CircleAlert,
-  Unknown: CircleHelp,
 };
 const statements = {
   Operational: "All monitored components operational",
@@ -181,13 +181,7 @@ function useStatus<T>(path: string, anonymous: boolean) {
 }
 
 function StatusLabel({ status }: { status: Status }) {
-  const Icon = icons[status];
-  return (
-    <span className="service-status-label" data-status={status}>
-      <Icon size={16} aria-hidden="true" />
-      {status}
-    </span>
-  );
+  return <StatusIndicator domain="availability" status={status} />;
 }
 
 function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
@@ -215,6 +209,7 @@ function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
             type="button"
             key={bucket.date}
             data-status={bucket.status}
+            data-semantic-role={resolveStatus("availability", bucket.status).role}
             aria-label={dayLabel(bucket.date) + " UTC, " + bucket.status}
             aria-pressed={selected === index}
             title={dayLabel(bucket.date) + " UTC: " + bucket.status}
@@ -324,7 +319,8 @@ function StatusPresentation<T extends StatusItem>({
     group.push(item);
     groups.set(label, group);
   }
-  const Icon = icons[snapshot.overall];
+  const overall = resolveStatus("availability", snapshot.overall);
+  const Icon = overall.icon ?? semanticIcons[overall.role];
   const summary = [
     [snapshot.summary.total, "Monitored components"],
     [snapshot.summary.operational, "Operational"],
@@ -342,7 +338,11 @@ function StatusPresentation<T extends StatusItem>({
       )}
       {snapshot.items.length > 0 && (
         <>
-          <div className="service-status-banner" data-status={snapshot.overall}>
+          <div
+            className="service-status-banner"
+            data-status={snapshot.overall}
+            data-semantic-role={overall.role}
+          >
             <Icon size={23} aria-hidden="true" />
             <strong>{statements[snapshot.overall]}</strong>
           </div>
@@ -409,8 +409,8 @@ function StatusPresentation<T extends StatusItem>({
       )}
       {snapshot.items.length > 0 && (
         <div className="service-status-legend" aria-label="Status legend">
-          {Object.keys(icons).map((status) => (
-            <StatusLabel key={status} status={status as Status} />
+          {(Object.keys(statements) as Status[]).map((status) => (
+            <StatusLabel key={status} status={status} />
           ))}
         </div>
       )}

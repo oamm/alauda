@@ -54,36 +54,19 @@
   color: var(--text-secondary);
   margin-top: 4px;
 }
-.service-status-banner,
-.service-status-label,
-.service-status-history button {
-  --status-color: var(--text-muted);
-}
-.service-status-content [data-status="Operational"] {
-  --status-color: var(--success-indicator);
-}
-.service-status-content [data-status="Degraded"] {
-  --status-color: var(--warning-indicator);
-}
-.service-status-content [data-status="Unavailable"] {
-  --status-color: var(--danger-indicator);
-}
-.service-status-banner,
-.service-status-label {
+
+.service-status-banner {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-.service-status-banner {
+  gap: var(--space-2);
   padding: 16px;
   border: 1px solid var(--border);
-  border-inline-start: 4px solid var(--status-color);
+  border-inline-start: 4px solid var(--semantic-indicator);
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--status-color) 8%, var(--surface));
+  background: var(--semantic-background);
 }
-.service-status-banner svg,
-.service-status-label svg {
-  color: var(--status-color);
+.service-status-banner svg {
+  color: var(--semantic-indicator);
   flex: 0 0 auto;
 }
 .service-status-summary {
@@ -173,14 +156,14 @@
   padding: 0;
   border: 0;
   border-radius: 2px;
-  background: var(--status-color);
+  background: var(--semantic-indicator);
 }
 .service-status-history > button[data-status="Unknown"] {
-  background: var(--border-control);
+  background: var(--chart-missing);
 }
 .service-status-history > button:hover,
 .service-status-history > button[aria-pressed="true"] {
-  background: var(--status-color);
+  background: var(--semantic-indicator);
   box-shadow: inset 0 0 0 1px var(--text);
 }
 .service-status-history > button:focus-visible {

@@ -29,6 +29,13 @@
   --semantic-border: var(--neutral-border);
 }
 
+[data-semantic-role="maintenance"] {
+  --semantic-foreground: var(--maintenance-text);
+  --semantic-indicator: var(--maintenance-indicator);
+  --semantic-background: var(--maintenance-bg);
+  --semantic-border: var(--maintenance-border);
+}
+
 .alauda-status {
   display: inline-flex;
   align-items: center;
@@ -45,6 +52,7 @@
   min-height: var(--detail-badge-height);
   padding-inline: var(--space-2);
   gap: var(--space-1);
+  border: var(--border-size) solid var(--semantic-border);
   border-radius: var(--radius-pill);
   background: var(--semantic-background);
   font: var(--type-badge);
@@ -76,13 +84,7 @@
 }
 .alauda-select-list.alauda-options {
   width: var(--radix-popover-trigger-width);
-  max-height: var(--radix-popover-content-available-height);
-  overflow-y: auto;
   z-index: 65;
-  padding: var(--space-1);
-  border: var(--border-size) solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--surface);
 }
 .alauda-select-list-option {
   display: flex;

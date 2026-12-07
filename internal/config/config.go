@@ -75,14 +75,19 @@ func DefaultDiscoveryInsights() DiscoveryInsightsConfig {
 
 // ServerConfig represents server configuration
 type ServerConfig struct {
-	Address      string        `yaml:"address"`
-	Port         int           `yaml:"port"`
-	TLSCert      string        `yaml:"tlsCert"`
-	TLSKey       string        `yaml:"tlsKey"`
-	DevMode      bool          `yaml:"devMode"`
-	LogLevel     string        `yaml:"logLevel"`
-	ReadTimeout  time.Duration `yaml:"readTimeout"`
-	WriteTimeout time.Duration `yaml:"writeTimeout"`
+	Address        string            `yaml:"address"`
+	Port           int               `yaml:"port"`
+	TLSCert        string            `yaml:"tlsCert"`
+	TLSKey         string            `yaml:"tlsKey"`
+	TLSModeSetting string            `yaml:"tlsMode"`
+	TLSHosts       []string          `yaml:"tlsHosts"`
+	TLSDirectory   string            `yaml:"tlsDirectory"`
+	TLSAutoRenew   *bool             `yaml:"tlsAutoRenew"`
+	TLSOrigins     map[string]string `yaml:"-"`
+	DevMode        bool              `yaml:"devMode"`
+	LogLevel       string            `yaml:"logLevel"`
+	ReadTimeout    time.Duration     `yaml:"readTimeout"`
+	WriteTimeout   time.Duration     `yaml:"writeTimeout"`
 }
 
 // StorageConfig represents storage configuration
@@ -198,6 +203,9 @@ func Load() (*Config, error) {
 	}
 	if key := os.Getenv("REGISTRY_TLS_KEY"); key != "" {
 		cfg.Server.TLSKey = key
+	}
+	if err := cfg.Server.applyTLSEnvironment(); err != nil {
+		return nil, err
 	}
 	if enabled := os.Getenv("REGISTRY_AGENTS_ENABLED"); enabled != "" {
 		parsed, err := strconv.ParseBool(enabled)
@@ -388,14 +396,17 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	if _, err := c.ServerTLS(); err != nil {
+		return err
+	}
 	if c.Agents.Certificates.Managed {
 		if _, _, _, err := c.Agents.Certificates.Policy(); err != nil {
 			return err
 		}
 	}
 	if c.Agents.Enabled {
-		if _, e := agentwire.Origin(c.Agents.CoreURL); e != nil || c.Server.TLSKey == "" || c.Server.TLSCert == "" || !c.Auth.Enabled {
-			return fmt.Errorf("agents require a trusted HTTPS origin, server TLS key and certificate, and authentication")
+		if _, e := agentwire.Origin(c.Agents.CoreURL); e != nil || !c.Server.NativeTLS() || !c.Auth.Enabled {
+			return fmt.Errorf("agents require a trusted HTTPS origin, native server TLS, and authentication")
 		}
 	}
 	seenWriters := make(map[RegistryWriter]bool)

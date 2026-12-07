@@ -4,19 +4,35 @@ The production image contains Core, the Web Console, and the public CLI. Set `AL
 
 ```bash
 docker pull "$ALAUDA_IMAGE"
-docker run --rm -p 9700:9700 -v alauda-data:/data \
+docker run --name alauda -d -p 127.0.0.1:9700:9700 -v alauda-data:/data \
+  -e REGISTRY_TLS_MODE=auto -e REGISTRY_TLS_HOSTS=localhost,127.0.0.1 \
   "$ALAUDA_IMAGE"
 ```
+
+The example serves managed HTTPS and writes its certificate state to the persistent volume. Export the public CA and provision client trust before signing in. Use `registry probe` to check HTTPS readiness from the container. [TLS mode, trust, and renewal instructions](SERVER_TLS.md)
 
 The image defaults to SQLite at `/data/alauda.db` for a single-node deployment. For external PostgreSQL, supply `ALAUDA_DATABASE_URL` through your deployment environment. Use a hostname reachable from the container that matches the server certificate, `sslmode=verify-full` and a trusted CA. Percent-encode special characters in URL credentials.
 
 ```bash
-docker run --name alauda -p 9700:9700 -v alauda-data:/data -d \
+docker run --name alauda -p 127.0.0.1:9700:9700 -v alauda-data:/data -d \
+  -e REGISTRY_TLS_MODE=auto -e REGISTRY_TLS_HOSTS=localhost,127.0.0.1 \
   -e ALAUDA_STORAGE_PROVIDER=postgres -e ALAUDA_DATABASE_URL \
   "$ALAUDA_IMAGE"
 ```
 
 The image also supports the `ALAUDA_POSTGRES_*` component variables. [Configuration reference](CONFIGURATION.md) ? [Compose options](DEVELOPMENT.md#docker-compose)
+
+## Upgrade an existing container
+
+Record the current port bindings, networks, environment settings, mounts, and restart policy. Back up the registry data and verify restoration before starting the upgraded Core. Preserve the deployment's database connection and transport settings. If enabling managed HTTPS for a PostgreSQL-backed Core, mount persistent storage at `/data` for the server CA and certificate state. Recreate the container with the new image and original runtime settings. Keep the previous container and image until the new listener and data are verified.
+
+Check readiness with `docker exec alauda registry probe`. Export the public `ca.crt` from `/data/tls` and verify the advertised HTTPS endpoint from a client that trusts that CA. Recreating the Core with the same TLS volume preserves its identity.
+
+## Enable Agent enrollment
+
+On the existing Core container, add `REGISTRY_AGENTS_ENABLED=true` and set `REGISTRY_AGENTS_CORE_URL` to the actual HTTPS origin reachable by the Linux Agents. Include that name or IP in the server certificate and distribute the public server CA to the Agent hosts. Deployments issuing managed Agent client certificates also configure `agents.certificates.managed: true` and supply the independently provisioned `ALAUDA_AGENT_CA_KEY` through their deployment secret mechanism. Initialize the Agent CA from **Settings → Agent identity** on a trusted HTTPS connection. [Agent identity and certificate custody](AGENT_IDENTITY.md#deploy-core)
+
+## First sign-in
 
 On first production startup, the container writes the one-time root bootstrap credential to `/data/bootstrap-admin-credential`. Mount `/data` to persist it, or read it directly from the running container:
 

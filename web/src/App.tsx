@@ -2550,6 +2550,16 @@ function PasswordChangePage({ onComplete }: { onComplete: () => void }) {
 }
 
 function App() {
+  useEffect(() => {
+    function handlePickerEscape(event: KeyboardEvent) {
+      // Keep Escape's native picker action ahead of overlay dismissal handlers.
+      if (event.key === "Escape" && document.querySelector(".alauda-select:is(:open)")) {
+        event.stopPropagation();
+      }
+    }
+    window.addEventListener("keydown", handlePickerEscape, true);
+    return () => window.removeEventListener("keydown", handlePickerEscape, true);
+  }, []);
   const path = window.location.pathname;
   return path === publicStatusPagePath || path === publicStatusPagePath + "/" ? <PublicServiceStatus /> : <SessionApp />;
 }

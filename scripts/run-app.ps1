@@ -11,35 +11,71 @@ param(
     [switch]$EnableAgents,
     [string]$AgentCoreUrl,
     [string]$TlsCert,
-    [string]$TlsKey
+    [string]$TlsKey,
+    [switch]$ManagedTls,
+    [ValidateSet("disabled", "auto", "manual")]
+    [string]$TlsMode,
+    [string]$TlsHosts
 )
 
 $ErrorActionPreference = "Stop"
 
-$agentEnvironment = @{}
-if ($EnableAgents) {
-    $coreUri = $null
-    if ($AgentCoreUrl -cnotmatch '^https://[^/?#@\\]+/?$' -or
-        -not [Uri]::TryCreate($AgentCoreUrl, [UriKind]::Absolute, [ref]$coreUri)) {
-        throw "-EnableAgents requires -AgentCoreUrl with the HTTPS origin that agents will reach, without a path, query, or credentials."
-    }
-    if (-not $TlsCert -or -not $TlsKey) {
-        throw "-EnableAgents requires -TlsCert and -TlsKey. Supply PEM files for a certificate trusted by browsers and agent hosts."
-    }
+$transportEnvironment = @{}
+$bindHost = $Address.Trim('[', ']')
+$wildcardBind = $bindHost -in @("0.0.0.0", "::")
+$localHost = switch ($bindHost) {
+    "0.0.0.0" { "127.0.0.1" }
+    "::" { "::1" }
+    default { $bindHost }
+}
+if ($Port -lt 1 -or $Port -gt 65535) { throw "-Port must be between 1 and 65535." }
+if ($ManagedTls) {
+    if ($TlsMode -and $TlsMode -ne "auto") { throw "-ManagedTls is an alias for -TlsMode auto." }
+    $TlsMode = "auto"
+}
+if ($TlsMode) { $TlsMode = $TlsMode.ToLowerInvariant() }
+
+if ($TlsCert -or $TlsKey) {
+    if ($TlsMode -and $TlsMode -ne "manual") { throw "-TlsCert and -TlsKey require manual TLS." }
+    if (-not $TlsCert -or -not $TlsKey) { throw "Supply both -TlsCert and -TlsKey." }
+    $TlsMode = "manual"
     $certificateFile = Get-Item -LiteralPath $TlsCert -ErrorAction SilentlyContinue
     $privateKeyFile = Get-Item -LiteralPath $TlsKey -ErrorAction SilentlyContinue
     if ($certificateFile -isnot [System.IO.FileInfo] -or $privateKeyFile -isnot [System.IO.FileInfo]) {
         throw "-TlsCert and -TlsKey must point to existing PEM files."
     }
+    $transportEnvironment.REGISTRY_TLS_CERT = $certificateFile.FullName
+    $transportEnvironment.REGISTRY_TLS_KEY = $privateKeyFile.FullName
+}
+if ($TlsMode) { $transportEnvironment.REGISTRY_TLS_MODE = $TlsMode }
+if ($TlsHosts) { $transportEnvironment.REGISTRY_TLS_HOSTS = $TlsHosts }
 
-    $agentEnvironment = @{
-        REGISTRY_AGENTS_ENABLED = "true"
-        REGISTRY_AGENTS_CORE_URL = $coreUri.GetLeftPart([UriPartial]::Authority)
-        REGISTRY_TLS_CERT = $certificateFile.FullName
-        REGISTRY_TLS_KEY = $privateKeyFile.FullName
+$advertisedUrl = $null
+if ($EnableAgents) {
+    if ($TlsMode -eq "disabled") { throw "-EnableAgents requires TLS. Choose -TlsMode auto or manual." }
+    if ($TlsMode -eq "auto" -and -not $AgentCoreUrl -and -not $wildcardBind) {
+        $AgentCoreUrl = [UriBuilder]::new("https", $localHost, $Port).Uri.GetLeftPart([UriPartial]::Authority)
     }
-} elseif ($AgentCoreUrl -or $TlsCert -or $TlsKey) {
-    throw "Use -EnableAgents with -AgentCoreUrl, -TlsCert, and -TlsKey."
+    $coreUri = $null
+    if ($AgentCoreUrl -cnotmatch '^https://[^/?#@\\]+/?$' -or
+        -not [Uri]::TryCreate($AgentCoreUrl, [UriKind]::Absolute, [ref]$coreUri)) {
+        throw "-EnableAgents requires -AgentCoreUrl with the HTTPS origin that agents will reach, without a path, query, or credentials."
+    }
+
+    $advertisedUrl = $coreUri.GetLeftPart([UriPartial]::Authority)
+    $transportEnvironment.REGISTRY_AGENTS_ENABLED = "true"
+    $transportEnvironment.REGISTRY_AGENTS_CORE_URL = $advertisedUrl
+} elseif ($AgentCoreUrl) {
+    throw "Use -AgentCoreUrl with -EnableAgents."
+}
+
+$bindIP = $null
+if ([System.Net.IPAddress]::TryParse($bindHost, [ref]$bindIP)) {
+    $portCheck = [System.Net.Sockets.TcpListener]::new($bindIP, $Port)
+    $portCheck.ExclusiveAddressUse = $true
+    try { $portCheck.Start() }
+    catch { throw "Cannot bind ${bindHost}:$Port. Stop the existing listener or choose a different -Port." }
+    finally { $portCheck.Stop() }
 }
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -85,6 +121,11 @@ if (!$StoragePath) {
     $StoragePath = if ($DatabaseProvider -eq "sqlite") { ".artifacts/alauda-dev.db" } else { ".artifacts/dev-registry.db" }
 }
 $StoragePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StoragePath)
+if ($TlsMode -eq "auto") {
+    $tlsDirectory = if ($env:REGISTRY_TLS_DIRECTORY) { $env:REGISTRY_TLS_DIRECTORY } else { "$StoragePath.tls" }
+    $transportEnvironment.REGISTRY_TLS_DIRECTORY = $tlsDirectory
+    $managedCaPath = Join-Path $tlsDirectory "ca.crt"
+}
 Write-Host "Storage provider: $DatabaseProvider"
 
 if ($DatabaseProvider -eq "postgres" -and $env:ALAUDA_DATABASE_URL) {
@@ -239,89 +280,68 @@ if ($ResetDevPassword -and $bootstrapCredentialAlreadyExists) {
     Remove-Item -LiteralPath $bootstrapCredentialPath -Force
 }
 
-$env:REGISTRY_ADDRESS = $Address
-$env:REGISTRY_PORT = "$Port"
-$env:REGISTRY_STORAGE_PATH = $StoragePath
-$env:REGISTRY_DEV_MODE = "true"
-$env:REGISTRY_AUTH_ENABLED = "true"
-$env:REGISTRY_BOOTSTRAP_CREDENTIAL_PATH = $bootstrapCredentialPath
-$env:REGISTRY_RESET_DEV_BOOTSTRAP = if ($ResetDevPassword) { "true" } else { "false" }
-$env:REGISTRY_TELEMETRY_ENABLED = "false"
-$env:REGISTRY_LOG_LEVEL = "debug"
-
-$url = if ($EnableAgents) {
-    $agentEnvironment.REGISTRY_AGENTS_CORE_URL
-} else {
-    "http://$Address`:$Port"
+$launchEnvironment = $transportEnvironment + @{
+    REGISTRY_ADDRESS = $bindHost
+    REGISTRY_PORT = "$Port"
+    REGISTRY_STORAGE_PATH = $StoragePath
+    REGISTRY_DEV_MODE = "true"
+    REGISTRY_AUTH_ENABLED = "true"
+    REGISTRY_BOOTSTRAP_CREDENTIAL_PATH = $bootstrapCredentialPath
+    REGISTRY_RESET_DEV_BOOTSTRAP = if ($ResetDevPassword) { "true" } else { "false" }
+    REGISTRY_TELEMETRY_ENABLED = "false"
+    REGISTRY_LOG_LEVEL = "debug"
+    ALAUDA_STORAGE_PROVIDER = $DatabaseProvider
+    ALAUDA_DATABASE_URL = $databaseUrl
 }
-
-$previousDatabaseUrl = $env:ALAUDA_DATABASE_URL
-$previousStorageProvider = $env:ALAUDA_STORAGE_PROVIDER
-$previousAgentEnvironment = @{}
+$previousLaunchEnvironment = @{}
+$registryBinary = Join-Path ([IO.Path]::GetTempPath()) ("alauda-dev-" + [guid]::NewGuid().ToString("N") + ".exe")
+$registryProcess = $null
 try {
-    $env:ALAUDA_STORAGE_PROVIDER = $DatabaseProvider
-    $env:ALAUDA_DATABASE_URL = $databaseUrl
-    foreach ($name in $agentEnvironment.Keys) {
-        $previousAgentEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $agentEnvironment[$name])
+    foreach ($name in $launchEnvironment.Keys) {
+        $previousLaunchEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $launchEnvironment[$name])
     }
-    Write-Host "Applying database migrations ($DatabaseProvider)..."
-    & go run .\cmd\registry migrate up
-    if ($LASTEXITCODE -ne 0) { throw "Database migrations failed." }
-    $goCommand = Get-Command go -ErrorAction Stop
-    $linkerArgument = '-ldflags="' + ($buildFlags -join ' ') + '"'
-    $registryProcess = Start-Process -FilePath $goCommand.Source -ArgumentList @("run", "-buildvcs=false", $linkerArgument, ".\cmd\registry", "--dev") -NoNewWindow -PassThru
-} finally {
-    $env:ALAUDA_STORAGE_PROVIDER = $previousStorageProvider
-    $env:ALAUDA_DATABASE_URL = $previousDatabaseUrl
-    foreach ($name in $previousAgentEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $previousAgentEnvironment[$name])
-    }
-}
+    Write-Host "Building and starting Alauda Core..."
+    & go build -buildvcs=false -ldflags ($buildFlags -join ' ') -o $registryBinary ./cmd/registry
+    if ($LASTEXITCODE -ne 0) { throw "Core build failed (exit code $LASTEXITCODE)." }
+    $registryProcess = Start-Process -FilePath $registryBinary -NoNewWindow -PassThru
 
-Write-Host "Starting Service Registry in development mode..."
-Write-Host "UI:      $url"
-Write-Host "Health:  $url/healthz"
-Write-Host "DB:      $DatabaseProvider"
-if ($EnableAgents) {
-    Write-Host "Agents:  Sign in over HTTPS and open Agents to create an enrollment token."
-}
-Write-Host ""
-try {
-    $credentialNeedsWait = $ResetDevPassword -or -not $bootstrapCredentialAlreadyExists
-    if ($credentialNeedsWait) {
-        $credentialReady = $false
-        for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            if ($registryProcess.HasExited) {
-                throw "Registry stopped before bootstrap completed (exit code $($registryProcess.ExitCode))."
-            }
-            if (Test-Path -LiteralPath $bootstrapCredentialPath) {
-                $credentialReady = $true
-                break
-            }
-            Start-Sleep -Milliseconds 500
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    $url = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($registryProcess.HasExited) {
+            throw "Core stopped before the listener became ready (exit code $($registryProcess.ExitCode)). See the startup diagnostic above."
         }
-        if (-not $credentialReady) {
-            throw "Timed out waiting for bootstrap credential file: $bootstrapCredentialPath"
+        $ErrorActionPreference = "Continue"
+        try {
+            $verifiedOrigin = & $registryBinary probe --print-url 2>$null
+            $probeExitCode = $LASTEXITCODE
+        } finally { $ErrorActionPreference = "Stop" }
+        if ($probeExitCode -eq 0 -and -not $registryProcess.HasExited) {
+            $url = $verifiedOrigin
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $url) { throw "Core did not pass the readiness check for its configured transport. Check the startup diagnostics." }
+
+    Write-Host "UI:      $url"
+    Write-Host "Health:  $url/healthz"
+    Write-Host "DB:      $DatabaseProvider"
+    if ($managedCaPath) {
+        Write-Host "TLS CA:  $managedCaPath"
+        Write-Host "Trust this public CA in your browser's trust store before signing in."
+        if ($EnableAgents) {
+            Write-Host "Agent trust: use the public CA with enroll --server-ca, or install it in the agent host's trust store for join."
         }
     }
-
-    if ($credentialNeedsWait) {
-        $credentialLines = Get-Content -LiteralPath $bootstrapCredentialPath
-        if ($credentialLines.Count -lt 2 -or $credentialLines[0] -notmatch '^username: ') {
-            throw "Bootstrap credential file has an invalid format: $bootstrapCredentialPath"
-        }
-        $bootstrapUsername = $credentialLines[0].Substring("username: ".Length)
-        $bootstrapPassword = $credentialLines[1]
-        Write-Host "Development bootstrap credential ready." -ForegroundColor Green
-        Write-Host "Username: $bootstrapUsername" -ForegroundColor Yellow
-        Write-Host "Temporary password: $bootstrapPassword" -ForegroundColor Yellow
-        Write-Host "Credential file: $bootstrapCredentialPath"
-        Write-Host "Change this password after signing in." -ForegroundColor Yellow
-        Write-Host ""
+    if ($EnableAgents) {
+        Write-Host "Agents:  $advertisedUrl (open Agents to create an enrollment token)"
+    }
+    if ($ResetDevPassword -or -not $bootstrapCredentialAlreadyExists) {
+        Write-Host "Read the initial development credential from $bootstrapCredentialPath. Change it after signing in."
     } else {
         Write-Host "Using the existing development credential. Pass -ResetDevPassword to rotate it." -ForegroundColor Cyan
-        Write-Host ""
     }
 
     Write-Host "Press Ctrl+C to stop."
@@ -335,7 +355,14 @@ try {
     }
 }
 finally {
-    if (-not $registryProcess.HasExited) {
+    if ($registryProcess -and -not $registryProcess.HasExited) {
         Stop-Process -Id $registryProcess.Id -Force
+        $registryProcess.WaitForExit()
+    }
+    foreach ($name in $previousLaunchEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previousLaunchEnvironment[$name])
+    }
+    if (Test-Path -LiteralPath $registryBinary) {
+        Remove-Item -LiteralPath $registryBinary -Force
     }
 }

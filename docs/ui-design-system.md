@@ -23,7 +23,9 @@ Alauda uses a self-hosted, English-language operations console. The React and Vi
 
 ## Tokens
 
-Use `--page-bg` for the workspace, `--surface` for panels and overlays, `--surface-muted` for secondary regions such as table headers, and `--surface-hover` for interaction. Use `--accent` and `--selected` for navigation and selection. Primary buttons use the action palette, including a blue background and white label in dark mode.
+Use `--page-bg` for the workspace, `--surface` for panels and overlays, `--surface-muted` for secondary regions such as table headers, and `--surface-hover` for interaction. Use `--accent` and `--selected` for navigation and selection. Brand blue identifies interaction. `--brand-primary` is `#315DDC`, with navy for the application mark and a subtle blue selection surface. The dark theme has its own accent, primary-button fills, and focus contrast. Semantic blue remains independent of the brand.
+
+The `--chart-discovery`, `--chart-relationships`, `--chart-identification`, and `--chart-infrastructure` series carry categorical meaning. Availability history uses operational roles and a separate missing-data token. Topology edges use the infrastructure series, with the brand accent for selection.
 
 Use the `--type-*` tokens for text roles. Use `--font-mono` for addresses, identifiers, protocol values, and code. The spacing scale is 4, 8, 12, 16, 20, 24, 32, 40, and 48 px. Standard controls have a 36 px base height. Panels and floating menus have an 8 px radius. Centered dialogs have a 12 px radius and 440, 560, or 720 px widths, bounded by the viewport.
 
@@ -31,15 +33,15 @@ Meaningful states use the Semantic Status System. A configured or enabled resour
 
 ### Contrast
 
-The palette was measured with the WCAG relative luminance formula across 37 foreground and background pairs per theme. Text combinations use a 4.5:1 threshold. Focus indicators and visible form-control boundaries use a 3:1 threshold.
+The frontend tests check 39 foreground and background pairs per theme using relative luminance. Text uses a 4.5:1 threshold. Focus indicators, visible control boundaries, and status symbols use 3:1. The light control border reaches 3.34:1 against the secondary surface. The dark control border reaches 3.98:1 against the hover surface. White primary-button labels reach 5.63:1 in light and 5.28:1 in dark.
 
-| Token | Original | Applied | Reason |
-| --- | --- | --- | --- |
-| Light muted text | `#64748B` | `#617188` | Contrast on the secondary surface increased from 4.344:1 to 4.536:1 |
-| Light control border | `#CBD5E1` reference strong border | `#848E9A` | The interactive border reaches 3.035:1 on the secondary surface |
-| Dark control border | `#475569` reference strong border | `#718097` | The interactive border reaches at least 3:1 on the dark surfaces used by controls |
+The interactive border is separate from the stronger layout border. Keyboard focus uses a 2 px ring with a 2 px offset. Shared transitions use 120–180 ms and respect reduced motion.
 
-The control border is a dedicated token. The specified strong border remains available for layout separation. Focus indicators use a 2 px ring with a 2 px offset. Motion respects the operating system preference.
+### Controls and menus
+
+Use the shared field components for labels, hints, errors, and disabled or read-only states. Compact controls are 32 px high and standard controls are 36 px. Fields have a 6 px radius, 13 px text, and 10 px horizontal padding. The secondary button is outlined. Use ghost actions for low-emphasis controls and reserve the danger variant for destructive operations.
+
+Single selects retain native form and keyboard behavior. Browsers with customizable select support render compact themed options in the top layer, with a selected checkmark and bounded vertical scrolling. Other browsers use their native options popup with the same Alauda trigger. The calendar month and year use the shared Select. Use the existing portalled controls for icon-bearing options, multiselects, and action menus.
 
 ## Shared patterns
 
@@ -54,7 +56,7 @@ The control border is a dedicated token. The specified strong border remains ava
 
 Every console route uses a single 56 px header above the scrolling workspace. The breadcrumb supplies the current heading and names the main landmark. Use real route ancestors and the selected resource name when there is a resource route. Service tabs keep their own navigation inside the detail panel. The Environments collection uses its route label while the global selector shows the selected scope.
 
-Route components register section-wide actions with `ContextualAction` through the shell's shared slot. They retain ownership of handlers, loading state, permissions, and dialogs. The header draws a separator when the slot has an action. Use `Breadcrumb`, `Tooltip`, `Button`, `IconButton`, `Select`, and `ActionMenu` for the shared interaction patterns. The `PageHeader` exports in `ui/layout.tsx` and `OperationsUI.tsx` and their layout rules have been removed.
+Route components register section-wide actions with `ContextualAction` through the shell's shared slot. They retain ownership of handlers, loading state, permissions, and dialogs. The header draws a separator when the slot has an action. Use `Breadcrumb`, `Tooltip`, `Button`, `IconButton`, `Select`, and `ActionMenu` for the shared interaction patterns.
 
 | Route or view | Section action |
 | --- | --- |
@@ -124,7 +126,7 @@ Overview starts with Total discoveries, Known consumers, and Last discovered. Us
 
 ## Semantic Status System
 
-The five roles describe presentation. Success marks a positive outcome or healthy condition, Warning indicates attention or degraded operation, Danger marks failure or critical severity, Information describes activity or lifecycle changes, and Neutral covers unknown, inactive, and indeterminate states.
+Success marks a positive result, Warning indicates attention, Danger marks failure or critical severity, Information describes progress or pending activity, and Neutral covers unknown, inactive, or unconfigured states. Maintenance uses a muted purple role when a domain provides an explicit maintenance state.
 
 Each palette defines independent text, indicator, background, and border tokens in `design-tokens.css`. The columns list those values in that order. Information uses the `--info-*` prefix. Status indicator stroke width is 1.75 px throughout.
 
@@ -135,6 +137,7 @@ Each palette defines independent text, indicator, background, and border tokens 
 | Danger | `#991B1B` / `#DC2626` / `#FEE2E2` / `#FECACA` | `#FCA5A5` / `#F87171` / `#450A0A` / `#991B1B` |
 | Information | `#1D4ED8` / `#2563EB` / `#DBEAFE` / `#BFDBFE` | `#93C5FD` / `#60A5FA` / `#172554` / `#1E40AF` |
 | Neutral | `#475569` / `#64748B` / `#F1F5F9` / `#E2E8F0` | `#CBD5E1` / `#94A3B8` / `#1E293B` / `#475569` |
+| Maintenance | `#5B21B6` / `#7C3AED` / `#F3EDFF` / `#DDD0FA` | `#D8C4FF` / `#BDA5FB` / `#31264B` / `#654B86` |
 
 | Domain | State, role, and symbol |
 | --- | --- |
@@ -145,6 +148,9 @@ Each palette defines independent text, indicator, background, and border tokens 
 | Incident severity | Critical and Error → Danger / CircleX. Warning → Warning / TriangleAlert. Info and Information → Information / Info. Missing severity in the incident table displays a dash. |
 | Execution | A successful run → **Succeeded**, Success / CircleCheck. A failed run → **Failed**, Danger / CircleX. Missing results → **No result**, Neutral / CircleHelp. The check catalog and results filters preserve their existing `healthy`, `unhealthy`, and applicable `unknown` values. The check catalog offers the three result values its API accepts. |
 | Security | Active → Information / Info. Disabled, Expired, and Revoked → Neutral / CircleMinus. A recorded revocation supplies the Revoked label. |
+| Network policy | Security enforced uses a green shield when enforcement is reported. Default Deny, protected rules, and disabled rules use neutral. Active Allow and Deny actions use green and red. A blocked destination uses amber. |
+| Agent identity and connectivity | Online and valid use green. An enabled offline probe, expired certificate, or revoked certificate uses red. An inactive probe is Not monitored in neutral. Expiring uses amber and pending enrollment uses blue. |
+| Public and internal service status | Operational, Degraded, Unavailable, and Unknown share status roles and labeled history buckets. |
 | Feedback and notifications | Success → CircleCheck, Warning → TriangleAlert, Error → CircleX, Information → Info. Alerts use the matching surface and border. Toasts use an indicator on the existing toast surface. |
 
 An unexpected value uses Neutral / CircleHelp and retains its display text. Events use a category label for the event type. Dashboard summaries reuse the health and incident mappings over their existing counts.

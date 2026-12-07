@@ -3,6 +3,7 @@ import { Lock, Shield } from "lucide-react";
 import { AdministrationLayout, administrationRoute, useAdministrationLocation } from "./AdministrationLayout";
 import { ApplicationInformation } from "./ApplicationBuild";
 import { AgentIdentitySettings } from "./AgentIdentitySettings";
+import { ServerTLSSettings } from "./ServerTLSSettings";
 import {
   ActionMenu,
   Alert,
@@ -373,9 +374,10 @@ function RetentionEditor({
                   <fieldset className="admin-actions">
                     <legend>Retention mode</legend>
                     {["Time based", "Indefinite"].map((value) => (
-                      <label key={value}>
+                      <label className="alauda-choice" key={value}>
                         <input
                           type="radio"
+                          className="alauda-radio"
                           name="retentionMode"
                           checked={mode === value}
                           onChange={() => {
@@ -409,9 +411,10 @@ function RetentionEditor({
                       ["Cleanup strategy", strategy[policy.cleanupStrategy]],
                     ]}
                   />
-                  <label>
+                  <label className="alauda-choice">
                     <input
                       type="checkbox"
+                      className="alauda-checkbox"
                       checked={enabled}
                       disabled={mode === "Indefinite"}
                       onChange={(e) => setEnabled(e.target.checked)}
@@ -761,9 +764,10 @@ function ScheduleEditor({
         <form onSubmit={submit}>
           <DialogBody>
             <div className="admin-stack">
-              <label>
+              <label className="alauda-choice">
                 <input
                   type="checkbox"
+                  className="alauda-checkbox"
                   checked={value.enabled}
                   onChange={(e) =>
                     setValue({ ...value, enabled: e.target.checked })
@@ -814,9 +818,10 @@ function ScheduleEditor({
                 />
               </FormField>
               {value.enabled && !initial.enabled && (
-                <label>
+                <label className="alauda-choice">
                   <input
                     type="checkbox"
+                    className="alauda-checkbox"
                     required
                     checked={confirmed}
                     onChange={(e) => setConfirmed(e.target.checked)}
@@ -969,9 +974,10 @@ function ManualCleanup({
                       onChange={(e) => setReason(e.target.value)}
                     />
                   </FormField>
-                  <label>
+                  <label className="alauda-choice">
                     <input
                       type="checkbox"
+                      className="alauda-checkbox"
                       checked={confirmed}
                       required
                       onChange={(e) => setConfirmed(e.target.checked)}
@@ -1284,6 +1290,7 @@ export function SettingsWorkspace() {
       {tab === "general" && <GeneralSettings />}
       {tab === "public-status" && <PublicStatusSettings />}
       {tab === "agent-identity" && <AgentIdentitySettings />}
+      {tab === "tls" && <ServerTLSSettings />}
       {tab === "secret-providers" && <SecretProviders key="providers" />}
       {tab === "secret-references" && <SecretProviders key="references" refs />}
       {tab === "retention" && (

@@ -1,0 +1,265 @@
+package servertls
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Manager struct {
+	options   Options
+	lock      *os.File
+	root      *os.Root
+	ca        *authority
+	current   atomic.Pointer[tls.Certificate]
+	mu        sync.Mutex
+	closed    bool
+	lastError string
+}
+
+func Open(options Options, now time.Time) (*Manager, string, error) {
+	m := &Manager{options: options}
+	switch options.Mode {
+	case Disabled:
+		return m, "", nil
+	case Manual:
+		cert, err := tls.LoadX509KeyPair(options.CertFile, options.KeyFile)
+		if err != nil {
+			return nil, "", errors.New("manual TLS certificate and key could not be loaded; verify the mounted PEM pair")
+		}
+		if now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+			return nil, "", errors.New("manual TLS certificate is expired or not yet valid; provision a valid PEM pair")
+		}
+		m.current.Store(&cert)
+		return m, "", nil
+	case Auto:
+	default:
+		return nil, "", errors.New("invalid TLS mode")
+	}
+	if err := m.openManaged(); err != nil {
+		m.Close()
+		return nil, "", err
+	}
+	event, err := m.startManaged(now)
+	if err != nil {
+		m.Close()
+		return nil, "", err
+	}
+	return m, event, nil
+}
+
+func (m *Manager) openManaged() error {
+	hosts, err := NormalizeHosts(m.options.Hosts)
+	if err != nil {
+		return err
+	}
+	m.options.Hosts = hosts
+	if m.options.Directory == "" {
+		return errors.New("managed TLS requires a dedicated certificate directory")
+	}
+	path, err := filepath.Abs(m.options.Directory)
+	if err != nil || filepath.Dir(path) == path {
+		return errors.New("invalid managed TLS directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return errors.New("cannot create managed TLS parent directory")
+	}
+	m.lock, err = takeLock(path + ".lock")
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	m.root, err = openManagedDirectory(path)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) startManaged(now time.Time) (string, error) {
+	path, _ := filepath.Abs(m.options.Directory)
+	empty := m.root == nil
+	if !empty {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return "", errors.New("cannot inspect managed TLS directory")
+		}
+		empty = len(entries) == 0
+	}
+	if empty {
+		mark, err := m.lock.Stat()
+		if err != nil || mark.Size() != 0 {
+			return "", errors.New("managed TLS state is missing; restore the original CA and server bundle before restarting")
+		}
+		if m.root != nil {
+			m.root.Close()
+			m.root = nil
+		}
+		ca, err := createAuthority(now)
+		if err != nil {
+			return "", errors.New("could not generate the dedicated server TLS authority")
+		}
+		key, err := encodeKey(ca.key)
+		if err != nil {
+			return "", errors.New("could not encode the dedicated server TLS key")
+		}
+		defer clear(key)
+		bundle, cert, err := ca.issue(m.options.Hosts, now)
+		if err != nil {
+			return "", err
+		}
+		defer clear(bundle)
+		if err := initializeDirectory(path, ca.public, key, bundle); err != nil {
+			return "", err
+		}
+		m.root, err = openManagedDirectory(path)
+		if err != nil {
+			return "", err
+		}
+		ca.key = nil
+		m.ca = ca
+		m.current.Store(cert)
+		return "initialized", m.markInitialized()
+	}
+	ca, err := m.loadAuthority(now)
+	if err != nil {
+		return "", err
+	}
+	ca.key = nil
+	m.ca = ca
+	bundle, err := readMaterial(m.root, serverBundle, true)
+	if err != nil {
+		return "", err
+	}
+	defer clear(bundle)
+	cert, err := ca.parseServer(bundle, now)
+	if err != nil {
+		return "", err
+	}
+	m.current.Store(cert)
+	if err := m.markInitialized(); err != nil {
+		return "", err
+	}
+	switch {
+	case !slices.Equal(certificateHosts(cert.Leaf), m.options.Hosts):
+		return "hosts_changed", m.Renew(now)
+	case m.options.AutoRenew && !now.Before(cert.Leaf.NotAfter.Add(-RenewalWindow)):
+		return "renewed", m.Renew(now)
+	case !now.Before(cert.Leaf.NotAfter):
+		return "", errors.New("managed TLS server certificate has expired; enable automatic renewal or restore valid material")
+	default:
+		return "", nil
+	}
+}
+
+func (m *Manager) markInitialized() error {
+	if _, err := m.lock.WriteAt([]byte("Alauda managed server TLS v1\n"), 0); err != nil || m.lock.Sync() != nil {
+		return errors.New("cannot persist managed TLS initialization marker")
+	}
+	return nil
+}
+
+func (m *Manager) loadAuthority(now time.Time) (*authority, error) {
+	cert, err := readMaterial(m.root, "ca.crt", false)
+	if err != nil {
+		return nil, err
+	}
+	key, err := readMaterial(m.root, "ca.key", true)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	return parseAuthority(cert, key, now)
+}
+
+func (m *Manager) Renew(now time.Time) (err error) {
+	if m.options.Mode != Auto {
+		return errors.New("server certificate renewal requires managed TLS")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("managed TLS is shutting down")
+	}
+	defer func() {
+		m.lastError = ""
+		if err != nil {
+			m.lastError = "Server certificate renewal failed. Check Core logs and certificate storage."
+		}
+	}()
+	ca, err := m.loadAuthority(now)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(ca.certificate.Raw, m.ca.certificate.Raw) {
+		return errors.New("managed TLS authority changed on disk; restore the active CA or perform a planned trust migration")
+	}
+	bundle, cert, err := ca.issue(m.options.Hosts, now)
+	if err != nil {
+		return err
+	}
+	defer clear(bundle)
+	committed, err := replaceBundle(m.root, bundle)
+	if committed {
+		m.current.Store(cert)
+	}
+	return err
+}
+
+func (m *Manager) Run(ctx context.Context, record func(error)) {
+	if m.options.Mode != Auto || !m.options.AutoRenew {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if !now.Before(m.current.Load().Leaf.NotAfter.Add(-RenewalWindow)) {
+				record(m.Renew(now))
+			}
+		}
+	}
+}
+
+func (m *Manager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	cert := m.current.Load()
+	now := time.Now()
+	if cert == nil || now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+		return nil, errors.New("no currently valid server TLS certificate")
+	}
+	return cert, nil
+}
+
+func (m *Manager) PublicCA() []byte {
+	if m.ca == nil {
+		return nil
+	}
+	return bytes.Clone(m.ca.public)
+}
+
+func (m *Manager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	m.closed = true
+	if m.root != nil {
+		m.root.Close()
+	}
+	if m.lock != nil {
+		m.lock.Close()
+	}
+}

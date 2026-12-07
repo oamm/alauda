@@ -1,5 +1,23 @@
 # Alauda changelog
 
+## [0.9.0](docs/releases/v0.9.0.md) (2026-12-06)
+
+### Added
+
+- Managed Core HTTPS with a persistent private server CA, DNS and IP SANs, automatic leaf renewal, and verified container readiness.
+- **Settings → TLS & Certificates** shows the active Core and browser transports, certificate health, and renewal details. Authorized administrators can export the public CA and renew the managed leaf.
+
+### Improved
+
+- Consolidate light and dark theme tokens, compact form controls, status indicators, and chart colors across the Web Console.
+- Support HTTP, managed TLS, and operator-provided certificates in the development launchers. Verify readiness before opening the browser and report when another process owns the port.
+
+### Upgrade notes
+
+- Existing listeners retain their previous HTTP or manual TLS behavior. Opt in to managed TLS and persist `/data` before recreating a standalone container, including when Core uses PostgreSQL.
+- Distribute the public server CA through an authenticated channel before browsers, API clients, or Agents connect. Agent client certificate issuance uses its own CA and custody key.
+- Managed TLS adds no database migration. Upgrades from earlier releases still apply the intervening registry migrations. Back up and test restoration before upgrading.
+
 ## [0.8.3](docs/releases/v0.8.3.md) (2026-12-06)
 
 - Trigger the release and container publishing workflow only on version tag pushes, eliminating the duplicate run when the release commit reaches `main`.

@@ -3,10 +3,40 @@ import { describe, expect, it } from "vitest";
 import {
   ExecutionStatus,
   HealthStatus,
+  resolveStatus,
   StatusIndicator,
 } from "./status-indicator";
 
 describe("semantic status", () => {
+  it("distinguishes default deny, rule actions, enforcement and blocked attempts", () => {
+    expect(resolveStatus("policy", "default")).toMatchObject({
+      label: "Deny",
+      role: "neutral",
+    });
+    expect(resolveStatus("policy", "deny")).toMatchObject({
+      label: "Deny",
+      role: "danger",
+    });
+    expect(resolveStatus("policy", "enforced").role).toBe("success");
+    expect(resolveStatus("policy", "blocked").role).toBe("warning");
+    expect(resolveStatus("policy", "protected").role).toBe("neutral");
+    expect(resolveStatus("policy", "disabled").role).toBe("neutral");
+  });
+
+  it("keeps loss of connectivity apart from inactive agents and certificate state", () => {
+    expect(resolveStatus("connectivity", "unexpectedly offline")).toMatchObject(
+      { label: "Offline", role: "danger" },
+    );
+    expect(resolveStatus("connectivity", "not monitored").role).toBe("neutral");
+    expect(resolveStatus("certificate", "expired").role).toBe("danger");
+    expect(resolveStatus("certificate", "pending enrollment").role).toBe(
+      "information",
+    );
+    expect(resolveStatus("availability", "unknown").role).toBe("neutral");
+    expect(resolveStatus("availability", "maintenance").role).toBe(
+      "maintenance",
+    );
+  });
   it.each([
     ["HEALTH_STATE_HEALTHY", "Healthy", "success", "circle-check"],
     ["Degraded", "Degraded", "warning", "triangle-alert"],

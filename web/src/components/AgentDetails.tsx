@@ -61,7 +61,11 @@ export function AgentConnectivity({ agent }: { agent: Agent }) {
       ? agent.connectivity
       : "Not monitored";
   return (
-    <StatusIndicator domain="connectivity" status={status} variant="badge" />
+    <StatusIndicator
+      domain="connectivity"
+      status={status === "Offline" ? "unexpectedly offline" : status}
+      variant="badge"
+    />
   );
 }
 

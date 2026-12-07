@@ -33,6 +33,7 @@ import {
 } from "react-aria-components";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { dateLocale } from "../../lib/date-format";
+import { Select } from "./controls";
 import "./date-time.css";
 
 type FieldLabel = { label: string; compactLabel?: boolean };
@@ -78,7 +79,7 @@ function CalendarContents() {
         </Button>
         <CalendarMonthPicker format="short">
           {({ items, value, onChange, "aria-label": label }) => (
-            <select
+            <Select
               aria-label={label}
               value={String(value)}
               onChange={(event) => onChange(Number(event.target.value))}
@@ -88,12 +89,12 @@ function CalendarContents() {
                   {item.formatted}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
         </CalendarMonthPicker>
         <CalendarYearPicker>
           {({ items, value, onChange, "aria-label": label }) => (
-            <select
+            <Select
               aria-label={label}
               value={String(value)}
               onChange={(event) => onChange(Number(event.target.value))}
@@ -103,7 +104,7 @@ function CalendarContents() {
                   {item.formatted}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
         </CalendarYearPicker>
         <Button

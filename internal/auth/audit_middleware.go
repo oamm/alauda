@@ -257,7 +257,7 @@ func AdministrationCorrelationID(ctx context.Context) string {
 
 func adminMutation(method, path string) bool {
 	return (method == http.MethodPost && (strings.HasPrefix(path, settingsPath+"/secret-") || strings.HasPrefix(path, settingsPath+"/agents/"))) || method == http.MethodPut || method == http.MethodDelete ||
-		method == http.MethodPost && (path == networkPath || path == settingsPath+"/maintenance/cleanup")
+		method == http.MethodPost && (path == networkPath || path == settingsPath+"/maintenance/cleanup" || path == settingsPath+"/tls/renew")
 }
 
 func auditAdminMutation(logger AuditLogger, next http.Handler, w http.ResponseWriter, r *http.Request) {

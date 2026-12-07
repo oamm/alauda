@@ -1,0 +1,17 @@
+$kind: http-request
+name: Reject server certificate renewal without confirmation
+order: 2721
+method: POST
+url: '{{baseUrl}}/api/v1/settings/tls/renew'
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"confirmed":false}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Renewal cannot proceed without explicit confirmation", () => {
+        pm.response.to.have.status(400);
+      });

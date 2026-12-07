@@ -12,6 +12,7 @@ import (
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -27,6 +28,15 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 
 // RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
 func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
+	registerRoutes(mux, db, cfg, tracker, nil, executors...)
+}
+
+// RegisterServerRoutes installs API routes with the listener's certificate manager.
+func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor) {
+	registerRoutes(mux, db, cfg, tracker, manager, executor)
+}
+
+func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executors ...*health.Executor) {
 	insights := config.DefaultDiscoveryInsights()
 	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
 		insights = cfg.DiscoveryInsights
@@ -59,7 +69,7 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	}
 	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
 	var custody *secrets.Custody
-	if resolution && cfg.Server.TLSCert != "" && cfg.Server.TLSKey != "" {
+	if resolution && cfg.Server.NativeTLS() {
 		custody = secrets.NewCustody(os.Getenv("ALAUDA_INFISICAL_CUSTODY_KEY"))
 	}
 	catalog, profiles := deploymentProfiles(cfg.SecretProviders.AuthenticationProfiles, resolution, custody != nil)
@@ -76,7 +86,7 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
 	registerHealthChecksREST(apiMux, storage.NewHealthRepository(db))
 	registerAlertREST(apiMux, storage.NewAlertRepository(db), alerts.NewEngine(storage.NewAlertRepository(db), sender))
-	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode || cfg.Server.TLSCert != "", service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
+	registerAuthREST(apiMux, authHandler{secureCookie: !cfg.Server.DevMode || cfg.Server.NativeTLS(), service: authService, repo: authRepo, cookieName: cookieName, audit: auditRepo})
 	registerAuditREST(apiMux, auditRepo)
 	registerRESTResources(apiMux, db, insights)
 	topology := config.DefaultServiceTopology()
@@ -88,6 +98,9 @@ func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *
 	registerReportedHealth(apiMux, db)
 	registerAgents(mux, apiMux, db, cfg, executor)
 	registerAdministration(apiMux, db, cfg, executor)
+	if manager != nil {
+		registerServerTLS(apiMux, manager, cfg.Server.TLSOrigins, auditRepo)
+	}
 	registerServiceStatus(mux, apiMux, db)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {

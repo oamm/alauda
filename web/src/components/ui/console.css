@@ -33,6 +33,7 @@
   gap: var(--space-2);
   height: var(--topbar-height);
   padding-inline: var(--space-2);
+  color: var(--brand-heading);
   font: var(--type-card);
 }
 
@@ -42,7 +43,7 @@
   flex: 0 0 var(--space-5);
   height: var(--space-5);
   border-radius: var(--radius-control);
-  background: var(--text);
+  background: var(--brand-heading);
   color: var(--surface);
 }
 
@@ -373,8 +374,7 @@
 }
 
 .alauda-brand + .alauda-nav button,
-.alauda-button,
-.alauda-control {
+.alauda-button {
   transition:
     color var(--transition-control),
     background-color var(--transition-control),
@@ -419,13 +419,6 @@
 }
 
 
-.alauda-control {
-  border-color: var(--border-control);
-  font: var(--type-table-cell);
-}
-.alauda-control::placeholder {
-  opacity: 1;
-}
 .alauda-field {
   align-content: start;
   font: var(--type-label);
@@ -435,10 +428,6 @@
 }
 .alauda-form-fields {
   gap: var(--form-gap);
-}
-.alauda-field .alauda-checkbox,
-.alauda-filter-bar .alauda-checkbox {
-  border-color: var(--border-control);
 }
 .alauda-button {
   display: inline-flex;
@@ -455,21 +444,23 @@
   font: var(--type-control);
   white-space: nowrap;
 }
-.alauda-button[data-size="sm"]:is(
-    [data-variant="secondary"],
-    [data-variant="ghost"]
-  ) {
+.alauda-button[data-size="sm"] {
   height: var(--control-sm);
   min-height: var(--control-sm);
 }
 .alauda-button[data-size="lg"] {
   height: var(--control-lg);
+  min-height: var(--control-lg);
 }
 .alauda-button.alauda-icon-button[data-size] {
   width: var(--control-md);
-  height: var(--control-md);
-  min-width: var(--control-md);
   padding: 0;
+}
+.alauda-button.alauda-icon-button[data-size="sm"] {
+  width: var(--control-sm);
+}
+.alauda-button.alauda-icon-button[data-size="lg"] {
+  width: var(--control-lg);
 }
 .alauda-button[data-variant="ghost"] {
   border-color: transparent;
@@ -536,12 +527,6 @@
 .alauda-badge {
   border-radius: var(--radius-pill);
   font: var(--type-badge);
-}
-.alauda-options {
-  z-index: 60;
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-menu);
-  animation: alauda-appear var(--transition-menu);
 }
 .alauda-menu-item[data-destructive="true"] {
   color: var(--danger-text);
@@ -612,8 +597,11 @@
 .alauda-table tr:last-child td {
   border-bottom: 0;
 }
-.alauda-table tbody tr:hover {
+.alauda-table tbody tr:is(:hover, :focus-within) {
   background: var(--surface-hover);
+}
+.alauda-table tbody tr[aria-selected="true"] {
+  background: var(--selected);
 }
 .alauda-table [data-numeric="true"] {
   text-align: right;
@@ -740,6 +728,8 @@
   font-variant-numeric: tabular-nums;
 }
 .alauda-metric-card svg {
+  width: var(--icon-metric);
+  height: var(--icon-metric);
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -810,31 +800,6 @@
   }
 }
 
-.alauda-checkbox,
-.alauda-switch {
-  position: relative;
-  border-color: var(--border-control);
-}
-.alauda-checkbox::before,
-.alauda-switch::before {
-  content: "";
-  position: absolute;
-  inset: calc(-1 * var(--space-1));
-}
-.alauda-checkbox[data-state="checked"],
-.alauda-checkbox[data-state="indeterminate"],
-.alauda-switch[data-state="checked"] {
-  background: var(--primary-button);
-  border-color: var(--primary-button);
-}
-.alauda-checkbox:is([data-state="checked"], [data-state="indeterminate"]):hover,
-.alauda-switch[data-state="checked"]:hover {
-  background: var(--primary-button-hover);
-  border-color: var(--primary-button-hover);
-}
-.alauda-switch:not([data-state="checked"]) {
-  background: var(--border-control);
-}
 .alauda-workspace-surface {
   border-radius: var(--radius-panel);
 }

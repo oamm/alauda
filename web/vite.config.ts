@@ -91,6 +91,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    css: { include: [/design-tokens\.css\?raw$/] },
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: resolve(root, "src/test/setup.ts"),
   },

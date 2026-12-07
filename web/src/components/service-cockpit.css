@@ -47,25 +47,9 @@
 
 .service-cockpit,
 .service-consumer-relationships {
-  --service-discovery: #315fce;
-  --service-discovery-subtle: #eff4ff;
-  --service-relationships: #7652b5;
-  --service-relationships-subtle: #f5f0ff;
-  --service-identification: #167f81;
-  --service-identification-subtle: #eef8f7;
-  --service-infrastructure: #64748b;
-  --service-infrastructure-subtle: #f1f5f9;
 }
 
 :where([data-theme="dark"], .dark) :is(.service-cockpit, .service-consumer-relationships) {
-  --service-discovery: #a1bbff;
-  --service-discovery-subtle: #202e4b;
-  --service-relationships: #cbb3ff;
-  --service-relationships-subtle: #36284d;
-  --service-identification: #80d5d0;
-  --service-identification-subtle: #193c3c;
-  --service-infrastructure: #b0bfd2;
-  --service-infrastructure-subtle: #263443;
 }
 
 .service-cockpit {
@@ -93,7 +77,6 @@
   min-height: 104px;
   align-content: start;
   gap: 2px;
-  background: var(--domain-surface);
 }
 
 .cockpit-stack {
@@ -243,11 +226,11 @@
 }
 
 .cockpit-classification {
-  color: var(--service-relationships);
+  color: var(--chart-relationships);
 }
 
 .cockpit-classification[data-external="true"] {
-  color: var(--service-infrastructure);
+  color: var(--chart-infrastructure);
 }
 .cockpit-rank-row {
   display: flex;
@@ -296,11 +279,11 @@
   border-radius: var(--radius-pill);
 }
 .cockpit-ranked progress::-webkit-progress-value {
-  background: var(--service-relationships);
+  background: var(--chart-relationships);
   border-radius: var(--radius-pill);
 }
 .cockpit-ranked progress::-moz-progress-bar {
-  background: var(--service-relationships);
+  background: var(--chart-relationships);
   border-radius: var(--radius-pill);
 }
 @container cockpit-ranking (width >= 380px) {
@@ -344,7 +327,7 @@
 }
 
 .cockpit-donut circle.cockpit-donut-value {
-  stroke: var(--service-identification);
+  stroke: var(--chart-identification);
   transform: rotate(-90deg);
   transform-origin: center;
 }
@@ -389,7 +372,7 @@
 }
 
 .cockpit-donut-layout li[data-identified="true"] .cockpit-donut-key {
-  background: var(--service-identification);
+  background: var(--chart-identification);
 }
 
 .cockpit-availability > div {
@@ -431,10 +414,10 @@
   background: var(--border);
 }
 .cockpit-availability-track > :first-child {
-  background: var(--success-indicator);
+  background: var(--chart-healthy);
 }
 .cockpit-availability-track > :nth-child(2) {
-  background: var(--danger-indicator);
+  background: var(--chart-unhealthy);
 }
 .cockpit-timeline {
   height: 12px;
@@ -453,13 +436,13 @@
   min-height: 0;
 }
 .cockpit-bucket i[data-state="success"] {
-  background: var(--success-indicator);
+  background: var(--chart-healthy);
 }
 .cockpit-bucket i[data-state="warning"] {
-  background: var(--warning-indicator);
+  background: var(--chart-degraded);
 }
 .cockpit-bucket i[data-state="danger"] {
-  background: var(--danger-indicator);
+  background: var(--chart-unhealthy);
 }
 .cockpit-checks {
   display: flex;
@@ -572,18 +555,18 @@
   }
 }
 .cockpit-card[data-domain="discovery"] {
-  --domain-ink: var(--service-discovery);
-  --domain-surface: var(--service-discovery-subtle);
+  --domain-ink: var(--chart-discovery);
+  --domain-surface: var(--chart-discovery-subtle);
 }
 
 .cockpit-card[data-domain="relationships"] {
-  --domain-ink: var(--service-relationships);
-  --domain-surface: var(--service-relationships-subtle);
+  --domain-ink: var(--chart-relationships);
+  --domain-surface: var(--chart-relationships-subtle);
 }
 
 .cockpit-card[data-domain="identification"] {
-  --domain-ink: var(--service-identification);
-  --domain-surface: var(--service-identification-subtle);
+  --domain-ink: var(--chart-identification);
+  --domain-surface: var(--chart-identification-subtle);
 }
 
 .cockpit-metric-icon {
@@ -592,6 +575,8 @@
   height: 22px;
   place-items: center;
   align-self: center;
+  border-radius: var(--radius-control);
+  background: var(--domain-surface);
   color: var(--domain-ink);
 }
 
@@ -620,7 +605,7 @@
 
 .cockpit-inventory dd svg {
   flex: none;
-  color: var(--service-infrastructure);
+  color: var(--chart-infrastructure);
 }
 
 .cockpit-inventory dd {
@@ -702,7 +687,7 @@
 }
 
 .service-discovery-insights .relationship-summary dd {
-  color: var(--service-relationships);
+  color: var(--chart-relationships);
   font-size: 24px;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
@@ -720,13 +705,13 @@
   display: inline-block;
   padding: 2px 7px;
   border-radius: 5px;
-  background: var(--service-infrastructure-subtle);
-  color: var(--service-infrastructure);
+  background: var(--chart-infrastructure-subtle);
+  color: var(--chart-infrastructure);
 }
 
 .relationship-classification[data-external="true"] {
-  color: var(--service-relationships);
-  background: var(--service-relationships-subtle);
+  color: var(--chart-relationships);
+  background: var(--chart-relationships-subtle);
 }
 
 .service-consumer-table th[aria-sort]::after {

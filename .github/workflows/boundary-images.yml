@@ -54,7 +54,7 @@ jobs:
           docker tag local/alauda:core "$project-registry"
           "${base[@]}" up -d --wait --wait-timeout 120 --no-build
           test "$("${base[@]}" ps --services --status running)" = registry
-          "${base[@]}" exec -T registry wget -qO- http://127.0.0.1:9700/readyz
+          "${base[@]}" exec -T registry registry probe
           query="SELECT id FROM users WHERE username='root'"
           before=$("${base[@]}" exec -T registry sqlite3 /data/alauda.db "$query")
           test -n "$before"
@@ -66,7 +66,7 @@ jobs:
           ALAUDA_DEV_POSTGRES_PASSWORD=$(openssl rand -hex 24)
           docker tag local/alauda:core "$project-pg-registry"
           "${postgres[@]}" up -d --wait --wait-timeout 120 --no-build
-          "${postgres[@]}" exec -T registry wget -qO- http://127.0.0.1:9700/readyz
+          "${postgres[@]}" exec -T registry registry probe
           id=$("${postgres[@]}" exec -T postgres psql -U registry -d registry -Atc "$query")
           test -n "$id"
           test "$id" != "$before"

@@ -13,7 +13,7 @@
 }
 
 .topology-dialog {
-  --topology-edge: var(--text-muted);
+  --topology-edge: var(--chart-infrastructure);
   --topology-grid: color-mix(in srgb, var(--text-muted) 25%, transparent);
 }
 .alauda-dialog.topology-dialog[data-size] {

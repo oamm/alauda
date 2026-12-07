@@ -27,6 +27,8 @@ The relevant crossings are browser or SDK → API → database, worker → DNS �
 
 ## Invariants for changes
 
+Managed ingress TLS adds a distinct server signing key to Core's deployment trust boundary. Core issues only its configured server SANs, protects local state with private permissions and a single-writer lock, and validates replacement material before activation. Missing or corrupt state with an initialization marker fails closed. A compromised Core account or readable backup can expose the server signing key. Deleting all state and its marker erases evidence of initialization. Clients must receive the public CA through an authenticated deployment channel and independently verify server identity. [Server TLS lifecycle and recovery](SERVER_TLS.md)
+
 Authenticate privileged entry points, including diagnostic and infrastructure endpoints. Match permission, resource, environment, executor, operation and current revision. Treat human-issued tokens, app keys and agent credentials as distinct. Never expand local privileges from Core. Reject uncertain network decisions before dialing. Validate all DNS answers, the actual peer and TLS identity. Only a predefined operation may consume a bound secret. Persist only its sanitized result. Keep application and agent evidence distinct and expire it. Constrain allocations, retries, queue capacity, concurrent work and consumer impact. Lifecycle migrations must preserve live state, audit and evidence semantics.
 
 ## Assessment references
