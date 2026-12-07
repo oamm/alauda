@@ -123,9 +123,17 @@ func configureHTTPTransportFixture(t *testing.T, s *Server, mode string) {
 
 func startHTTPTransportFixture(t *testing.T, s *Server) {
 	t.Helper()
+	startTransportFixture(t, s, "http")
+	if _, err := os.Stat(s.cfg.Server.TLSDirectory); !os.IsNotExist(err) {
+		t.Fatal("HTTP start initialized local certificate storage")
+	}
+}
+
+func startTransportFixture(t *testing.T, s *Server, scheme string) string {
+	t.Helper()
 	errCh := make(chan error, 1)
 	go func() { errCh <- s.Start() }()
-	origin := "http://" + net.JoinHostPort(s.cfg.Server.Address, strconv.Itoa(s.cfg.Server.Port))
+	origin := scheme + "://" + net.JoinHostPort(s.cfg.Server.Address, strconv.Itoa(s.cfg.Server.Port))
 	for deadline := time.Now().Add(4 * time.Second); ; {
 		if probe, err := Probe(t.Context(), s.cfg); err == nil && probe == origin {
 			break
@@ -136,7 +144,7 @@ func startHTTPTransportFixture(t *testing.T, s *Server) {
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Core HTTP readiness timed out")
+			t.Fatal("Core readiness timed out")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -155,9 +163,7 @@ func startHTTPTransportFixture(t *testing.T, s *Server) {
 			t.Error("Core shutdown timed out")
 		}
 	})
-	if _, err := os.Stat(s.cfg.Server.TLSDirectory); !os.IsNotExist(err) {
-		t.Fatal("HTTP start initialized local certificate storage")
-	}
+	return origin
 }
 
 func transportRequest(t *testing.T, client *http.Client, method, url, body string, headers map[string]string, want int) *http.Response {
