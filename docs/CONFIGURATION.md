@@ -37,6 +37,10 @@ rateLimit:
   burst: 60
 ```
 
+### Core transport
+
+`server.tlsMode` selects `auto`, `manual`, `external`, or `disabled`. Change it through deployment configuration and restart Core. In external mode, specify an HTTPS origin in `server.publicBaseURL` and the proxy's source IP addresses or CIDRs in `server.trustedProxies`. The environment overrides are `REGISTRY_TLS_MODE`, `REGISTRY_PUBLIC_BASE_URL`, and `REGISTRY_TRUSTED_PROXIES` (comma-separated). [Transport configuration, deployment examples, and recovery](SERVER_TLS.md)
+
 ## Discovery Insights
 
 ```yaml
@@ -79,10 +83,10 @@ All limits are positive integers. Deployments can lower the maximum depth, numbe
 | `REGISTRY_PORT`                           | HTTP bind port                                                                                                                                       |
 | `REGISTRY_TLS_CERT`                       | PEM server certificate chain file                                                                                                                    |
 | `REGISTRY_TLS_KEY`                        | PEM server private key file                                                                                                                          |
-| `REGISTRY_TLS_MODE`                       | Native server TLS mode. See [server TLS settings](SERVER_TLS.md). |
-| `REGISTRY_TLS_HOSTS`                      | Comma-separated DNS names and IP SANs for managed TLS. |
-| `REGISTRY_TLS_DIRECTORY`                  | Dedicated persistent directory for managed server TLS state. |
-| `REGISTRY_TLS_AUTO_RENEW`                 | Enable automatic server certificate renewal in managed mode. Defaults to true. |
+| `REGISTRY_TLS_MODE`                       | Native server TLS mode. See [server TLS settings](SERVER_TLS.md).                                                                                    |
+| `REGISTRY_TLS_HOSTS`                      | Comma-separated DNS names and IP SANs for managed TLS.                                                                                               |
+| `REGISTRY_TLS_DIRECTORY`                  | Dedicated persistent directory for managed server TLS state.                                                                                         |
+| `REGISTRY_TLS_AUTO_RENEW`                 | Enable automatic server certificate renewal in managed mode. Defaults to true.                                                                       |
 | `REGISTRY_AGENTS_ENABLED`                 | Overrides `agents.enabled` with a boolean                                                                                                            |
 | `REGISTRY_AGENTS_CORE_URL`                | Overrides `agents.coreUrl` with the HTTPS Agent origin                                                                                               |
 | `ALAUDA_AGENT_CA_KEY`                     | Optional deployment secret for [managed agent certificates](AGENT_IDENTITY.md). Standard Base64 encoding of 32 independently generated random bytes. |
