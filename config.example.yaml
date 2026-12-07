@@ -8,6 +8,10 @@ server:
   # tlsHosts: ["localhost", "127.0.0.1", "::1"]
   # tlsDirectory: "./data/tls"
   # tlsAutoRenew: true
+  # tlsActivationCAFile: /run/alauda/tls/approved-activation-ca.pem
+  # For tlsMode: external, set the public HTTPS origin and the proxy's source addresses.
+  # publicBaseURL: https://alauda.example.com
+  # trustedProxies: ["192.0.2.10/32"]
 
 storage:
   provider: sqlite

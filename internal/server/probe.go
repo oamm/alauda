@@ -34,7 +34,7 @@ func Probe(ctx context.Context, cfg *config.Config) (string, error) {
 	scheme := "http"
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	if options.Mode != servertls.Disabled {
+	if options.NativeTLS() {
 		scheme = "https"
 		if err := configureProbeTrust(options, transport); err != nil {
 			return "", err
@@ -74,6 +74,11 @@ func configureProbeTrust(options servertls.Options, t *http.Transport) error {
 	name := ""
 	if options.Mode == servertls.Auto {
 		name = options.Hosts[0]
+		if options.ActivationCAFile != "" {
+			if err := servertls.AddActivationRoots(roots, options.ActivationCAFile); err != nil {
+				return err
+			}
+		}
 	} else {
 		// Pin the operator-mounted leaf for this local process probe. Normal
 		// clients use their own CA configuration and published host identity.

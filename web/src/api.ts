@@ -669,6 +669,19 @@ export async function getServerTLSAuthority(): Promise<string> {
   return response.text();
 }
 
+export async function requestTLSActivation<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const timeout = AbortSignal.timeout(5000);
+  const response = await fetch(`/api/v1/settings/tls/activation${path}`, {
+    ...init,
+    credentials: "include",
+    cache: "no-store",
+    signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+  });
+  if (!response.ok) throw await responseError(response, "TLS activation request failed.");
+  return response.json() as Promise<T>;
+}
+
 export async function getPublicServiceStatus<T>(signal: AbortSignal): Promise<T> {
   const response = await fetch(apiBaseUrl + "/api/v1/public/service-status", {
     signal, credentials: "omit", cache: "no-store",

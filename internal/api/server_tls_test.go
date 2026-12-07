@@ -46,11 +46,20 @@ func TestServerTLSAdministration(t *testing.T) {
 		return w
 	}
 	call("GET", serverTLSAPI, "", "", true, 401)
+	call("GET", serverTLSAPI+"/activation", "", "", true, 401)
 	key, err := auth.NewRepository(f.db).CreateApplicationKey(context.Background(), auth.CreateApplicationKeyInput{Name: "TLS blocked reader", Scopes: []auth.Scope{auth.ScopeRead}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	call("GET", serverTLSAPI, key.Secret, "", true, 403)
+	call("POST", serverTLSAPI+"/activation/prepare", key.Secret, `{}`, true, 403)
+	call("POST", serverTLSAPI+"/activation/prepare", f.token, `{}`, false, 403)
+	call("POST", serverTLSAPI+"/activation/invalid/confirm", f.token, `{"confirmed":true}`, true, 400)
+	secret := "fixture-private-key-value"
+	bad := call("POST", serverTLSAPI+"/activation/prepare", f.token, `{"keyPem":"`+secret+`","extra":true}`, true, 400)
+	if strings.Contains(bad.Body.String(), secret) {
+		t.Fatal("invalid TLS activation payload disclosed credential material")
+	}
 	call("POST", serverTLSAPI+"/renew", key.Secret, `{"confirmed":true}`, true, 403)
 	initial := call("GET", serverTLSAPI, f.token, "", true, 200)
 	if strings.Contains(initial.Body.String(), "PRIVATE KEY") || initial.Header().Get("Cache-Control") != "no-store" {

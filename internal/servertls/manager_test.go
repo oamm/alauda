@@ -2,6 +2,7 @@ package servertls
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net"
@@ -27,6 +28,39 @@ func openForTest(t *testing.T, options Options, now time.Time) (*Manager, string
 	}
 	t.Cleanup(m.Close)
 	return m, event
+}
+
+func TestCertificateStateSurvivesHTTPModes(t *testing.T) {
+	options := managedOptions(t)
+	now := time.Now()
+	m, _ := openForTest(t, options, now)
+	original := m.Status(now)
+	m.Close()
+	for _, mode := range []string{External, Disabled} {
+		off := options
+		off.Mode = mode
+		off.CertFile = filepath.Join(t.TempDir(), "missing.crt")
+		unused := off
+		unused.Directory = filepath.Join(t.TempDir(), "unused")
+		for _, configuration := range []Options{off, unused} {
+			inactive, event := openForTest(t, configuration, now)
+			state := inactive.Status(now)
+			if state.HTTPS || state.CanRenew || state.AutoRenew || state.Certificate != nil || state.Authority != nil || event != "" {
+				t.Fatalf("%s opened certificate state", mode)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+			inactive.Run(ctx, func(error) { t.Error("inactive renewal performed") })
+			cancel()
+			if _, err := os.Stat(unused.Directory); !os.IsNotExist(err) {
+				t.Fatal("inactive mode created certificate storage", err)
+			}
+		}
+	}
+	back, _ := openForTest(t, options, now.Add(time.Minute))
+	state := back.Status(now)
+	if state.Authority.Fingerprint != original.Authority.Fingerprint || state.Certificate.Fingerprint != original.Certificate.Fingerprint {
+		t.Fatal("returning to managed TLS replaced prior identity")
+	}
 }
 
 func TestTLSIdentityPersistsAndRenews(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,20 +15,29 @@ import (
 )
 
 type Manager struct {
-	options   Options
-	lock      *os.File
-	root      *os.Root
-	ca        *authority
-	current   atomic.Pointer[tls.Certificate]
-	mu        sync.Mutex
-	closed    bool
-	lastError string
+	options          Options
+	lock             *os.File
+	root             *os.Root
+	ca               *authority
+	current          atomic.Pointer[tls.Certificate]
+	mu               sync.Mutex
+	closed           bool
+	lastError        string
+	activation       activationRecord
+	activationError  string
+	confirmed        *tls.Certificate
+	candidate        *tls.Certificate
+	activationTimer  *time.Timer
+	connections      sync.Map
+	probeAddress     string
+	approvedRoots    *x509.CertPool
+	recordActivation func(ActivationEvent)
 }
 
 func Open(options Options, now time.Time) (*Manager, string, error) {
 	m := &Manager{options: options}
 	switch options.Mode {
-	case Disabled:
+	case Disabled, External:
 		return m, "", nil
 	case Manual:
 		cert, err := tls.LoadX509KeyPair(options.CertFile, options.KeyFile)
@@ -46,6 +56,13 @@ func Open(options Options, now time.Time) (*Manager, string, error) {
 	if err := m.openManaged(); err != nil {
 		m.Close()
 		return nil, "", err
+	}
+	if options.ActivationCAFile != "" {
+		m.approvedRoots = x509.NewCertPool()
+		if err := AddActivationRoots(m.approvedRoots, options.ActivationCAFile); err != nil {
+			m.Close()
+			return nil, "", err
+		}
 	}
 	event, err := m.startManaged(now)
 	if err != nil {
@@ -127,6 +144,7 @@ func (m *Manager) startManaged(now time.Time) (string, error) {
 		}
 		ca.key = nil
 		m.ca = ca
+		m.confirmed = cert
 		m.current.Store(cert)
 		return "initialized", m.markInitialized()
 	}
@@ -145,10 +163,21 @@ func (m *Manager) startManaged(now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	m.confirmed = cert
 	m.current.Store(cert)
 	if err := m.markInitialized(); err != nil {
 		return "", err
 	}
+	if err := m.loadActivation(now); err != nil {
+		return "", err
+	}
+	if m.activationError != "" || m.activation.ConfirmedExternal {
+		if !now.Before(m.current.Load().Leaf.NotAfter) {
+			return "", errors.New("no valid confirmed TLS certificate; follow the local recovery procedure")
+		}
+		return "", nil
+	}
+	cert = m.current.Load()
 	switch {
 	case !slices.Equal(certificateHosts(cert.Leaf), m.options.Hosts):
 		return "hosts_changed", m.Renew(now)
@@ -190,6 +219,9 @@ func (m *Manager) Renew(now time.Time) (err error) {
 	if m.closed {
 		return errors.New("managed TLS is shutting down")
 	}
+	if m.activation.pending() || m.activationError != "" || m.activation.ConfirmedExternal {
+		return ErrActivationConflict
+	}
 	defer func() {
 		m.lastError = ""
 		if err != nil {
@@ -208,8 +240,16 @@ func (m *Manager) Renew(now time.Time) (err error) {
 		return err
 	}
 	defer clear(bundle)
-	committed, err := replaceBundle(m.root, bundle)
+	committed := false
+	if len(m.activation.ConfirmedPEM) != 0 {
+		next := m.activation
+		next.ConfirmedPEM = bundle
+		committed, err = m.saveActivation(next)
+	} else {
+		committed, err = replaceBundle(m.root, bundle)
+	}
 	if committed {
+		m.confirmed = cert
 		m.current.Store(cert)
 	}
 	return err
@@ -227,17 +267,24 @@ func (m *Manager) Run(ctx context.Context, record func(error)) {
 			return
 		case now := <-ticker.C:
 			if !now.Before(m.current.Load().Leaf.NotAfter.Add(-RenewalWindow)) {
-				record(m.Renew(now))
+				if err := m.Renew(now); !errors.Is(err, ErrActivationConflict) {
+					record(err)
+				}
 			}
 		}
 	}
 }
 
-func (m *Manager) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	cert := m.current.Load()
 	now := time.Now()
 	if cert == nil || now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
 		return nil, errors.New("no currently valid server TLS certificate")
+	}
+	if hello != nil {
+		if conn, ok := hello.Conn.(*certificateConn); ok {
+			conn.selected.Store(cert)
+		}
 	}
 	return cert, nil
 }
@@ -256,6 +303,9 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	if m.activationTimer != nil {
+		m.activationTimer.Stop()
+	}
 	if m.root != nil {
 		m.root.Close()
 	}

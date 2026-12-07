@@ -11,6 +11,8 @@ docker run --name alauda -d -p 127.0.0.1:9700:9700 -v alauda-data:/data \
 
 The example serves managed HTTPS and writes its certificate state to the persistent volume. Export the public CA and provision client trust before signing in. Use `registry probe` to check HTTPS readiness from the container. [TLS mode, trust, and renewal instructions](SERVER_TLS.md)
 
+For custom certificates, an HTTPS reverse proxy, or an explicitly private HTTP listener, use the corresponding transport settings with the same image and persistent volume. Core probes its own listener, which uses HTTP in external and disabled modes. [Standalone Docker transport examples](SERVER_TLS.md#standalone-docker-with-nginx)
+
 The image defaults to SQLite at `/data/alauda.db` for a single-node deployment. For external PostgreSQL, supply `ALAUDA_DATABASE_URL` through your deployment environment. Use a hostname reachable from the container that matches the server certificate, `sslmode=verify-full` and a trusted CA. Percent-encode special characters in URL credentials.
 
 ```bash

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/company/service-registry/internal/address"
 )
@@ -13,14 +14,20 @@ import (
 const (
 	Auto     = "auto"
 	Manual   = "manual"
+	External = "external"
 	Disabled = "disabled"
 )
 
 type Options struct {
 	Mode, Directory, CertFile, KeyFile string
+	ActivationCAFile                   string
 	Hosts                              []string
 	AutoRenew                          bool
+	Ingress                            Ingress
+	activationTimeout                  time.Duration // tests use a short real deadline
 }
+
+func (o Options) NativeTLS() bool { return o.Mode == Auto || o.Mode == Manual }
 
 // NormalizeHosts accepts exact DNS names and IP addresses, without wildcard or scoped IP syntax.
 func NormalizeHosts(hosts []string) ([]string, error) {

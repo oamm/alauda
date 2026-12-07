@@ -75,19 +75,22 @@ func DefaultDiscoveryInsights() DiscoveryInsightsConfig {
 
 // ServerConfig represents server configuration
 type ServerConfig struct {
-	Address        string            `yaml:"address"`
-	Port           int               `yaml:"port"`
-	TLSCert        string            `yaml:"tlsCert"`
-	TLSKey         string            `yaml:"tlsKey"`
-	TLSModeSetting string            `yaml:"tlsMode"`
-	TLSHosts       []string          `yaml:"tlsHosts"`
-	TLSDirectory   string            `yaml:"tlsDirectory"`
-	TLSAutoRenew   *bool             `yaml:"tlsAutoRenew"`
-	TLSOrigins     map[string]string `yaml:"-"`
-	DevMode        bool              `yaml:"devMode"`
-	LogLevel       string            `yaml:"logLevel"`
-	ReadTimeout    time.Duration     `yaml:"readTimeout"`
-	WriteTimeout   time.Duration     `yaml:"writeTimeout"`
+	Address             string            `yaml:"address"`
+	Port                int               `yaml:"port"`
+	TLSCert             string            `yaml:"tlsCert"`
+	TLSKey              string            `yaml:"tlsKey"`
+	TLSModeSetting      string            `yaml:"tlsMode"`
+	TLSHosts            []string          `yaml:"tlsHosts"`
+	TLSDirectory        string            `yaml:"tlsDirectory"`
+	TLSActivationCAFile string            `yaml:"tlsActivationCAFile"`
+	TLSAutoRenew        *bool             `yaml:"tlsAutoRenew"`
+	PublicBaseURL       string            `yaml:"publicBaseURL"`
+	TrustedProxies      []string          `yaml:"trustedProxies"`
+	TLSOrigins          map[string]string `yaml:"-"`
+	DevMode             bool              `yaml:"devMode"`
+	LogLevel            string            `yaml:"logLevel"`
+	ReadTimeout         time.Duration     `yaml:"readTimeout"`
+	WriteTimeout        time.Duration     `yaml:"writeTimeout"`
 }
 
 // StorageConfig represents storage configuration
@@ -406,7 +409,7 @@ func (c *Config) Validate() error {
 	}
 	if c.Agents.Enabled {
 		if _, e := agentwire.Origin(c.Agents.CoreURL); e != nil || !c.Server.NativeTLS() || !c.Auth.Enabled {
-			return fmt.Errorf("agents require a trusted HTTPS origin, native server TLS, and authentication")
+			return fmt.Errorf("agents require a trusted HTTPS origin, native server TLS (auto or manual), and authentication")
 		}
 	}
 	seenWriters := make(map[RegistryWriter]bool)
