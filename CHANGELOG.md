@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.10.0](docs/releases/v0.10.0.md) (2026-12-07)
+
+- Add external TLS termination with an explicit public HTTPS origin and trusted proxy addresses. HTTP listener modes preserve existing certificate material.
+- Keep managed certificate activation and rollback on Core with a 180-second confirmation window, fresh-handshake verification, and recovery after an unconfirmed restart.
+- Add copy-ready Agent join commands, secure stdin and interactive alternatives, and enrollment progress based on authenticated heartbeats.
+- Add permanent Agent deletion with credential revocation, lease cancellation, preserved history, and explicit reassignment for affected checks.
+- Separate Agent lifecycle filters from connectivity and readiness. The display-name migration preserves the enrollment name used by existing Agents during renewal.
+
+Back up the registry and managed TLS state before upgrading. Apply migration 040 on Core and upgrade all replicas before using Agent deletion. Agent protocol 1 is unchanged.
+
 ## [0.9.0](docs/releases/v0.9.0.md) (2026-12-06)
 
 ### Added
