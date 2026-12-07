@@ -1,5 +1,9 @@
 # Alauda changelog
 
+## [0.8.3](docs/releases/v0.8.3.md) (2026-12-06)
+
+- Trigger the release and container publishing workflow only on version tag pushes, eliminating the duplicate run when the release commit reaches `main`.
+
 ## [0.8.2](docs/releases/v0.8.2.md) (2026-12-06)
 
 - Publish `install.sh` and its Sigstore bundle as public release assets.
