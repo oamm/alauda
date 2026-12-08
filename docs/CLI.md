@@ -97,3 +97,27 @@ Public lists accept pageSize/pageToken through --page-size/--page-token where sh
 ## Compatibility boundary
 
 Singular environment/service/deployment/instance/endpoint, health-check, and old health create/list/run are legacy UUID-based workflows with deprecation warnings. Auth, audit-log, incidents, events, alert-policy and notification-channel remain operational/administrative commands. Legacy read/write/admin credentials remain supported through capability mapping; Environment restrictions are never bypassed for compatibility. Use --help for the exact legacy flags and [API.md](API.md) for the internal/administrative boundary.
+
+## Distribution validation
+
+Run unit/integration tests first, then use the CLI shipped in the production image for supported operations. Use existing API fixtures for provider/group administration, credential mapping and other operations absent from CLI help; use actual SDK-to-API tests for compatibility. Browser checks cover layout and interactions. Do not add CLI commands or access storage directly merely to satisfy validation.
+
+```sh
+docker build --target core -t local/alauda:candidate .
+python3 scripts/test-distribution.py --image local/alauda:candidate
+docker pull oamm/alauda:0.13.0
+python3 scripts/test-distribution.py --image local/alauda:candidate --previous-image oamm/alauda:0.13.0
+```
+
+The script invokes `alauda --help`, `auth me`, `environments create`, `services create/register/resolve/instances`, `health checks create/run`, `health results list`, and the existing reviewed `environment delete` workflow. Inspect per-command `--help` for flags. Select a subset with `--database sqlite|postgres` and `--transport http|https`; both default to both. Bootstrap/password rotation and explicit check metadata/Network Policy configuration use the existing API because the CLI lacks those configuration fields. The script asserts invalid-authentication and usage exit codes, strict environment keys, explicit healthy-only behavior, default denial and Deny precedence, identity preservation and persisted discovery after restart.
+
+Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
+
+Reviewed lifecycle example, using identifiers from actual `environments list --output json` output:
+
+```sh
+alauda environment delete SOURCE_ID --preview --destination-id DESTINATION_ID --output json
+alauda environment delete SOURCE_ID --destination-id DESTINATION_ID --confirm-name 'Source name' --revision REVIEW_REVISION
+```
+
+Omit the destination for an empty environment. Inspect and resolve every blocker before executing; a changed revision requires another review. The old identifier-only deletion RPC deliberately rejects this operation.

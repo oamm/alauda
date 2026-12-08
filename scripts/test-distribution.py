@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Exercise the production image's CLI against disposable Docker resources.
+
+Only bootstrap/password rotation and operations absent from the CLI use HTTP.
+No production configuration, accounts, databases or Docker resources are reused.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import urllib.parse
+import uuid
+
+
+def docker(*args, env=None, expected=0):
+    run = subprocess.run(["docker", *args], capture_output=True, text=True,
+                         env=env, timeout=150)
+    if run.returncode != expected:
+        # Docker/configuration errors can include credentials. Never echo them.
+        raise RuntimeError(f"Docker operation {args[0]} failed: exit {run.returncode}, expected {expected}")
+    return run.stdout.strip()
+
+
+def wait_for(test, label, seconds=90):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if test():
+            return
+        time.sleep(0.2)  # bounded readiness polling, not a startup delay
+    raise RuntimeError(f"Readiness deadline exceeded: {label}")
+
+
+def ready(container):
+    run = subprocess.run(["docker", "exec", container, "registry", "probe"],
+                         capture_output=True, timeout=12)
+    return run.returncode == 0
+
+
+def exercise(image, database, transport, previous_image):
+    prefix = "alauda-smoke-" + uuid.uuid4().hex[:12]
+    core, redis, pg = prefix + "-core", prefix + "-redis", prefix + "-pg"
+    containers, volumes, tunnels = [], [], {}
+    token = ""
+    with tempfile.TemporaryDirectory(prefix=prefix) as temp:
+        root = Path(temp)
+        try:
+            # Dedicated bridge; the API port is published on host loopback only.
+            # Docker's internal gateway mode suppresses published ports on some engines.
+            docker("network", "create", prefix)
+            docker("volume", "create", prefix)
+            volumes.append(prefix)
+            # The CLI uses the same server authentication and TLS trust as API clients.
+            docker("run", "-d", "--name", redis, "--network", prefix, "redis:7-alpine")
+            containers.append(redis)
+            redis_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", redis)
+            config = root / "config.yaml"
+            config.write_text(f"""server:
+  tlsMode: {'auto' if transport == 'https' else 'disabled'}
+  tlsHosts: [localhost, 127.0.0.1]
+  httpPort: 0
+  logLevel: error
+health:
+  allowedNetworks: ['{redis_ip}/32']
+  allowedNetworksAsBoundary: true
+  allowedPorts: [6379]
+  checkInterval: 1s
+  workerCount: 2
+agents:
+  enabled: false
+""", encoding="utf-8")
+            child_env = os.environ.copy()
+            # Do not inherit a developer's Alauda credential or registry overrides.
+            for key in list(child_env):
+                if key.startswith(("ALAUDA_", "REGISTRY_")):
+                    del child_env[key]
+            create_args = ["--name", core, "--network", prefix, "-p", "127.0.0.1::9700",
+                           "-v", prefix + ":/data", "-e", "REGISTRY_CONFIG=/tmp/fixture.yaml"]
+            if database == "postgres":
+                child_env["POSTGRES_PASSWORD"] = secrets.token_hex(24)
+                docker("run", "-d", "--name", pg, "--network", prefix, "-e", "POSTGRES_PASSWORD",
+                       "-e", "POSTGRES_USER=fixture", "-e", "POSTGRES_DB=fixture",
+                       "postgres:16-alpine", env=child_env)
+                containers.append(pg)
+                wait_for(lambda: subprocess.run(["docker", "exec", pg, "pg_isready", "-U", "fixture"],
+                         capture_output=True, timeout=5).returncode == 0, "PostgreSQL")
+                child_env["ALAUDA_DATABASE_URL"] = (
+                    f"postgres://fixture:{child_env['POSTGRES_PASSWORD']}@{pg}:5432/fixture?sslmode=disable")
+                create_args += ["-e", "ALAUDA_STORAGE_PROVIDER=postgres", "-e", "ALAUDA_DATABASE_URL",
+                                "-e", "ALAUDA_POSTGRES_MINIMUM_TLS_MODE=disable"]
+
+            def create(candidate):
+                docker("create", *create_args, candidate, env=child_env)
+                containers.append(core)
+                docker("cp", str(config), core + ":/tmp/fixture.yaml")
+                docker("start", core)
+                wait_for(lambda: ready(core), "Alauda")
+
+            create(previous_image or image)
+            ca = root / "ca.crt"
+            if transport == "https":
+                docker("cp", core + ":/data/tls/ca.crt", str(ca))
+                tls = ssl.create_default_context(cafile=str(ca))
+            else:
+                tls = ssl.create_default_context()
+
+            def origin():
+                port = docker("port", core, "9700/tcp").split(":")[-1]
+                context = json.loads(docker("context", "inspect"))[0]
+                host = urllib.parse.urlparse(os.environ.get("DOCKER_HOST") or context["Endpoints"]["docker"]["Host"])
+                if host.scheme == "ssh":
+                    # Keep fixture ports on remote loopback; forward only this test port.
+                    if port not in tunnels:
+                        with socket.socket() as listener:
+                            listener.bind(("127.0.0.1", 0))
+                            local_port = listener.getsockname()[1]
+                        target = (host.username + "@" if host.username else "") + host.hostname
+                        command = ["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+                                   "-o", "ConnectTimeout=10", "-L", f"127.0.0.1:{local_port}:127.0.0.1:{port}"]
+                        if host.port:
+                            command += ["-p", str(host.port)]
+                        command.append(target)
+                        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                        tunnels[port] = (local_port, process)
+
+                        def connected():
+                            try:
+                                with socket.create_connection(("127.0.0.1", local_port), timeout=1):
+                                    return True
+                            except OSError:
+                                return False
+                        wait_for(connected, "Docker SSH fixture tunnel", seconds=15)
+                    port = str(tunnels[port][0])
+                return f"{transport}://127.0.0.1:{port}"
+
+            def api(path, body=None, method=None, expected=200):
+                req = urllib.request.Request(origin() + path,
+                    data=None if body is None else json.dumps(body).encode(),
+                    method=method or ("GET" if body is None else "POST"),
+                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                try:
+                    response = urllib.request.urlopen(req, context=tls, timeout=12)
+                except urllib.error.HTTPError as error:
+                    response = error
+                with response:
+                    assert response.code == expected, f"API {path}: {response.code}, expected {expected}"
+                    raw = response.read()
+                    return json.loads(raw) if raw else None
+
+            credential = docker("exec", core, "cat", "/data/bootstrap-admin-credential").splitlines()
+            username, password = credential[0].removeprefix("username: "), credential[1]
+            token = api("/api/v1/auth/login", {"username": username, "password": password})["token"]
+            password = secrets.token_urlsafe(32)
+            api("/api/v1/auth/password", {"newPassword": password, "confirmPassword": password}, expected=204)
+            token = api("/api/v1/auth/login", {"username": username, "password": password})["token"]
+
+            def cli(*args, expected=0, value=False, credential=None):
+                env = child_env.copy()
+                env["ALAUDA_TOKEN"] = token if credential is None else credential
+                trust = ["-e", "SSL_CERT_FILE=/data/tls/ca.crt"] if transport == "https" else []
+                text = docker("exec", "-e", "ALAUDA_TOKEN", *trust, core, "alauda", "--server",
+                              f"{transport}://127.0.0.1:9700", "--output", "value" if value else "json",
+                              *args, env=env, expected=expected)
+                return text if value or expected != 0 else json.loads(text)
+
+            # Inspect help from the shipped executable; unsupported operations use API fixtures.
+            docker("exec", core, "alauda", "--help")
+            docker("exec", core, "alauda", "health", "checks", "create", "--help")
+            assert cli("auth", "me")["user"]["username"] == username
+            cli("auth", "me", credential="invalid-fixture-token", expected=3)
+            cli("services", "register", expected=2)
+            source = cli("environments", "create", "--key", "source", "--display-name", "Smoke source")
+            dest = cli("environments", "create", "--key", "destination", "--display-name", "Smoke destination")
+            service = cli("services", "create", "--name", "SmokeRedis")
+            registration = cli("services", "register", "--name", "SmokeRedis", "--environment", "source",
+                               "--instance", "redis", "--address", redis_ip, "--kind", "redis", "--port", "6379")
+            expected_endpoint = redis_ip + ":6379"
+            assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
+            cli("services", "resolve", "SmokeRedis", "--environment", "SOURCE", expected=5)
+            check_args = ["--service", "SmokeRedis", "--environment", "source", "--instance", "redis"]
+            cli("health", "checks", "create", *check_args, "--name", "pending", "--endpoint", "default",
+                "--type", "redis", "--enabled=false")
+            assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
+            cli("services", "resolve", "SmokeRedis", "--environment", "source", "--health", "healthy", expected=7)
+
+            if previous_image:
+                docker("stop", "--time", "15", core)
+                docker("rm", core)
+                containers.remove(core)
+                create(image)
+                assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
+
+            # The CLI has no metadata flag. Use the existing API for this explicit
+            # unauthenticated, private fixture transport; never change production policy.
+            api("/api/v1/services/SmokeRedis/instances/redis/health-checks?environment=source", {
+                "name": "ping", "endpoint": "default", "type": "redis", "intervalSeconds": 86400,
+                "verificationObjective": "OperationalHealth", "metadata": {"tlsMode": "disable"}}, expected=201)
+            denied = cli("health", "checks", "run", *check_args, "--name", "ping")
+            assert not denied["success"] and denied["evidence"]["diagnosticCode"] == "PolicyDenied"
+            policy_path = "/api/v1/security/network-policies"
+            rule_input = {"name": "Smoke Redis", "justification": "Disposable CLI distribution fixture",
+                "action": "Allow", "destinationType": "IP", "destination": redis_ip, "ports": "6379",
+                "protocol": "redis", "environmentId": source["id"], "serviceId": service["id"],
+                "executionSource": "Core", "enabled": True}
+            allow = api(policy_path, rule_input, expected=201)
+            result = cli("health", "checks", "run", *check_args, "--name", "ping")
+            assert result["success"], "Redis PING/PONG verification failed: " + str(result.get("evidence", {}).get("diagnosticCode", "no diagnostic code"))
+            results = cli("health", "results", "list", "--service", "SmokeRedis", "--environment", "source")
+            assert results["results"] and results["results"][0]["success"], "Redis PING/PONG failed"
+            rule_input["action"] = "Deny"
+            deny = api(policy_path, rule_input, expected=201)
+            assert not cli("health", "checks", "run", *check_args, "--name", "ping")["success"], "Deny precedence lost"
+            api(policy_path + "/" + deny["id"], deny, method="DELETE")
+            # Source-scoped authority must be resolved explicitly before transfer.
+            api(policy_path + "/" + allow["id"], allow, method="DELETE")
+
+            # Administrative restrictions affect discovery independently of monitoring.
+            cli("services", "register", "--name", "SmokeRedis", "--environment", "source", "--instance", "redis", "--enabled=false")
+            cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=7)
+            cli("services", "register", "--name", "SmokeRedis", "--environment", "source", "--instance", "redis", "--enabled=true")
+
+            empty = cli("environments", "create", "--key", "empty", "--display-name", "Smoke empty")
+            review = cli("environment", "delete", empty["id"], "--preview")
+            assert not review["blocked"] and review["services"] == 0
+            cli("environment", "delete", empty["id"], "--confirm-name", "Smoke empty", "--revision", review["revision"])
+            review = cli("environment", "delete", source["id"], "--preview")
+            assert review["blocked"], "Missing destination accepted"
+            review = cli("environment", "delete", source["id"], "--preview", "--destination-id", dest["id"])
+            assert not review["blocked"] and review["services"] == 1 and review["instances"] == 1
+            cli("environment", "delete", source["id"], "--destination-id", dest["id"], "--confirm-name", review["name"], "--revision", review["revision"])
+            assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
+            cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=5)
+            instances = cli("services", "instances", "SmokeRedis", "--environment", "destination")
+            assert instances["instances"][0]["id"] == registration["instance"]["id"], "Instance identity changed"
+            docker("restart", "--time", "15", core)
+            wait_for(lambda: ready(core), "Alauda restart")
+            assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
+            if transport == "https":
+                try:
+                    urllib.request.urlopen(origin() + "/readyz", timeout=3)
+                    raise AssertionError("Private TLS CA unexpectedly trusted without provisioning")
+                except urllib.error.URLError:
+                    pass
+            print(f"PASS {database}/{transport}: shipped CLI auth, registry, unmonitored discovery, Redis, lifecycle, identity, restart" +
+                  (", previous-release upgrade" if previous_image else ""), flush=True)
+        finally:
+            for _, process in tunnels.values():
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            for container in reversed(containers):
+                docker("rm", "-f", container)
+            for volume in volumes:
+                docker("volume", "rm", volume)
+            docker("network", "rm", prefix)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--previous-image", help="Initialize data with the previous release before upgrading")
+    parser.add_argument("--database", choices=["sqlite", "postgres", "both"], default="both")
+    parser.add_argument("--transport", choices=["http", "https", "both"], default="both")
+    args = parser.parse_args()
+    try:
+        for db in ["sqlite", "postgres"] if args.database == "both" else [args.database]:
+            for transport in ["http", "https"] if args.transport == "both" else [args.transport]:
+                exercise(args.image, db, transport, args.previous_image)
+    except Exception as error:
+        # Never emit captured API bodies, subprocess output or credential-bearing URLs.
+        print(f"FAIL distribution validation: {type(error).__name__}: {error}", flush=True)
+        raise SystemExit(1) from None
