@@ -13,15 +13,17 @@ func (d *Database) RenameAgent(ctx context.Context, actor AdminActor, id, name s
 	if !agentwire.Label.MatchString(name) {
 		return ErrAdminInvalid
 	}
-	return agentChange(ctx, d, actor, "AgentRenamed", id, func(tx *Tx) error {
+	return agentMutation(ctx, d, actor, "AgentRenamed", id, func(tx *Tx) error {
 		// Existing agents compare the enrollment name on managed renewal.
 		return exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET name=CASE WHEN registered=0 THEN ? ELSE name END,display_name=? WHERE id=? AND status<>'Deleted'", name, name, id))
 	})
 }
 
-// DeleteAgent keeps the identity row for historical job FKs. A retained
-// assigned_check is a reservation, not an active agent assignment.
-func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expectedCheck string, acknowledgeAssignment bool) error {
+var ErrAgentAssigned = errors.New("Reassign or detach the assigned health check before deleting this agent.")
+
+// DeleteAgent locks the scoped inventory row before checking its assignment.
+// Keep the identity row for historical jobs and certificate fingerprints.
+func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expectedCheck string) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -30,17 +32,20 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
 	var name, environment, lifecycle, check string
 	var active, staged sql.NullString
 	var activeExpires, stagedExpires int64
-	err = tx.QueryRowContext(ctx, `UPDATE monitoring_agents SET next_due=next_due WHERE id=? AND status<>'Deleted'
- RETURNING COALESCE(display_name,name),environment_id,status,COALESCE(assigned_check,''),certificate_fingerprint,certificate_expires,staged_fingerprint,staged_expires`, id).
+	query, args := appendAgentAccess(ctx, "UPDATE monitoring_agents SET next_due=next_due WHERE id=? AND status<>'Deleted'", []any{id})
+	err = tx.QueryRowContext(ctx, query+` RETURNING COALESCE(display_name,name),environment_id,status,COALESCE(assigned_check,''),certificate_fingerprint,certificate_expires,staged_fingerprint,staged_expires`, args...).
 		Scan(&name, &environment, &lifecycle, &check, &active, &activeExpires, &staged, &stagedExpires)
 	if err != nil {
 		return err
 	}
+	if err := authorizeAgentMutation(ctx, tx, id); err != nil {
+		return err
+	}
+	if check != "" {
+		return ErrAgentAssigned
+	}
 	if check != expectedCheck {
 		return ErrAdminConflict
-	}
-	if check != "" && !acknowledgeAssignment {
-		return ErrAdminInvalid
 	}
 	for _, cert := range []struct {
 		hash    sql.NullString
@@ -62,12 +67,8 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
 	if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id); err != nil {
 		return err
 	}
-	returned := 0
-	if check != "" {
-		returned = 1
-	}
-	before := map[string]any{"name": name, "environmentId": environment, "administrativeStatus": lifecycle, "assignedChecks": returned}
-	after := map[string]any{"administrativeStatus": "Deleted", "checksRequiringReassignment": returned}
+	before := map[string]any{"name": name, "environmentId": environment, "administrativeStatus": lifecycle, "assignedChecks": 0}
+	after := map[string]any{"administrativeStatus": "Deleted", "checksRequiringReassignment": 0}
 	if err := adminAudit(ctx, tx, actor, "AgentDeleted", "Agent", id, "Operational inventory deletion", "Success", before, after); err != nil {
 		return err
 	}
@@ -76,14 +77,14 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
 
 func (d *Database) ChangeLegacyInvitation(ctx context.Context, actor AdminActor, id, hash string, expires, now int64) error {
 	if hash == "" {
-		return agentChange(ctx, d, actor, "AgentEnrollmentRevoked", id, func(tx *Tx) error {
+		return agentMutation(ctx, d, actor, "AgentEnrollmentRevoked", id, func(tx *Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET enrollment_receipt=enrollment_hash,enrollment_hash=NULL,invitation_result='EnrollmentTokenRevoked' WHERE id=? AND identity_mode='Legacy' AND status='Enabled' AND registered=0 AND enrollment_hash IS NOT NULL", id))
 		})
 	}
 	if expires <= now {
 		return ErrAdminInvalid
 	}
-	err := agentChange(ctx, d, actor, "AgentEnrollmentReplaced", id, func(tx *Tx) error {
+	err := agentMutation(ctx, d, actor, "AgentEnrollmentReplaced", id, func(tx *Tx) error {
 		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE monitoring_agents SET status='Enabled',registered=0,heartbeat=0,revoked=0,
  readiness='Restricted',identity_hash=NULL,access_hash=NULL,enrollment_receipt=enrollment_hash,enrollment_hash=?,enrollment_expires=?,invitation_result=''
  WHERE id=? AND identity_mode='Legacy' AND (status='Revoked' OR status='Enabled' AND registered=0)`+activeAgentEnvironment, hash, expires, id)); err != nil {

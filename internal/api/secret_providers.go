@@ -211,12 +211,8 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 				if !a.prepareProvider(w, r, &p, profile, &input) {
 					return
 				}
-				if err := a.checkMappedPolicies(ctx, p); err != nil {
-					message := "The provider endpoint is outside the outbound network policy."
-					if profile.Runtime {
-						message = "Authorize this exact host, port, and Alauda environment with a Secret provider HTTPS Allow rule for Core. Deployment network limits and Deny rules still apply."
-					}
-					publicError(w, 403, "SecretBindingDenied", message, nil)
+				if blocked, diagnostics := a.blockedProviderEnvironments(ctx, p); len(blocked) > 0 {
+					publicError(w, 403, "SecretBindingDenied", "The effective network policy rejected the provider connection. Review the affected environments and policy diagnostics.", blockedMappingFields(blocked, diagnostics))
 					return
 				}
 				if input.Credentials != nil {

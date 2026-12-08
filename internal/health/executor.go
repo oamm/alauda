@@ -36,6 +36,7 @@ type Target struct {
 }
 
 type TargetPolicy struct {
+	NetworkSecurity           *NetworkDeployment
 	CleartextCredentialGrants []CleartextCredentialGrant
 	MinimumTLSMode            string
 	MonitoringRoots           *x509.CertPool
@@ -50,6 +51,8 @@ type TargetPolicy struct {
 }
 
 type Executor struct {
+	networkDeployment     *NetworkDeployment
+	ceilingPrefixes       []netip.Prefix
 	source                string
 	observer              string
 	dnsNames              map[string]bool
@@ -138,6 +141,25 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 			e.invalidPolicy = true
 		}
 		e.ports[port] = true
+	}
+	if policy.NetworkSecurity != nil {
+		d := *policy.NetworkSecurity
+		d.CeilingNetworks = append([]string{}, d.CeilingNetworks...)
+		e.networkDeployment = &d
+		if !d.CeilingEnabled && len(d.CeilingNetworks) > 0 {
+			e.invalidPolicy = true
+		}
+		if d.ManagementMode != RuntimeManaged && d.ManagementMode != DeploymentManaged {
+			e.invalidPolicy = true
+		}
+		for _, raw := range d.CeilingNetworks {
+			p, err := netip.ParsePrefix(raw)
+			if err != nil || p.Addr().Is4In6() {
+				e.invalidPolicy = true
+				continue
+			}
+			e.ceilingPrefixes = append(e.ceilingPrefixes, p.Masked())
+		}
 	}
 	e.deploymentFingerprint = e.fingerprint()
 	return e

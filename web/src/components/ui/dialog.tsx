@@ -1,4 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { createPortal } from "react-dom";
+import { Alert } from "./feedback";
 import { X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { ActionGroup } from "./layout";
@@ -19,6 +21,71 @@ export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 export const DialogTitle = DialogPrimitive.Title;
 export const DialogDescription = DialogPrimitive.Description;
+
+// Nested editors can report an operation without knowing which form owns the footer.
+const FeedbackContext = createContext<{
+  host: HTMLDivElement | null;
+  setHost: (element: HTMLDivElement | null) => void;
+} | null>(null);
+
+export function DialogFeedback({
+  title,
+  message,
+  children,
+  details,
+  focusInvalid = false,
+  tone = "danger",
+}: {
+  title: string;
+  message?: string;
+  children?: React.ReactNode;
+  details?: React.ReactNode;
+  focusInvalid?: boolean;
+  tone?: React.ComponentProps<typeof Alert>["tone"];
+}) {
+  const slot = useContext(FeedbackContext);
+  const [expanded, setExpanded] = useState(false);
+  const host = slot?.host;
+  useLayoutEffect(() => {
+    if (!focusInvalid || !host) return;
+    const field = host
+      .closest('[role="dialog"]')
+      ?.querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)');
+    if (!field) return;
+    field.closest("details")?.setAttribute("open", "");
+    field.focus();
+  }, [focusInvalid, host, message, title]);
+  const long = !!message && message.length > 180;
+  const notice = (
+    <Alert title={title} tone={tone} className="alauda-operation-alert">
+      {long ? message.slice(0, 175).trimEnd() + "…" : message}
+      {children}
+      {(long || details) && (
+        <Button size="sm" variant="link" onClick={() => setExpanded(true)}>
+          View details
+        </Button>
+      )}
+      {expanded && (
+        <Dialog open onOpenChange={setExpanded}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{title}</DialogTitle>
+              <DialogDescription>Operation details</DialogDescription>
+            </DialogHeader>
+            <DialogBody className="alauda-feedback-details">
+              {message}
+              {details}
+            </DialogBody>
+            <DialogFooter>
+              <Button onClick={() => setExpanded(false)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </Alert>
+  );
+  return slot?.host ? createPortal(notice, slot.host) : notice;
+}
 
 type FormState = { dirty: boolean; saving: boolean };
 const DismissContext = createContext<{
@@ -102,6 +169,10 @@ export function DialogContent({
 }) {
   const opener = useRef<HTMLElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
+  const [feedbackHost, setFeedbackHost] = useState<HTMLDivElement | null>(null);
+  const [invalidField, setInvalidField] = useState<
+    HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+  >();
   const closer = useRef<HTMLButtonElement>(null);
   const explicitState = useRef<(() => FormState) | null>(null);
   const initialForm = useRef("[]");
@@ -154,6 +225,35 @@ export function DialogContent({
       <DialogPrimitive.Content
         ref={content}
         data-time-overlay-root=""
+        onInvalidCapture={(event) => {
+          const field = event.target;
+          if (!(
+            field instanceof HTMLInputElement ||
+            field instanceof HTMLSelectElement ||
+            field instanceof HTMLTextAreaElement
+          ))
+            return;
+          if (field.form?.dataset.validationFeedback === "custom") return;
+          if (
+            field.closest('[role="dialog"]') !== content.current ||
+            field.form?.querySelector(
+              "input:invalid, select:invalid, textarea:invalid",
+            ) !== field
+          )
+            return;
+          field.closest("details")?.setAttribute("open", "");
+          setInvalidField(field);
+          field.focus();
+        }}
+        onChangeCapture={(event) => {
+          if (
+            invalidField &&
+            event.target === invalidField &&
+            invalidField.validity.valid
+          )
+            setInvalidField(undefined);
+        }}
+        onSubmitCapture={() => setInvalidField(undefined)}
         onPointerDownOutside={(event) => {
           event.preventDefault();
           onPointerDownOutside?.(event);
@@ -199,7 +299,22 @@ export function DialogContent({
         <DismissContext.Provider
           value={{ request, register: register.current }}
         >
-          {children}
+          <FeedbackContext.Provider
+            value={{ host: feedbackHost, setHost: setFeedbackHost }}
+          >
+            {children}
+            {invalidField?.isConnected && !invalidField.validity.valid && (
+              <DialogFeedback
+                title={
+                  "Check " +
+                  (invalidField.labels?.[0]?.querySelector("span")
+                    ?.textContent ??
+                    (invalidField.name || "the highlighted field"))
+                }
+                message={invalidField.validationMessage}
+              />
+            )}
+          </FeedbackContext.Provider>
           <DialogPrimitive.Close ref={closer} hidden tabIndex={-1} />
           <IconButton
             className="alauda-dialog-close"
@@ -260,14 +375,18 @@ export function DialogFooter({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
+  const slot = useContext(FeedbackContext);
   return (
-    <div
-      className={cn(
-        "alauda-dialog-footer flex flex-wrap justify-end gap-2 border-t border-[var(--border)]",
-        className,
-      )}
-      {...props}
-    />
+    <>
+      {slot && <div ref={slot.setHost} className="alauda-dialog-feedback" />}
+      <div
+        className={cn(
+          "alauda-dialog-footer flex flex-wrap justify-end gap-2 border-t border-[var(--border)]",
+          className,
+        )}
+        {...props}
+      />
+    </>
   );
 }
 
@@ -310,13 +429,7 @@ export function ConfirmationDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        {error ? (
-          <DialogBody>
-            <p role="alert" className="text-[var(--danger-text)]">
-              {error}
-            </p>
-          </DialogBody>
-        ) : null}
+        {error && <DialogFeedback title={title + " failed"} message={error} />}
         <DialogFooter>
           <Button ref={cancel} onClick={onCancel} disabled={pending}>
             {cancelLabel}

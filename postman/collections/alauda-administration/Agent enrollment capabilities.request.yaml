@@ -1,0 +1,21 @@
+$kind: http-request
+name: Read agent enrollment connection and capabilities
+order: 2711
+method: GET
+url: '{{baseUrl}}/api/v1/settings/agents'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Enrollment metadata describes the configured machine connection", () => {
+        pm.response.to.have.status(200);
+        const state = pm.response.json();
+        pm.expect(state.certificateModes).to.be.an("array");
+        pm.expect(state.unavailableModes).to.be.an("object");
+        if (state.enabled) pm.expect(state.coreUrl).to.match(/^https:\/\//);
+        for (const mode of ["Managed", "External", "Legacy"]) {
+          if (!state.certificateModes.includes(mode)) pm.expect(state.unavailableModes[mode]).to.be.a("string").and.not.empty;
+        }
+        for (const agent of state.agents || []) pm.expect(agent.environmentIds).to.be.an("array").and.not.empty;
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+      });

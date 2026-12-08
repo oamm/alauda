@@ -1393,13 +1393,13 @@ describe("App", () => {
     const editor = screen.getByRole("dialog", { name: "Add endpoint" });
     fireEvent.click(within(editor).getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(within(editor).getByRole("alert")).toHaveTextContent(
-        "Choose a different name",
-      ),
+      expect(editor.querySelector(".alauda-dialog-feedback")).toHaveTextContent("Unable to save endpoint"),
     );
     expect(within(editor).getByRole("textbox", { name: "Name" })).toHaveValue(
       "default",
     );
+    expect(within(editor).getByText(/Choose a different name/)).toBeVisible();
+    expect(within(editor).getByRole("textbox", { name: "Name" })).toHaveFocus();
     expect(editor).not.toHaveTextContent("UNIQUE constraint");
   });
 

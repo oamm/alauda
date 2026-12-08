@@ -15,3 +15,23 @@
 | ADR-09 Registry integrity | Restrict machine registrations to deployment-owned service and environment grants. Audit transactionally. Expose an optional ETag precondition for endpoint updates. | A general ownership or approval service would change the product model. Human write roles and unconditional legacy callers remain privileged. | Writer binding, stale revision, environment matrix and registration tests. |
 | ADR-10 SDK failure isolation | Bound token retrieval, response size, cumulative time and retries. Cache discovery briefly in the consuming adapter. | Resolving each business request increases coupling. Unbounded last-known-good data keeps revoked endpoints alive. Existing consumers gain typed failures at the new limits. | SDK origin, oversize, Retry-After, cancellation and compatibility tests. |
 | ADR-11 Local execution host | Validate process separation with an operator-installed definition and a one-shot Go host that delegates to the existing engine. Scope the first host to credentialless TCP and TLS. | A daemon accepting jobs would need an authenticated, revocable control channel and live policy distribution. The local host incurs process startup. The separate polling agent owns leases, replay persistence and authenticated reporting. | Run the process harness, stale-revision, invalid-policy, deadline and cancellation tests. Deployment verifies OS identity, quotas and egress separately. |
+
+## Runtime network authorization consolidation
+
+ADR-14: use the existing policy revision row and atomic snapshot for runtime
+destination eligibility. Legacy deployment-managed installations keep their
+mandatory CIDRs and inherited grants. A deployment operator explicitly selects
+runtime-managed mode; an omitted ceiling retains any legacy ceiling until the
+operator explicitly disables it. New installations start with no eligible
+networks, Default deny, and public hostname eligibility disabled.
+
+Evaluation order is mandatory destination protections, immutable external
+restrictions, applicable explicit Deny, destination eligibility, applicable
+Allow, then the permitted default. Managed CIDRs establish eligibility only.
+Exact, active, purpose/protocol/port/source/scope-matching hostname Allow rules
+may establish public eligibility only after its separate switch is enabled.
+All DNS answers must pass. Agent-local restrictions remain independently owned.
+Static evaluation identifies candidate rules but never resolves DNS or confirms
+connectivity. A read/configuration failure denies new authorization. Restrictive
+updates apply to each subsequent admission and pinned-dial revalidation; sockets
+already executing may finish within their existing bounded operation deadline.

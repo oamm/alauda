@@ -5,6 +5,7 @@ export LC_ALL=C
 : "${CORE_IMAGE:?Missing verified container digest}"
 [[ $# == 1 && $GITHUB_REPOSITORY == oamm/alauda && $GITHUB_REF_TYPE == tag ]]
 [[ $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ ${CORE_IMAGE%@*} == "$GITHUB_REPOSITORY" ]]
 [[ $CORE_IMAGE =~ ^[a-z0-9][a-z0-9_-]*/alauda@sha256:[a-f0-9]{64}$ ]]
 
 dist=$(cd -- "$1" && pwd -P)
@@ -15,6 +16,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 repo=$GITHUB_REPOSITORY
 tag=$GITHUB_REF_NAME
 sha=$(git rev-parse HEAD)
+[[ $sha == "$GITHUB_SHA" ]]
 remote_tag=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object | select(.type == "tag") | .sha')
 [[ $remote_tag =~ ^[0-9a-f]{40}$ ]]
 [[ $(gh api "repos/$repo/git/tags/$remote_tag" --jq '.object | select(.type == "commit") | .sha') == "$sha" ]]
@@ -61,15 +63,23 @@ NOTES
         --notes-file "$tmp/notes.md" --generate-notes
 fi
 
+# A resumed draft or public release must describe the same image and source.
+body=$(gh release view "$tag" --repo "$repo" --json body --jq .body)
+grep -Fxq -- "- Verified Core image: $CORE_IMAGE" <<< "$body"
+grep -Fxq -- "- Source commit: $sha" <<< "$body"
 if [[ $draft == true ]]; then
+    uploaded=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')
     for name in "${assets[@]}"; do
-        gh release upload "$tag" "$dist/$name" --repo "$repo" --clobber
+        if ! grep -Fxq -- "$name" <<< "$uploaded"; then
+            gh release upload "$tag" "$dist/$name" --repo "$repo"
+        fi
     done
     remote_verify "$tmp/draft"
     cmp "$dist/checksums.txt" "$tmp/draft/checksums.txt"
-    gh release edit "$tag" --repo "$repo" --draft=false --latest
+    gh release edit "$tag" --repo "$repo" --draft=false --latest=false
 fi
 
 [[ $(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease') == false ]]
 remote_verify "$tmp/published"
+cmp "$dist/checksums.txt" "$tmp/published/checksums.txt"
 gh release view "$tag" --repo "$repo" --json url --jq .url

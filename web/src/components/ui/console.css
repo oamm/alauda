@@ -674,6 +674,27 @@
 .alauda-dialog-scroll {
   flex: 1 1 auto;
 }
+.alauda-dialog-feedback {
+  min-width: 0;
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+}
+.alauda-dialog-feedback:empty {
+  display: none;
+}
+.alauda-operation-alert {
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.alauda-feedback-details {
+  overflow-wrap: anywhere;
+}
+.alauda-operation-alert > div {
+  min-width: 0;
+}
+.alauda-operation-alert button, .alauda-operation-alert a {
+  margin-inline-end: var(--space-2);
+}
 .alauda-dialog > form {
   min-height: 0;
   flex: 1 1 auto;

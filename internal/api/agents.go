@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
 	"github.com/google/uuid"
 )
@@ -24,9 +26,10 @@ import (
 const agentsAPI = settingsAPI + "/agents"
 
 type agentDeletionInput struct {
-	Confirmed             bool    `json:"confirmed"`
-	ExpectedCheck         *string `json:"expectedCheck"`
-	AcknowledgeAssignment bool    `json:"acknowledgeAssignment,omitempty"`
+	Confirmed     bool    `json:"confirmed"`
+	ExpectedCheck *string `json:"expectedCheck"`
+	// Retained for older clients. An acknowledgement cannot override an assignment.
+	AcknowledgeAssignment bool `json:"acknowledgeAssignment,omitempty"`
 }
 
 func agentBody(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -57,7 +60,7 @@ func agentPermissions(r *http.Request) map[string]bool {
 	return out
 }
 
-func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor) {
+func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor, manager *servertls.Manager) {
 	origin, originErr := agentwire.Origin(cfg.Agents.CoreURL)
 	enabled := cfg.Agents.Enabled && originErr == nil && cfg.Auth.Enabled
 	certificates := newAgentCertificates(db, cfg.Agents.Certificates)
@@ -81,7 +84,8 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				publicError(w, 503, "agents_disabled", "Distributed monitoring requires enabled HTTPS transport.", nil)
 				return
 			}
-			if id := r.PathValue("id"); id != "" {
+			// Deletion authorizes both capabilities before resolving the scoped row inside its transaction.
+			if id := r.PathValue("id"); id != "" && pattern != "DELETE "+agentsAPI+"/{id}" {
 				if _, e := db.Agent(r.Context(), id); adminError(w, e) {
 					return
 				}
@@ -95,7 +99,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		if !ok {
 			return
 		}
-		counts, e := db.AgentCounts(r.Context())
+		counts, e := db.AgentCounts(r.Context(), r.URL.Query().Get("environment"))
 		if adminError(w, e) {
 			return
 		}
@@ -106,25 +110,61 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			next = strconv.Itoa(offset + size)
 		}
 		if !adminError(w, e) {
-			modes := []string{agentwire.Legacy}
-			if enabled && r.TLS != nil && agentPermissions(r)["enroll"] {
-				if status, _ := certificates.canIssue(r, time.Now()); status == "Active" || status == "Expiring soon" {
+			modes := []string{}
+			unavailable := map[string]string{}
+			reason := ""
+			switch {
+			case originErr != nil:
+				reason = "Configure agents.coreUrl with the HTTPS endpoint reachable from the agent."
+			case !cfg.Agents.Enabled:
+				reason = "Enable agents.enabled in the Core deployment."
+			case !enabled || r.TLS == nil:
+				reason = "Enrollment requires authenticated access over native Core HTTPS."
+			case !agentPermissions(r)["enroll"]:
+				reason = "Agent enrollment permission is required."
+			}
+			if reason != "" {
+				for _, mode := range []string{agentwire.Managed, agentwire.External, agentwire.Legacy} {
+					unavailable[mode] = reason
+				}
+			} else {
+				modes = append(modes, agentwire.Legacy)
+				status, _ := certificates.canIssue(r, time.Now())
+				if status == "Active" || status == "Expiring soon" {
 					modes = append(modes, agentwire.Managed)
+				} else {
+					switch status {
+					case "Not initialized":
+						unavailable[agentwire.Managed] = "Initialize the agent CA in Settings > Agent identity."
+					case "Disabled":
+						unavailable[agentwire.Managed] = "Enable agents.certificates.managed in the deployment."
+					case "Custody unavailable":
+						unavailable[agentwire.Managed] = "Configure or restore the dedicated ALAUDA_AGENT_CA_KEY in the deployment."
+					default:
+						unavailable[agentwire.Managed] = "Check the agent CA in Settings > Agent identity (" + status + ")."
+					}
 				}
 				if certificates.externalRoots != nil {
 					modes = append(modes, agentwire.External)
+				} else {
+					unavailable[agentwire.External] = "Configure a valid agents.certificates.externalCAFile in the deployment."
 				}
 			}
-			writeJSON(w, 200, map[string]any{"certificateModes": modes, "enrollmentMinutes": certificates.minutes, "agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "serverCARequired": cfg.Server.TLSModeSetting == "auto", "permissions": agentPermissions(r)})
+			managedServerCA := cfg.Server.TLSMode() == servertls.Auto
+			if manager != nil {
+				managedServerCA = manager.Status(time.Now()).CertificateSource == "Managed server CA"
+			}
+			writeJSON(w, 200, map[string]any{"certificateModes": modes, "unavailableModes": unavailable, "enrollmentIssue": reason, "enrollmentMinutes": certificates.minutes, "agents": rows, "nextPageToken": next, "counts": counts, "enabled": enabled && r.TLS != nil, "coreUrl": origin, "serverUsesManagedCA": managedServerCA, "serverCARequired": managedServerCA, "permissions": agentPermissions(r)})
 		}
 	})
 	manage("POST "+agentsAPI+"/enrollments", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Name          string
-			EnvironmentID string
-			Minutes       int
-			Mode          string
-			Certificate   string
+			Name           string
+			EnvironmentID  string
+			EnvironmentIDs []string
+			Minutes        int
+			Mode           string
+			Certificate    string
 		}
 		if !agentCertificateBody(w, r, &in) {
 			return
@@ -132,15 +172,25 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		if in.Mode == "" {
 			in.Mode = agentwire.Legacy
 		}
-		if !agentwire.Label.MatchString(in.Name) || !agentwire.ID(in.EnvironmentID) {
+		if in.EnvironmentIDs == nil && in.EnvironmentID != "" {
+			in.EnvironmentIDs = []string{in.EnvironmentID}
+		}
+		if !agentwire.Label.MatchString(in.Name) || len(in.EnvironmentIDs) == 0 || (in.EnvironmentID != "" && in.EnvironmentID != in.EnvironmentIDs[0]) {
 			adminError(w, storage.ErrAdminInvalid)
 			return
 		}
 		p, _ := auth.PrincipalFromContext(r.Context())
-		if len(p.EnvironmentIDs) > 0 && !slices.Contains(p.EnvironmentIDs, in.EnvironmentID) {
-			adminError(w, storage.ErrAdminPermission)
-			return
+		for _, env := range in.EnvironmentIDs {
+			if !agentwire.ID(env) {
+				adminError(w, storage.ErrAdminInvalid)
+				return
+			}
+			if len(p.EnvironmentIDs) > 0 && !slices.Contains(p.EnvironmentIDs, env) {
+				adminError(w, storage.ErrAdminPermission)
+				return
+			}
 		}
+		in.EnvironmentID = in.EnvironmentIDs[0]
 		id := uuid.NewString()
 		now := time.Now()
 		maximum := 15
@@ -155,7 +205,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if certificateError(w, err) {
 				return
 			}
-			if !adminError(w, db.RegisterExternalAgent(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, cert, now.Unix())) {
+			if !adminError(w, db.RegisterExternalAgent(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, cert, now.Unix(), in.EnvironmentIDs[1:]...)) {
 				writeJSON(w, 201, map[string]string{"id": id})
 			}
 			return
@@ -176,7 +226,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			return
 		}
 		expires := now.Add(time.Duration(in.Minutes) * time.Minute).Unix()
-		if !adminError(w, db.InviteAgentMode(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, hash, expires, in.Mode)) {
+		if !adminError(w, db.InviteAgentMode(r.Context(), adminActor(r), id, in.Name, in.EnvironmentID, hash, expires, in.Mode, in.EnvironmentIDs[1:]...)) {
 			writeJSON(w, 201, map[string]any{"id": id, "enrollmentToken": token, "expiresAt": expires})
 		}
 	})
@@ -194,14 +244,34 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		}
 	})
 	manage("PUT "+agentsAPI+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Name string }
-		if agentBody(w, r, &input) && !adminError(w, db.RenameAgent(r.Context(), adminActor(r), r.PathValue("id"), input.Name)) {
+		var input struct {
+			Name                                   string
+			EnvironmentIDs, ExpectedEnvironmentIDs []string
+		}
+		if !agentBody(w, r, &input) {
+			return
+		}
+		var err error
+		if input.EnvironmentIDs == nil && input.ExpectedEnvironmentIDs == nil {
+			err = db.RenameAgent(r.Context(), adminActor(r), r.PathValue("id"), input.Name)
+		} else {
+			if !agentPermissions(r)["enroll"] {
+				adminError(w, storage.ErrAdminPermission)
+				return
+			}
+			err = db.EditAgent(r.Context(), adminActor(r), r.PathValue("id"), input.Name, input.EnvironmentIDs, input.ExpectedEnvironmentIDs)
+			if errors.Is(err, storage.ErrAgentAssigned) {
+				publicError(w, 409, "agent_has_assignments", "Detach the assigned health check before removing its environment.", nil)
+				return
+			}
+		}
+		if !adminError(w, err) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
 	manage("DELETE "+agentsAPI+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !agentPermissions(r)["delete"] {
-			adminError(w, storage.ErrAdminPermission)
+			publicError(w, 403, "permission_denied", "Deleting an agent requires both agent management and revocation permissions.", nil)
 			return
 		}
 		var input agentDeletionInput
@@ -212,8 +282,26 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			adminError(w, storage.ErrAdminInvalid)
 			return
 		}
-		if !adminError(w, db.DeleteAgent(r.Context(), adminActor(r), r.PathValue("id"), *input.ExpectedCheck, input.AcknowledgeAssignment)) {
+		err := db.DeleteAgent(r.Context(), adminActor(r), r.PathValue("id"), *input.ExpectedCheck)
+		kind := storage.ClassifyError(err)
+		switch {
+		case err == nil:
 			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, storage.ErrAgentAssigned):
+			publicError(w, 409, "agent_has_assignments", storage.ErrAgentAssigned.Error(), nil)
+		case errors.Is(err, sql.ErrNoRows):
+			p, _ := auth.PrincipalFromContext(r.Context())
+			message := "This agent is no longer in the inventory. Refresh the agent list."
+			if len(p.EnvironmentIDs) > 0 {
+				message = "This agent is no longer in your authorized environments. Refresh the agent list or check your environment access."
+			}
+			publicError(w, 404, "agent_not_found", message, nil)
+		case errors.Is(err, storage.ErrAdminConflict), kind == storage.ErrorConflict, kind == storage.ErrorPrecondition:
+			publicError(w, 409, "agent_deletion_conflict", "The agent or its dependencies changed. Refresh the inventory and try again.", nil)
+		case kind == storage.ErrorUnavailable:
+			publicError(w, 503, "agent_deletion_busy", "Another operation is changing the agent. Try again.", nil)
+		default:
+			publicError(w, 500, "agent_deletion_failed", "Core could not complete the deletion. Refresh the inventory before retrying.", nil)
 		}
 	})
 	manage("GET "+agentsAPI+"/options/checks/{check}", func(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +328,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !enabled || r.TLS == nil || a.LocalCheck != id || a.Check != "" || a.Readiness != "Ready" {
 				continue
 			}
-			c, e := db.AgentCheck(ctx, executor, a.Environment, id)
+			c, e := db.AgentCheck(ctx, executor, a.ID, id)
 			if e == nil && a.Revision == c.Definition.Revision() {
 				choices = append(choices, a)
 			}
@@ -286,7 +374,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		}
 		rev := ""
 		if in.CheckID != "" {
-			c, e := db.AgentCheck(r.Context(), executor, a.Environment, in.CheckID)
+			c, e := db.AgentCheck(r.Context(), executor, a.ID, in.CheckID)
 			if adminError(w, e) {
 				return
 			}
@@ -302,7 +390,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		if adminError(w, e) {
 			return
 		}
-		c, e := db.AgentCheck(ctx, executor, a.Environment, a.Check)
+		c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
 		if adminError(w, e) {
 			return
 		}
@@ -321,7 +409,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	}
 	certificateSlots := make(chan struct{}, 8)
 	limit := newRateLimitMiddleware(config.RateLimitConfig{Enabled: true, RequestsPerMinute: 120, Burst: 30})
-	root.Handle(agentwire.Prefix, limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	machine := limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.Method != "POST" || r.URL.RawQuery != "" {
 			http.Error(w, "Secure agent transport required", 403)
@@ -438,7 +526,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				return
 			}
 			var id string
-			e := db.QueryRow(ctx, "SELECT a.id FROM monitoring_agents a JOIN environments e ON e.id=a.environment_id WHERE a.identity_hash=? AND a.identity_mode='Legacy' AND a.status='Enabled' AND e.enabled=TRUE AND e.deleted_at IS NULL", hash).Scan(&id)
+			e := db.QueryRow(ctx, "SELECT a.id FROM monitoring_agents a WHERE a.identity_hash=? AND a.identity_mode='Legacy' AND a.status='Enabled' AND EXISTS(SELECT 1 FROM monitoring_agent_environments m JOIN environments e ON e.id=m.environment_id WHERE m.agent_id=a.id AND e.enabled=TRUE AND e.deleted_at IS NULL)", hash).Scan(&id)
 			if !reject(e) {
 				w.WriteHeader(204)
 			}
@@ -504,7 +592,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				w.WriteHeader(204)
 				return
 			}
-			c, e := db.AgentCheck(ctx, executor, a.Environment, a.Check)
+			c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
 			if errors.Is(e, storage.ErrAgentPolicy) || errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAdminPermission) || errors.Is(e, sql.ErrNoRows) {
 				w.WriteHeader(204)
 				return
@@ -526,7 +614,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !agentBody(w, r, &report) {
 				return
 			}
-			c, e := db.AgentCheck(ctx, executor, a.Environment, a.Check)
+			c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
 			if reject(e) {
 				return
 			}
@@ -540,5 +628,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		default:
 			http.NotFound(w, r)
 		}
-	})))
+	}))
+	root.Handle(agentwire.Prefix, machine)
+	endpoint, _ := url.Parse(origin) // Validated by agentwire.Origin above.
+	if endpoint.Path != "" {
+		root.Handle(endpoint.Path+agentwire.Prefix, http.StripPrefix(endpoint.Path, machine))
+	}
 }

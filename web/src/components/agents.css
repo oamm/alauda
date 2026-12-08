@@ -397,3 +397,46 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.alauda-dialog.agent-delete-dialog {
+  width: min(94vw, 520px);
+}
+.agent-delete-dialog .agent-enrollment-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 360px) {
+  .agent-delete-dialog .agent-enrollment-summary { grid-template-columns: 1fr; }
+}
+
+.agent-core-url, .agent-chips { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.agent-core-url input { flex: 1; min-width: 0; }
+.agent-chips { flex-wrap: wrap; }
+.agent-chips > :is(span,button) { font: inherit; font-size: 12px; color: var(--text-muted); border: 1px solid var(--border); background: transparent; padding: 2px 6px; border-radius: 4px; }
+.agent-auth-picker { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.agent-auth-picker legend { font-weight: 600; margin-bottom: 6px; }
+.agent-auth-picker label { display: flex; align-items: baseline; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+.agent-auth-picker label[data-selected="true"] { border-color: var(--accent); }
+.agent-auth-picker label > span > span { display: block; font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.agent-auth-picker small { color: var(--accent); }
+.agent-enrollment-dialog .agent-join-terminal pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media(max-width: 650px){.agent-auth-picker,.agent-enrollment-dialog .agent-enrollment-fields { grid-template-columns: 1fr; }}
+
+.agent-enrollment-steps { display:flex; gap:12px; list-style:none; margin:4px 0 0; padding:0; font-size:12px; color:var(--text-muted); }
+.agent-enrollment-steps [aria-current="step"] { color: var(--accent); font-weight:600; }
+
+.agent-enrollment-dialog :is(.agent-auth-picker,.agent-inline-check) input:is([type="radio"],[type="checkbox"]) {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  padding: 0;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.agent-auth-picker label { align-items: flex-start; }
+.agent-auth-picker label > span { min-width: 0; overflow-wrap: anywhere; }
+.agent-enrollment-fields > p, .agent-token-section > p { grid-column: 1 / -1; color: var(--text-muted); font-size: 12px; }
+.agent-enrollment-dialog .agent-token-section { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.agent-enrollment-dialog .agent-chips > button { min-height: 24px; }
+@media (min-width: 651px) { .agent-connection-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 650px) { .agent-enrollment-dialog .agent-token-section { grid-template-columns: minmax(0, 1fr); } }

@@ -124,3 +124,7 @@ Register application-managed credentials in Settings on native Core HTTPS. An ex
 Individual secret resolution and authenticated health checks still require isolated development configuration with `server.devMode: true`, `auth.enabled: true`, and `secretProviders.enableDevelopmentResolution: true`. Existing deployment profiles use `secretProviders.authenticationProfiles` and the credentials supplied through their referenced environment variables. Direct scope declarations under `secretProviders.applicationCredentials.connections` retain their deployment limits.
 
 Core can initialize its encryption key in the persistent data directory. A deployment-managed `keyFile` takes precedence over the legacy `ALAUDA_INFISICAL_CUSTODY_KEY`. Changes to deployment profiles and key files require a Core restart. [Provider registration, deployment options, and key recovery](EXTERNAL_SECRET_PROVIDERS.md)
+
+## Network authorization
+
+[Runtime allowed networks, deployment ceilings, precedence, environment overrides, and legacy migration](NETWORK_AUTHORIZATION.md). An explicitly configured but unavailable configuration file now fails startup.

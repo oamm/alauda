@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PolicyEvaluator, SecurityAdministration } from "./NetworkSecurity";
+import { NetworkRuleDialog, PolicyEvaluator, SecurityAdministration } from "./NetworkSecurity";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { restRequest } from "../api";
 import { StatusAdministration } from "./StatusPublication";
@@ -466,4 +466,49 @@ it("keeps General and public status settings on separate history-backed routes",
   expect(
     await screen.findByRole("region", { name: "Public access" }),
   ).toBeVisible();
+});
+
+it("evaluates a Secret Provider purpose without asking for a registered service", async () => {
+  api.mockResolvedValue({decision:"Denied", reasonCode:"DeploymentNetworkDenied", policyOrigin:"Deployment",
+    setting:"health.allowedNetworks", destination:{host:"us.infisical.com",port:443,protocol:"secret-provider-https"},
+    message:"The deployment has not authorized outbound destination networks.", executionSource:"Core"});
+  render(<PolicyEvaluator catalog={catalog} />);
+  fireEvent.change(screen.getByLabelText("Connection purpose"),{target:{value:"Secret provider"}});
+  expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"us.infisical.com"}});
+  fireEvent.change(screen.getByLabelText("Port"),{target:{value:"443"}});
+  fireEvent.change(screen.getByLabelText("Environment"),{target:{value:"development"}});
+  fireEvent.click(screen.getByRole("button",{name:"Evaluate policy"}));
+  await waitFor(()=>expect(api).toHaveBeenCalled());
+  const body=JSON.parse(api.mock.calls[0][1]!.body as string);
+  expect(body).toMatchObject({protocol:"secret-provider-https",serviceId:"",environmentId:"development",executionSource:"Core",port:443});
+  expect(await screen.findByText("The deployment has not authorized outbound destination networks.")).toBeVisible();
+  expect(screen.getAllByText("health.allowedNetworks").length).toBeGreaterThan(0);
+});
+
+it("keeps native rule validation beside the footer and removes errors for hidden scope fields", async () => {
+  api.mockRejectedValue(new Error("The policy revision changed."));
+  render(<NetworkRuleDialog mode="create" catalog={catalog} onClose={() => {}} onSaved={() => {}}
+    initial={{name:"Provider", action:"Allow", destinationType:"Hostname", destination:"us.infisical.com", ports:"443",
+      protocol:"secret-provider-https", environmentId:"", serviceId:"*", executionSource:"Core", enabled:true}} />);
+  const dialog=screen.getByRole("dialog",{name:"Create network policy"});
+  const modal=within(dialog);
+  const slot=dialog.querySelector<HTMLElement>(".alauda-dialog-feedback")!;
+  expect(slot).toBeEmptyDOMElement();
+  expect(modal.getByLabelText("Protocol")).toHaveAttribute("readonly");
+  expect(modal.getByLabelText("Execution source")).toHaveAttribute("readonly");
+  fireEvent.change(modal.getByLabelText("Justification"),{target:{value:"Authorize the fixture integration"}});
+  fireEvent.invalid(modal.getByLabelText("Environment"));
+  expect(await within(slot).findByText("Complete the required configuration")).toBeVisible();
+  expect(slot).toHaveTextContent("Environment");
+  expect(modal.getByLabelText("Environment")).toHaveAttribute("aria-invalid","true");
+  expect(slot.closest(".alauda-dialog-scroll")).toBeNull();
+  expect(slot.nextElementSibling).toHaveClass("alauda-dialog-footer");
+  fireEvent.change(modal.getByLabelText("Policy scope"),{target:{value:"Global"}});
+  await waitFor(()=>expect(slot).toBeEmptyDOMElement());
+  expect(modal.queryByLabelText("Environment")).not.toBeInTheDocument();
+  fireEvent.submit(dialog.querySelector("form")!);
+  expect(await within(slot).findByText("The policy revision changed.")).toBeVisible();
+  expect(modal.getByLabelText("Justification")).toHaveValue("Authorize the fixture integration");
+  expect(modal.getByRole("button",{name:"Create rule"})).toHaveAttribute("data-variant","primary");
 });

@@ -177,7 +177,7 @@ func TestExternalTLSConfiguration(t *testing.T) {
 }
 
 func TestAgentTransportRequirementSource(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
+	path := emptyNetworkConfigFixture(t)
 	t.Setenv("REGISTRY_CONFIG", path)
 	t.Setenv("REGISTRY_AGENTS_ENABLED", "")
 	check := func(want string) {

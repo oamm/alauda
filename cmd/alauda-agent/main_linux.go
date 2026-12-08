@@ -237,7 +237,7 @@ func execute(ctx context.Context, id agentwire.Identity, j agentwire.Job) agentw
 func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p health.LocalPolicy, b agentwire.Beat) agentwire.Report {
 	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
 	now := time.Now()
-	if id.ID != j.Agent || id.Environment != j.Environment || p.Definition.Environment != id.Environment || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID || j.Request.ConfigurationID != b.Check || j.Request.LocalRevisions != b.LocalRevisions || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) || !j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
+	if id.ID != j.Agent || p.Definition.Environment != j.Environment || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID || j.Request.ConfigurationID != b.Check || j.Request.LocalRevisions != b.LocalRevisions || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) || !j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
 		return r
 	}
 	// Refuse duplicate execution across daemon restarts while a lease is live.
@@ -408,10 +408,7 @@ func run(ctx context.Context) error {
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
-			p, b := local()
-			if b.Readiness == "Ready" && p.Definition.Environment != id.Environment {
-				b = agentwire.Beat{Version: agentwire.Version, Readiness: "Restricted"}
-			}
+			_, b := local()
 			_, e = c.send(ctx, "heartbeat", c.token, b, nil)
 			if e == nil {
 				beat = time.Now()

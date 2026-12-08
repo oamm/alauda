@@ -10,7 +10,8 @@ import (
 
 func addNetworkContracts(schemas, paths schemaMap, add func(string, string, string, string, string, string, string, bool, bool)) {
 	for name, value := range map[string]any{
-		"NetworkConfiguration": networkConfigurationView{}, "NetworkDefaultInput": networkDefaultInput{},
+		"NetworkAuthorizationInput": networkAuthorizationInput{},
+		"NetworkConfiguration":      networkConfigurationView{}, "NetworkDefaultInput": networkDefaultInput{},
 		"NetworkEvaluation": health.NetworkDecision{}, "NetworkConnection": health.ConnectionScope{},
 		"BlockedAttempt": storage.BlockedAttempt{}, "BlockedDestination": storage.BlockedDestination{},
 	} {
@@ -19,12 +20,14 @@ func addNetworkContracts(schemas, paths schemaMap, add func(string, string, stri
 	for name, value := range map[string]any{"NetworkEvaluation": health.DiagnosticPolicy{}, "NetworkConnection": health.DiagnosticTarget{}} {
 		maps.Copy(schemas[name].(schemaMap)["properties"].(schemaMap), dtoSchema(reflect.TypeOf(value))["properties"].(schemaMap))
 	}
-	schemas["NetworkConnection"].(schemaMap)["required"] = []string{"host", "port", "protocol", "environmentId", "serviceId", "executionSource"}
+	schemas["NetworkConnection"].(schemaMap)["required"] = []string{"host", "port", "protocol", "environmentId", "executionSource"}
+	schemas["NetworkConnection"].(schemaMap)["properties"].(schemaMap)["serviceId"].(schemaMap)["description"] = "Required for health checks. Omit for Secret provider HTTPS, which has no registered service association."
 	inputProperties := schemas["NetworkDefaultInput"].(schemaMap)["properties"].(schemaMap)
 	inputProperties["defaultAction"] = schemaMap{"type": "string", "enum": []string{"Deny", "Allow"}}
 	for _, name := range []string{"BlockedDestination", "BlockedAttempt"} {
 		schemas[name+"Page"] = objectSchema(schemaMap{"items": arraySchema(schemaRef(name)), "nextPageToken": stringSchema()}, "items", "nextPageToken")
 	}
+	add(networkAPI+"/allowed-networks", "put", "Atomically change runtime destination eligibility at the supplied policy revision; expansions require confirmation", "admin", "NetworkConfiguration", "200", "NetworkAuthorizationInput", false, false)
 	add(networkAPI+"/configuration", "get", "Read effective outbound network settings", "security.policies.read", "NetworkConfiguration", "200", "", false, false)
 	add(networkAPI+"/configuration", "put", "Change the default Core network policy at the supplied revision", "admin", "NetworkConfiguration", "200", "NetworkDefaultInput", false, false)
 	add(networkAPI+"/evaluate", "post", "Explain authorization without DNS or network connectivity", "security.policies.evaluate", "NetworkEvaluation", "200", "NetworkConnection", false, false)

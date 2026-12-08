@@ -53,7 +53,7 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.11.1 install.sh](https://github.com/oamm/alauda/releases/download/v0.11.1/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
 
-After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Any assigned check requires a replacement Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
+After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Reassign or detach assigned checks before deleting an Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
 
 Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_CORE_URL` set to the reachable HTTPS origin. Provision the Core server CA to the Agent hosts. To issue managed Agent client certificates, configure the separate Agent CA and its custody key, then initialize it from **Settings → Agent identity**. [Agent identity setup](docs/AGENT_IDENTITY.md)
 
@@ -64,3 +64,5 @@ Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_C
 - [Development workflow](docs/DEVELOPMENT.md) · [Issue tracker](https://github.com/oamm/alauda/issues)
 
 Alauda is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Runtime allowed networks and explicit public hostname authorization are administered on the existing Network policies page. Legacy restrictions remain deployment-managed until an operator explicitly migrates them. See [network authorization and migration](docs/NETWORK_AUTHORIZATION.md).

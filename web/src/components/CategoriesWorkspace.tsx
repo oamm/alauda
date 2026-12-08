@@ -11,6 +11,7 @@ import { notify } from "./ui/sonner";
 import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
 import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import {
+  DialogFeedback,
   ActionMenu,
   Alert,
   Button,
@@ -285,7 +286,7 @@ export function CategoriesWorkspace(props: Props) {
               </>
             }
           >
-            {error && <Alert title={error} tone="danger" />}
+            {error && <DialogFeedback title="Unable to delete category" message={error} />}
             {!!liveDeletion?.serviceCount && (
               <ServiceCategoryPicker
                 label="Destination category"
@@ -392,7 +393,7 @@ function CategoryEditor({
             </>
           }
         >
-          {error && <Alert title={error} tone="danger" />}
+          {error && <DialogFeedback title="Unable to save category" message={error} />}
           <FormField label="Name">
             <Input
               required

@@ -6,15 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"github.com/company/service-registry/internal/health"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/storage"
 )
@@ -83,7 +87,12 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	if !strings.Contains(cli("", "status"), "Not enrolled") {
 		t.Fatal("unexpected initial identity")
 	}
-	invitation := f.invite(t)
+	home, e := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "installation", Name: "Installation"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	var invitation invitation
+	f.want(t, 201, "POST", agentsAPI+"/enrollments", f.token, 0, map[string]any{"name": "Linux fixture", "environmentIds": []string{home.Id, f.environmentID}}, &invitation)
 	cli(invitation.EnrollmentToken+"\n", "join", "--core", f.server.URL, "--token-stdin")
 	info := func() storage.AgentView {
 		t.Helper()
@@ -223,4 +232,119 @@ os.replace(replacement.name, path)
 	managed.want(t, 200, "POST", agentsAPI+"/"+managedInvitation.ID+"/revoke", managed.token, 0, nil, nil)
 	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
 
+}
+
+// Opt-in Linux process fixture. Run only inside a fresh disposable container with
+// the fixture IP, the built agent/executor and their empty installation directories.
+func TestAgentMultiEnvironmentProcess(t *testing.T) { agentMultiEnvironmentProcess(t, false) }
+func TestRuntimeManagedAgentMultiEnvironmentProcess(t *testing.T) {
+	agentMultiEnvironmentProcess(t, true)
+}
+func agentMultiEnvironmentProcess(t *testing.T, runtimeMode bool) {
+	if os.Getenv("ALAUDA_DISPOSABLE_AGENT_PROCESS_FIXTURE") != "1" {
+		t.Skip("requires isolated Linux process fixture")
+	}
+	ctx := t.Context()
+	ln, err := net.Listen("tcp", net.JoinHostPort(agentFixtureIP, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	f := agentSetup(t, port, runtimeMode)
+	home, err := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "runner", Name: "Runner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invite invitation
+	f.want(t, 201, "POST", agentsAPI+"/enrollments", f.token, 0, map[string]any{"name": "Two environments", "environmentIds": []string{home.Id, f.environmentID}}, &invite)
+	ca := "/etc/alauda-agent/process-ca.pem"
+	if err = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.server.Certificate().Raw}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := func(args ...string) *exec.Cmd {
+		c := exec.CommandContext(ctx, "/usr/local/lib/alauda-agent/alauda-agent", args...)
+		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
+		return c
+	}
+	join := cmd("join", "--core", f.server.URL, "--server-ca", ca, "--token-stdin")
+	join.Stdin = strings.NewReader(invite.EnrollmentToken + "\n")
+	if err = join.Run(); err != nil {
+		t.Fatal("join", err)
+	}
+	run := cmd("run")
+	if err = run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { run.Process.Kill(); run.Wait() }()
+	until := func(label string, ready func() bool) {
+		t.Helper()
+		for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(150 * time.Millisecond) {
+			if ready() {
+				return
+			}
+		}
+		t.Fatal(label)
+	}
+	install := func() {
+		data, err := json.Marshal(f.policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const file = "/etc/alauda-agent/security-policy.json"
+		if err = os.WriteFile(file+".new", data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Rename(file+".new", file); err != nil {
+			t.Fatal(err)
+		}
+		until("local policy heartbeat", func() bool {
+			a, err := f.db.Agent(ctx, invite.ID)
+			return err == nil && a.LocalCheck == f.policy.Definition.ID && a.Readiness == "Ready"
+		})
+	}
+	path := agentsAPI + "/" + invite.ID + "/assignment"
+	execute := func(id string) {
+		t.Helper()
+		f.want(t, 200, "PUT", path, f.token, 0, map[string]string{"checkId": id}, nil)
+		until("executor evidence", func() bool {
+			runs, err := f.db.AgentResults(ctx, invite.ID)
+			if err != nil {
+				return false
+			}
+			for _, r := range runs {
+				if r.Check == id && r.Report != nil && r.Report.Outcome == "Passed" {
+					return true
+				}
+			}
+			return false
+		})
+		f.want(t, 200, "PUT", path, f.token, 0, map[string]string{"expectedCheck": id}, nil)
+	}
+	install()
+	execute(f.check)
+	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"runner","instance":{"name":"home-probe","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":%d}]}`, agentFixtureIP, port)))
+	check, err := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Home", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.ObjectiveKey: health.NetworkObjective}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.policy.Definition.ID, f.policy.Definition.Environment = check.Id, home.Id
+	install()
+	f.want(t, 403, "PUT", path, f.token, 0, map[string]string{"checkId": check.Id}, nil)
+	rule, _ := json.Marshal(health.NetworkRule{Name: "Home probe", Action: "Allow", Justification: "Isolated process test", Source: "Agent", Protocol: "tcp", DestinationType: "IP", Destination: agentFixtureIP, Ports: strconv.Itoa(port), EnvironmentID: home.Id, ServiceID: f.serviceID, Enabled: true})
+	if r := f.request("POST", networkAPI, string(rule)); r.Code != 201 {
+		t.Fatal("home network rule", r.Code)
+	}
+	execute(check.Id)
+	f.want(t, 204, "PUT", agentsAPI+"/"+invite.ID, f.token, 0, map[string]any{"name": "Two environments", "environmentIds": []string{f.environmentID}, "expectedEnvironmentIds": []string{home.Id, f.environmentID}}, nil)
+	f.want(t, 404, "PUT", path, f.token, 0, map[string]string{"checkId": check.Id}, nil)
 }

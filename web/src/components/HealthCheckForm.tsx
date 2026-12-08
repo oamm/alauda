@@ -32,6 +32,7 @@ import {
   type HealthCheckValue,
 } from "../lib/health-check-form";
 import {
+  DialogFeedback,
   Dialog,
   DialogCancel,
   DialogContent,
@@ -45,7 +46,6 @@ import {
   TabsList,
   TabsTrigger,
   useDialogFormState,
-  Alert,
   Button,
   FormField,
   Input,
@@ -562,23 +562,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           available.
         </p>
       )}
-      {error ? (
-        <Alert
-          tone="danger"
-          title={
-            saved
-              ? "Health check saved"
-              : "Health monitoring could not be configured."
-          }
-        >
-          {error}
-          {!saved ? (
-            <Button size="sm" type="submit" disabled={busy}>
-              Retry
-            </Button>
-          ) : null}
-        </Alert>
-      ) : null}
       <section
         className="health-form-section"
         aria-label="General configuration"
@@ -1058,6 +1041,25 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </div>
         </ScrollArea>
       )}
+      {!error && !testError && Object.keys(errors).length > 0 && <DialogFeedback title="Check the highlighted health check fields" focusInvalid />}
+      {!error && testError && <DialogFeedback title="Health check test failed" message={testError} />}
+      {error ? (
+        <DialogFeedback
+          message={error}
+          focusInvalid={Object.keys(errors).length > 0}
+          title={
+            saved
+              ? "Health check saved"
+              : "Health monitoring could not be configured."
+          }
+        >
+          {!saved ? (
+            <Button size="sm" type="submit" disabled={busy}>
+              Retry
+            </Button>
+          ) : null}
+        </DialogFeedback>
+      ) : null}
       <DialogFooter className="health-editor-footer">
         <span className="health-editor-security">
           <ShieldCheck size={16} aria-hidden="true" />

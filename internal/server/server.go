@@ -124,8 +124,13 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	executor := health.NewPolicyExecutor(cfg.Health.CorePolicy(s.db))
-	if err := s.db.RecordNetworkDeployment(initCtx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules()); err != nil {
+	priorNetwork, err := s.db.NetworkPolicy(initCtx)
+	if err != nil {
+		return fmt.Errorf("read network policy: %w", err)
+	}
+	cfg.ResolveNetworkManagement(priorNetwork)
+	executor := health.NewPolicyExecutor(cfg.CorePolicy(s.db))
+	if err := s.db.RecordNetworkDeployment(initCtx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules(), executor.NetworkBootstrap()); err != nil {
 		return fmt.Errorf("initialize network policy: %w", err)
 	}
 	legacyHours := 0

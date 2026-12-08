@@ -29,11 +29,15 @@ type networkDefaultInput struct {
 }
 
 type networkConfigurationView struct {
-	DefaultAction         string                 `json:"defaultAction"`
-	PolicyVersion         string                 `json:"policyVersion"`
-	CanConfigure          bool                   `json:"canConfigure"`
-	DeploymentBoundary    health.NetworkBoundary `json:"deploymentBoundary"`
-	ProtectedDestinations string                 `json:"protectedDestinations"`
+	ManagementMode        string                       `json:"managementMode"`
+	NetworkAuthorization  *health.NetworkAuthorization `json:"networkAuthorization,omitempty"`
+	CanManageNetworks     bool                         `json:"canManageNetworks"`
+	NetworkWarnings       []string                     `json:"networkWarnings"`
+	DefaultAction         string                       `json:"defaultAction"`
+	PolicyVersion         string                       `json:"policyVersion"`
+	CanConfigure          bool                         `json:"canConfigure"`
+	DeploymentBoundary    health.NetworkBoundary       `json:"deploymentBoundary"`
+	ProtectedDestinations string                       `json:"protectedDestinations"`
 }
 
 type administration struct {
@@ -59,6 +63,7 @@ func registerAdministration(mux *http.ServeMux, db *storage.Database, cfg *confi
 	mux.HandleFunc("POST "+networkAPI+"/evaluate", a.evaluate)
 	mux.HandleFunc("POST "+networkAPI+"/preview", a.previewNetwork)
 	mux.HandleFunc("GET "+networkAPI+"/configuration", a.networkConfiguration)
+	mux.HandleFunc("PUT "+networkAPI+"/allowed-networks", a.saveNetworkAuthorization)
 	mux.HandleFunc("PUT "+networkAPI+"/configuration", a.networkConfiguration)
 	mux.HandleFunc("GET /api/v1/security/blocked-destinations", a.blocked)
 	mux.HandleFunc("GET /api/v1/security/blocked-destinations/attempts", a.blockedAttempts)
@@ -103,6 +108,8 @@ func adminError(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	switch {
+	case errors.Is(err, health.ErrNetworkPolicyUnavailable):
+		publicError(w, 503, "policy_unavailable", "Current network authorization is unavailable.", nil)
 	case errors.Is(err, storage.ErrAgentPolicy):
 		publicError(w, 403, "SecurityPolicyDenied", err.Error(), nil)
 	case errors.Is(err, storage.ErrAdminConflict):
@@ -243,6 +250,9 @@ func (a *administration) networkDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *administration) saveNetwork(w http.ResponseWriter, r *http.Request) {
+	if _, err := a.executor.CurrentNetworkPolicy(r.Context()); adminError(w, err) {
+		return
+	}
 	var rule health.NetworkRule
 	if !adminDecode(w, r, &rule) {
 		return
@@ -272,7 +282,11 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	if !adminDecode(w, r, &scope) {
 		return
 	}
-	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, scope.ServiceID); adminError(w, err) {
+	service := scope.ServiceID
+	if scope.Protocol == "secret-provider-https" && service == "" {
+		service = health.All
+	}
+	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, service); adminError(w, err) {
 		return
 	}
 	result, err := a.executor.ExplainPolicy(r.Context(), scope)
@@ -292,7 +306,10 @@ func (a *administration) networkConfiguration(w http.ResponseWriter, r *http.Req
 	ctx := r.Context()
 	principal, _ := auth.PrincipalFromContext(ctx)
 	canConfigure := auth.HasScope(principal.Scopes, auth.ScopeAdmin)
-	if r.Method == http.MethodPut {
+	if _, err := a.executor.CurrentNetworkPolicy(ctx); adminError(w, err) {
+		return
+	}
+	if r.Method == http.MethodPut && r.URL.Path == networkAPI+"/configuration" {
 		if !canConfigure {
 			adminError(w, storage.ErrAdminPermission)
 			return
@@ -310,15 +327,21 @@ func (a *administration) networkConfiguration(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	snapshot, err := a.db.NetworkPolicy(ctx)
+	snapshot, err := a.executor.CurrentNetworkPolicy(ctx)
 	if adminError(w, err) {
 		return
 	}
 	boundary := a.executor.NetworkBoundary()
 	if snapshot.DeploymentFingerprint != "" && snapshot.DeploymentFingerprint != a.executor.DeploymentFingerprint() {
 		boundary.Status = "Deployment policy mismatch"
+		canConfigure = false
 	}
-	writeJSON(w, 200, networkConfigurationView{DefaultAction: snapshot.DefaultAction, PolicyVersion: snapshot.Version,
+	mode := a.executor.NetworkBootstrap().Deployment.ManagementMode
+	warnings := []string{}
+	if snapshot.Authorization != nil {
+		warnings = health.ManagedNetworkWarnings(snapshot.Authorization.Networks)
+	}
+	writeJSON(w, 200, networkConfigurationView{ManagementMode: mode, NetworkAuthorization: snapshot.Authorization, CanManageNetworks: canConfigure && mode == health.RuntimeManaged && snapshot.Authorization != nil && snapshot.Authorization.ManagementMode == mode, NetworkWarnings: warnings, DefaultAction: snapshot.DefaultAction, PolicyVersion: snapshot.Version,
 		CanConfigure: canConfigure, DeploymentBoundary: boundary, ProtectedDestinations: "Enforced"})
 }
 

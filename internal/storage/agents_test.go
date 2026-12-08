@@ -54,7 +54,7 @@ func TestAgentDisplayNameUpgrade(t *testing.T) {
 			if err := d.RunMigrations(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if a, err := d.Agent(ctx, id); err != nil || a.Name != "Original name" {
+			if a, err := d.Agent(ctx, id); err != nil || a.Name != "Original name" || len(a.Environments) != 1 || a.Environments[0] != env.Id {
 				t.Fatal("migration changed existing name", err)
 			}
 			if err := d.RenameAgent(ctx, AdminActor{Name: "fixture"}, id, "New display name"); err != nil {
@@ -118,8 +118,49 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	}
 	a, key := newAgent()
 	other, otherKey := newAgent()
+	otherEnv, err := NewEnvironmentRepository(d).Create(ctx, &v1.CreateEnvironmentRequest{Key: "another", Name: "Another"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := []string{tgt.EnvironmentID, otherEnv.Id}
+	if err = d.EditAgent(ctx, owner, a.ID, "Shared fixture", shared, []string{tgt.EnvironmentID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range shared {
+		rows, err := d.Agents(ctx, "", "Shared fixture", env, 10, 0)
+		if err != nil || len(rows) != 1 || rows[0].ID != a.ID || len(rows[0].Environments) != 2 {
+			t.Fatal("shared inventory", err)
+		}
+		if _, err = d.Agent(WithEnvironmentAccess(ctx, []string{env}), a.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal("partial grant disclosed shared agent", err)
+		}
+	}
+	if err = d.EditAgent(ctx, owner, a.ID, "Shared fixture", []string{otherEnv.Id}, []string{tgt.EnvironmentID}); !errors.Is(err, ErrAdminConflict) {
+		t.Fatal("stale edit", err)
+	}
+	if err = d.EditAgent(ctx, owner, a.ID, "Shared fixture", []string{otherEnv.Id}, shared); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.AgentHeartbeat(ctx, a.ID, key, b); err != nil {
+		t.Fatal(err)
+	}
+	if v, e := d.Agent(ctx, a.ID); e != nil || v.LocalCheck != "" || v.Readiness != "Restricted" {
+		t.Fatal("heartbeat exposed a removed environment", e)
+	}
+	if err = d.SetAssignment(ctx, owner, a.ID, check.Id, b.Configuration, ""); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("removed environment authorized", err)
+	}
+	if err = d.EditAgent(ctx, owner, a.ID, "Shared fixture", shared, []string{otherEnv.Id}); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.AgentHeartbeat(ctx, a.ID, key, b); err != nil {
+		t.Fatal(err)
+	}
 	if e = d.SetAssignment(ctx, owner, a.ID, check.Id, b.Configuration, ""); e != nil {
 		t.Fatal(e)
+	}
+	if err = d.EditAgent(ctx, owner, a.ID, "Shared fixture", []string{otherEnv.Id}, shared); !errors.Is(err, ErrAgentAssigned) {
+		t.Fatal("removed assigned environment", err)
 	}
 	a.Check = check.Id
 	wrong := WithEnvironmentAccess(ctx, []string{uuid.NewString()})
@@ -202,14 +243,35 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if e != nil || job == nil {
 		t.Fatal("missing lease for deletion fixture", e)
 	}
-	if e := d.DeleteAgent(ctx, owner, replacement.ID, "", false); !errors.Is(e, ErrAdminConflict) {
-		t.Fatalf("stale deletion should conflict: %v", e)
+	if err := d.DeleteAgent(wrong, owner, replacement.ID, ""); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("out-of-scope deletion disclosed the assignment", err)
 	}
-	if e := d.DeleteAgent(ctx, owner, replacement.ID, check.Id, false); !errors.Is(e, ErrAdminInvalid) {
-		t.Fatalf("deletion should require assignment acknowledgement: %v", e)
+	for _, observed := range []string{"", check.Id} {
+		if err := d.DeleteAgent(ctx, owner, replacement.ID, observed); !errors.Is(err, ErrAgentAssigned) {
+			t.Fatal("assigned deletion did not conflict", err)
+		}
 	}
-	if e := d.DeleteAgent(ctx, owner, replacement.ID, check.Id, true); e != nil {
-		t.Fatal(e)
+	if _, claimed, err := repo.ClaimHealthCheck(ctx, tgt.Check, false); err != nil || claimed {
+		t.Fatal("blocked deletion changed execution ownership", err)
+	}
+	report.ID = job.Request.ID
+	if err := d.CompleteAgent(ctx, replacement, replacementKey, c, report); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetAssignment(ctx, owner, replacement.ID, "", "", check.Id); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DeleteAgent(ctx, owner, replacement.ID, check.Id); !errors.Is(err, ErrAdminConflict) {
+		t.Fatal("stale deletion precondition", err)
+	}
+	if err := d.DeleteAgent(ctx, owner, replacement.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetAssignment(ctx, owner, replacement.ID, check.Id, b.Configuration, ""); err == nil {
+		t.Fatal("assigned a deleted agent")
+	}
+	if _, err := d.QueueAgentTest(ctx, owner, replacement, c); err == nil {
+		t.Fatal("queued work for a deleted agent")
 	}
 	if _, e := d.AgentSession(ctx, replacementKey, 1); !errors.Is(e, sql.ErrNoRows) {
 		t.Fatal("deleted session accepted", e)
@@ -221,12 +283,22 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if e := d.CompleteAgent(ctx, replacement, replacementKey, c, report); e == nil {
 		t.Fatal("deleted agent submitted an execution result")
 	}
-	if runs, e := d.AgentResults(ctx, replacement.ID); e != nil || len(runs) != 1 || runs[0].State != "Cancelled" {
+	if runs, e := d.AgentResults(ctx, replacement.ID); e != nil || len(runs) != 1 || runs[0].State != "Completed" || runs[0].Report == nil || runs[0].Report.ID != job.Request.ID {
 		t.Fatal("deletion lost execution history", e)
 	}
 	var auditCount int
 	if e := d.QueryRow(ctx, "SELECT COUNT(*) FROM audit_logs WHERE action='AgentDeleted' AND resource_id=?", replacement.ID).Scan(&auditCount); e != nil || auditCount != 1 {
 		t.Fatal("missing deletion audit", e)
+	}
+	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM audit_logs WHERE action='AgentJobCompleted' AND resource_id=?", job.Request.ID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatal("deletion lost the existing execution audit", err)
+	}
+	// Upgrades must also preserve reservations written by older versions.
+	if _, err := d.Exec(ctx, "UPDATE monitoring_agents SET status='Deleted',assigned_check=? WHERE id=?", check.Id, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',deadline=? WHERE agent_id=?", time.Now().Add(time.Minute).UnixMilli(), a.ID); err != nil {
+		t.Fatal(err)
 	}
 	if missing, e := d.CheckRequiresAgentReassignment(ctx, check.Id); e != nil || !missing {
 		t.Fatal("missing reassignment requirement", e)
@@ -237,7 +309,7 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if e := d.SetAssignment(ctx, owner, other.ID, check.Id, b.Configuration, ""); !errors.Is(e, ErrAdminConflict) {
 		t.Fatalf("assignment must wait for cancelled lease: %v", e)
 	}
-	if _, e := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET deadline=0 WHERE id=?", job.Request.ID); e != nil {
+	if _, e := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET deadline=0 WHERE agent_id=?", a.ID); e != nil {
 		t.Fatal(e)
 	}
 	if e := d.SetAssignment(ctx, owner, other.ID, check.Id, b.Configuration, ""); e != nil {

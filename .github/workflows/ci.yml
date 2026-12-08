@@ -6,86 +6,52 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: alauda-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  agent-packages:
-    uses: ./.github/workflows/agent-release.yml
-  runtime-images:
-    uses: ./.github/workflows/boundary-images.yml
-  test:
+  changes:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: alauda
-          POSTGRES_USER: alauda
-          POSTGRES_PASSWORD: alauda_dev
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U alauda -d alauda"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      CGO_ENABLED: "1"
-      CC: gcc
-      GOCACHE: ${{ github.workspace }}/.artifacts/gocache
-      GOMODCACHE: ${{ github.workspace }}/.artifacts/gomodcache
-      ALAUDA_TEST_POSTGRES_URL: postgres://alauda:alauda_dev@localhost:5432/alauda?sslmode=disable
-
+    outputs:
+      agent: ${{ steps.paths.outputs.agent }}
+      runtime: ${{ steps.paths.outputs.runtime }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: go.mod
+      - id: paths
+        run: bash scripts/ci-changes.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+  agent-packages:
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
+    uses: ./.github/workflows/agent-release.yml
 
-      - name: Install frontend dependencies
-        run: npm ci
-        working-directory: web
+  runtime-images:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    uses: ./.github/workflows/boundary-images.yml
 
-      - uses: ./.github/actions/security-gates
+  source:
+    uses: ./.github/workflows/source-checks.yml
 
-      - name: Locate PostgreSQL recovery tools and validate executor process
-        shell: bash
+  # Always return one gate for branch protection, including documentation-only PRs.
+  test:
+    if: always()
+    needs: [changes, source, agent-packages, runtime-images]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          set -eu
-          bin=$(pg_config --bindir)
-          test -x "$bin/initdb" && test -x "$bin/pg_amcheck"
-          echo "ALAUDA_TEST_PG_BIN=$bin" >> "$GITHUB_ENV"
-          go build -o "$RUNNER_TEMP/alauda-executor" ./cmd/alauda-executor
-          pwsh -File scripts/test-isolated-executor.ps1 -Binary "$RUNNER_TEMP/alauda-executor"
-
-      - name: Run Go tests
-        shell: bash
-        run: go test -count=1 $(go list ./... | grep -v '/web/' | grep -v '/gen/')
-
-      - name: Generate scoped Go coverage report
-        shell: pwsh
-        run: ./scripts/coverage.ps1
-
-      - name: Run frontend tests
-        run: npm test -- --run
-        working-directory: web
-
-      - name: Lint frontend
-        run: npm run lint
-        working-directory: web
-
-      - name: Build frontend
-        run: npm run build
-        working-directory: web
-
-      - name: Check Markdown formatting
-        run: npm exec prettier -- --check ../docs/MVP.md ../docs/README.md ../docs/ARCHITECTURE.md ../docs/DEPLOYMENT.md ../docs/STORAGE.md ../docs/CONFIGURATION.md ../docs/API.md ../docs/CLI.md
-        working-directory: web
+          jq -e '
+            def expected($needed): if $needed == "true" then "success" else "skipped" end;
+            .changes.result == "success" and .source.result == "success" and
+            (."agent-packages".result == expected(.changes.outputs.agent)) and
+            (."runtime-images".result == expected(.changes.outputs.runtime))
+          ' <<< "$RESULTS"

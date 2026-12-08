@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.12.0](docs/releases/v0.12.0.md) (2026-12-07)
+
+- Add opt-in runtime management of eligible networks and explicitly authorized public hostnames, preserving legacy deployment restrictions until an operator transitions.
+- Consolidate Agent deletion, enrollment connection metadata and explicit multi-environment assignments.
+- Refine network policy dialogs, persistent modal feedback and Secret provider authorization diagnostics.
+- Separate product versions from technical build metadata and add a compact sidebar build-information popover.
+- Serialize release publication and consolidate validation, artifact verification and stable-tag promotion.
+
+Back up the database, persistent Core data, certificates and deployment configuration before upgrading. Migrations 042 and 043 preserve existing Agent identities and network policy restrictions. Runtime network migration remains an explicit operator action.
+
 ## [0.11.1](docs/releases/v0.11.1.md) (2026-12-07)
 
 - Rebuild the v0.11.0 application under the v0.11.1 version tag. Application behavior and database schema are unchanged.

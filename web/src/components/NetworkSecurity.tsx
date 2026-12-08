@@ -1,7 +1,14 @@
 import { AdministrationLayout, administrationRoute, navigateAdministration, replaceAdministrationSearch, useAdministrationLocation } from "./AdministrationLayout";
 import { createContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ArrowDown,
+  ArrowRight,
+  Check,
+  Ban,
+  Globe,
+  LockKeyhole,
+  Info,
+  Server,
+  Settings2,
   Activity,
   Plus,
   Shield,
@@ -15,9 +22,11 @@ import * as Popover from "@radix-ui/react-popover";
 import { restRequest, type Environment, type Service } from "../api";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
+import { ManagedNetworksDialog } from "./ManagedNetworksDialog";
 import { defaultPolicyLabel, DefaultNetworkPolicyDialog, DeploymentNetworkDialog, EffectiveNetworkConfiguration, type NetworkConfiguration } from "./NetworkPolicyConfiguration";
 import "./network-security.css";
 import {
+  DialogFeedback,
   ActionMenu,
   Alert,
   Button,
@@ -34,7 +43,9 @@ import {
   DrawerContent,
   FilterChip,
   FormField,
+  Input,
   StatusIndicator,
+  Switch,
   Textarea,
 } from "./ui";
 import {
@@ -48,7 +59,6 @@ import {
   networkURL,
   options,
   send,
-  SplitEditor,
   State,
   useAdminData,
   useAdminPage,
@@ -98,6 +108,8 @@ export type Decision = {
   policyVersion?: string;
   matchedRuleId?: string;
   matchedRuleName?: string;
+  candidateRuleId?: string;
+  candidateRuleName?: string;
   executionSource: string;
   networkConnectivity: string;
   setting?: string;
@@ -162,6 +174,22 @@ const protocols = [
   ["mysql", "MySQL"],
   ["tls", "TLS"],
 ].map(([value, label]) => ({ value, label }));
+const providerProtocol = "secret-provider-https";
+const purposeOptions = options(
+  "Health check",
+  "Secret provider",
+  "All existing purposes",
+);
+const purposeOf = (protocol: string) =>
+  protocol === providerProtocol
+    ? "Secret provider"
+    : protocol === "*"
+      ? "All existing purposes"
+      : "Health check";
+const protocolOptions = (protocol: string) =>
+  protocol === providerProtocol
+    ? [{ value: providerProtocol, label: "HTTPS" }]
+    : protocols.filter((p) => p.value !== providerProtocol);
 const initialRule: Rule = {
   name: "",
   action: "Allow",
@@ -211,26 +239,29 @@ function allowDraft(input: Connection): Partial<Rule> {
   return {
     action: "Allow", destination: input.host, ports: String(input.port), protocol: input.protocol,
     destinationType: input.host.includes(":") || /^\d+(\.\d+){3}$/.test(input.host) ? "IP" : "Hostname",
-    environmentId: input.environmentId, serviceId: input.serviceId, executionSource: input.executionSource,
+    environmentId: input.environmentId, serviceId: input.protocol === providerProtocol ? "*" : input.serviceId, executionSource: input.executionSource,
   };
 }
 
 type EvaluationActions = {
   deployment?: () => void;
+  networks?: () => void;
   rule?: (id: string) => void;
   create?: (input: Connection) => void;
 };
 
 function EvaluationRecommendation({ result, input, actions }: { result: Decision; input: Connection; actions?: EvaluationActions }) {
-  if (result.decision === "Allowed") return <p>Run the relevant health check to verify connectivity. {result.executionSource === "Agent" && "The assigned agent and its installed executor still apply their own restrictions."}</p>;
-  if (result.decision === "Indeterminate") return <p>Review the hostname, then run the relevant health check. Core checks the resolved addresses and the connected peer at execution time.</p>;
+  const provider = input.protocol === providerProtocol;
+  if (result.decision === "Allowed") return <p>{provider ? "Test the configured provider connection to verify HTTPS and authentication." : "Run the relevant health check to verify connectivity."} {result.executionSource === "Agent" && "The assigned agent and its installed executor still apply their own restrictions."}</p>;
+  if (result.decision === "Indeterminate") return <p>{provider ? "Review the hostname, then test the configured provider." : "Review the hostname, then run the relevant health check."} Core checks the resolved addresses and the connected peer at execution time.</p>;
+  if (["ManagedNetworkDenied", "PublicHostnameAuthorizationDisabled"].includes(result.reasonCode)) return <div><p>{result.message}</p>{actions?.networks && <Button size="sm" onClick={actions.networks}>Manage networks</Button>}</div>;
   if (result.policyOrigin === "Deployment") return <div>
     <p>Ask the deployment administrator to review <code>{result.setting || "health.allowedNetworks"}</code>. Managed rules cannot expand this boundary.</p>
     {actions?.deployment && <Button size="sm" onClick={actions.deployment}>View deployment configuration</Button>}
   </div>;
   if (result.matchedRuleId === "system:protected") return <p>This destination is protected by the system. Review the registered destination and use its supported service endpoint.</p>;
   if (result.reasonCode === "NoMatchingAllowRule") return <div>
-    <p>No applicable authorization covers this connection. Review the intended service, environment and execution source before creating a scoped rule.</p>
+    <p>No applicable authorization covers this connection. Review the connection purpose, environment and execution source before creating a scoped rule.</p>
     {actions?.create && <Button size="sm" onClick={() => actions.create?.({ ...input, host: result.destination.host })}>Create Allow rule</Button>}
   </div>;
   if (result.reasonCode === "ExplicitDenyRule" && result.matchedRuleId) return <div>
@@ -267,6 +298,9 @@ export function PolicyEvaluator({
     setWorking(false);
     setInput((current) => ({
       ...current, [key]: value,
+      ...(key === "protocol" && value === providerProtocol
+        ? { serviceId: "", executionSource: "Core" }
+        : {}),
       ...(key === "protocol" && value !== "tcp" && value !== "tls" && current.executionSource === "Agent"
         ? { executionSource: "Core" } : {}),
     }));
@@ -298,6 +332,20 @@ export function PolicyEvaluator({
       <section className="admin-stack">
         <h3>Connection configuration</h3>
         <form className="admin-stack" onSubmit={submit}>
+          <Choice
+            label="Connection purpose"
+            value={purposeOf(input.protocol)}
+            choices={purposeOptions.filter(
+              (p) => p.value !== "All existing purposes",
+            )}
+            set={(value) =>
+              set(
+                "protocol",
+                value === "Secret provider" ? providerProtocol : "https",
+              )
+            }
+          />
+
           <Field
             label="Destination"
             value={input.host}
@@ -315,7 +363,7 @@ export function PolicyEvaluator({
             <Choice
               label="Protocol"
               value={input.protocol}
-              choices={protocols}
+              choices={protocolOptions(input.protocol)}
               set={(value) => set("protocol", value)}
               placeholder="Select protocol"
               required
@@ -338,7 +386,8 @@ export function PolicyEvaluator({
               required
             />
           </div>
-          <Choice
+          {input.protocol !== providerProtocol && (
+            <Choice
             label="Service"
             value={input.serviceId}
             choices={[...scopes.services(catalog.services), all("Unscoped service")]}
@@ -346,6 +395,7 @@ export function PolicyEvaluator({
             placeholder="Select service"
             required
           />
+          )}
           <div>
             <Button type="submit" disabled={working}>
               {working ? "Evaluating…" : "Evaluate policy"}
@@ -359,10 +409,18 @@ export function PolicyEvaluator({
       <section className="admin-stack" aria-live="polite">
         <h3>Evaluation result</h3>
         {matching?.error && (
-          <Alert tone="danger" title="Evaluation unavailable">
-            {matching.error} Review the destination, port and execution source. Agent evaluations require a permitted literal IP address and TCP or TLS.
-            {input.executionSource === "Agent" && <p><a href="/agents">Review Agent configuration</a></p>}
-          </Alert>
+          <DialogFeedback
+            title="Evaluation unavailable"
+            message={matching.error}
+          >
+            <p>
+              Review the destination, port and execution source. Agent evaluations require a permitted literal IP address and TCP or TLS.
+            </p>
+            {input.executionSource === "Agent" && (
+              <p>
+                <a href="/agents" target="_blank" rel="noopener noreferrer">Review Agent configuration</a></p>
+            )}
+          </DialogFeedback>
         )}
         {result ? (
           <>
@@ -371,7 +429,7 @@ export function PolicyEvaluator({
             <DetailsList
               items={[
                 ["Policy origin", result.policyOrigin],
-                ["Matching rule", result.matchedRuleName || "None"],
+                [result.candidateRuleId && !result.matchedRuleId ? "Candidate rule" : "Matching rule", result.matchedRuleName || result.candidateRuleName || "None"],
                 ["Policy version", result.policyVersion],
                 ["Execution source", result.executionSource],
                 ["Network connectivity", "Not tested"],
@@ -381,10 +439,12 @@ export function PolicyEvaluator({
               <section aria-label="Policy evaluation trace">
                 <h4>Policy evaluation trace</h4>
                 <ol className="network-policy-trace">
-                  {result.trace.map(stage => <li key={stage.layer}>
+                  {result.trace.map((stage) => (
+                    <li key={stage.layer}>
                     <div><strong>{stage.layer}</strong><State value={stage.status} /></div>
                     <p className="admin-secondary">{[stage.message, stage.origin, stage.matchingRule].filter(Boolean).join(" · ")}</p>
-                  </li>)}
+                  </li>
+                  ))}
                 </ol>
               </section>
             ) : null}
@@ -448,6 +508,10 @@ export function NetworkRuleDialog({
   const [rule, setRule] = useState<Rule>(() => ({
     ...initialRule,
     ...initial,
+    serviceId: initial.serviceId || "*",
+    ...(initial.protocol === providerProtocol
+      ? { executionSource: "Core", serviceId: "*" }
+      : {}),
     justification: "",
     id: mode === "duplicate" ? undefined : initial.id,
   }));
@@ -461,9 +525,128 @@ export function NetworkRuleDialog({
           .slice(0, 16)
       : "",
   );
+  const [scope, setScope] = useState(() =>
+    rule.serviceId && rule.serviceId !== "*"
+      ? "Service"
+      : rule.environmentId === "*"
+        ? "Global"
+        : "Environment",
+  );
+  const healthSelection = useRef<{
+    protocol: string;
+    executionSource: string;
+    serviceId: string;
+    scope: string;
+  }>();
+  function choosePurpose(value: string) {
+    if (value === purposeOf(rule.protocol)) return;
+    if (value === "Secret provider") {
+      healthSelection.current = {
+        protocol: rule.protocol,
+        executionSource: rule.executionSource,
+        serviceId: rule.serviceId,
+        scope,
+      };
+      setRule((current) => ({
+        ...current,
+        protocol: providerProtocol,
+        executionSource: "Core",
+        serviceId: "*",
+      }));
+      if (scope === "Service")
+        setScope(rule.environmentId === "*" ? "Global" : "Environment");
+    } else if (rule.protocol === providerProtocol) {
+      const previous = healthSelection.current;
+      const protocol =
+        value === "All existing purposes"
+          ? "*"
+          : previous?.protocol === "*"
+            ? ""
+            : (previous?.protocol ?? initialRule.protocol);
+      const executor = previous?.executionSource ?? initialRule.executionSource;
+      setRule((current) => ({
+        ...current,
+        protocol,
+        executionSource:
+          executor === "Agent" && !["tcp", "tls"].includes(protocol)
+            ? initialRule.executionSource
+            : executor,
+        serviceId: previous?.serviceId ?? current.serviceId,
+      }));
+      setScope(previous?.scope ?? scope);
+    } else {
+      setRule((current) => ({
+        ...current,
+        protocol: value === "All existing purposes" ? "*" : "",
+        executionSource:
+          current.executionSource === "Agent"
+            ? initialRule.executionSource
+            : current.executionSource,
+      }));
+    }
+    setDirty(true);
+    setError("");
+  }
+  function chooseScope(value: string) {
+    if (rule.protocol === providerProtocol && healthSelection.current) {
+      healthSelection.current = {
+        ...healthSelection.current,
+        scope: value,
+        serviceId: "*",
+      };
+    }
+    setScope(value);
+    setRule((current) => ({
+      ...current,
+      environmentId:
+        value === "Global"
+          ? "*"
+          : current.environmentId === "*"
+            ? ""
+            : current.environmentId,
+      serviceId:
+        value === "Service"
+          ? current.serviceId === "*"
+            ? ""
+            : current.serviceId
+          : "*",
+    }));
+    setDirty(true);
+    setError("");
+  }
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [validation, setValidation] = useState<Record<string, string>>({});
+  function validateFields(form: HTMLFormElement) {
+    const fields = Array.from(
+      form.querySelectorAll<
+        HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+      >("input, select, textarea"),
+    );
+    const invalid = fields.filter((field) => !field.validity.valid);
+    const messages = Object.fromEntries(
+      invalid.map((field) => [
+        field.labels?.[0]?.querySelector("span")?.textContent?.trim() ??
+          "Configuration",
+        field.validationMessage,
+      ]),
+    );
+    setValidation(messages);
+    return invalid;
+  }
+  const formRef = useRef<HTMLFormElement>(null);
+  const hasValidation = Object.keys(validation).length > 0;
+  useEffect(() => {
+    if (hasValidation && formRef.current) validateFields(formRef.current);
+  }, [
+    rule.protocol,
+    rule.executionSource,
+    rule.environmentId,
+    rule.serviceId,
+    scope,
+    hasValidation,
+  ]);
   const [report, setReport] = useState<{
     key: string;
     warnings: string[];
@@ -526,13 +709,24 @@ export function NetworkRuleDialog({
     rule.executionSource,
   ]);
   function set<K extends keyof Rule>(key: K, value: Rule[K]) {
-    setRule((current) => ({ ...current, [key]: value }));
+    setRule((current) => ({
+      ...current,
+      [key]: value,
+      ...(key === "protocol" &&
+      current.executionSource === "Agent" &&
+      value !== "tcp" &&
+      value !== "tls"
+        ? { executionSource: initialRule.executionSource }
+        : {}),
+    }));
     setDirty(true);
     setError("");
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
     event.stopPropagation();
+    if (saving) return;
+    setValidation({});
     setSaving(true);
     setError("");
     try {
@@ -557,10 +751,28 @@ export function NetworkRuleDialog({
     ...scopes.environments(catalog.environments),
   ];
   const services = [all("All services"), ...scopes.services(catalog.services)];
-  const sources = [...core,...(["tcp","tls"].includes(rule.protocol)?options("Agent"):[]),all(rule.action==="Allow"?"All legacy sources (Core)":"All sources")];
-  const ruleProtocols = [...protocols, all("All connection protocols")];
+  const sources = [
+    ...core,
+    ...(["tcp", "tls"].includes(rule.protocol) ? options("Agent") : []),
+    all(rule.action === "Allow" ? "Core health checks" : "Core and Agents"),
+  ];
+  const ruleProtocols = [
+    ...protocolOptions(rule.protocol),
+    ...(rule.protocol === providerProtocol
+      ? []
+      : [all("All connection protocols")]),
+  ];
+  const previewReady = !!(
+    rule.name &&
+    rule.destination &&
+    rule.ports &&
+    rule.protocol &&
+    rule.environmentId &&
+    rule.serviceId &&
+    rule.executionSource
+  );
   const justification = (
-    <FormField label="Justification">
+    <FormField label="Justification" error={validation.Justification}>
       <Textarea
         value={rule.justification}
         required
@@ -577,17 +789,59 @@ export function NetworkRuleDialog({
       }}
     >
       <DialogContent
-        className={deleting ? undefined : "admin-policy-modal"}
+        className={
+          deleting ? undefined : "admin-policy-modal network-rule-dialog"
+        }
         dismissDirty={dirty}
         dismissLocked={saving}
       >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>
-            {deleting ? rule.name : "Configure an outbound connection rule."}
-          </DialogDescription>
+          {!deleting && (
+            <span className="network-rule-heading-icon">
+              <Shield size={22} aria-hidden="true" />
+            </span>
+          )}
+          <div className="network-rule-title">
+            <DialogTitle>{title}</DialogTitle>
+            <DialogDescription>
+              {deleting
+                ? rule.name
+                : "Configure an outbound connection authorization rule."}
+            </DialogDescription>
+          </div>
+          {!deleting && (
+            <div className="network-rule-status" data-enabled={rule.enabled}>
+              <span>Rule status</span>
+              <div>
+                <span>{rule.enabled ? "Enabled" : "Disabled"}</span>
+                <Switch
+                  aria-label="Rule status"
+                  checked={rule.enabled}
+                  onCheckedChange={(enabled) => set("enabled", enabled)}
+                  disabled={saving}
+                />
+              </div>
+            </div>
+          )}
         </DialogHeader>
-        <form className="admin-editor-form" onSubmit={submit}>
+        <form
+          ref={formRef}
+          className="admin-editor-form"
+          data-validation-feedback="custom"
+          onSubmit={submit}
+          onInvalidCapture={(event) => {
+            event.preventDefault();
+            const fields = validateFields(event.currentTarget);
+            if (event.target === fields[0]) fields[0]?.focus();
+          }}
+          onChangeCapture={(event) => {
+            if (!Object.keys(validation).length) return;
+            const form = event.currentTarget;
+            window.requestAnimationFrame(() => {
+              if (form.isConnected) validateFields(form);
+            });
+          }}
+        >
           {deleting ? (
             <DialogBody>
               <div className="admin-stack">
@@ -596,163 +850,361 @@ export function NetworkRuleDialog({
               </div>
             </DialogBody>
           ) : (
-            <SplitEditor
-              configuration={
-                <>
-                  <h3>General</h3>
-                  <Field
-                    label="Rule name"
-                    value={rule.name}
-                    set={(v) => set("name", v)}
-                    maxLength={120}
-                    required
-                  />
-                  <fieldset className="admin-actions">
-                    <legend>Action</legend>
-                    {["Allow", "Deny"].map((v) => (
-                      <label className="alauda-choice" key={v}>
-                        <input
-                          type="radio"
-                          className="alauda-radio"
-                          name="action"
-                          checked={rule.action === v}
-                          onChange={() => set("action", v)}
-                        />{" "}
-                        {v}
-                      </label>
-                    ))}
-                  </fieldset>
-                  <h3>Destination</h3>
-                  <Choice
-                    label="Destination type"
-                    value={rule.destinationType}
-                    choices={options("IP", "CIDR", "Hostname")}
-                    set={(v) => set("destinationType", v)}
-                    required
-                  />
-                  <Field
-                    label="Address"
-                    value={rule.destination}
-                    set={(v) => set("destination", v)}
-                    required
-                    maxLength={253}
-                  />
-                  <div className="admin-form-row">
-                    <Field
-                      label="Ports"
-                      value={rule.ports}
-                      set={(v) => set("ports", v)}
-                      required
-                      placeholder="5432, 8000-8010"
-                    />
-                    <Choice
-                      label="Protocol"
-                      value={rule.protocol}
-                      choices={ruleProtocols}
-                      set={(v) => set("protocol", v)}
-                      required
-                      placeholder="Select protocol"
-                    />
-                  </div>
-                  <h3>Scope</h3>
-                  <div className="admin-form-row">
-                    <Choice
-                      label="Environment"
-                      value={rule.environmentId}
-                      choices={environments}
-                      set={(v) => set("environmentId", v)}
-                      required
-                      placeholder="Select environment"
-                    />
-                    <Choice
-                      label="Execution source"
-                      value={rule.executionSource}
-                      choices={sources}
-                      set={(v) => set("executionSource", v)}
-                      required
-                      placeholder="Select executor"
-                    />
-                    <Choice
-                      label="Service"
-                      value={rule.serviceId}
-                      choices={services}
-                      set={(v) => set("serviceId", v)}
-                      required
-                      placeholder="Select service"
-                    />
-                    <Field
-                      label="Expiration"
-                      value={expiry}
-                      set={(v) => {
-                        setExpiry(v);
-                        setDirty(true);
-                      }}
-                      type="datetime-local"
-                    />
-                  </div>
-                  {justification}
-                  <label className="alauda-choice">
-                    <input
-                      type="checkbox"
-                      className="alauda-checkbox"
-                      checked={rule.enabled}
-                      onChange={(e) => set("enabled", e.target.checked)}
-                    />{" "}
-                    Enabled
-                  </label>
-                </>
-              }
-              preview={
-                <>
+            <DialogBody className="network-rule-content">
+              <div className="network-rule-layout">
+                <div className="network-rule-configuration">
+                  <section
+                    className="network-rule-section"
+                    aria-labelledby="network-rule-general"
+                  >
+                    <h3 id="network-rule-general">
+                      <Settings2 size={16} aria-hidden="true" /> General
+                      configuration
+                    </h3>
+                    <div className="network-rule-fields">
+                      <div className="network-rule-wide">
+                        <Field
+                          label="Rule name"
+                          value={rule.name}
+                          set={(v) => set("name", v)}
+                          maxLength={120}
+                          required
+                          error={validation["Rule name"]}
+                        />
+                      </div>
+                      <Choice
+                        label="Connection purpose"
+                        value={purposeOf(rule.protocol)}
+                        choices={purposeOptions}
+                        set={choosePurpose}
+                      />
+                      <fieldset className="network-rule-action">
+                        <legend>Action</legend>
+                        <div className="network-action-segments">
+                          {["Allow", "Deny"].map((value) => {
+                            const Icon = value === "Allow" ? Check : Ban;
+                            return (
+                              <label
+                                key={value}
+                                data-action={value}
+                                data-selected={rule.action === value}
+                              >
+                                <input
+                                  type="radio"
+                                  name="action"
+                                  value={value}
+                                  checked={rule.action === value}
+                                  onChange={() => set("action", value)}
+                                />
+                                <Icon size={16} aria-hidden="true" /> {value}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+                      {(rule.protocol === "*" ||
+                        rule.protocol === providerProtocol) && (
+                        <p className="network-rule-context network-rule-wide">
+                          <Info size={16} aria-hidden="true" />
+                          <span>
+                            {rule.protocol === providerProtocol
+                              ? "Provider credential access requires an exact hostname or IP, one port and Core execution."
+                              : "Existing protocol wildcards do not grant application Secret Provider access."}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                  <section
+                    className="network-rule-section"
+                    aria-labelledby="network-rule-destination"
+                  >
+                    <h3 id="network-rule-destination">
+                      <Globe size={16} aria-hidden="true" /> Destination
+                    </h3>
+                    <div className="network-rule-fields">
+                      <Choice
+                        label="Destination type"
+                        value={rule.destinationType}
+                        choices={options("IP", "CIDR", "Hostname")}
+                        set={(v) => set("destinationType", v)}
+                        required
+                        error={validation["Destination type"]}
+                      />
+                      {rule.protocol === providerProtocol ? (
+                        <FormField label="Protocol">
+                          <div
+                            className="network-rule-readonly"
+                            title="The Secret provider purpose requires HTTPS."
+                          >
+                            <Input
+                              value="HTTPS"
+                              readOnly
+                              title="The Secret provider purpose requires HTTPS."
+                            />
+                            <LockKeyhole size={14} aria-hidden="true" />
+                          </div>
+                        </FormField>
+                      ) : (
+                        <Choice
+                          label="Protocol"
+                          value={rule.protocol}
+                          choices={ruleProtocols}
+                          set={(v) => set("protocol", v)}
+                          required
+                          placeholder="Select protocol"
+                          error={validation.Protocol}
+                        />
+                      )}
+                      <Field
+                        label="Address"
+                        value={rule.destination}
+                        set={(v) => set("destination", v)}
+                        required
+                        maxLength={253}
+                        error={validation.Address}
+                      />
+                      <Field
+                        label="Ports"
+                        value={rule.ports}
+                        set={(v) => set("ports", v)}
+                        required
+                        placeholder={
+                          rule.protocol === providerProtocol
+                            ? "443"
+                            : "5432, 8000-8010"
+                        }
+                        error={validation.Ports}
+                      />
+                    </div>
+                  </section>
+                  <section
+                    className="network-rule-section"
+                    aria-labelledby="network-rule-scope"
+                  >
+                    <h3 id="network-rule-scope">
+                      <Shield size={16} aria-hidden="true" /> Scope and
+                      execution
+                    </h3>
+                    <div className="network-rule-fields">
+                      <Choice
+                        label="Policy scope"
+                        value={scope}
+                        choices={options(
+                          ...(rule.protocol === providerProtocol
+                            ? ["Global", "Environment"]
+                            : ["Global", "Environment", "Service"]),
+                        )}
+                        set={chooseScope}
+                      />
+                      {scope !== "Global" && (
+                        <Choice
+                          label="Environment"
+                          value={rule.environmentId}
+                          choices={
+                            scope === "Service"
+                              ? environments
+                              : environments.filter((e) => e.value !== "*")
+                          }
+                          set={(v) => set("environmentId", v)}
+                          required
+                          placeholder="Select environment"
+                          error={validation.Environment}
+                        />
+                      )}
+                      {scope === "Service" &&
+                        rule.protocol !== providerProtocol && (
+                          <Choice
+                            label="Service"
+                            value={rule.serviceId}
+                            choices={services.filter((v) => v.value !== "*")}
+                            set={(v) => set("serviceId", v)}
+                            required
+                            placeholder="Select service"
+                            error={validation.Service}
+                          />
+                        )}
+                      {rule.protocol === providerProtocol &&
+                      rule.executionSource === "Core" ? (
+                        <FormField label="Execution source">
+                          <div
+                            className="network-rule-readonly"
+                            title="Secret providers execute on Alauda Core."
+                          >
+                            <Input
+                              value="Core"
+                              readOnly
+                              title="Secret providers execute on Alauda Core."
+                            />
+                            <LockKeyhole size={14} aria-hidden="true" />
+                          </div>
+                        </FormField>
+                      ) : (
+                        <Choice
+                          label="Execution source"
+                          value={rule.executionSource}
+                          choices={
+                            rule.protocol === providerProtocol
+                              ? [
+                                  ...core,
+                                  ...(rule.executionSource === "*"
+                                    ? [all("Core health checks")]
+                                    : []),
+                                ]
+                              : sources
+                          }
+                          set={(v) => set("executionSource", v)}
+                          required
+                          placeholder="Select executor"
+                          error={validation["Execution source"]}
+                        />
+                      )}
+                      <Field
+                        label="Expiration"
+                        value={expiry}
+                        set={(v) => {
+                          setExpiry(v);
+                          setDirty(true);
+                        }}
+                        type="datetime-local"
+                        error={validation.Expiration}
+                      />
+                      <div className="network-rule-wide">{justification}</div>
+                    </div>
+                  </section>
+                </div>
+                <aside
+                  className="network-rule-preview"
+                  aria-label="Policy preview"
+                >
                   <h3>Policy preview</h3>
-                  <State value={rule.action} />
+                  <p className="admin-secondary">Proposed configuration</p>
+                  <State
+                    value={previewReady ? rule.action : "Not configured"}
+                  />
                   <DetailsList
                     items={[
-                      ["Destination", <code>{rule.destination || "—"}</code>],
-                      ["Ports", <code>{rule.ports || "—"}</code>],
-                      ["Protocol", valueLabel(rule.protocol, ruleProtocols)],
                       [
-                        "Environment",
-                        valueLabel(rule.environmentId, environments),
+                        "Destination",
+                        <code>{rule.destination || "Not configured"}</code>,
                       ],
-                      ["Service", valueLabel(rule.serviceId, services)],
-                      ["Executor", valueLabel(rule.executionSource, sources)],
+                      ["Ports", <code>{rule.ports || "Required"}</code>],
+                      ["Connection purpose", purposeOf(rule.protocol)],
+                      [
+                        "Protocol",
+                        valueLabel(rule.protocol, ruleProtocols, "Required"),
+                      ],
+                      ["Scope", scope],
+                      ["Rule status", rule.enabled ? "Enabled" : "Disabled"],
+                      ...(scope !== "Global"
+                        ? [
+                            [
+                              "Environment",
+                              valueLabel(
+                                rule.environmentId,
+                                environments,
+                                "Required",
+                              ),
+                            ] as [string, ReactNode],
+                          ]
+                        : []),
+                      ...(scope === "Service"
+                        ? [
+                            [
+                              "Service",
+                              valueLabel(rule.serviceId, services, "Required"),
+                            ] as [string, ReactNode],
+                          ]
+                        : []),
+                      [
+                        "Executor",
+                        valueLabel(rule.executionSource, sources, "Required"),
+                      ],
                       ["Expiration", expiry ? date(expiry) : "No expiration"],
                     ]}
                   />
-                  <h3>Connection scope</h3>
-                  <div className="admin-connection">
-                    <span>{rule.executionSource==="Agent"?"Alauda Agent":"Alauda Core"}</span>
-                    <ArrowDown size={16} />
-                    <State value={rule.action} />
-                    <ArrowDown size={16} />
-                    <code>{rule.destination || "Destination"}</code>
+                  <h4>Connection scope</h4>
+                  <div
+                    className="network-rule-flow"
+                    data-action={
+                      rule.enabled && previewReady ? rule.action : "Incomplete"
+                    }
+                  >
+                    <span>
+                      <Server size={22} aria-hidden="true" />
+                      <small>
+                        {rule.executionSource === "Core"
+                          ? "Alauda Core"
+                          : rule.executionSource === "Agent"
+                            ? "Alauda Agent"
+                            : "Executor"}
+                      </small>
+                    </span>
+                    <ArrowRight size={16} aria-hidden="true" />
+                    <span className="network-flow-decision">
+                      {rule.action === "Allow" ? (
+                        <Check size={20} aria-hidden="true" />
+                      ) : (
+                        <Ban size={20} aria-hidden="true" />
+                      )}
+                      <small>{rule.action}</small>
+                    </span>
+                    <ArrowRight size={16} aria-hidden="true" />
+                    <span>
+                      <Globe size={22} aria-hidden="true" />
+                      <small>{rule.destination || "Destination"}</small>
+                    </span>
                   </div>
-                  <h3>Effective policy notice</h3>
-                  <p className="admin-secondary">
-                    Proposed rule. The evaluator checks effective authorization
-                    using the full policy.
-                  </p>
+                  {!rule.enabled && (
+                    <p className="network-rule-disabled-note">
+                      Disabled rules do not participate in policy evaluation.
+                      Other rules and mandatory security boundaries still apply.
+                    </p>
+                  )}
+                  <div className="network-rule-boundaries">
+                    <LockKeyhole size={16} aria-hidden="true" />
+                    <div>
+                      <strong>Security boundaries apply</strong>
+                      <p>
+                        Mandatory network restrictions remain enforced.
+                        Connectivity is evaluated separately.
+                      </p>
+                    </div>
+                  </div>
+                  {report.key === proposed && report.error && !error && (
+                    <DialogFeedback
+                      title="Rule preview unavailable"
+                      message={report.error}
+                    />
+                  )}
                   {report.key === proposed &&
-                    (report.error || report.warnings.length > 0) && (
+                    !report.error &&
+                    report.warnings.length > 0 && (
                       <Alert tone="warning" title="Policy preview">
-                        {report.error || (
-                          <ul>
-                            {report.warnings.map((warning, i) => (
-                              <li key={i}>{warning}</li>
-                            ))}
-                          </ul>
-                        )}
+                        <ul>
+                          {report.warnings.map((warning, i) => (
+                            <li key={i}>{warning}</li>
+                          ))}
+                        </ul>
                       </Alert>
                     )}
-                </>
-              }
+                </aside>
+              </div>
+            </DialogBody>
+          )}
+          {!error && Object.keys(validation).length > 0 && (
+            <DialogFeedback
+              tone="warning"
+              title="Complete the required configuration"
+              message={Object.keys(validation).join(", ") + " need attention."}
+              focusInvalid
             />
           )}
           {error && (
-            <div role="alert" className="admin-inline-error">
-              {error}
-            </div>
+            <DialogFeedback
+              title="Network rule operation failed"
+              message={error}
+            />
           )}
           <DialogFooter>
             <span className="admin-state">
@@ -762,7 +1214,12 @@ export function NetworkRuleDialog({
               <DialogCancel type="button" onClick={onClose}>
                 Cancel
               </DialogCancel>
-              <Button type="submit" disabled={saving} aria-busy={saving}>
+              <Button
+                type="submit"
+                variant={deleting ? "danger" : "primary"}
+                disabled={saving}
+                aria-busy={saving}
+              >
                 {saving
                   ? "Saving…"
                   : deleting
@@ -788,6 +1245,7 @@ function NetworkPolicies({
   configuration,
   viewConfiguration,
   configurePolicy,
+  manageNetworks,
   refresh,
   search,
   setSearch,
@@ -800,6 +1258,7 @@ function NetworkPolicies({
   configuration: ReturnType<typeof useAdminData<NetworkConfiguration>>;
   viewConfiguration: () => void;
   configurePolicy: () => void;
+  manageNetworks: () => void;
   refresh: number;
   search: string;
   setSearch: (v: string) => void;
@@ -954,6 +1413,7 @@ function NetworkPolicies({
         loading={configuration.loading}
         view={viewConfiguration}
         configure={configurePolicy}
+        manage={manageNetworks}
       />
       <section
         className="network-panel"
@@ -1242,20 +1702,23 @@ function NetworkPolicies({
   );
 }
 
-function NetworkRuleDetails({ id, catalog, close }: { id: string; catalog: PolicyContext; close: () => void }) {
+function NetworkRuleDetails({ id, catalog, close }: { id: string; catalog: PolicyContext; close: () => void;
+}) {
   const selected = useAdminData<Rule>(networkURL + "/" + encodeURIComponent(id));
   const rule = selected.data;
   return (
     <DetailDrawer title="Network policy details" close={close} error={selected.error}>
       {selected.loading && <p role="status">Loading rule…</p>}
-      {rule && <div className="network-rule-details"><DetailsList items={[
+      {rule && (
+        <div className="network-rule-details"><DetailsList items={[
         ["Name", rule.name], ["Description", rule.description], ["Action", <State value={rule.action} />],
         ["Origin", rule.origin], ["Destination", <code>{rule.destination}</code>], ["Ports", rule.ports], ["Protocol", rule.protocol],
         ["Environment", valueLabel(rule.environmentId, [all("All"), ...scopes.environments(catalog.environments)])],
         ["Service", valueLabel(rule.serviceId, [all("All"), ...scopes.services(catalog.services)])],
         ["Execution source", rule.executionSource], ["Justification", rule.justification || undefined],
         ["Expiration", rule.expiresAtUtc ? date(rule.expiresAtUtc) : "No expiration"], ["Version", rule.version || undefined],
-      ]} /></div>}
+      ]} /></div>
+      )}
     </DetailDrawer>
   );
 }
@@ -1359,6 +1822,9 @@ function BlockedDestinations({
             "NoMatchingAllowRule",
             "ExplicitDenyRule",
             "DeploymentNetworkDenied",
+            "ExternalDeploymentDenied",
+            "ManagedNetworkDenied",
+            "PublicHostnameAuthorizationDisabled",
             "PortNotAllowed",
             "AddressRangeDenied",
             "PolicyUnavailable",
@@ -1369,10 +1835,16 @@ function BlockedDestinations({
       </div>
       <BlockedTable
         label="Blocked destinations"
-        empty={search || env || source || reason || hours !== "24" ?
-          <>No blocked destinations match these filters. <Button variant="link" onClick={() => {
+        empty={search || env || source || reason || hours !== "24" ? (
+            <>
+              No blocked destinations match these filters.{" "}
+              <Button variant="link" onClick={() => {
             setSearch(""); setEnv(""); setSource(""); setReason(""); setHours("24");
-          }}>Clear filters</Button></> : "No blocked destinations in the last 24 hours."}
+          }}>Clear filters</Button></>
+          ) : (
+            "No blocked destinations in the last 24 hours."
+          )
+        }
         error={page.error}
         loading={page.loading}
         items={page.data?.items}
@@ -1390,32 +1862,36 @@ function BlockedTable({
   label: string; items?: Blocked[]; loading: boolean; error?: string; empty?: ReactNode;
   evaluate: (row: Blocked) => void; details: (row: Blocked) => void;
 }) {
-  return <AdminTable label={label}
+  return (
+    <AdminTable label={label}
     empty={empty ?? "No blocked destinations in the last 24 hours."}
     columns={["Destination", "Service", "Environment", "Execution source", "Reason", "Attempts", "Last occurrence", "Actions"]}
     loading={loading} error={error}
-    rows={(items ?? []).map(row => [
+    rows={(items ?? []).map((row) => [
       <span className="admin-stacked"><code>{target(row.host, row.port)}</code><small className="admin-secondary">{row.protocol?.toUpperCase()}</small></span>,
       row.service, row.environment, row.executionSource,
       <StatusIndicator domain="policy" status="blocked" label={row.reason || "Unknown"} />,
       row.attempts, date(row.lastSeenUtc),
       <ActionMenu label={`Actions for ${target(row.host, row.port)}`} items={[
         { label: "Details", onSelect: () => details(row) },
-        ...(protocols.some(protocol => protocol.value === row.protocol) && row.port > 0
+        ...(protocols.some((protocol) => protocol.value === row.protocol) && row.port > 0
           ? [{ label: "Review", onSelect: () => evaluate(row) }] : []),
       ]} />,
-    ])} />;
+    ])} />
+  );
 }
 
-type HistoricalAttempt = { observedUtc: string; policyOrigin: string; policyVersion: string; matchedRuleId: string; healthCheckId: string };
+type HistoricalAttempt = { observedUtc: string; policyOrigin: string; policyVersion: string; matchedRuleId: string; healthCheckId: string;
+};
 
-function BlockedHistoryDialog({ row, hours, close, evaluate }: { row: Blocked; hours: string; close: () => void; evaluate: () => void }) {
+function BlockedHistoryDialog({ row, hours, close, evaluate }: { row: Blocked; hours: string; close: () => void; evaluate: () => void;
+}) {
   const history = useAdminPage<HistoricalAttempt>(blockedURL + "/attempts", {
     host: row.host, port: String(row.port), protocol: row.protocol, serviceId: row.serviceId,
     environmentId: row.environmentId, source: row.executionSource, reason: row.reason, hours,
   });
   return (
-    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent size="lg" className="network-config-dialog">
         <DialogHeader>
           <DialogTitle>Blocked destination details</DialogTitle>
@@ -1429,16 +1905,22 @@ function BlockedHistoryDialog({ row, hours, close, evaluate }: { row: Blocked; h
           ]} />
           <AdminTable label="Historical attempts" columns={["Observed", "Origin", "Policy version", "Matched rule", "Health result"]}
             loading={history.loading} error={history.error}
-            rows={(history.data?.items ?? []).map(attempt => [
+            rows={(history.data?.items ?? []).map((attempt) => [
               date(attempt.observedUtc), attempt.policyOrigin || "Unknown", attempt.policyVersion || "Unknown",
               attempt.matchedRuleId || "None",
-              attempt.healthCheckId ? <a href={`/health/results?checkId=${encodeURIComponent(attempt.healthCheckId)}`}>View health results</a> : "Unavailable",
+              attempt.healthCheckId ? (
+                <a href={`/health/results?checkId=${encodeURIComponent(attempt.healthCheckId)}`}>View health results</a>
+              ) : (
+                "Unavailable"
+              ),
             ])} />
           {history.pagination}
         </DialogBody>
         <DialogFooter>
           <Button onClick={close}>Close</Button>
-          {row.port > 0 && protocols.some(protocol => protocol.value === row.protocol) && <Button variant="primary" onClick={evaluate}>Review current policy</Button>}
+          {row.port > 0 && protocols.some((protocol) => protocol.value === row.protocol) && (
+              <Button variant="primary" onClick={evaluate}>Review current policy</Button>
+            )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1482,9 +1964,14 @@ function AuditLog() {
       </div>
       <AdminTable
         label="Audit log"
-        empty={Object.values(filter).some(Boolean) ?
-          <>No audit events match these filters. <Button variant="link" onClick={() => setFilter(emptyFilter)}>Clear filters</Button></> :
-          "No audit events yet."}
+        empty={Object.values(filter).some(Boolean) ? (
+            <>
+              No audit events match these filters.{" "}
+              <Button variant="link" onClick={() => setFilter(emptyFilter)}>Clear filters</Button></>
+          ) : (
+            "No audit events yet."
+          )
+        }
         columns={["Time", "Actor", "Action", "Entity", "Result", "Details"]}
         error={page.error}
         loading={page.loading}
@@ -1540,7 +2027,8 @@ function formatChanges(changes: string) {
   }
 }
 
-export function SecurityAdministration({ catalog }: { catalog: PolicyContext }) {
+export function SecurityAdministration({ catalog }: { catalog: PolicyContext;
+}) {
   const location = useAdministrationLocation();
   const route = administrationRoute("security", location);
   const leaf = route.id;
@@ -1553,7 +2041,7 @@ export function SecurityAdministration({ catalog }: { catalog: PolicyContext }) 
   const configuration = useAdminData<NetworkConfiguration>(leaf === "network-policies" || leaf === "blocked-destinations" ? configURL : "", refresh);
   type Overlay =
     | { kind: "evaluate"; initial?: Connection }
-    | { kind: "deployment" | "default" }
+    | { kind: "deployment" | "default" | "networks" }
     | { kind: "rule"; id: string }
     | { kind: "create"; initial: Connection }
     | { kind: "blocked"; row: Blocked; hours: string };
@@ -1572,41 +2060,66 @@ export function SecurityAdministration({ catalog }: { catalog: PolicyContext }) 
   const blockedDetails = (row: Blocked, hours: string) => open({ kind: "blocked", row, hours });
   const review = (destination: string) => navigateAdministration("security", destination);
   const state = window.history.state as { initial?: Connection } | null;
-  const active = overlay ?? (legacy ? { kind: "evaluate", initial: state?.initial } as const : undefined);
+  const active = overlay ?? (legacy ? ({ kind: "evaluate", initial: state?.initial } as const)
+      : undefined);
   const effective = configuration.data?.deploymentBoundary;
   const enforced = leaf === "network-policies"
-    ? Boolean(effective && ["Enforced", "No networks authorized"].includes(effective.status) && configuration.data?.protectedDestinations === "Enforced")
+    ? Boolean(effective && ["Enforced", "No networks authorized", "Not configured", "Explicitly empty ceiling", "Port restrictions only"].includes(effective.status) && configuration.data?.protectedDestinations === "Enforced")
     : effective ? !["Invalid configuration", "Deployment policy mismatch"].includes(effective.status) : Boolean(enforcement.data?.policyVersion);
   function saved() {
     open();
-    setRefresh(value => value + 1);
+    setRefresh((value) => value + 1);
   }
   const access = leaf === "users" ? "users" : leaf === "api-tokens" ? "tokens" :
     leaf === "application-keys" ? "keys" : leaf === "sessions" ? "sessions" : undefined;
   return (
     <AdministrationLayout area="security" description={leaf === "network-policies" ? "Manage outbound connectivity and destination authorization." : undefined} status={
       enforced
-        ? <StatusIndicator domain="policy" status="enforced" />
-        : <span className="admin-secondary">{(effective?.status === "Enforced" ? configuration.data?.protectedDestinations : effective?.status) ?? ((leaf === "network-policies" ? configuration.loading : enforcement.loading) ? "Checking policy" : "Policy status unavailable")}</span>
-    }>
-      {access && <SecurityWorkspace key={access} tab={access} environments={catalog.environments} />}
-      {leaf === "network-policies" && <NetworkPolicies catalog={catalog} search={search} setSearch={setSearch}
+        ? (
+          <StatusIndicator domain="policy" status="enforced" />
+        ) : (
+          <span className="admin-secondary">{(effective?.status === "Enforced" ? configuration.data?.protectedDestinations : effective?.status) ?? ((leaf === "network-policies" ? configuration.loading : enforcement.loading) ? "Checking policy" : "Policy status unavailable")}</span>
+        )
+      }
+    >
+      {access && (
+        <SecurityWorkspace key={access} tab={access} environments={catalog.environments} />
+      )}
+      {leaf === "network-policies" && (
+        <NetworkPolicies catalog={catalog} search={search} setSearch={setSearch}
         review={() => review("blocked-destinations")} evaluate={evaluate} configuration={configuration} refresh={refresh}
         showRule={showRule} blockedDetails={blockedDetails}
-        viewConfiguration={() => open({ kind: "deployment" })} configurePolicy={() => open({ kind: "default" })} />}
-      {leaf === "blocked-destinations" && <BlockedDestinations catalog={catalog} evaluate={evaluate} details={blockedDetails} />}
+        viewConfiguration={() => open({ kind: "deployment" })} configurePolicy={() => open({ kind: "default" })} manageNetworks={() => open({ kind: "networks" })} />
+      )}
+      {leaf === "blocked-destinations" && (
+        <BlockedDestinations catalog={catalog} evaluate={evaluate} details={blockedDetails} />
+      )}
       {leaf === "credential-management" && <CredentialManagement />}
       {leaf === "audit-log" && <AuditLog />}
-      {active?.kind === "evaluate" && <PolicyEvaluatorDialog catalog={catalog} initial={active.initial} onClose={() => open()} actions={{
+      {active?.kind === "evaluate" && (
+        <PolicyEvaluatorDialog catalog={catalog} initial={active.initial} onClose={() => open()} actions={{
         deployment: effective ? () => open({ kind: "deployment" }) : undefined,
+        networks: configuration.data?.canManageNetworks ? () => open({ kind: "networks" }) : undefined,
         rule: showRule,
         create: (initial) => open({ kind: "create", initial }),
-      }} />}
-      {active?.kind === "deployment" && effective && <DeploymentNetworkDialog boundary={effective} onClose={() => open()} />}
-      {active?.kind === "default" && configuration.data && <DefaultNetworkPolicyDialog configuration={configuration.data} onClose={() => open()} onSaved={saved} />}
-      {active?.kind === "rule" && <NetworkRuleDetails id={active.id} catalog={catalog} close={() => open()} />}
-      {active?.kind === "create" && <NetworkRuleDialog mode="create" catalog={catalog} initial={allowDraft(active.initial)} onClose={() => open()} onSaved={saved} />}
-      {active?.kind === "blocked" && <BlockedHistoryDialog row={active.row} hours={active.hours} close={() => open()} evaluate={() => evaluate(active.row)} />}
+      }} />
+      )}
+      {active?.kind === "deployment" && effective && (
+        <DeploymentNetworkDialog boundary={effective} onClose={() => open()} />
+      )}
+      {active?.kind === "networks" && configuration.data?.canManageNetworks && <ManagedNetworksDialog configuration={configuration.data} onClose={() => open()} onSaved={saved} />}
+      {active?.kind === "default" && configuration.data && (
+        <DefaultNetworkPolicyDialog configuration={configuration.data} onClose={() => open()} onSaved={saved} />
+      )}
+      {active?.kind === "rule" && (
+        <NetworkRuleDetails id={active.id} catalog={catalog} close={() => open()} />
+      )}
+      {active?.kind === "create" && (
+        <NetworkRuleDialog mode="create" catalog={catalog} initial={allowDraft(active.initial)} onClose={() => open()} onSaved={saved} />
+      )}
+      {active?.kind === "blocked" && (
+        <BlockedHistoryDialog row={active.row} hours={active.hours} close={() => open()} evaluate={() => evaluate(active.row)} />
+      )}
     </AdministrationLayout>
   );
 }

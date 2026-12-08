@@ -12,11 +12,12 @@ import (
 )
 
 type testPolicyProvider struct {
-	rules  []NetworkRule
-	mode   string
-	err    error
-	calls  int
-	onRead func(int) []NetworkRule
+	authorization *NetworkAuthorization
+	rules         []NetworkRule
+	mode          string
+	err           error
+	calls         int
+	onRead        func(int) []NetworkRule
 }
 
 func (p *testPolicyProvider) NetworkPolicy(context.Context) (PolicySnapshot, error) {
@@ -25,7 +26,7 @@ func (p *testPolicyProvider) NetworkPolicy(context.Context) (PolicySnapshot, err
 	if p.onRead != nil {
 		rules = p.onRead(p.calls)
 	}
-	return PolicySnapshot{Version: "42", Rules: rules, DefaultAction: p.mode}, p.err
+	return PolicySnapshot{Version: "42", Rules: rules, DefaultAction: p.mode, Authorization: p.authorization}, p.err
 }
 
 func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
@@ -49,7 +50,7 @@ func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
 				[]NetworkRule{{ID: "wide", Action: "Allow", DestinationType: "CIDR", Destination: "192.168.0.0/16", Ports: "*", Protocol: "*", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}}, traceDeployment, "Denied"},
 			{"port boundary", scope.Host, "Core", "postgres", "Denied", "PortNotAllowed", 5000, nil, traceDeployment, "Denied"},
 			{"agent stays explicit", scope.Host, "Agent", "tcp", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Not applicable"},
-			{"provider grant stays explicit", scope.Host, "Core", "secret-provider-https", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Not applicable"},
+			{"provider grant stays explicit", scope.Host, "Core", "secret-provider-https", "Denied", "NoMatchingAllowRule", 5432, nil, traceAllow, "Denied"},
 			{"hostname requires evidence", "db.example", "Core", "postgres", "Indeterminate", "ResolutionRequired", 5432, []NetworkRule{allow}, traceDeployment, "Indeterminate"},
 		} {
 			t.Run(mode+"/"+test.name, func(t *testing.T) {

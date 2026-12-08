@@ -274,9 +274,9 @@ func buildPublicOpenAPI() schemaMap {
 	add(operationalPath, "get", "Read effective, pending, and bootstrap Core settings", "settings.read", "OperationalSettings", "200", "", false, false)
 	schemas["AgentDeletion"] = dtoSchema(reflect.TypeOf(agentDeletionInput{}))
 	schemas["AgentDeletion"].(schemaMap)["properties"].(schemaMap)["expectedCheck"] = stringSchema()
-	schemas["AgentRename"] = objectSchema(schemaMap{"name": stringSchema()}, "name")
-	add(agentsAPI+"/{id}", "put", "Change the display name of a scoped agent", "agents.manage", "", "204", "AgentRename", false, false)
-	add(agentsAPI+"/{id}", "delete", "Remove an agent and revoke its identity while preserving check history", "agents.manage and agents.revoke", "", "204", "AgentDeletion", false, false)
+	schemas["AgentRename"] = objectSchema(schemaMap{"name": stringSchema(), "environmentIds": arraySchema(stringSchema()), "expectedEnvironmentIds": arraySchema(stringSchema())}, "name")
+	add(agentsAPI+"/{id}", "put", "Update a scoped agent name or its explicit environment grants", "agents.manage", "", "204", "AgentRename", false, false)
+	add(agentsAPI+"/{id}", "delete", "Remove an unassigned agent and invalidate its credentials while preserving check history", "agents.manage and agents.revoke", "", "204", "AgentDeletion", false, false)
 	agentOperations := paths[agentsAPI+"/{id}"].(schemaMap)
 	agentOperations["put"].(schemaMap)["responses"].(schemaMap)["204"] = schemaMap{"description": "Agent renamed"}
 	agentOperations["delete"].(schemaMap)["responses"].(schemaMap)["204"] = schemaMap{"description": "Agent deleted from operational inventory"}

@@ -89,6 +89,7 @@ jobs:
           output: ${{ runner.temp }}/agent-dist/sbom-linux-${{ matrix.arch }}.spdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          overwrite: true
           name: agent-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/agent-dist/
           if-no-files-found: error

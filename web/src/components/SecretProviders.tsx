@@ -26,6 +26,7 @@ import {
   type Page,
 } from "./AdministrationUI";
 import {
+  DialogFeedback,
   ActionMenu,
   ContextualAction,
   ContextualActionsContext,
@@ -52,6 +53,7 @@ import {
   verificationState,
   newProvider,
   ProviderEditor,
+  ProviderPolicyFeedback,
   providers,
   providerInput,
   providerMappings,
@@ -158,7 +160,9 @@ function ReferenceEditor({
   );
   const [verification, setVerification] = useState("");
   async function verify() {
+    if (busy) return;
     setBusy(true);
+    setVerification("");
     setError("");
     try {
       const result = await send<{ result: string }>(
@@ -216,7 +220,7 @@ function ReferenceEditor({
         </DialogHeader>
         <form onSubmit={submit}>
           <DialogBody>
-            <div className="admin-stack">
+            <fieldset className="admin-stack secret-editor-fields" disabled={busy}>
               <section className="secret-section">
                 <h3>Reference identity</h3>
                 <div className="admin-form-row">
@@ -383,19 +387,20 @@ function ReferenceEditor({
                 Enabled
               </label>
               {error && (
-                <Alert title="Configuration error" tone="danger">
-                  {error}
-                </Alert>
+                <DialogFeedback title="Secret reference operation failed" message={error} />
               )}
               {!provider && (
                 <p>
                   Select an enabled connection with a usable deployment profile.
                 </p>
               )}
-            </div>
+            </fieldset>
           </DialogBody>
+          {item === initial && !error && verification && verification !== "Passed" && (
+            <DialogFeedback title="Secret reference verification failed" message={verification} />
+          )}
           <DialogFooter>
-            {item === initial && verification && (
+            {item === initial && !error && verification === "Passed" && (
               <span role="status">{verification}</span>
             )}
             <DialogCancel disabled={busy} onClick={onClose}>
@@ -531,14 +536,18 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
     [message, setMessage] = useState(""),
     [now, setNow] = useState(Date.now),
     [guide, setGuide] = useState(query.get("guide") === "deployment"),
-    [connectionTest, setConnectionTest] = useState<ConnectionTest>(),
-    [confirmation, confirm] = useState<{
+    [connectionTest, setConnectionTest] = useState<{result: ConnectionTest; provider: Provider}>(),
+    [confirmation, setConfirmation] = useState<{
       title: string;
       detail: string;
       run: () => Promise<void>;
     }>(),
     [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<Provider | Reference>();
+  function confirm(next: typeof confirmation) {
+    setMessage("");
+    setConfirmation(next);
+  }
   const actionsTarget = useContext(ContextualActionsContext);
   const linkedProvider = query.get("provider") ?? "";
   useEffect(() => filterProvider(linkedProvider), [linkedProvider]);
@@ -638,12 +647,13 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
     );
   const reload = () => refresh((n) => n + 1);
   async function act(work: () => Promise<void>) {
+    if (busy) return;
     setBusy(true);
     setMessage("");
     try {
       await work();
       reload();
-      confirm(undefined);
+      setConfirmation(undefined);
     } catch (e) {
       setMessage(errorText(e));
     } finally {
@@ -674,7 +684,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                   revision: item.revision,
                 });
                 if (ref) setMessage(item.name + " · " + res.result);
-                else setConnectionTest(res);
+                else setConnectionTest({result: res, provider: item});
               }),
           },
           ...(ref
@@ -1184,7 +1194,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                   it to deployment credentials in Edit.
                 </p>
               )}
-              {message && <p role="alert">{message}</p>}
+              {message && <DialogFeedback title="Operation failed" message={message} />}
             </DialogBody>
             <DialogFooter>
               <DialogCancel
@@ -1224,7 +1234,18 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
           title="Connection details"
           close={() => setConnectionTest(undefined)}
         >
-          <ConnectionDetails result={connectionTest} />
+          <ConnectionDetails result={connectionTest.result} />
+          {connectionTest.result.blockedEnvironmentIds?.length ? (
+            <ProviderPolicyFeedback
+              blocked={connectionTest.result.blockedEnvironmentIds}
+              environments={access?.environments ?? []}
+              endpoint={connectionTest.provider.endpoint}
+              runtime={connectionTest.provider.profileId === runtimeProfileId}
+              diagnostics={connectionTest.result.policyDiagnostics?.map(d => `${access?.environments.find(e => e.id === d.environmentId)?.name ?? d.environmentId}: ${d.reasonCode}. ${d.message} ${d.configurationProperty ?? ""} ${d.matchedRuleId ?? ""} ${d.resolvedAddress ? `Resolved: ${d.resolvedAddress}.` : ""} ${d.policyVersion ? `Policy revision ${d.policyVersion}.` : ""}`)}
+            />
+          ) : verificationState(connectionTest.result.result) === "Failed" ? (
+            <DialogFeedback title="Connection test failed" message={connectionTest.result.recommendedAction} />
+          ) : null}
         </DetailDrawer>
       )}
       {confirmation && (
@@ -1239,7 +1260,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
               <DialogTitle>{confirmation.title}</DialogTitle>
               <DialogDescription>{confirmation.detail}</DialogDescription>
             </DialogHeader>
-            {message && <p role="alert">{message}</p>}
+            {message && <DialogFeedback title="Operation failed" message={message} />}
             <DialogFooter>
               <DialogCancel disabled={busy} onClick={() => confirm(undefined)}>
                 Cancel

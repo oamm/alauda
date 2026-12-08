@@ -9,11 +9,13 @@ COPY web/package*.json ./
 RUN npm ci
 
 COPY web .
-COPY internal/buildinfo/VERSION /app/internal/buildinfo/VERSION
+COPY internal/buildinfo/VERSION internal/buildinfo/identity-cases.json /app/internal/buildinfo/
 ARG BUILD_VERSION
 ARG BUILD_COMMIT
 ARG BUILD_DATE
 ARG BUILD_MODIFIED
+ARG BUILD_TYPE=local
+ARG BUILD_BRANCH
 RUN npm run build
 
 # Stage 2: Backend build
@@ -42,8 +44,10 @@ ARG BUILD_VERSION
 ARG BUILD_COMMIT
 ARG BUILD_DATE
 ARG BUILD_MODIFIED
+ARG BUILD_TYPE=local
+ARG BUILD_BRANCH
 RUN CGO_ENABLED=1 GOOS=linux go build -trimpath \
-    -ldflags="-w -s -X github.com/company/service-registry/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/company/service-registry/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/company/service-registry/internal/buildinfo.Date=${BUILD_DATE} -X github.com/company/service-registry/internal/buildinfo.Modified=${BUILD_MODIFIED}" \
+    -ldflags="-w -s -X github.com/company/service-registry/internal/buildinfo.Version=${BUILD_VERSION} -X github.com/company/service-registry/internal/buildinfo.Commit=${BUILD_COMMIT} -X github.com/company/service-registry/internal/buildinfo.Date=${BUILD_DATE} -X github.com/company/service-registry/internal/buildinfo.Modified=${BUILD_MODIFIED} -X github.com/company/service-registry/internal/buildinfo.Type=${BUILD_TYPE} -X github.com/company/service-registry/internal/buildinfo.Branch=${BUILD_BRANCH}" \
     -o registry ./cmd/registry
 RUN CGO_ENABLED=1 GOOS=linux go build \
     -ldflags="-w -s" \

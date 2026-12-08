@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { restRequest } from "../api";
+import { APIError, restRequest } from "../api";
 import { SecretProviders } from "./SecretProviders";
 import { ProviderEditor, newProvider } from "./SecretProviderEditor";
 import { ProviderSetupGuide } from "./SecretProviderSetup";
@@ -350,4 +350,75 @@ it("requires replacement when editing a direct provider's approved scope", () =>
   });
   expect(modal.getByLabelText("Client secret")).toHaveValue("");
   expect(modal.getByRole("button", { name: "Save changes" })).toBeDisabled();
+});
+
+it("keeps rejected mappings above the actions and retains the draft while reviewing policy", async () => {
+  api.mockRejectedValue(
+    new APIError("Outbound policy denied.", 403, "SecretBindingDenied", {
+      blockedEnvironmentIds: ["prod"],
+    }),
+  );
+  const onSaved = vi.fn();
+  const origin = "https://vault.example.test:9443";
+  render(
+    <ProviderEditor
+      initial={{
+        ...newProvider,
+        id: "main",
+        name: "Main",
+        endpoint: origin,
+        profileId: "@application",
+        credentialSource: "Direct",
+        authenticationMethod: "UniversalAuth",
+        projectId: "platform",
+        environmentMappings: [
+          { environmentId: "dev", providerEnvironment: "dev" },
+          { environmentId: "prod", providerEnvironment: "prod" },
+        ],
+      }}
+      profiles={[]}
+      inventory={[]}
+      registrationAvailable
+      runtimeDirect
+      loading={false}
+      environments={[
+        { id: "dev", name: "Development" },
+        { id: "prod", name: "Production" },
+      ]}
+      onClose={() => {}}
+      onSaved={onSaved}
+      onGuide={() => {}}
+    />,
+  );
+  const dialog = screen.getByRole("dialog");
+  const modal = within(dialog);
+  const slot = dialog.querySelector<HTMLElement>(".alauda-dialog-feedback")!;
+  expect(slot).toBeEmptyDOMElement();
+  fireEvent.click(modal.getByRole("button", { name: "Save changes" }));
+  expect(await within(slot).findByRole("alert")).toHaveTextContent(
+    "Connection blocked by network policy",
+  );
+  expect(slot).toHaveTextContent("vault.example.test");
+  expect(slot).toHaveTextContent("9443");
+  expect(slot).toHaveTextContent("Production");
+  expect(slot).not.toHaveTextContent("Development");
+  expect(slot.closest(".alauda-dialog-scroll")).toBeNull();
+  expect(slot.nextElementSibling).toHaveClass("alauda-dialog-footer");
+  expect(within(slot).getByRole("link")).toHaveAttribute("target", "_blank");
+  fireEvent.change(modal.getByLabelText("Description"), {
+    target: { value: "My draft" },
+  });
+  expect(slot).toHaveTextContent("Connection blocked by network policy");
+  fireEvent.click(within(slot).getByRole("button", { name: "View details" }));
+  const detail = screen.getByRole("dialog", {
+    name: "Connection blocked by network policy",
+  });
+  expect(within(detail).getByRole("list")).toHaveTextContent("Production");
+  fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+  fireEvent.change(modal.getByLabelText("Infisical server URL"), {
+    target: { value: "https://new.example.test" },
+  });
+  expect(slot).toBeEmptyDOMElement();
+  expect(modal.getByLabelText("Description")).toHaveValue("My draft");
+  expect(onSaved).not.toHaveBeenCalled();
 });

@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,6 +182,9 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 	}))
 	defer inf.Close()
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
+	cfg.Health.AllowedNetworks = []string{"127.0.0.1/32"}
+	disabledCeiling := false
+	cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabledCeiling}}
 	cfg.Server.TLSModeSetting = "auto"
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "registry.db")
 	t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", "")
@@ -187,7 +192,9 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 	roots.AddCert(inf.Certificate())
 	restart := func() *health.Executor {
 		f.mux = http.NewServeMux()
-		executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
+		policy := cfg.CorePolicy(f.db)
+		policy.TrustedRoots = roots
+		executor := health.NewPolicyExecutor(policy)
 		RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
 		return executor
 	}
@@ -283,14 +290,20 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 	input.Mappings = append(input.Mappings, secrets.EnvironmentMapping{Environment: other.Id, Remote: "stage"})
 	input.Path = "" // Omitted by the new editor. Preserve the legacy path boundary.
 	countBefore := requests.Load()
-	request("PUT", path, f.token, input, nil, 403)
+	var denied struct {
+		Errors map[string][]string `json:"errors"`
+	}
+	request("PUT", path, f.token, input, &denied, 403)
+	if ids := denied.Errors["blockedEnvironmentIds"]; len(ids) != 1 || ids[0] != other.Id {
+		t.Fatal("expected only the unapproved mapping in the policy diagnostic")
+	}
 	if requests.Load() != countBefore {
 		t.Fatal("unapproved mapping caused network access")
 	}
 	otherRule := rule
 	otherRule.ID = ""
 	otherRule.EnvironmentID = other.Id
-	if _, err = f.db.SaveNetworkRule(t.Context(), storage.AdminActor{Name: "fixture"}, "", otherRule, false); err != nil {
+	if otherRule, err = f.db.SaveNetworkRule(t.Context(), storage.AdminActor{Name: "fixture"}, "", otherRule, false); err != nil {
 		t.Fatal(err)
 	}
 	request("PUT", path, f.token, input, &saved, 200)
@@ -309,8 +322,35 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 	count := requests.Load()
 	var tested secrets.ConnectionTest
 	request("POST", path+"/test", f.token, map[string]any{"revision": saved.Revision}, &tested, 200)
-	if tested.Result != "SecretBindingDenied" || requests.Load() != count {
+	if tested.Result != "SecretBindingDenied" || len(tested.BlockedEnvironments) != 1 || tested.BlockedEnvironments[0] != f.environmentID || requests.Load() != count {
 		t.Fatal("revoked network authorization did not block provider egress")
+	}
+	otherRule.Enabled = false
+	if _, err := f.db.SaveNetworkRule(t.Context(), storage.AdminActor{Name: "fixture"}, otherRule.ID, otherRule, false); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", path+"/test", f.token, map[string]any{"revision": saved.Revision}, &tested, 200)
+	if len(tested.BlockedEnvironments) != 2 || !slices.Contains(tested.BlockedEnvironments, f.environmentID) || !slices.Contains(tested.BlockedEnvironments, other.Id) || requests.Load() != count {
+		t.Fatal("expected both denied mappings without contacting the provider")
+	}
+	// A single explicit Global purpose grant authorizes both mapped environments.
+	global := rule
+	global.ID, global.EnvironmentID, global.ServiceID, global.Enabled = "", health.All, health.All, true
+	if _, err := f.db.SaveNetworkRule(t.Context(), storage.AdminActor{Name: "fixture"}, "", global, false); err != nil {
+		t.Fatal(err)
+	}
+	tested = secrets.ConnectionTest{}
+	request("POST", path+"/test", f.token, map[string]any{"revision": saved.Revision}, &tested, 200)
+	if tested.Result != "Passed" || len(tested.BlockedEnvironments) != 0 {
+		t.Fatalf("global provider grant failed: %+v", tested)
+	}
+	var evaluated health.NetworkDecision
+	port, _ := strconv.Atoi(global.Ports)
+	request("POST", networkAPI+"/evaluate", f.token, map[string]any{
+		"host": "127.0.0.1", "port": port, "protocol": "secret-provider-https", "environmentId": f.environmentID, "executionSource": "Core",
+	}, &evaluated, 200)
+	if evaluated.Decision != "Allowed" || evaluated.ServiceID != "" {
+		t.Fatalf("public evaluator diverged: %+v", evaluated)
 	}
 	keyFile := filepath.Join(filepath.Dir(cfg.Storage.Path), "security", "infisical-custody.key")
 	if err := os.Remove(keyFile); err != nil {

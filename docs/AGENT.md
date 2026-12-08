@@ -55,7 +55,7 @@ The installer extracts only the declared regular files and installs the companio
 
 ### Enroll a managed certificate
 
-Create a managed Agent invitation in Core. Core assigns the Agent name, environment and permissions. Enter the one-time token at the CLI prompt, or add `--token-stdin` and redirect a protected input file. When Core uses private server trust, provision its CA file where the Agent account can read it.
+Create a managed Agent invitation in Core. Core assigns the Agent name, environments and permissions. Enter the one-time token at the CLI prompt, or add `--token-stdin` and redirect a protected input file. When Core uses private server trust, provision its CA file where the Agent account can read it.
 
 ```sh
 sudo alauda-agent enroll --core https://alauda.example.com
@@ -87,13 +87,18 @@ Uninstall stops and disables the unit and removes the executables. It retains th
 
 ## Enroll, authorize and observe
 
-1. In **Agents → Add agent**, select a name, environment and credential mode. Choose **Alauda Managed** when your deployment supports it. Generate the single-use token. The default and maximum lifetime are fifteen minutes.
-2. In **Enroll agent**, verify the advertised Core URL is reachable and trusted from the agent host. For Core using a private CA, provide the absolute path to the trusted public CA you already provisioned on that host. Copy the join command and run it using the installed Linux wrapper. Core marks enrollment accepted when it consumes the token, and connected after the agent daemon sends an authenticated heartbeat. An online agent can still have restricted execution readiness.
+1. In **Agents → Add agent**, enter the name, select each authorized environment, and choose an available authentication method. Managed certificates require an initialized agent CA. External certificates require a configured external client CA and the public client certificate. Legacy invitations use the existing bearer protocol. Core enforces the invitation lifetime.
+2. In **Connect your agent**, use the verified release installer and copy the join command. Core supplies the deployment's `agents.coreUrl`. The agent validates the HTTPS certificate against its operating-system trust store or the public CA file provisioned on the target host. For managed server TLS, the suggested file is `/etc/alauda-agent/core-ca.crt`. Uncheck the file option if the host already trusts the issuer. Client certificate authentication requires direct TLS or TLS passthrough. Core accepts the configured HTTPS base path as well as the standard machine route. An authenticating proxy must preserve end-to-end client key proof for certificate modes. The screen tracks token consumption and the first authenticated heartbeat separately.
 3. Save an instance Health Check for the desired registered IP. Set TCP and Network reachability, or TLS and Secure connectivity. Use the configuration, environment and service UUIDs from the registry. To avoid running the definition from Core while preparing it, first keep its Core-specific destination authorization closed. The v0.1 source selector assigns enabled, saved instance checks.
 4. In Security, create an explicit Allow rule for **Agent**, the exact destination IP, port, TCP/TLS protocol, environment and service. Configure the deployment CIDR ceiling and allowed port separately. Existing Core and wildcard Allow rules retain their previous reach. Wildcard Deny rules also restrict agents. An assignment itself grants no destination access.
 5. Install the policy below locally as root. Replace every placeholder. Generate a separate executor UUID locally, for example with `uuidgen`. Keep the parent directory and file root-owned and non-writable by the service. Replace the policy atomically. The executor UUID selects a local definition. Core authenticates the remote agent with a separate credential.
 6. Run `sudo alauda-agent policy validate`, `sudo alauda-agent policy show` and `sudo alauda-agent doctor`. At the next heartbeat the agent reports its policy and configuration digests. In the saved check editor select the compatible agent under **Execution source** and choose **Apply execution source**. **Test check** waits for that test's own job ID. Scheduled runs use the saved interval with a five-second minimum.
 7. Open the agent detail for connectivity, readiness, policy digest, assigned check, recent individual results and administrative audit. The compact journal retains the most recent 100 runs per agent, independently of administrative audit. Each observation records the agent, check, objective, receipt time and reported evidence. The view labels results older than a minute as stale. Agent observations do not overwrite Core or application health. A TCP success or an offline agent provides no proof of operational health.
+
+One identity can serve any explicitly assigned environment using the existing single check slot and host-installed definition. To switch checks, detach the previous assignment and install the target check's local policy. Core evaluates the target's own environment and service on assignment, lease and completion. **Edit agent** changes the environment list. Detach a check before removing its environment. Scoped administrators need access to every environment on a shared identity to inspect or manage it.
+
+Migration 042 copies each original environment into the new grants table. Existing credentials, certificate identities and history retain their identifiers. Stop older Core writers before running migration 042 and start every replica on the same build. A binary-only downgrade cannot enforce edited grants. Preserve a matching pre-upgrade database backup. Upgrade the Agent and executor before using a secondary environment. Older Agents continue to enforce their original single-environment binding.
+
 
 ```json
 {
@@ -141,14 +146,14 @@ Human administration is under `/api/v1/settings/agents`. The existing RBAC scope
 | Replace or revoke an invitation | POST /{id}/enrollment with action Replace or Revoke |
 | Edit the display name | PUT /{id} with name |
 | Disable, enable or permanently revoke identity or invitation | POST /{id}/disable, /{id}/enable, /{id}/revoke |
-| Permanently delete an agent from inventory | DELETE /{id} with confirmed, expectedCheck and acknowledgeAssignment |
+| Permanently delete an agent from inventory | DELETE /{id} with confirmed and expectedCheck |
 | Eligible sources for a saved check | GET /options/checks/{check} |
 | Assign or explicitly return to Core | PUT /{id}/assignment with checkId and expectedCheck |
 | Queue a test and follow the returned ID | POST /{id}/test, then GET /{id}/history |
 
 **Revocation.** Revoke in Agents to invalidate access at Core. A leased operation cannot be recalled retroactively. The daemon checks identity and policy during long runs, cancels on control failure, and enforces the local deadline independently. On confirmed revocation it discards the local credential. A temporary outage preserves identity. For immediate containment stop the unit and restrict egress independently of Core.
 
-**Deletion.** Delete agent requires verified HTTPS, a human credential with both `agents.manage` and `agents.revoke`, and access to the agent's environment. Delete invalidates credentials, pending invitations, sessions and leases, removes the agent from inventory and preserves the audit trail and recorded results. Assigned checks stay unavailable until a compatible replacement agent is explicitly selected in the saved check editor. A replacement waits for any outstanding cancelled lease to reach its deadline. Upgrade all Core replicas before using deletion. Core applies a migration for the optional display name. Existing installations retain their original enrollment names so older agents can continue renewing certificates after an administrator renames them in the console.
+**Deletion.** Delete agent requires verified HTTPS, a human credential with both `agents.manage` and `agents.revoke`, and access to the agent's environment. Delete invalidates credentials, pending invitations, sessions and leases, removes the agent from inventory and preserves the audit trail and recorded results. Core rejects deletion while a health check is assigned. Reassign or detach the check explicitly in the saved check editor. Older tombstones with assignments continue to reserve their checks until replacement is safe. Upgrade all Core replicas before using deletion. Core applies a migration for the optional display name. Existing installations retain their original enrollment names so older agents can continue renewing certificates after an administrator renames them in the console.
 
 **Inventory states.** Each agent contributes to one summary bucket. Revoked and Disabled take precedence, followed by Pending enrollment, Offline after a previously observed connection is lost, Online for connected and ready agents, and Restricted for the remaining agents requiring attention. Connectivity, certificate state and readiness are displayed independently in the table and details.
 
@@ -167,3 +172,16 @@ On pull requests and stable product tags, the Agent workflow builds, runs and sc
 The product tag workflow owns the release. It requires a protected, annotated `vX.Y.Z` tag referencing a commit reachable from `main` that matches `internal/buildinfo/VERSION`. Restrict who can create product tags, prevent tag updates and deletion, protect release workflow changes, and configure authorized reviewers for the `agent-release` environment, and enable GitHub attestations before publishing. After validated Core image publication, it attests both Agent archives, the three standalone scripts, the Agent and Core inventories, and `checksums.txt`. It verifies the new assets in a draft before marking the release public and checks the public downloads and runs the publicly downloaded installer with Cosign. The Core `latest` alias is promoted only after that verification.
 
 Production activation additionally requires accepted CI results, verified release artifacts, verified ingress and independent egress controls, a trusted OS account and review of the local definition. Container and operational backup restoration gates remain tracked separately in the production runbook.
+
+
+## Central runtime network eligibility
+
+Core may use runtime-managed eligible networks and its revisioned network
+policies for Agent preflight. A central managed range does not grant an Agent
+task: an applicable Agent TCP/TLS Allow, current environment membership and
+lease/policy revision are still required. A central public-hostname switch
+does not enable Agent hostname execution. The installed local executor policy,
+networks and capability restrictions remain operator-owned and cannot be
+expanded through Core. Stale or unavailable central authorization blocks new
+dispatch; an already-admitted operation remains bounded by its lease and timeout.
+See [network authorization](NETWORK_AUTHORIZATION.md).

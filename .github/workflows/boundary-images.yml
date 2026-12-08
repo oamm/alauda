@@ -1,6 +1,10 @@
 name: Validate runtime images
 on:
   workflow_call:
+    inputs:
+      release_candidate:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -12,12 +16,41 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Set release image identity
+        if: inputs.release_candidate && matrix.target == 'core'
+        id: identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          date=$(git show -s --format=%cI HEAD)
+          {
+            echo "version=${GITHUB_REF_NAME#v}"
+            echo "date=$date"
+            echo 'args<<END'
+            echo "BUILD_VERSION=${GITHUB_REF_NAME#v}"
+            echo "BUILD_COMMIT=$GITHUB_SHA"
+            echo "BUILD_DATE=$date"
+            echo 'BUILD_MODIFIED=false'
+            echo 'BUILD_TYPE=release'
+            echo 'END'
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
+        if: inputs.release_candidate && matrix.target == 'core'
+        id: meta
+        with:
+          images: ${{ github.repository }}
+          tags: type=ref,event=tag
+          flavor: latest=false
+          labels: |
+            org.opencontainers.image.created=${{ steps.identity.outputs.date }}
+            org.opencontainers.image.version=${{ steps.identity.outputs.version }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         id: build
         with:
           context: .
           target: ${{ matrix.target }}
           tags: local/alauda:${{ matrix.target }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ steps.identity.outputs.args }}
           load: true
           push: false
       - name: Check image identity and runtime user
@@ -92,6 +125,23 @@ jobs:
           output: candidate.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          overwrite: true
           name: verified-${{ matrix.target }}-inventory
           path: candidate.cdx.json
+          if-no-files-found: error
+      - name: Export the tested and scanned Core image
+        if: inputs.release_candidate && matrix.target == 'core'
+        env:
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+        run: |
+          docker save local/alauda:core -o "$RUNNER_TEMP/core.tar"
+          echo "$IMAGE_ID" > "$RUNNER_TEMP/core.id"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.release_candidate && matrix.target == 'core'
+        with:
+          name: verified-core-image
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/core.tar
+            ${{ runner.temp }}/core.id
           if-no-files-found: error

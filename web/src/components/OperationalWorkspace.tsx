@@ -44,6 +44,7 @@ import {
   ActivityList,
 } from "./ui/layout";
 import {
+  DialogFeedback,
   Dialog,
   DialogCancel,
   DialogBody,
@@ -648,9 +649,7 @@ function Incidents({
           </DialogHeader>
           <DialogBody className="grid gap-4">
             {error ? (
-              <p role="alert" className="text-[var(--danger-text)]">
-                {error}
-              </p>
+              <DialogFeedback title="Incident operation failed" message={error} />
             ) : null}
             <p className="m-0 text-sm text-[var(--text-muted)]">
               The original condition has not been verified as recovered.
@@ -980,9 +979,7 @@ function PolicyForm({
     >
       <DialogBody className="grid gap-4 sm:grid-cols-2">
         {error ? (
-          <p role="alert" className="text-[var(--danger-text)] sm:col-span-2">
-            {error}
-          </p>
+          <DialogFeedback title="Unable to save policy" message={error} />
         ) : null}
 
         <FormField label="Environment">
@@ -1092,9 +1089,7 @@ function ChannelForm({
     >
       <DialogBody className="grid gap-4 sm:grid-cols-2">
         {error ? (
-          <p role="alert" className="text-[var(--danger-text)] sm:col-span-2">
-            {error}
-          </p>
+          <DialogFeedback title="Unable to save channel" message={error} />
         ) : null}
 
         <FormField label="Type">

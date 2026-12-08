@@ -257,6 +257,22 @@ func TestManagedAgentCertificateLifecycle(t *testing.T) {
 	f.machine(t, 401, replacement, "auth/token", "", 0, nil, nil)
 }
 
+func TestDeletedManagedAgentCannotReconnect(t *testing.T) {
+	f := newCertificateFixture(t, config.AgentCertificatesConfig{Managed: true}, fixtureCustodyKey)
+	f.initialize(t)
+	i := f.inviteManaged(t)
+	csr, key := fixtureCSR(t, pkix.Name{})
+	var active agentwire.CertificateIdentity
+	f.machine(t, 201, f.server.Client(), "certificates/enroll", i.EnrollmentToken, 0, fixtureEnrollment(csr), &active)
+	client := fixtureClient(t, f.server, active.Certificate, key)
+	var session agentwire.Session
+	f.machine(t, 200, client, "auth/token", "", 0, nil, &session)
+	f.want(t, 204, "DELETE", agentsAPI+"/"+i.ID, f.token, 0, agentDeletionInput{Confirmed: true, ExpectedCheck: new(string)}, nil)
+	f.machine(t, 410, client, "auth/token", "", 0, nil, nil)
+	f.machine(t, 410, client, "heartbeat", session.Token, 1, agentwire.Beat{}, nil)
+	f.machine(t, 401, f.server.Client(), "certificates/enroll", i.EnrollmentToken, 0, fixtureEnrollment(csr), nil)
+}
+
 func TestManagedEnrollmentRejectionsAndCARecovery(t *testing.T) {
 	f := newCertificateFixture(t, config.AgentCertificatesConfig{Managed: true}, fixtureCustodyKey)
 	f.initialize(t)
@@ -406,7 +422,7 @@ func TestAgentCAUnavailableWithoutCustody(t *testing.T) {
 func TestAgentCertificateAuthorityPersistsAcrossDatabaseReopen(t *testing.T) {
 	t.Setenv("ALAUDA_AGENT_CA_KEY", fixtureCustodyKey)
 	t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", "")
-	path := filepath.Join(t.TempDir(), "agent-identity.db")
+	path := fixtureDatabasePath(t)
 	cfg := config.AgentCertificatesConfig{Managed: true}
 	db, err := storage.NewDatabase(t.Context(), path)
 	if err != nil {
