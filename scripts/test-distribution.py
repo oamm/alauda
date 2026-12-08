@@ -89,7 +89,9 @@ agents:
                        "-e", "POSTGRES_USER=fixture", "-e", "POSTGRES_DB=fixture",
                        "postgres:16-alpine", env=child_env)
                 containers.append(pg)
-                wait_for(lambda: subprocess.run(["docker", "exec", pg, "pg_isready", "-U", "fixture"],
+                # The image's temporary initialization server accepts Unix sockets
+                # before the final TCP server starts. Core connects over TCP.
+                wait_for(lambda: subprocess.run(["docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "fixture", "-d", "fixture"],
                          capture_output=True, timeout=5).returncode == 0, "PostgreSQL")
                 child_env["ALAUDA_DATABASE_URL"] = (
                     f"postgres://fixture:{child_env['POSTGRES_PASSWORD']}@{pg}:5432/fixture?sslmode=disable")
