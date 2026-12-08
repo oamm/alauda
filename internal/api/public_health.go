@@ -86,7 +86,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicStorageError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"check": parts[4], "instance": parts[2], "success": result.Success, "timestamp": result.Timestamp.AsTime().UTC().Format(time.RFC3339Nano), "healthState": state, "evidence": healthsvc.ResultEvidence(result)})
+		writeJSON(w, 200, map[string]any{"check": parts[4], "instance": parts[2], "success": result.Success, "timestamp": result.Timestamp.AsTime().UTC().Format(time.RFC3339Nano), "healthState": state, "evidence": healthsvc.ResultEvidence(result), "policy": visiblePolicy(r.Context(), result)})
 		return
 	}
 	if r.Method == http.MethodPost {

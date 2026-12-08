@@ -66,6 +66,7 @@ func newRootCommand() *cobra.Command {
 		newNotificationChannelCommand(),
 		newAuthCommand(),
 		newAuditCommand(),
+		newSecurityCommand(),
 	)
 	for _, name := range []string{"environment", "service", "deployment", "instance", "endpoint"} {
 		for _, cmd := range rootCmd.Commands() {

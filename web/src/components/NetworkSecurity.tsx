@@ -1,3 +1,5 @@
+import { DateTimePicker } from "./ui/date-time";
+import { parseDateTime } from "@internationalized/date";
 import { AdministrationLayout, administrationRoute, navigateAdministration, replaceAdministrationSearch, useAdministrationLocation } from "./AdministrationLayout";
 import { createContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -19,13 +21,14 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import * as Popover from "@radix-ui/react-popover";
-import { restRequest, type Environment, type Service } from "../api";
+import { queryHealthChecks, type HealthCheckRecord, restRequest, type Environment, type Service } from "../api";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
 import { ManagedNetworksDialog } from "./ManagedNetworksDialog";
 import { defaultPolicyLabel, DefaultNetworkPolicyDialog, DeploymentNetworkDialog, EffectiveNetworkConfiguration, type NetworkConfiguration } from "./NetworkPolicyConfiguration";
 import "./network-security.css";
 import {
+  ScrollArea,
   DialogFeedback,
   ActionMenu,
   Alert,
@@ -100,6 +103,14 @@ type Rule = {
   updatedAtUtc?: string;
 };
 export type Decision = {
+  staticPolicyMatch?: string;
+  effectiveAuthorization?: string;
+  pendingRuntimeValidations?: string[];
+  ruleDiagnostics?: { ruleId: string; ruleName: string; action: string; origin: string; matched: boolean; attributes: { attribute: string; status: string; expected: string; requested: string }[] }[];
+  environmentId?: string;
+  serviceId?: string;
+  evaluationPhase?: string;
+  recommendedResolution?: string;
   destination: Connection;
   decision: string;
   reasonCode: string;
@@ -251,24 +262,12 @@ type EvaluationActions = {
 };
 
 function EvaluationRecommendation({ result, input, actions }: { result: Decision; input: Connection; actions?: EvaluationActions }) {
-  const provider = input.protocol === providerProtocol;
-  if (result.decision === "Allowed") return <p>{provider ? "Test the configured provider connection to verify HTTPS and authentication." : "Run the relevant health check to verify connectivity."} {result.executionSource === "Agent" && "The assigned agent and its installed executor still apply their own restrictions."}</p>;
-  if (result.decision === "Indeterminate") return <p>{provider ? "Review the hostname, then test the configured provider." : "Review the hostname, then run the relevant health check."} Core checks the resolved addresses and the connected peer at execution time.</p>;
-  if (["ManagedNetworkDenied", "PublicHostnameAuthorizationDisabled"].includes(result.reasonCode)) return <div><p>{result.message}</p>{actions?.networks && <Button size="sm" onClick={actions.networks}>Manage networks</Button>}</div>;
-  if (result.policyOrigin === "Deployment") return <div>
-    <p>Ask the deployment administrator to review <code>{result.setting || "health.allowedNetworks"}</code>. Managed rules cannot expand this boundary.</p>
-    {actions?.deployment && <Button size="sm" onClick={actions.deployment}>View deployment configuration</Button>}
+  return <div>{result.recommendedResolution && result.recommendedResolution !== result.message && <p>{result.recommendedResolution}</p>}
+    {result.policyOrigin === "Deployment" && actions?.deployment && <Button size="sm" onClick={actions.deployment}>View deployment configuration</Button>}
+    {["ManagedNetworkDenied", "PublicHostnameAuthorizationDisabled"].includes(result.reasonCode) && actions?.networks && <Button size="sm" onClick={actions.networks}>Manage networks</Button>}
+    {result.reasonCode === "ExplicitDenyRule" && result.matchedRuleId && actions?.rule && <Button size="sm" onClick={() => actions.rule?.(result.matchedRuleId!)}>View matching rule</Button>}
+    {result.reasonCode === "NoMatchingAllowRule" && actions?.create && <Button size="sm" onClick={() => actions.create?.({...input, host:result.destination.host})}>Create Allow rule</Button>}
   </div>;
-  if (result.matchedRuleId === "system:protected") return <p>This destination is protected by the system. Review the registered destination and use its supported service endpoint.</p>;
-  if (result.reasonCode === "NoMatchingAllowRule") return <div>
-    <p>No applicable authorization covers this connection. Review the connection purpose, environment and execution source before creating a scoped rule.</p>
-    {actions?.create && <Button size="sm" onClick={() => actions.create?.({ ...input, host: result.destination.host })}>Create Allow rule</Button>}
-  </div>;
-  if (result.reasonCode === "ExplicitDenyRule" && result.matchedRuleId) return <div>
-    <p>Review the scope and purpose of the matching Deny rule.</p>
-    {actions?.rule && <Button size="sm" onClick={() => actions.rule?.(result.matchedRuleId!)}>View matching rule</Button>}
-  </div>;
-  return <p>Review the destination configuration and technical details before making any changes.</p>;
 }
 
 export function PolicyEvaluator({
@@ -293,11 +292,13 @@ export function PolicyEvaluator({
   useEffect(() => () => pending.current?.abort(), []);
   const matching = answer?.input === input ? answer : undefined;
   function set<K extends keyof Connection>(key: K, value: Connection[K]) {
+    selection.current++;
     pending.current?.abort();
     pending.current = undefined;
     setWorking(false);
     setInput((current) => ({
       ...current, [key]: value,
+      ...(key === "protocol" && value === "dns" ? {port:0,executionSource:"Core"} : {}),
       ...(key === "protocol" && value === providerProtocol
         ? { serviceId: "", executionSource: "Core" }
         : {}),
@@ -326,6 +327,40 @@ export function PolicyEvaluator({
       }
     }
   }
+  const [checks, setChecks] = useState<HealthCheckRecord[]>([]);
+  const [checkError, setCheckError] = useState("");
+  const selection = useRef(0);
+  useEffect(() => {
+    selection.current++;
+    setChecks([]); setCheckError("");
+    if (!input.serviceId || input.serviceId === "*" || input.protocol === providerProtocol) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({serviceId: input.serviceId, pageSize: "100"});
+    if (input.environmentId && input.environmentId !== "*") query.set("environmentId", input.environmentId);
+    const requestRevision = selection.current;
+    queryHealthChecks(query, controller.signal).then(value => {
+      if (!controller.signal.aborted) {
+        setChecks(value.items);
+        if (requestRevision === selection.current && value.total === 1 && value.items.length === 1) void selectCheck(value.items[0].id, value.items[0]);
+      }
+    }, () => { if (!controller.signal.aborted) setCheckError("Saved health check settings could not be loaded. Configure the connection explicitly."); });
+    return () => controller.abort();
+  }, [input.serviceId, input.environmentId]);
+  async function selectCheck(id: string, savedRecord?: HealthCheckRecord) {
+    const record = savedRecord || checks.find(check => check.id === id);
+    if (!record) return;
+    const revision = ++selection.current;
+    try {
+      const result = await send<Decision>(networkURL + "/evaluate", "POST", {healthCheckId: record.id});
+      if (revision !== selection.current) return;
+      pending.current?.abort(); pending.current = undefined; setWorking(false);
+      if (!result.environmentId || !result.serviceId || !result.executionSource) throw new Error("Saved context unavailable");
+      const configured = connectionFields({...result.destination, environmentId: result.environmentId, serviceId: result.serviceId, executionSource: result.executionSource});
+      setInput(configured);
+      setAnswer({input: configured, result});
+      setCheckError("");
+    } catch { if (revision === selection.current) setCheckError("Execution settings are unavailable or unsupported. Configure the connection explicitly."); }
+  }
   const result = matching?.result;
   return (
     <div className="admin-evaluator">
@@ -341,11 +376,13 @@ export function PolicyEvaluator({
             set={(value) =>
               set(
                 "protocol",
-                value === "Secret provider" ? providerProtocol : "https",
+                value === "Secret provider" ? providerProtocol : (input.protocol === providerProtocol ? "" : input.protocol),
               )
             }
           />
 
+          {checks.length > 0 && <Choice label="Saved health check" value="" choices={checks.map(check => ({value: check.id, label: `${check.name} / ${check.instance} / ${check.environment}`}))} placeholder="Load execution settings" set={(id) => { void selectCheck(id); }} />}
+          {checkError && <small role="status">{checkError}</small>}
           <Field
             label="Destination"
             value={input.host}
@@ -353,17 +390,17 @@ export function PolicyEvaluator({
             required
           />
           <div className="admin-form-row">
-            <Field
+            {input.protocol === "dns" ? <FormField label="Port"><Input value="System resolver / no socket" readOnly /></FormField> : <Field
               label="Port"
               value={input.port || ""}
               set={(value) => set("port", Number(value))}
               type="number"
               required
-            />
+            />}
             <Choice
               label="Protocol"
               value={input.protocol}
-              choices={protocolOptions(input.protocol)}
+              choices={[...protocolOptions(input.protocol),{value:"dns",label:"DNS question"}]}
               set={(value) => set("protocol", value)}
               placeholder="Select protocol"
               required
@@ -406,7 +443,7 @@ export function PolicyEvaluator({
           </small>
         </form>
       </section>
-      <section className="admin-stack" aria-live="polite">
+      <ScrollArea className="network-evaluation-scroll" viewportClassName="admin-stack" aria-live="polite" tabIndex={0} aria-label="Evaluation result">
         <h3>Evaluation result</h3>
         {matching?.error && (
           <DialogFeedback
@@ -424,7 +461,11 @@ export function PolicyEvaluator({
         )}
         {result ? (
           <>
-            <State value={result.decision} />
+            <DetailsList items={[
+              ["Static policy match", result.staticPolicyMatch || "Not matched"],
+              ["Runtime authorization", result.effectiveAuthorization || result.decision],
+              ["Connectivity", "Not tested"],
+            ]} />
             <p>{result.message}</p>
             <DetailsList
               items={[
@@ -432,9 +473,18 @@ export function PolicyEvaluator({
                 [result.candidateRuleId && !result.matchedRuleId ? "Candidate rule" : "Matching rule", result.matchedRuleName || result.candidateRuleName || "None"],
                 ["Policy version", result.policyVersion],
                 ["Execution source", result.executionSource],
-                ["Network connectivity", "Not tested"],
               ]}
             />
+            <section className="network-recommendation">
+              <h4>Recommended resolution</h4>
+              <EvaluationRecommendation input={input} result={result} actions={actions} />
+            </section>
+            {result.ruleDiagnostics?.map((rule) => <details key={rule.ruleId} open={!rule.matched}>
+              <summary>{rule.matched ? "Static matching rule" : "Candidate rule"}: {rule.ruleName} / {rule.action}</summary>
+              <DetailsList items={rule.attributes.map((attribute) => [attribute.attribute, `${attribute.status} / Expected: ${attribute.expected} / Requested: ${attribute.requested}`])} />
+              {!rule.matched && <p>Review mismatched attributes. This candidate does not authorize the connection.</p>}
+            </details>)}
+            {!!result.pendingRuntimeValidations?.length && <details><summary>Pending runtime validations</summary><ul>{result.pendingRuntimeValidations.map((item) => <li key={item}>{item}</li>)}</ul></details>}
             {result.trace?.length ? (
               <section aria-label="Policy evaluation trace">
                 <h4>Policy evaluation trace</h4>
@@ -442,16 +492,13 @@ export function PolicyEvaluator({
                   {result.trace.map((stage) => (
                     <li key={stage.layer}>
                     <div><strong>{stage.layer}</strong><State value={stage.status} /></div>
-                    <p className="admin-secondary">{[stage.message, stage.origin, stage.matchingRule].filter(Boolean).join(" · ")}</p>
+                    <details><summary>Details</summary><p className="admin-secondary">{[stage.message, stage.origin, stage.matchingRule].filter(Boolean).join(" · ")}</p></details>
                   </li>
                   ))}
                 </ol>
               </section>
             ) : null}
-            <section className="network-recommendation">
-              <h4>Recommended resolution</h4>
-              <EvaluationRecommendation input={input} result={result} actions={actions} />
-            </section>
+
             <details>
               <summary>Technical details</summary>
               <DetailsList items={[["Reason code", <code>{result.reasonCode}</code>], ["Setting", result.setting]]} />
@@ -464,7 +511,7 @@ export function PolicyEvaluator({
               : "Evaluate a destination to see its effective policy."}
           </p>
         )}
-      </section>
+      </ScrollArea>
     </div>
   );
 }
@@ -515,16 +562,8 @@ export function NetworkRuleDialog({
     justification: "",
     id: mode === "duplicate" ? undefined : initial.id,
   }));
-  const [expiry, setExpiry] = useState(() =>
-    rule.expiresAtUtc
-      ? new Date(
-          Date.parse(rule.expiresAtUtc) -
-            new Date(rule.expiresAtUtc).getTimezoneOffset() * 60000,
-        )
-          .toISOString()
-          .slice(0, 16)
-      : "",
-  );
+  // Use explicit UTC wall time: restoration and serialization never depend on browser timezone/DST.
+  const [expiry, setExpiry] = useState(() => rule.expiresAtUtc ? parseDateTime(new Date(rule.expiresAtUtc).toISOString().slice(0, 23)) : null);
   const [scope, setScope] = useState(() =>
     rule.serviceId && rule.serviceId !== "*"
       ? "Service"
@@ -661,7 +700,7 @@ export function NetworkRuleDialog({
   const proposed = JSON.stringify({
     ...rule,
     justification: rule.justification || "Preview",
-    expiresAtUtc: undefined,
+    expiresAtUtc: expiry ? new Date(expiry.toString() + "Z").toISOString() : undefined,
   });
   useEffect(() => {
     if (
@@ -737,7 +776,7 @@ export function NetworkRuleDialog({
           : networkURL + "/" + encodeURIComponent(rule.id!);
       const value = await send<Rule>(path, method, {
         ...rule,
-        expiresAtUtc: expiry ? new Date(expiry).toISOString() : undefined,
+        expiresAtUtc: expiry ? new Date(expiry.toString() + "Z").toISOString() : undefined,
       });
       onSaved(value);
     } catch (error) {
@@ -752,9 +791,9 @@ export function NetworkRuleDialog({
   ];
   const services = [all("All services"), ...scopes.services(catalog.services)];
   const sources = [
-    ...core,
+    { value: "Core", label: "Core health checks" },
     ...(["tcp", "tls"].includes(rule.protocol) ? options("Agent") : []),
-    all(rule.action === "Allow" ? "Core health checks" : "Core and Agents"),
+    ...(rule.action === "Deny" ? [all("Core and Agents")] : rule.executionSource === "*" ? [all("Legacy Core wildcard (no public hostname grant)")] : []),
   ];
   const ruleProtocols = [
     ...protocolOptions(rule.protocol),
@@ -1059,26 +1098,22 @@ export function NetworkRuleDialog({
                           error={validation["Execution source"]}
                         />
                       )}
-                      <Field
-                        label="Expiration"
-                        value={expiry}
-                        set={(v) => {
-                          setExpiry(v);
-                          setDirty(true);
-                        }}
-                        type="datetime-local"
-                        error={validation.Expiration}
-                      />
+                      <div className="network-expiration">
+                        <DateTimePicker label="Expiration (UTC)" value={expiry} onChange={(value) => { setExpiry(value); setDirty(true); }} validationBehavior="native" />
+                        <div className="network-expiration-actions"><small className="admin-secondary">{expiry ? "UTC" : "No expiration / UTC"}</small>
+                        {expiry && <Button type="button" size="sm" onClick={() => { setExpiry(null); setDirty(true); }}>Clear expiration</Button>}</div>
+                      </div>
                       <div className="network-rule-wide">{justification}</div>
                     </div>
                   </section>
                 </div>
+                <ScrollArea className="network-preview-scroll">
                 <aside
                   className="network-rule-preview"
                   aria-label="Policy preview"
                 >
                   <h3>Policy preview</h3>
-                  <p className="admin-secondary">Proposed configuration</p>
+                  <p className="admin-secondary">Proposed rule only. Effective authorization still requires mandatory runtime validation.</p>
                   <State
                     value={previewReady ? rule.action : "Not configured"}
                   />
@@ -1120,9 +1155,10 @@ export function NetworkRuleDialog({
                         "Executor",
                         valueLabel(rule.executionSource, sources, "Required"),
                       ],
-                      ["Expiration", expiry ? date(expiry) : "No expiration"],
+                      ["Expiration", expiry ? expiry.toString().replace("T", " ") + " UTC" : "No expiration"],
                     ]}
                   />
+                  {rule.executionSource === "*" && rule.action === "Allow" && <p>Legacy Core wildcard cannot grant public hostname eligibility. Select explicit Core health checks for an exact public hostname grant.</p>}
                   <h4>Connection scope</h4>
                   <div
                     className="network-rule-flow"
@@ -1189,6 +1225,7 @@ export function NetworkRuleDialog({
                       </Alert>
                     )}
                 </aside>
+                </ScrollArea>
               </div>
             </DialogBody>
           )}

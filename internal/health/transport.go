@@ -1,6 +1,7 @@
 package health
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -146,4 +147,53 @@ func (x execution) tlsConfig() *tls.Config {
 		}
 	}
 	return cfg
+}
+
+// transportDenial is shared by saved-check diagnostics and execution. Network
+// permission never replaces the independent deployment transport floor.
+func (e *Executor) transportDenial(t Target) *NetworkDecision {
+	p, _ := providerFor(t.Check.GetType())
+	config := effectiveConfiguration(p, t.Check.GetMetadata())
+	denied := func(setting string, err error) *NetworkDecision {
+		return &NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Phase: "Runtime", Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: setting}, Message: err.Error()}
+	}
+	if effectiveTLSMode(p, config) == TLSDisabled && config[ObjectiveKey] == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" {
+		if err := e.ValidateCleartextCredentialTarget(t); err != nil {
+			return denied("health.cleartextCredentialGrants", err)
+		}
+	}
+	if err := e.ValidateTransport(t.Check.GetType(), config); err != nil {
+		return denied("health.minimumTLSMode", err)
+	}
+	return nil
+}
+
+// ExplainHealthPolicy consumes only trusted saved/installed check settings. It
+// never obtains runtime evidence or credentials and cannot authorize execution.
+func (e *Executor) ExplainHealthPolicy(ctx context.Context, t Target) (NetworkDecision, error) {
+	scope, err := HealthConnectionScope(t)
+	if err != nil {
+		return NetworkDecision{}, err
+	}
+	if denied := e.transportDenial(t); denied != nil {
+		snapshot, err := e.snapshot(ctx)
+		if err != nil {
+			return NetworkDecision{}, ErrNetworkPolicyUnavailable
+		}
+		denied.Version, denied.Phase = snapshot.Version, "Static"
+		denied.Destination, denied.EnvironmentID, denied.ServiceID, denied.Source = scope.DiagnosticTarget, scope.EnvironmentID, scope.ServiceID, scope.Source
+		denied.Connectivity, denied.StaticMatch = "NotTested", "Not reached"
+		denied.Trace = []PolicyStage{{Layer: "Transport security requirements", Status: "Denied", Origin: "Deployment", Message: denied.Message}}
+		for _, stage := range newPolicyTrace() {
+			stage.Message = "The deployment transport restriction stops evaluation before network authorization."
+			denied.Trace = append(denied.Trace, stage)
+		}
+		denied.Resolution = networkResolution(*denied)
+		return *denied, nil
+	}
+	result, err := e.ExplainPolicy(ctx, scope)
+	if err == nil {
+		result.Trace = append([]PolicyStage{{Layer: "Transport security requirements", Status: "Passed", Origin: "Deployment", Message: "Saved transport settings satisfy the deployment floor; runtime TLS identity remains independently validated."}}, result.Trace...)
+	}
+	return result, err
 }

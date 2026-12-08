@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"net/http"
 
 	"github.com/company/service-registry/internal/health"
@@ -10,15 +11,16 @@ import (
 )
 
 type publicHealthResult struct {
-	Evidence   *health.Evidence `json:"evidence,omitempty"`
-	Check      string           `json:"check"`
-	Instance   string           `json:"instance"`
-	Endpoint   string           `json:"endpoint"`
-	Timestamp  string           `json:"timestamp"`
-	Success    bool             `json:"success"`
-	LatencyMS  int32            `json:"latencyMs"`
-	StatusCode int32            `json:"statusCode"`
-	ErrorType  string           `json:"errorType"`
+	Policy     *health.DiagnosticPolicy `json:"policy,omitempty"`
+	Evidence   *health.Evidence         `json:"evidence,omitempty"`
+	Check      string                   `json:"check"`
+	Instance   string                   `json:"instance"`
+	Endpoint   string                   `json:"endpoint"`
+	Timestamp  string                   `json:"timestamp"`
+	Success    bool                     `json:"success"`
+	LatencyMS  int32                    `json:"latencyMs"`
+	StatusCode int32                    `json:"statusCode"`
+	ErrorType  string                   `json:"errorType"`
 }
 
 func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request, key string) {
@@ -78,6 +80,7 @@ func (a *publicContractAPI) healthResults(w http.ResponseWriter, r *http.Request
 		var metadata map[string]string
 		if json.Unmarshal([]byte(rawMetadata), &metadata) == nil {
 			item.Evidence = health.EvidenceFromMetadata(metadata)
+			item.Policy = visiblePolicy(r.Context(), &v1.HealthResult{Metadata: metadata})
 		}
 		items = append(items, item)
 	}

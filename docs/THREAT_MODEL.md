@@ -163,3 +163,36 @@ destination conflicts, stale review/execution, concurrent deletion, transaction/
 rollback and history isolation. SQLite and an isolated PostgreSQL cluster exercise
 reassignment. Operators still own deployment configuration and external executor
 limits; removing an environment never provisions or moves infrastructure.
+
+### Offline network diagnostics refinement
+
+Diagnostics reuse the execution snapshot and matching predicates; they are not
+an authorization engine. Global administrator admission protects rule metadata.
+Only fixed scope/target fields are returned, never check metadata or credentials.
+The legacy source wildcard still cannot activate public hostname eligibility;
+the editor now labels that limitation and offers explicit Core. No persisted
+wildcard is silently expanded. Negative tests cover mismatched protocol/scopes,
+expired/disabled grants, wildcard source, protected answers and unchanged ceilings.
+A live deployment's mode, public-hostname switch, ceiling and DNS remain uncertain
+until observed from that deployment. Static matches cannot establish connectivity.
+
+### Consolidation findings and residual uncertainty
+
+The reviewed runtime paths already shared the destination evaluator and pinned
+socket verifier. Duplication around them risked drift: static rule explanations
+repeated scope predicates; Web saved-check selection repeated protocol/assignment
+mapping; Core/provider/credential guards repeated all-address admission loops.
+These now delegate to existing health-domain functions. A saved-check selector
+cannot be combined with forged context overrides. Its read-only explanation is
+not an execution ticket. Missing evidence, failed snapshot reads and stale local
+revisions retain restrictive behavior. No credential binding or TLS floor is
+replaced by a network grant.
+
+Shared JSON vectors compare domain static/preflight/runtime decisions with real
+API/CLI output. Actual Core and installed-executor transports compare evidence
+and revision under identical local ceilings, including mixed DNS and peer
+substitution. Existing Agent lease, revocation, concurrent update and credential
+negative tests remain separate proof of independent boundaries. Source/AST
+ownership tests supplement, and do not replace, behavioral tests. OS egress,
+production provider credentials and actual Linux daemon deployment require
+separate deployment evidence; an offline policy match cannot establish them.

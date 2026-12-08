@@ -58,7 +58,8 @@ func secretProviderScope(p secrets.Provider, origin *url.URL) ConnectionScope {
 	if origin.Port() != "" {
 		port, _ = strconv.Atoi(origin.Port())
 	}
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.NetworkEnvironment(), Source: "Core", deploymentProvider: p.Profile != secrets.RuntimeProfileID}
+	host, _ := normalizeHost(origin.Hostname())
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.NetworkEnvironment(), Source: "Core", deploymentProvider: p.Profile != secrets.RuntimeProfileID}
 }
 
 // CheckProviderPolicy validates the known destination without resolving DNS or dialing.
@@ -118,7 +119,7 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		}
 		ips := []netip.Addr{ip}
 		if !ip.IsValid() {
-			ips, err = e.resolver.LookupNetIP(ctx, "ip", host+".")
+			ips, err = e.resolver.LookupNetIP(ctx, "ip", scope.Host+".")
 			if err != nil || len(ips) == 0 {
 				secrets.MarkConnectionStage(ctx, secrets.TestDNS, "Failed")
 				return nil, secrets.Code("SecretProviderUnavailable")
@@ -135,13 +136,11 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 				secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 				return secrets.Code("SecretBindingDenied")
 			}
-			for _, a := range ips {
-				decision := e.evaluate(scope, a, snap, now)
-				if decision.Decision != "Allowed" {
-					markProviderDenial(ctx, decision, a)
-					secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
-					return secrets.Code("SecretBindingDenied")
-				}
+			decision := e.evaluateAddresses(scope, ips, snap, now)
+			if decision.Decision != "Allowed" {
+				markProviderDenial(ctx, decision)
+				secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
+				return secrets.Code("SecretBindingDenied")
 			}
 			if err := secrets.Revalidate(ctx); err != nil {
 				secrets.MarkConnectionStage(ctx, secrets.TestScope, "Blocked")
@@ -175,7 +174,7 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 func markProviderDenial(ctx context.Context, d NetworkDecision, resolved ...netip.Addr) {
-	ip := ""
+	ip := d.ResolvedAddress
 	if len(resolved) > 0 && resolved[0].IsValid() {
 		ip = resolved[0].Unmap().String()
 	}
@@ -404,10 +403,10 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		if err != nil {
 			return authorizedReferences{}, secrets.Code("SecretBindingDenied")
 		}
-		for _, ip := range candidates {
-			if e.evaluate(scope, ip, snap, time.Now()).Decision != "Allowed" {
-				return authorizedReferences{}, secrets.Code("SecretBindingDenied")
-			}
+		decision := e.evaluateAddresses(scope, candidates, snap, time.Now())
+		if decision.Decision != "Allowed" {
+			x.diag.Policy = &decision.DiagnosticPolicy
+			return authorizedReferences{}, secrets.Code("SecretBindingDenied")
 		}
 		return r.entries(ctx, original, b)
 	}

@@ -52,6 +52,7 @@ type DiagnosticSource struct {
 }
 
 type DiagnosticPolicy struct {
+	Phase           string `json:"evaluationPhase,omitempty"`
 	Origin          string `json:"policyOrigin,omitempty"`
 	Version         string `json:"policyVersion,omitempty"`
 	MatchedRuleID   string `json:"matchedRuleId,omitempty"`

@@ -82,3 +82,15 @@ The former identifier-only DeleteEnvironment RPC cannot express confirmation or
 a reviewed dependency revision and now returns failed_precondition. The existing
 CLI uses the reviewed REST lifecycle with --preview, --destination-id, --revision
 and --confirm-name. Ordinary registry/discovery SDK routes are unchanged.
+
+## Existing outbound engine consolidation
+
+Retain `health.Executor` as the only application destination-policy engine.
+Share its rule predicates, health scope derivation and finite address-evidence
+validation instead of introducing policy interfaces for each consumer. Preserve
+recipient pins, inbound admission, secret bindings and Agent-local ceilings as
+independent boundaries. The CLI transports requests to the authenticated API;
+saved-check evaluation resolves authoritative attributes on the server. No
+schema migration or permission expansion is required. Legacy response rendering,
+legacy network deployment mode and fixed-operation adapters remain compatibility
+adapters, not second authorization engines.

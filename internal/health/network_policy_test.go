@@ -70,10 +70,10 @@ func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
 					explanation.Connectivity != "NotTested" || resolver.calls != 0 || decision.DiagnosticPolicy != explanation.DiagnosticPolicy {
 					t.Fatalf("explanation=%+v shared decision=%+v err=%v", explanation, decision, err)
 				}
-				if explanation.Trace[test.stage].Status != test.status {
+				if policyStageByLayer(explanation.Trace, newPolicyTrace()[test.stage].Layer).Status != test.status {
 					t.Fatalf("trace misrepresents the reached stage: %+v", explanation.Trace)
 				}
-				if test.stage == traceDeployment && test.status == "Denied" && explanation.Trace[traceAllow].Status != "Not reached" {
+				if test.stage == traceDeployment && test.status == "Denied" && policyStageByLayer(explanation.Trace, newPolicyTrace()[traceAllow].Layer).Status != "Not reached" {
 					t.Fatal("a possible Allow was evaluated after deployment denial")
 				}
 			})
@@ -226,4 +226,13 @@ func TestManagedRulesWithinDeploymentBoundary(t *testing.T) {
 	if err != nil || got.Decision != "Denied" {
 		t.Fatalf("unlisted port: %+v %v", got, err)
 	}
+}
+
+func policyStageByLayer(trace []PolicyStage, layer string) PolicyStage {
+	for _, stage := range trace {
+		if stage.Layer == layer {
+			return stage
+		}
+	}
+	return PolicyStage{}
 }

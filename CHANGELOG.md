@@ -1,5 +1,16 @@
 # Alauda changelog
 
+## [0.15.0](docs/releases/v0.15.0.md) (2026-12-08)
+
+- Consolidate outbound scope derivation, rule predicates, transport-floor diagnostics and complete DNS-address validation through the existing health executor; preserve independent identity, credential, deployment and executor boundaries.
+- Derive saved Health Check evaluation context on the server. Keep Redis over TLS as Redis and report protocol, port and scope mismatches with candidate-rule diagnostics.
+- Separate static matching, pending runtime authorization and untested connectivity; share stable reasons, policy revisions and recommended resolutions across API, CLI and Web diagnostics.
+- Add authenticated, read-only `alauda security network-policies configuration`, `list` and `evaluate` commands that delegate to the existing API.
+- Refine the two-column evaluator and editor with independent result scrolling, compact controls, stale-result handling and an optional accessible UTC DateTime Picker.
+- Add shared authorization vectors, differential matching tests, Core/local executor conformance, Linux Agent coverage, architecture delegation checks and production-image distribution validation.
+
+No new database migration or authorization subsystem. Existing hostname rules are not silently broadened: review legacy wildcard execution sources explicitly. Exact hostname eligibility still requires mandatory runtime validation. Local deployment builds are identified as local; public publication and Agent packages use the existing protected release workflow. Live Redis credential validity is not established by the isolated regressions.
+
 ## [0.14.0](docs/releases/v0.14.0.md) (2026-12-08)
 
 - Consolidate protocol-independent Secret Group choices and explicit Redis credential mappings; preserve the shared authenticated AUTH/PING/PONG executor.

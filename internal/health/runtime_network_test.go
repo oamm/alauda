@@ -2,9 +2,18 @@ package health
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -147,7 +156,7 @@ func TestRuntimeAgentEligibilityKeepsIndependentLocalLimits(t *testing.T) {
 	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}})
 	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: rule.Destination, Port: 443, Protocol: "tcp"}, EnvironmentID: "dev", ServiceID: "service", Source: "Agent"}
 	d, err := e.ExplainPolicy(t.Context(), scope)
-	if err != nil || d.Decision != "Allowed" || d.Trace[traceLocal].Status != "Indeterminate" {
+	if err != nil || d.Decision != "Allowed" || policyStageByLayer(d.Trace, newPolicyTrace()[traceLocal].Layer).Status != "Indeterminate" {
 		t.Fatalf("central preflight incorrectly proves local authorization: %+v %v", d, err)
 	}
 	local := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{rules: []NetworkRule{rule}}, Networks: []string{"10.0.0.0/24"}, BoundaryOnly: true})
@@ -202,5 +211,111 @@ func TestPreviewUsesEffectiveRuntimeBoundary(t *testing.T) {
 		if found != enabled {
 			t.Fatalf("hostname preview mismatch: %v", warnings)
 		}
+	}
+}
+
+func TestRedisHostnameDiagnosticsAndRuntimeEligibility(t *testing.T) {
+	rule := NetworkRule{ID: "redis", Name: "redis", Origin: "Custom", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: All, ServiceID: "redis-service", Source: "Core", Enabled: true}
+	for _, tc := range []struct {
+		name, attribute string
+		change          func(*NetworkRule)
+		protocol        string
+		matched         bool
+	}{
+		{name: "exact Redis", protocol: "redis", matched: true},
+		{name: "HTTPS mismatch", protocol: "https", attribute: "Protocol"},
+		{name: "port", protocol: "redis", attribute: "Port", change: func(r *NetworkRule) { r.Ports = "6380" }},
+		{name: "service", protocol: "redis", attribute: "Service", change: func(r *NetworkRule) { r.ServiceID = "other" }},
+		{name: "environment", protocol: "redis", attribute: "Environment", change: func(r *NetworkRule) { r.EnvironmentID = "other" }},
+		{name: "source", protocol: "redis", attribute: "Execution source", change: func(r *NetworkRule) { r.Source = "Agent" }},
+		{name: "disabled", protocol: "redis", attribute: "Rule status", change: func(r *NetworkRule) { r.Enabled = false }},
+		{name: "expired", protocol: "redis", attribute: "Expiration", change: func(r *NetworkRule) { past := time.Now().Add(-time.Hour); r.ExpiresAt = &past }},
+		{name: "legacy Core wildcard", protocol: "redis", attribute: "Public hostname grant", matched: true, change: func(r *NetworkRule) { r.Source = All }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rule
+			if tc.change != nil {
+				tc.change(&r)
+			}
+			p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Rules: []NetworkRule{r}, Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, AllowPublicHostnames: true}}}
+			e := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}, Provider: p})
+			resolver := &connectivityResolver{}
+			e.resolver = resolver
+			e.dialContext = func(context.Context, string, string) (net.Conn, error) {
+				t.Fatal("offline evaluation dialed")
+				return nil, nil
+			}
+			c := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToUpper(rule.Destination) + ".", Port: 6379, Protocol: tc.protocol}, ServiceID: rule.ServiceID, EnvironmentID: "prod", Source: "Core"}
+			d, err := e.ExplainPolicy(t.Context(), c)
+			if err != nil || resolver.calls != 0 || len(d.RuleDiagnostics) != 1 || d.RuleDiagnostics[0].Matched != tc.matched || d.Connectivity != "NotTested" {
+				t.Fatalf("diagnostic: %+v %v", d, err)
+			}
+			if tc.attribute != "" {
+				found := false
+				for _, a := range d.RuleDiagnostics[0].Attributes {
+					if a.Attribute == tc.attribute && a.Status == "Mismatch" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing mismatch: %+v", d)
+				}
+			}
+			c.Host = rule.Destination
+			runtime := e.evaluate(c, netip.MustParseAddr("44.213.29.96"), p.snapshot, time.Now())
+			if tc.name == "exact Redis" {
+				if d.StaticMatch != "Matched" || d.Authorization != "Pending runtime validation" || runtime.Decision != "Allowed" {
+					t.Fatalf("exact hostname: %+v runtime %+v", d, runtime)
+				}
+			} else if runtime.Decision == "Allowed" {
+				t.Fatal("mismatch broadened authorization", runtime)
+			}
+			p.snapshot.Version = "2"
+			p.snapshot.Rules = nil
+			next, err := e.ExplainPolicy(t.Context(), c)
+			if err != nil || next.Version != "2" || next.StaticMatch != "Not matched" {
+				t.Fatal("stale policy", next, err)
+			}
+		})
+	}
+}
+
+func TestPublicRedisTLSUsesRedisPolicy(t *testing.T) {
+	seed := httptest.NewTLSServer(http.NotFoundHandler())
+	template := *seed.Certificate()
+	template.DNSNames = []string{"redis.example.test"}
+	key := seed.TLS.Certificates[0].PrivateKey
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, template.PublicKey, key)
+	seed.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	listener := evidenceListener(t, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}, func(c net.Conn) {
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		b := make([]byte, 14)
+		if _, err := io.ReadFull(c, b); err == nil && string(b) == "*1\r\n$4\r\nPING\r\n" {
+			io.WriteString(c, "+PONG\r\n")
+		}
+	})
+	rule := NetworkRule{ID: "redis", Name: "Redis", Action: "Allow", DestinationType: "Hostname", Destination: "redis.example.test", Ports: "6379", Protocol: "redis", EnvironmentID: All, ServiceID: "redis", Source: "Core", Enabled: true}
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Rules: []NetworkRule{rule}, Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, AllowPublicHostnames: true}}}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}, TrustedRoots: roots})
+	e.resolver = &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("44.213.29.96")}}
+	e.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "44.213.29.96:6379" {
+			t.Fatal("unvalidated dial", address)
+		}
+		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener)
+		if err != nil {
+			return nil, err
+		}
+		return connectivityPeer{c, &net.TCPAddr{IP: net.ParseIP("44.213.29.96"), Port: 6379}}, nil
+	}
+	result := e.Execute(t.Context(), Target{Address: rule.Destination, Port: 6379, EnvironmentID: "prod", ServiceID: "redis", Check: &v1.HealthCheck{Id: "redis", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"tls": "true"}}})
+	if !result.Success {
+		t.Fatalf("Redis TLS failed: %s (%s)", result.ErrorMessage, result.ErrorType)
 	}
 }

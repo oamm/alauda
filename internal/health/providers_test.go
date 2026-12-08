@@ -207,13 +207,16 @@ func TestNativeReadDeadline(t *testing.T) {
 }
 
 func TestDNSProviderReturnsExpectedLocalAddress(t *testing.T) {
-	got := NewPolicyExecutor(TargetPolicy{DNSNames: []string{"localhost"}}).Execute(context.Background(), Target{
+	executor := NewPolicyExecutor(TargetPolicy{DNSNames: []string{"localhost"}})
+	resolver := &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
+	executor.resolver = resolver
+	got := executor.Execute(context.Background(), Target{
 		Address: "localhost",
 		Check: &v1.HealthCheck{Type: ParseProviderType("dns"), TimeoutSeconds: 2, Metadata: map[string]string{
 			"recordName": "localhost", "recordType": "A", "expectedValue": "127.0.0.1",
 		}},
 	})
-	if !got.Success || got.Metadata["verificationLevel"] != "Protocol" {
+	if !got.Success || got.Metadata["verificationLevel"] != "Protocol" || resolver.calls != 1 {
 		t.Fatal(got)
 	}
 }

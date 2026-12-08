@@ -284,9 +284,39 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 429, "rate_limited", "Policy evaluation is temporarily rate limited.", nil)
 		return
 	}
-	var scope health.ConnectionScope
-	if !adminDecode(w, r, &scope) {
+	var input struct {
+		health.ConnectionScope
+		CheckID string `json:"healthCheckId,omitempty"`
+	}
+	if !adminDecode(w, r, &input) {
 		return
+	}
+	var savedTarget *health.Target
+	scope := input.ConnectionScope
+	if input.CheckID != "" {
+		if scope != (health.ConnectionScope{}) {
+			publicError(w, 400, "evaluation_unavailable", "A saved check cannot be combined with connection overrides.", nil)
+			return
+		}
+		target, err := storage.NewHealthRepository(a.db).CredentialConfigurationTarget(r.Context(), input.CheckID)
+		if adminError(w, err) {
+			return
+		}
+		agent, err := a.db.CheckAgent(r.Context(), input.CheckID)
+		if adminError(w, err) {
+			return
+		}
+		source := "Core"
+		if agent != "" {
+			source = "Agent"
+		}
+		targetContext := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: source}
+		savedTarget = &targetContext
+		scope, err = health.HealthConnectionScope(targetContext)
+		if err != nil {
+			publicError(w, 400, "evaluation_unavailable", err.Error(), nil)
+			return
+		}
 	}
 	service := scope.ServiceID
 	if scope.Protocol == "secret-provider-https" && service == "" {
@@ -295,7 +325,13 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, service); adminError(w, err) {
 		return
 	}
-	result, err := a.executor.ExplainPolicy(r.Context(), scope)
+	var result health.NetworkDecision
+	var err error
+	if savedTarget != nil {
+		result, err = a.executor.ExplainHealthPolicy(r.Context(), *savedTarget)
+	} else {
+		result, err = a.executor.ExplainPolicy(r.Context(), scope)
+	}
 	if errors.Is(err, health.ErrNetworkPolicyUnavailable) {
 		publicError(w, 503, "policy_unavailable", err.Error(), nil)
 		return

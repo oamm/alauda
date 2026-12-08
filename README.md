@@ -6,7 +6,7 @@ Alauda is a lightweight, self-hosted, security-conscious Service Registry and Se
 
 [Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-[Version 0.14.0 notes](docs/releases/v0.14.0.md) describe this consolidation release.
+[Version 0.15.0 notes](docs/releases/v0.15.0.md) describe the security policy consolidation, shared diagnostics and refined Network Policy dialogs. Official Core images and Linux Agent packages are published through the protected release workflow.
 
 ## Service visibility
 
@@ -26,7 +26,7 @@ Screenshots use isolated demo data.
 Run a single Core instance with SQLite and a persistent volume. Use the versioned Core image from [GitHub Releases](https://github.com/oamm/alauda/releases).
 
 ```sh
-ALAUDA_IMAGE=oamm/alauda:0.14.0
+ALAUDA_IMAGE=oamm/alauda:0.15.0
 docker volume create alauda-data
 docker run --name alauda -d \
   -p 127.0.0.1:9700:9700 \
@@ -51,7 +51,7 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 ### Install an Agent
 
-Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.14.0 install.sh](https://github.com/oamm/alauda/releases/download/v0.14.0/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.15.0 install.sh](https://github.com/oamm/alauda/releases/download/v0.15.0/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
 
 After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Reassign or detach assigned checks before deleting an Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
 
@@ -66,3 +66,13 @@ Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_C
 Alauda is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Runtime allowed networks and explicit public hostname authorization are administered on the existing Network policies page. Legacy restrictions remain deployment-managed until an operator explicitly migrates them. See [network authorization and migration](docs/NETWORK_AUTHORIZATION.md).
+
+## Build version 0.15.0 from source
+
+Build the current Core and embedded Web Console together:
+
+```sh
+docker build --target core --build-arg BUILD_VERSION=0.15.0 --build-arg BUILD_TYPE=local -t local/alauda:0.15.0 .
+```
+
+Local builds retain a visible local build identity. Use the bundled `alauda security network-policies configuration`, `list` and `evaluate --file connection.json` commands with an authorized administrator credential. They use the same server policy services as the Web Console. Static evaluation performs no DNS lookup, connection or credential retrieval; runtime authorization and operational health remain separate. Redis over TLS remains Redis. Exact public-hostname grants require an explicit eligible execution source and all mandatory DNS, deployment, executor and TLS checks. [CLI](docs/CLI.md#security-diagnostics) · [Evaluation and upgrade notes](docs/releases/v0.15.0.md) · [Refined evaluator](docs/assets/network-policy-review/evaluator-light.png)
