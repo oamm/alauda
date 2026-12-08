@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.14.0](docs/releases/v0.14.0.md) (2026-12-08)
+
+- Consolidate protocol-independent Secret Group choices and explicit Redis credential mappings; preserve the shared authenticated AUTH/PING/PONG executor.
+- Correct ambiguous Redis TLS form defaults, actionable validation feedback and neutral unmonitored status presentation.
+- Preserve discovery without Health Checks, exact environment keys and explicit healthy-only filtering; add current and historical SDK integration coverage and correlation diagnostics.
+- Complete reviewed environment deletion and atomic deployment reassignment with preserved identifiers, retained history, dependency diagnostics and explicit confirmation.
+- Add production-image CLI smoke validation for SQLite/PostgreSQL, HTTP/verified HTTPS, Network Policies, lifecycle, upgrades and persistence; run it before image publication.
+
+No new schema migration. Upgrade all Core replicas together before using reassignment. Back up the database, Core data and custody/certificate material. The old identifier-only environment deletion RPC now returns failed_precondition; use the reviewed UI or CLI workflow. Discovery contracts and Agent protocol 1 remain unchanged. See the release notes for validation scope and the unresolved production HTTP 400 evidence.
+
 ## [0.13.0](docs/releases/v0.13.0.md) (2026-12-08)
 
 - Add runtime-configurable, private-source HTTP registry API compatibility alongside HTTPS, with atomic persistence, immediate per-request revocation, explicit route isolation and auditable administration.

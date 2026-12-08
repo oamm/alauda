@@ -497,6 +497,22 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it.each(["redis", "https", "postgres"])("opens an existing authenticated %s check before provider metadata arrives", async (id) => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (input.toString().endsWith("/health/providers")) return response({
+        externalAuthenticationAvailable: true,
+        providers: [{ id, name: id, type: `HEALTH_CHECK_TYPE_${id.toUpperCase()}`, fields: [],
+          defaultVerificationObjective: "OperationalHealth", verificationObjectives: ["OperationalHealth"] }],
+      });
+      return response({ binding: {}, items: [], configurationRevision: "revision", checkUpdatedAt: "now" });
+    });
+    render(<HealthCheckForm {...context} check={{ ...check, type: `HEALTH_CHECK_TYPE_${id.toUpperCase()}`,
+      metadata: { verificationObjective: "OperationalHealth", authenticationMode: "ExternalSecretProvider", tlsMode: "verify-full" } }}
+      onSaved={vi.fn()} onCancel={vi.fn()} />);
+    expect(await screen.findByLabelText("Secret group (required)")).toBeVisible();
+    expect(screen.getByLabelText("Authentication mode")).toHaveValue("ExternalSecretProvider");
+  });
+
   it("shows the TLS floor, restricts weak modes, and reveals trust only for verification modes", async () => {
     vi.mocked(fetch).mockImplementation(async () => response({
       minimumTLSMode: "require",

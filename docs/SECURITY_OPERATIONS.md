@@ -159,3 +159,56 @@ policy. Operators must separately validate private host port publication, truste
 proxy source preservation and firewall isolation. Do not expose new production
 ports or relax outbound/Agent policies to satisfy fixtures. See
 [configuration and operational limits](HTTP_API_COMPATIBILITY.md).
+
+## Environment deletion and reassignment
+
+Upgrade all Core replicas before using reviewed environment reassignment. The
+operation changes registry associations only; endpoint addresses and infrastructure
+stay in place. No database migration or new entity is required. Old binaries do
+not understand historical environment snapshots or queued check revision guards;
+do not mix them with lifecycle operations. Before downgrading after a transfer,
+preserve evidence and restore a reviewed compatible backup in an isolated recovery
+workflow rather than relabeling observations or rewriting public records.
+
+Use the environment menu's Delete environment action, review dependencies, choose
+an eligible destination when services are present, then type the exact source name.
+For the CLI, first run `registryctl environment delete SOURCE_ID --preview --destination-id DESTINATION_ID`.
+Review its dependency list and revision. Execute
+with the same destination, `--revision REVIEW_REVISION --confirm-name SOURCE_NAME`.
+Omit destination for an empty environment. A changed review requires a fresh review;
+do not automatically retry deterministic conflicts with an unreviewed revision.
+
+Source and destination events use the existing event stream to refresh other clients; a vanished selection resets to All environments on catalog refresh.
+
+The existing API paths are GET `/api/v1/environments/{id}/deletion?destinationId=...`
+and POST `/api/v1/environments/{id}/delete`, whose JSON body carries destinationId,
+confirmation and revision. Only unrestricted human administrators may use them.
+The registry-only HTTP listener does not admit either lifecycle path. Source
+writer assignments in deployment configuration require an operator update first.
+
+Use the named owning pages to resolve source provider mappings, credential bindings,
+network rules, status publication, identity assignments and Agent relationships.
+Do not duplicate credentials, remove destination Deny rules or authorize an Agent
+merely to make a transfer pass. Active check leases and open incidents must finish
+or be explicitly resolved first. Atomic failure, including audit failure, retains
+the entire original registry. Retained identities and historical data keep their
+normal retention policies. Metadata writes briefly serialize during dependency
+review and execution; ordinary registry reads use the existing queries.
+
+After success, the UI refreshes counters and removes a deleted selection from the
+global selector and URL. Core discovery reads the new association immediately.
+Already cached consumer SDK endpoints keep their documented expiry window; Core
+cannot invalidate independently held SDK caches. Already admitted bounded draft
+previews may finish without persisting a result.
+
+Regression coverage includes empty deletion, destination/identity conflicts,
+security dependencies, atomic audit rollback, concurrent deletion, stale queued
+checks/results, source history isolation, discovery without monitoring and selected
+environment refresh. A disposable PostgreSQL 16 cluster and SQLite exercised the
+full lifecycle matrix, including rollback, concurrency and security blockers. The
+full Go suite, API/storage race checks, 356 UI tests, production frontend build and
+Postman collection lint passed. Release preparation also exercised upgrades from
+the 0.13.0 production image with its CLI on both databases over HTTP/verified HTTPS.
+The existing browser fixture provided 21 responsive/theme dialog checks and
+inspected screenshots, with authenticated manual and scheduled Redis verification.
+This supersedes the earlier unavailable browser-host result.

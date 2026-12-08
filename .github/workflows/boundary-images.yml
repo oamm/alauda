@@ -110,6 +110,9 @@ jobs:
             exit 1
           fi
           "${postgres[@]}" exec -T registry test ! -f /data/alauda.db
+      - name: Validate the shipped CLI against the candidate image
+        if: matrix.target == 'core'
+        run: python3 scripts/test-distribution.py --image local/alauda:core
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.77.0

@@ -129,7 +129,7 @@ func TestOperationIsolationAndFailClosed(t *testing.T) {
 		{"GET", "/", 403}, {"GET", "/version", 403}, {"GET", "/status", 403}, {"GET", "/api/v1/settings/tls", 403},
 		{"POST", "/api/v1/auth/login", 403}, {"GET", "/api/v1/settings/secret-groups", 403},
 		{"POST", "/api/v1/agents/enroll", 403}, {"POST", "/api/v1/services", 403},
-		{"POST", "/api/v1/environments", 403}, {"POST", "/api/v1/services/api/instances/one/health-checks/check/run", 403},
+		{"GET", "/api/v1/environments/source/deletion", 403}, {"POST", "/api/v1/environments/source/delete", 403}, {"POST", "/api/v1/environments", 403}, {"POST", "/api/v1/services/api/instances/one/health-checks/check/run", 403},
 		{"GET", "/api/v1/services/api/health-results", 403}, {"GET", "/api/v1/services/api/../settings", 403},
 		{"GET", "/api/v1/discovery/a%2Fb", 403}, {"POST", "/registry.v1.RegistryService/Register", 403},
 	} {

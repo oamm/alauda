@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   listEnvironmentTopology,
@@ -7,6 +7,7 @@ import {
   type ServiceInstance,
 } from "../api";
 import { environmentTier } from "../lib/environment-form";
+import { EnvironmentDeletionDialog } from "./EnvironmentDeletionDialog";
 import { EnvironmentForm } from "./EnvironmentForm";
 import {
   Alert,
@@ -36,6 +37,8 @@ import {
 } from "./ui";
 
 export function EnvironmentsWorkspace(props: {
+  canDelete?: boolean;
+  onDeleted?: (id: string) => Promise<void>;
   environments: Environment[];
   loading: boolean;
   error?: string;
@@ -43,6 +46,7 @@ export function EnvironmentsWorkspace(props: {
   onSaved: (environment: Environment, created: boolean) => Promise<void>;
   onViewServices: (environmentId: string) => void;
 }) {
+  const [deleting, setDeleting] = useState<Environment>();
   const [editor, setEditor] = useState<Environment | "new">();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -97,6 +101,16 @@ export function EnvironmentsWorkspace(props: {
     <ActionMenu
       label={`Actions for ${environment.name}`}
       items={[
+        ...(props.canDelete && props.onDeleted
+          ? [
+              {
+                label: "Delete environment",
+                icon: Trash2,
+                destructive: true,
+                onSelect: () => setDeleting(environment),
+              },
+            ]
+          : []),
         { label: "Edit environment", onSelect: () => setEditor(environment) },
         {
           label: "View services",
@@ -107,7 +121,11 @@ export function EnvironmentsWorkspace(props: {
   );
   return (
     <div className="grid min-w-0 gap-4">
-      <ContextualAction label="Create environment" icon={Plus} onClick={() => setEditor("new")} />
+      <ContextualAction
+        label="Create environment"
+        icon={Plus}
+        onClick={() => setEditor("new")}
+      />
       {props.error ? (
         <Alert tone="danger" title="Environments unavailable">
           {props.error}
@@ -219,7 +237,8 @@ export function EnvironmentsWorkspace(props: {
                     <TableCell numeric>{count.services}</TableCell>
                     <TableCell numeric>{count.instances}</TableCell>
                     <TableCell>
-                      <StatusIndicator domain="configuration"
+                      <StatusIndicator
+                        domain="configuration"
                         status={environment.enabled ? "enabled" : "disabled"}
                       />
                     </TableCell>
@@ -231,6 +250,19 @@ export function EnvironmentsWorkspace(props: {
           </Table>
         )}
       </Workspace>
+      {deleting && props.onDeleted && (
+        <EnvironmentDeletionDialog
+          environment={deleting}
+          environments={props.environments}
+          onCancel={() => setDeleting(undefined)}
+          onDeleted={async (id) => {
+            await props.onDeleted!(id);
+            setDeleting(undefined);
+            setReload((n) => n + 1);
+            notify.success("Environment deleted", deleting.name);
+          }}
+        />
+      )}
       <Dialog
         open={!!editor}
         onOpenChange={(open) => {

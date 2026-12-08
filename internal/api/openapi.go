@@ -274,6 +274,11 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["OperationalSetting"] = operationalValue
 	schemas["OperationalSettings"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}, "canEdit": schemaMap{"type": "boolean"}, "items": arraySchema(schemaRef("OperationalSetting"))}, "revision", "canEdit", "items")
 	add(operationalPath, "get", "Read effective, pending, and bootstrap Core settings", "settings.read", "OperationalSettings", "200", "", false, false)
+	schemas["EnvironmentDeletionReview"] = dtoSchema(reflect.TypeOf(storage.EnvironmentDeletionReview{}))
+	schemas["EnvironmentDeletionInput"] = dtoSchema(reflect.TypeOf(storage.EnvironmentDeletionInput{}))
+	add("/api/v1/environments/{id}/deletion", "get", "Review transfer conflicts and retained environment history; unrestricted human administrator only", "admin", "EnvironmentDeletionReview", "200", "", false, false)
+	paths["/api/v1/environments/{id}/deletion"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{schemaMap{"name": "id", "in": "path", "required": true, "schema": stringSchema()}, queryParameter("destinationId", false, stringSchema())}
+	add("/api/v1/environments/{id}/delete", "post", "Atomically reassign registry relationships and soft-delete a reviewed environment; exact name confirmation required", "admin", "EnvironmentDeletionReview", "200", "EnvironmentDeletionInput", false, false)
 	schemas["AgentDeletion"] = dtoSchema(reflect.TypeOf(agentDeletionInput{}))
 	schemas["AgentDeletion"].(schemaMap)["properties"].(schemaMap)["expectedCheck"] = stringSchema()
 	schemas["AgentRename"] = objectSchema(schemaMap{"name": stringSchema(), "environmentIds": arraySchema(stringSchema()), "expectedEnvironmentIds": arraySchema(stringSchema())}, "name")

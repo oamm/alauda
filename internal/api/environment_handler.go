@@ -70,11 +70,5 @@ func (h *environmentHandler) UpdateEnvironment(ctx context.Context, req *connect
 }
 
 func (h *environmentHandler) DeleteEnvironment(ctx context.Context, req *connect.Request[registryv1.DeleteEnvironmentRequest]) (*connect.Response[registryv1.DeleteEnvironmentResponse], error) {
-	if req.Msg.GetId() == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
-	}
-	if err := h.repo.Delete(ctx, req.Msg.GetId()); err != nil {
-		return nil, safeConnectError(connect.CodeInternal, err)
-	}
-	return connect.NewResponse(&registryv1.DeleteEnvironmentResponse{}), nil
+	return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("Review and confirm environment deletion through /api/v1/environments/{id}/deletion and /delete."))
 }

@@ -87,6 +87,8 @@ type ChannelFormValues = {
 };
 
 export type OperationalWorkspaceProps = {
+ canDeleteEnvironment?:boolean;
+ onEnvironmentDeleted?:(id:string)=>Promise<void>;
   view: "dashboard" | "environments" | "incidents" | "alerts" | "events";
   loading: boolean;
   environments: Environment[];
@@ -171,6 +173,8 @@ export function OperationalWorkspace(props: OperationalWorkspaceProps) {
         loading={props.loading}
         selectedEnvironmentId={props.selectedEnvironmentId}
         onSaved={props.onEnvironmentSaved}
+        canDelete={props.canDeleteEnvironment}
+        onDeleted={props.onEnvironmentDeleted}
         onViewServices={props.onViewEnvironmentServices}
       />
     );

@@ -168,6 +168,7 @@ function healthStateViews(
 }
 
 function AuthenticatedApp({
+  canDeleteEnvironment,
   onLogout,
   canAdmin,
   canWriteCatalog,
@@ -176,6 +177,7 @@ function AuthenticatedApp({
   canReadCatalog,
   categoryPermissions,
 }: {
+  canDeleteEnvironment:boolean;
   onLogout: () => Promise<void>;
   canAdmin: boolean;
   canWriteCatalog: boolean;
@@ -606,7 +608,12 @@ function AuthenticatedApp({
     [events],
   );
 
-  async function loadCatalog(environmentId = selectedEnvironmentId) {
+  function clearRemovedEnvironment(id:string) {
+    if(catalogScope.current===id){catalogScope.current="";setSelectedEnvironmentId("");setServicePage(1);}
+    const query=new URLSearchParams(window.location.search);
+    if(query.get("environmentId")===id){query.delete("environmentId");window.history.replaceState({},"",window.location.pathname+(query.size?`?${query}`:""));}
+  }
+  async function loadCatalog(environmentId = selectedEnvironmentId):Promise<void> {
     const sequence = ++loadSequence.current;
     const isCurrentLoad = () => sequence === loadSequence.current &&
       environmentId === catalogScope.current;
@@ -616,8 +623,10 @@ function AuthenticatedApp({
     const environmentKey = nextEnvironments.find(
       (environment) => environment.id === environmentId,
     )?.key;
-    if (environmentId && !environmentKey)
-      throw new Error("Selected environment is no longer available.");
+    if (environmentId && !environmentKey) {
+      clearRemovedEnvironment(environmentId);
+      return loadCatalog("");
+    }
     const includeOperationalData = parseApplicationPath(window.location.pathname).view !== "services";
     const [
       nextServices,
@@ -1830,6 +1839,15 @@ function AuthenticatedApp({
     onEventResourceFilter: setEventResourceFilter,
     onEventSearch: setEventSearch,
     onAlertsSection: setAlertsSection,
+    canDeleteEnvironment,
+    onEnvironmentDeleted: async (id:string)=>{
+      clearRemovedEnvironment(id);
+      setEnvironments(current=>current.filter(e=>e.id!==id));
+      setServicePage(1);
+      const scope=selectedEnvironmentId===id?"":selectedEnvironmentId;
+      await loadCatalog(scope);
+      await loadOperationalData(scope);
+    },
     onEnvironmentSaved: async (environment: Environment, created: boolean) => {
       const scope = created ? environment.id : selectedEnvironmentId;
       if (created) {
@@ -2567,6 +2585,7 @@ function App() {
 }
 
 function SessionApp() {
+  const [canDeleteEnvironment,setCanDeleteEnvironment]=useState(false);
   const [canAdmin, setCanAdmin] = useState(false);
   const [canWriteCatalog, setCanWriteCatalog] = useState(false);
   const [canWriteHealth, setCanWriteHealth] = useState(false);
@@ -2585,6 +2604,7 @@ function SessionApp() {
       .then((response) => {
         if (!response.user) throw new Error("Session returned no user");
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
+        setCanDeleteEnvironment(response.user.role==="Administrator" && !!response.scopes?.includes("admin") && !response.environmentIds?.length);
         setCanResolveIncidents(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "incident.resolve")));
         setCanWriteHealth(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "health.write")));
         setCategoryPermissions(categoryCapabilities(response.scopes ?? []));
@@ -2635,6 +2655,7 @@ function SessionApp() {
       <LoginPage
         onAuthenticated={(nextUser, mustChange) => {
           setCanAdmin(nextUser.role === "Administrator");
+          setCanDeleteEnvironment(nextUser.role === "Administrator");
           setCanResolveIncidents(nextUser.role === "Administrator" || nextUser.role === "Operator");
           setCategoryPermissions(categoryCapabilities(nextUser.role==="Administrator" ? ["admin"] :
             nextUser.role==="Operator" ? ["read","services.assign-category","services.bulk-assign-category"] : ["read"]));
@@ -2663,6 +2684,7 @@ function SessionApp() {
     <ApplicationBuildProvider>
       <StatusAdministration.Provider value={canAdmin}>
       <AuthenticatedApp
+        canDeleteEnvironment={canDeleteEnvironment}
         onLogout={handleLogout}
         canAdmin={canAdmin}
         canWriteCatalog={canWriteCatalog}

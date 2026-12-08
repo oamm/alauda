@@ -47,7 +47,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	where := []string{"1 = 1"}
 	args := []any{}
 	for _, filter := range []struct{ column, value string }{
-		{"d.service_id", q.ServiceID}, {"d.environment_id", q.EnvironmentID}, {"hr.instance_id", q.InstanceID},
+		{"d.service_id", q.ServiceID}, {"env.id", q.EnvironmentID}, {"hr.instance_id", q.InstanceID},
 		{"hc.endpoint_id", q.EndpointID}, {"hr.health_check_id", q.CheckID}, {"hc.type", q.Type},
 	} {
 		if filter.value != "" {
@@ -88,7 +88,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 			marks[i] = "?"
 			args = append(args, id)
 		}
-		where = append(where, "d.environment_id IN ("+strings.Join(marks, ",")+")")
+		where = append(where, "env.id IN ("+strings.Join(marks, ",")+")")
 	}
 	order := "DESC"
 	if q.Oldest {
@@ -105,7 +105,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	 hc.id, hc.name, hc.type, hc.metadata, COALESCE(e.path,''), hr.success, hr.latency_ms, hr.status_code, COALESCE(hr.error_type,''), COALESCE(hr.error_message,''), hr.metadata
 	 FROM health_results hr JOIN health_checks hc ON hc.id=hr.health_check_id
 	 JOIN service_instances si ON si.id=hr.instance_id JOIN service_deployments d ON d.id=si.deployment_id
-	 JOIN services s ON s.id=d.service_id JOIN environments env ON env.id=d.environment_id
+	 JOIN services s ON s.id=d.service_id JOIN environments env ON env.id=COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)
 	 LEFT JOIN endpoints e ON e.id=hc.endpoint_id WHERE ` + strings.Join(where, " AND ") + " ORDER BY julianday(hr.timestamp) " + order + ", hr.id " + order + " LIMIT ? OFFSET ?"
 	args = append(args, q.PageSize+1, q.Offset)
 	rows, err := r.db.Query(ctx, query, args...)

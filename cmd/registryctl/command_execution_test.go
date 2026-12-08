@@ -205,7 +205,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	runCommand(t, newInstanceRemoveCommand(), instanceID)
 	runCommand(t, newDeploymentDeleteCommand(), deploymentID)
 	runCommand(t, newServiceDeleteCommand(), serviceID)
-	runCommand(t, newEnvironmentDeleteCommand(), envID)
+	runCommand(t, newEnvironmentDeleteCommand(), envID, "--preview")
 }
 
 func TestAuthJSONCommandExecutionPaths(t *testing.T) {

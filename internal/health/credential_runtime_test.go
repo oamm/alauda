@@ -27,6 +27,16 @@ type credentialFixtureStore struct {
 	events  []secrets.Event
 }
 
+type scheduledCredentialResult struct {
+	Store
+	result *v1.HealthResult
+}
+
+func (s *scheduledCredentialResult) RecordHealthResult(_ context.Context, _ *v1.HealthCheck, result *v1.HealthResult) (*v1.HealthStateView, error) {
+	s.result = result
+	return nil, nil
+}
+
 func TestProviderRejectsUntrustedTLSAndMixedResolution(t *testing.T) {
 	var requests, dials atomic.Int32
 	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
@@ -184,9 +194,14 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 		t.Fatal("unauthorized operation contacted provider")
 	}
 	run(ctx, "AuthenticationSucceeded", "Healthy")
+	scheduled := &scheduledCredentialResult{}
+	NewMonitor(scheduled, e, MonitorConfig{}).executeScheduled(context.Background(), target)
+	if scheduled.result == nil || ResultEvidence(scheduled.result).Operational != "Healthy" || auths.Load() != 2 {
+		t.Fatal("scheduled execution did not use authenticated PING/PONG")
+	}
 	mode.Store(1)
 	run(ctx, "SecretProviderUnavailable", "Unknown")
-	if auths.Load() != 1 {
+	if auths.Load() != 2 {
 		t.Fatal("provider failure attempted service authentication")
 	}
 	mode.Store(2)

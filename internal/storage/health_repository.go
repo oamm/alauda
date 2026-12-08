@@ -360,7 +360,7 @@ func (r *HealthRepository) ListHealthResults(ctx context.Context, healthCheckID,
 		query += ` AND instance_id = ?`
 		args = append(args, instanceID)
 	}
-	query, args = appendEnvironmentAccess(ctx, query, "(SELECT d.environment_id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE i.id=health_results.instance_id)", args)
+	query, args = appendEnvironmentAccess(ctx, query, "COALESCE(NULLIF(json_extract(health_results.metadata,'$.registryEnvironmentId'),''),(SELECT d.environment_id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE i.id=health_results.instance_id))", args)
 	query += ` ORDER BY julianday(timestamp) DESC LIMIT ? OFFSET ?`
 	args = append(args, pageSize, offset)
 
@@ -439,7 +439,7 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, ''), hc.updated_at
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL AND d.health_enabled=1
@@ -447,7 +447,7 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL AND env.enabled=1
 		LEFT JOIN endpoints e ON e.id = hc.endpoint_id AND e.deleted_at IS NULL AND e.enabled = 1
 		LEFT JOIN health_results latest ON latest.id = (
-			SELECT hr.id FROM health_results hr WHERE hr.health_check_id = hc.id
+			SELECT hr.id FROM health_results hr WHERE hr.health_check_id = hc.id AND COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id
 			ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1
 		)
 		WHERE hc.deleted_at IS NULL
@@ -503,7 +503,7 @@ func readCheckTarget(ctx context.Context, lookup func(context.Context, string, .
 		SELECT hc.id, hc.instance_id, hc.endpoint_id, hc.name, hc.type, hc.enabled,
 		       hc.interval_seconds, hc.timeout_seconds, hc.failures_before_unhealthy,
 		       hc.successes_before_healthy, hc.description, hc.tags, hc.metadata,
-		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, '')
+		       d.service_id, d.environment_id, si.address, COALESCE(e.port, si.port), COALESCE(e.path, ''), hc.updated_at
 		FROM health_checks hc
 		JOIN service_instances si ON si.id = hc.instance_id AND si.deleted_at IS NULL AND si.enabled = 1
 		JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
@@ -565,9 +565,30 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err = lockCheckSource(ctx, tx, check.Id); err != nil {
+		return nil, err
+	}
+	var environmentID, liveRevision string
+	if err = tx.QueryRowContext(ctx, `SELECT d.environment_id,h.updated_at FROM health_checks h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE h.id=?`, check.Id).Scan(&environmentID, &liveRevision); err != nil {
+		return nil, err
+	}
+	if revision := check.Metadata["_registryRevision"]; revision != "" {
+		if revision != liveRevision {
+			return nil, ErrAdminConflict
+		}
+	}
+	metadata := map[string]string{}
+	for k, v := range result.Metadata {
+		metadata[k] = v
+	}
+	metadata["registryEnvironmentId"] = environmentID
+	metadataJSON, err = json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO health_results (
+        INSERT INTO health_results (
 			id, health_check_id, instance_id, timestamp, success, latency_ms, status_code,
 			error_type, error_message, metadata
 		)
@@ -791,6 +812,7 @@ func scanHealthCheck(row scanner) (*registryv1.HealthCheck, error) {
 
 func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 	var (
+		updatedRaw              string
 		id                      string
 		instanceID              string
 		endpointID              sql.NullString
@@ -830,6 +852,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		&address,
 		&port,
 		&path,
+		&updatedRaw,
 	); err != nil {
 		return HealthCheckTarget{}, err
 	}
@@ -858,6 +881,10 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		_ = json.Unmarshal([]byte(metadataRaw), &check.Metadata)
 	}
 
+	if check.Metadata == nil {
+		check.Metadata = map[string]string{}
+	}
+	check.Metadata["_registryRevision"] = updatedRaw
 	return HealthCheckTarget{
 		ServiceID:     serviceID,
 		EnvironmentID: environmentID,

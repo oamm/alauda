@@ -134,7 +134,7 @@ func TestCatalogHandlersLifecycle(t *testing.T) {
 	if _, err := serviceHandler.DeleteService(ctx, connect.NewRequest(&registryv1.DeleteServiceRequest{Id: serviceID})); err != nil {
 		t.Fatalf("delete service: %v", err)
 	}
-	if _, err := envHandler.DeleteEnvironment(ctx, connect.NewRequest(&registryv1.DeleteEnvironmentRequest{Id: envID})); err != nil {
+	if _, err := envHandler.DeleteEnvironment(ctx, connect.NewRequest(&registryv1.DeleteEnvironmentRequest{Id: envID})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("delete environment: %v", err)
 	}
 }

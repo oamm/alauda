@@ -34,7 +34,7 @@ func (r *HealthRepository) ServiceMonitoringOverview(ctx context.Context, servic
 		FROM health_checks hc
 		JOIN service_instances i ON i.id=hc.instance_id AND i.deleted_at IS NULL
 		JOIN service_deployments d ON d.id=i.deployment_id AND d.deleted_at IS NULL
-		LEFT JOIN health_results hr ON hr.id=(SELECT latest.id FROM health_results latest WHERE latest.health_check_id=hc.id ORDER BY julianday(latest.timestamp) DESC,latest.id DESC LIMIT 1)
+		LEFT JOIN health_results hr ON hr.id=(SELECT latest.id FROM health_results latest WHERE latest.health_check_id=hc.id AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id ORDER BY julianday(latest.timestamp) DESC,latest.id DESC LIMIT 1)
 		WHERE d.service_id=? AND hc.deleted_at IS NULL`
 	args := []any{serviceID}
 	if environmentID != "" {

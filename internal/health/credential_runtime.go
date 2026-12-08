@@ -187,7 +187,14 @@ func markProviderDenial(ctx context.Context, d NetworkDecision, resolved ...neti
 }
 
 func CredentialFingerprint(t Target) string {
-	return secrets.Digest([]any{t.Check.GetId(), t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), t.Check.GetMetadata(), t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
+	metadata := map[string]string{}
+	for k, v := range t.Check.GetMetadata() {
+		if k != "_registryRevision" {
+			metadata[k] = v
+		}
+	}
+
+	return secrets.Digest([]any{t.Check.GetId(), t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), metadata, t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
 }
 
 // Verify the full scope derived from the registered target and fixed operation.
@@ -240,8 +247,18 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 
 // Consumption is derived from registered target metadata, never a caller URL.
 func (r *CredentialRuntime) ConsumptionDestination(t Target) (secrets.Destination, error) {
+	d, err := r.CredentialChoiceDestination(t)
+	if err != nil {
+		return d, err
+	}
+	return r.CredentialDestination(t, secrets.Reference{Destination: d})
+}
+
+// CredentialChoiceDestination supplies listing context, never execution authority.
+// Transport policy is enforced again by ConsumptionDestination at binding and run.
+func (r *CredentialRuntime) CredentialChoiceDestination(t Target) (secrets.Destination, error) {
 	p, ok := providerFor(t.Check.GetType())
-	if !ok {
+	if !ok || (p.ID != "redis" && p.ID != "postgres" && p.ID != "http" && p.ID != "https") || (t.Source != "" && t.Source != "Core") {
 		return secrets.Destination{}, secrets.Code("SecretBindingDenied")
 	}
 	op := t.Check.Metadata["credentialOperation"]
@@ -268,7 +285,7 @@ func (r *CredentialRuntime) ConsumptionDestination(t Target) (secrets.Destinatio
 	if protocol == "postgres" {
 		d.Database = setting(t.Check.Metadata, "database", "postgres")
 	}
-	return r.CredentialDestination(t, secrets.Reference{Destination: d})
+	return d, nil
 }
 
 type authorizedReferences struct {

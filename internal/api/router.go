@@ -138,6 +138,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 		registerHTTPAPI(apiMux, db, manager, access, cfg.Server)
 	}
 	registerServiceStatus(mux, apiMux, db)
+	registerEnvironmentLifecycle(apiMux, db, cfg)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

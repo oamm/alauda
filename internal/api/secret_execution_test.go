@@ -28,13 +28,15 @@ import (
 )
 
 func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
-	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth", "RuntimeGroupTokenAuth"} {
+	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth", "RuntimeGroupTokenAuth", "RuntimeGroupTokenAuthACL"} {
 		t.Run(source, func(t *testing.T) { testPersistedRedisCredentialBindingExecution(t, source) })
 	}
 }
 
 func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	t.Helper()
+	acl := strings.HasSuffix(source, "ACL")
+	source = strings.TrimSuffix(source, "ACL")
 	applicationManaged := source != "deployment"
 	groupMode := strings.Contains(source, "Group")
 	runtimeRegistration := strings.HasPrefix(source, "Runtime")
@@ -72,6 +74,9 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 				t.Error("unexpected authentication on connectivity probe")
 			}
 			fmt.Fprint(w, `{}`)
+		case "/api/v4/secrets/USER":
+			gets.Add(1)
+			fmt.Fprint(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/redis","secretKey":"USER","secretValue":"fixture-user","type":"shared"}}`)
 		case "/api/v4/secrets/MONITOR":
 			switch retrievalFailure.Load() {
 			case 1:
@@ -105,25 +110,35 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		conn, err := redis.Accept()
-		if err != nil {
-			return
+		runs := 1
+		if groupMode {
+			runs = 2
 		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(5 * time.Second))
-		auth := fmt.Sprintf("*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(canary), canary)
-		buf := make([]byte, len(auth))
-		if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != auth {
-			t.Error("Redis received an invalid AUTH")
-			return
+		for i := 0; i < runs; i++ {
+			conn, err := redis.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			auth := fmt.Sprintf("*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(canary), canary)
+			if acl {
+				auth = fmt.Sprintf("*3\r\n$4\r\nAUTH\r\n$12\r\nfixture-user\r\n$%d\r\n%s\r\n", len(canary), canary)
+			}
+			buf := make([]byte, len(auth))
+			if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != auth {
+				t.Error("Redis received an invalid AUTH")
+				return
+			}
+			io.WriteString(conn, "+OK\r\n")
+			var ping [14]byte
+			if _, err = io.ReadFull(conn, ping[:]); err != nil || string(ping[:]) != "*1\r\n$4\r\nPING\r\n" {
+				t.Error("expected PING")
+				return
+			}
+			io.WriteString(conn, "+PONG\r\n")
+			conn.Close()
 		}
-		io.WriteString(conn, "+OK\r\n")
-		var ping [14]byte
-		if _, err = io.ReadFull(conn, ping[:]); err != nil || string(ping[:]) != "*1\r\n$4\r\nPING\r\n" {
-			t.Error("expected PING")
-			return
-		}
-		io.WriteString(conn, "+PONG\r\n")
 	}()
 	defer func() { redis.Close(); <-done }()
 	port := redis.Addr().(*net.TCPAddr).Port
@@ -227,18 +242,31 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	reference := secrets.Reference{Name: "Monitoring password", ProviderID: provider.ID, Project: "project", ProviderEnvironment: "prod", Key: "MONITOR", Path: "/redis", Enabled: true, Role: "credential", Destination: secrets.Destination{Protocol: "redis", Host: "127.0.0.1", Port: port, Source: "Core", Service: f.serviceID, Environment: f.environmentID, Operation: "RedisPing"}}
 	var group storage.SecretGroup
 	if groupMode {
-		group = storage.SecretGroup{Name: "Redis credentials", ProviderID: provider.ID, Enabled: true, References: []secrets.Reference{{Alias: "password", Path: "/redis", Key: "MONITOR", Enabled: true}}}
+		group = storage.SecretGroup{Name: "Redis credentials", ProviderID: provider.ID, Enabled: true, References: []secrets.Reference{{Alias: "token", Path: "/redis", Key: "MONITOR", Enabled: true}}}
+		if acl {
+			group.References = append(group.References, secrets.Reference{Alias: "login", Path: "/redis", Key: "USER", Enabled: true})
+		}
 		req("POST", secretGroupsPath, group, 200, &group)
-		reference = group.References[0]
+		for _, r := range group.References {
+			if r.Alias == "token" {
+				reference = r
+			}
+		}
 		entry, e := f.db.SecretEntry(t.Context(), reference.ID)
 		if e != nil {
 			t.Fatal(e)
 		}
 		reference.Approval = entry.DefinitionStamp()
+		beforeListing := gets.Load()
+		var unverified struct{ Items []referenceChoice }
+		req("POST", bindingsPath+"/choices", map[string]any{"type": "redis", "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, 200, &unverified)
+		if len(unverified.Items) == 0 || gets.Load() != beforeListing {
+			t.Fatal("listing required secret verification")
+		}
 		var verified struct {
 			Items []struct{ Status, Preview string }
 		}
-		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "showSuffix": true}, 200, &verified)
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "showSuffix": true, "referenceIds": []string{reference.ID}}, 200, &verified)
 		if len(verified.Items) != 1 || verified.Items[0].Status != "Retrieved" || verified.Items[0].Preview != "••••••••-7z9" {
 			t.Fatal("group retrieval did not return a safe mask")
 		}
@@ -248,7 +276,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		}{{1, "Missing secret"}, {2, "Authentication failed"}, {3, "Permission denied"}, {4, "Provider unavailable"}} {
 			retrievalFailure.Store(scenario.mode)
 			verified.Items = nil
-			req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID}, 200, &verified)
+			req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "referenceIds": []string{reference.ID}}, 200, &verified)
 			if len(verified.Items) != 1 || verified.Items[0].Status != scenario.want || verified.Items[0].Preview != "" {
 				t.Fatal("retrieval failure classification", scenario.want)
 			}
@@ -283,6 +311,30 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	req("GET", bindingsPath+"/"+id, nil, 200, &state)
 	choicesInput := map[string]any{"type": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
+	if groupMode {
+		for _, protocol := range []string{"redis", "https", "http", "postgres"} {
+			for _, mode := range []string{"verify-full", "require"} {
+				metadata := map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}
+				if protocol == "redis" || protocol == "postgres" {
+					metadata[health.TLSModeKey] = mode
+				}
+				input := map[string]any{"type": protocol, "metadata": metadata, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
+				var listed struct{ Items []referenceChoice }
+				req("POST", bindingsPath+"/choices", input, 200, &listed)
+				if len(listed.Items) == 0 || listed.Items[0].GroupID != group.ID {
+					t.Fatal("group eligibility depended on protocol or alias", protocol, mode, listed)
+				}
+			}
+		}
+	}
+	if groupMode {
+		invalid := map[string]any{"type": "redis", "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "metadata": map[string]string{"tls": "true", "tlsMode": "verify-full"}}
+		var rejected struct{ Errors map[string][]string }
+		req("POST", bindingsPath+"/choices", invalid, 400, &rejected)
+		if len(rejected.Errors["tlsMode"]) == 0 {
+			t.Fatal("ambiguous TLS rejection omitted field diagnostic")
+		}
+	}
 	var choices struct{ Items []referenceChoice }
 	req("POST", bindingsPath+"/choices", choicesInput, 200, &choices)
 	invalidDraft := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 1, Metadata: map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: "not-a-reference"}}
@@ -298,20 +350,47 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	expectedChoices := 1
 	if groupMode {
-		expectedChoices = 2
+		expectedChoices = len(group.References) * 2
 	}
-	if len(choices.Items) != expectedChoices || choices.Items[0].ID != reference.ID {
+	if len(choices.Items) != expectedChoices {
 		t.Fatal("authorized mapping missing from configuration preview")
 	}
 	if len(state.Choices) != expectedChoices {
 		t.Fatal("missing compatible reference")
 	}
-	req("PUT", bindingsPath+"/"+id, secrets.Binding{CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}, 200, nil)
+	mapping := secrets.Binding{CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}
+	if acl {
+		var userID string
+		for _, r := range group.References {
+			if r.Alias == "login" {
+				userID = r.ID
+			}
+		}
+		entry, err := f.db.SecretEntry(t.Context(), userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapping.UsernameID = entry.Reference.ID
+		mapping.UsernameStamp = entry.DefinitionStamp()
+	}
+	req("PUT", bindingsPath+"/"+id, mapping, 200, nil)
+	expectedReads := int32(1)
+	if acl {
+		expectedReads = 2
+	}
 	var result struct {
 		Evidence health.Evidence `json:"evidence"`
 	}
+	if groupMode {
+		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
+		req("POST", "/api/v1/health/test/run", preview, 200, &result)
+		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
+			t.Fatal("draft authentication did not complete PING/PONG", result.Evidence)
+		}
+		expectedReads *= 2
+	}
 	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
-	if result.Evidence.Outcome != "Passed" || result.Evidence.Operational != "Healthy" || gets.Load() != 1 {
+	if result.Evidence.Outcome != "Passed" || result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 		t.Fatalf("evidence: %+v", result.Evidence)
 	}
 	reference.Enabled = false
@@ -322,10 +401,16 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
 	}
 	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
-	if result.Evidence.Operational != "Unknown" || gets.Load() != 1 {
+	if result.Evidence.Operational != "Unknown" || gets.Load() != expectedReads {
 		t.Fatal("revoked reference resolved")
 	}
 	if groupMode {
+		var revoked struct{ Items []referenceChoice }
+		req("POST", bindingsPath+"/choices", choicesInput, 200, &revoked)
+		if len(revoked.Items) != 0 {
+			t.Fatal("disabled group remained eligible")
+		}
+		req("GET", "/api/v1/discovery/Authentication.Grpc/resolve?environment=stg", nil, 200, nil)
 		req("DELETE", secretGroupsPath+"/"+group.ID, group, 409, nil)
 		var binding struct{ Binding secrets.Binding }
 		req("GET", bindingsPath+"/"+id, nil, 200, &binding)
@@ -369,7 +454,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	if verification.Result != expectedResult || verification.VerifiedAt.IsZero() || len(verification.Stages) != 7 ||
 		verification.Stages[1].Status != "Passed" || verification.Stages[3].Status != "Passed" ||
 		verification.Stages[4].Status != "Passed" || verification.Stages[5].Status != expectedAuthenticationStage ||
-		verification.Stages[6].Status != "Not executed" || gets.Load() != 1 {
+		verification.Stages[6].Status != "Not executed" || gets.Load() != expectedReads {
 		t.Fatalf("connection verification did not preserve transport evidence or performed a secret read: %+v", verification)
 	}
 	req("POST", providersPath+"/"+provider.ID+"/test", map[string]any{"revision": provider.Revision - 1}, 409, nil)
@@ -383,7 +468,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	var access struct{ Result string }
 	req("POST", referencesPath+"/"+reference.ID+"/test", map[string]any{"revision": reference.Revision}, 200, &access)
-	if access.Result == "Passed" || gets.Load() != 1 {
+	if access.Result == "Passed" || gets.Load() != expectedReads {
 		t.Fatal("disabled reference was used")
 	}
 	req("DELETE", referencesPath+"/"+reference.ID, reference, 409, nil)

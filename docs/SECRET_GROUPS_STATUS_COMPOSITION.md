@@ -47,3 +47,79 @@ Public components require approved environments and every selected check's curre
 Publication approval requested from the composition editor is staged as checkApprovals with explicit check/status revisions. Previewing, applying a component to the draft, or discarding a draft never changes stored check visibility. Save commits those approvals, composition, environments and audit events in the same transaction. Pending approvals appear as Unknown with no pre-publication history in draft public previews; full values or internal diagnostics are never projected.
 
 Selected-check aggregation preserves the existing affects-overall-status flags as well as historical evidence. A component contributes to the overall status when at least one selected check already contributes; composition editing does not rewrite those check settings.
+
+## Consolidation investigation (2026-12-08)
+
+Redis selection failed when the form initialized both legacy `tls=true` and
+`tlsMode=verify-full` from the provider catalog. `ValidateConfiguration` rejects
+that ambiguous pair at `tlsMode`. The form now sends only the current TLS field.
+Choices return its specific structured validation evidence. Reusable choices use
+mapped/enabled references with the existing human-administrator restriction;
+listing transport metadata is separate from binding/execution authorization.
+The same group and arbitrary aliases are reusable across Redis, HTTPS and
+PostgreSQL. Unsupported protocols gain no authentication capability.
+
+The modal retains its configuration/diagnostics columns. Authentication mode and
+group stay aligned, legacy approvals have a separate mode, and the group summary
+shows provider, mapping and reference count without asserting verification.
+Changes preserve eligible group/reference identity and clear an incompatible
+username. Optional `groupCount` and `enabledReferenceCount` fields on the existing
+choices response distinguish unconfigured/disabled references from ineligible
+mappings; these counts are returned only to unrestricted human administrators.
+Loading failures remain separate and appear above the fixed footer.
+
+Discovery already used registry joins and LEFT JOIN health projection. There was
+no health-check prerequisite to remove. Unknown or disabled monitoring remains
+eligible for `usable`/`all`; explicit `healthy` requires fresh Healthy evidence.
+No discovery route, request field, environment alias, database schema, or default
+health policy changed. Environment lookup uses the exact registered key, not its
+display name or UUID. Outbound check policy is not used to resolve metadata.
+
+`TestDiscoveryDotNetSDK` runs a supplied SDK project against a real loopback Core
+API and disposable SQLite database. Set `ALAUDA_TEST_SDK_PROJECT` to the project's
+absolute `.csproj` path and run `go test -v ./internal/api -run TestDiscoveryDotNetSDK
+-count=1`. It resolves Redis in `staging` and another unmonitored TCP endpoint,
+checks optional consumer attribution and preserves healthy-only/environment
+isolation. Both current Lynx source (`e5bec0c16f2aa4f186e848727228ac991779ea89`)
+and pre-transport-refactor source (`f79f7150515b13c9e9f3a2aafcfbd28ff62a9dad`)
+passed. Historical `DiscoveryOperations.ResolveAsync` uses the same route and
+query parameters. Its separate legacy `GetServiceAsync` used a removed route;
+that is not the operation in the reported stack and was not reinstated.
+
+The reported production HTTP 400 is **not attributed**. The exact deployed SDK
+package/server versions, request and response were not supplied. Local requests
+reproduce 400 at `publicContractAPI.discovery` for a missing environment or an
+unsupported `health` value. `Staging` against the key `stg` returns 404, not 400.
+Neither missing monitoring nor the transport refactor explains the incident in
+the tested revisions. Do not require a consumer upgrade on that evidence.
+Read responses now receive the existing UUID correlation header; the SDK retains
+an allowlist of safe discovery details and validation messages, and still drops
+untrusted response text. No deterministic 400 retry was added.
+
+Verification: all Go packages passed; API/health/storage/auth/httpaccess race
+suites passed. Redis integration fixtures passed group selection, arbitrary
+aliases, password-only and ACL AUTH/PING/PONG, draft and persisted runs, revocation
+and no-secret diagnostics. The monitor fixture also completed authenticated
+PING/PONG through the shared executor. Discovery passed unmonitored, never-run,
+missing-credential, disabled-monitoring and explicit health policy cases.
+Frontend: 344 tests passed, production build passed. All 122 SDK tests passed in a subprocess with inherited `ALAUDA_*` settings
+removed. An earlier run's cleartext-warning assertion failure was traced to
+legacy environment overrides replacing the fixture address. Only the test
+subprocess environment was isolated; the user's environment and SDK override
+contract were preserved. No TLS or HTTP policy was relaxed. A concurrent Go run hit two Windows temporary-directory
+cleanup failures in server tests; the complete suite passed on rerun.
+
+Release preparation reran 356 UI tests and 122 SDK tests. Current SDK source
+(`8b3058e4`) and the historical checkout passed the real API fixture. The
+PostgreSQL lifecycle matrix and production-image CLI upgrade smoke passed for
+SQLite/PostgreSQL over HTTP and verified HTTPS. A real controlled provider/Redis
+browser fixture passed authenticated manual and scheduled execution and 21
+responsive/theme dialog checks. It found and corrected an authenticated-editor
+initialization-order crash, now covered for Redis, HTTPS and PostgreSQL.
+
+Remaining evidence: the actual deployed failing SDK and API request. The SDK
+fixture uses loopback HTTP; the existing SDK transport tests
+exercise TLS and redirect rejection. A local historical revision is not proof of
+the production binary's identity. Postman's installed CLI lacks `status`, so
+organization-wide Context Graph/consumer lookup was not established; local Git
+history and the accessible Lynx discovery adapter supplied compatibility context.

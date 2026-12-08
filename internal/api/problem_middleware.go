@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/company/service-registry/internal/problem"
+	"github.com/google/uuid"
 )
 
 // Convert older REST and middleware failures without forwarding repository
@@ -16,6 +17,12 @@ func publicErrors(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		correlation, err := uuid.Parse(r.Header.Get("X-Correlation-ID"))
+		if err != nil {
+			correlation = uuid.New()
+		}
+		r.Header.Set("X-Correlation-ID", correlation.String())
+		w.Header().Set("X-Correlation-ID", correlation.String())
 		rec := &problemRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rec, r)
 		if rec.status < 400 {

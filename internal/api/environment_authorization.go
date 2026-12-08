@@ -181,7 +181,12 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			case strings.Contains(path, "HealthService/"):
 				query = joins + "JOIN health_checks h ON h.instance_id=i.id WHERE h.id=?"
 			case strings.Contains(path, "IncidentService/"):
-				query = joins + "JOIN incidents incident ON incident.instance_id=i.id WHERE incident.id=?"
+				// History belongs to its original environment; recovery also
+				// acts on the current registered target and requires both scopes.
+				if operation == "VerifyIncidentRecovery" && !check(joins+"JOIN incidents incident ON incident.instance_id=i.id WHERE incident.id=?", id) {
+					return
+				}
+				query = "SELECT environment_id FROM incidents WHERE id=?"
 			case strings.Contains(path, "CatalogService/"):
 				var count int
 				args := []any{id}

@@ -1,5 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, type LucideIcon } from "lucide-react";
 import { IconButton } from "./button";
 import { useRef } from "react";
 
@@ -10,14 +10,25 @@ export function ActionMenu({
 }: {
   label: string;
   triggerClassName?: string;
-  items: Array<{ label: string; onSelect: () => void; disabled?: boolean; destructive?: boolean }>;
+  items: Array<{
+    label: string;
+    onSelect: () => void;
+    disabled?: boolean;
+    icon?: LucideIcon;
+    destructive?: boolean;
+  }>;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingAction = useRef<(() => void) | null>(null);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <IconButton ref={trigger} label={label} variant="ghost" className={triggerClassName}>
+        <IconButton
+          ref={trigger}
+          label={label}
+          variant="ghost"
+          className={triggerClassName}
+        >
           <MoreHorizontal size={16} />
         </IconButton>
       </DropdownMenu.Trigger>
@@ -47,6 +58,7 @@ export function ActionMenu({
               data-destructive={item.destructive || undefined}
               className="alauda-menu-item"
             >
+              {item.icon && <item.icon size={14} />}
               {item.label}
             </DropdownMenu.Item>
           ))}

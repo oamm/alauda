@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net/http"
@@ -222,8 +223,29 @@ func TestCatalogLifecycleOverConnect(t *testing.T) {
 	if _, err := catalogClient.DeleteService(ctx, connect.NewRequest(&registryv1.DeleteServiceRequest{Id: svcID})); err != nil {
 		t.Fatalf("delete service: %v", err)
 	}
-	if _, err := envClient.DeleteEnvironment(ctx, connect.NewRequest(&registryv1.DeleteEnvironmentRequest{Id: envID})); err != nil {
-		t.Fatalf("delete environment: %v", err)
+	if _, err := envClient.DeleteEnvironment(ctx, connect.NewRequest(&registryv1.DeleteEnvironmentRequest{Id: envID})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("legacy deletion bypassed review: %v", err)
+	}
+	reviewResponse, err := http.Get(srv.URL + "/api/v1/environments/" + envID + "/deletion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review storage.EnvironmentDeletionReview
+	if err = json.NewDecoder(reviewResponse.Body).Decode(&review); err != nil {
+		t.Fatal(err)
+	}
+	reviewResponse.Body.Close()
+	if reviewResponse.StatusCode != 200 || review.Blocked {
+		t.Fatal("unexpected deletion blocker", reviewResponse.StatusCode, review)
+	}
+	deletionBody, _ := json.Marshal(storage.EnvironmentDeletionInput{Confirmation: review.Name, Revision: review.Revision})
+	deleted, err := http.Post(srv.URL+"/api/v1/environments/"+envID+"/delete", "application/json", strings.NewReader(string(deletionBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleted.Body.Close()
+	if deleted.StatusCode != 200 {
+		t.Fatal("reviewed deletion failed", deleted.StatusCode)
 	}
 
 	if _, err := instanceClient.GetInstance(ctx, connect.NewRequest(&registryv1.GetInstanceRequest{Id: instID})); connect.CodeOf(err) != connect.CodeNotFound {
