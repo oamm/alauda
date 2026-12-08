@@ -1,0 +1,1138 @@
+[
+  {
+    "name": "public Redis hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "protocol mismatch",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "https",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "port mismatch",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6380,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "service mismatch",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "*",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "environment mismatch",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "*",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "{{environment}}",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "disabled",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": false
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "expired",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true,
+        "expiresAtUtc": "2000-01-01T00:00:00Z"
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "legacy Core wildcard",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "*",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ManagedNetworkDenied",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "public switch disabled",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": false
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "PublicHostnameAuthorizationDisabled",
+    "runtime": "Denied",
+    "runtimeReason": "PublicHostnameAuthorizationDisabled"
+  },
+  {
+    "name": "Deny precedence",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      },
+      {
+        "id": "fixture-deny",
+        "name": "Fixture Deny",
+        "justification": "Isolated conformance fixture",
+        "action": "Deny",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Denied",
+    "reason": "ExplicitDenyRule",
+    "runtime": "Denied",
+    "runtimeReason": "ExplicitDenyRule"
+  },
+  {
+    "name": "mixed protected DNS",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96",
+      "169.254.169.254"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Denied",
+    "runtimeReason": "ExplicitDenyRule"
+  },
+  {
+    "name": "deployment ceiling",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Denied",
+    "runtimeReason": "ExternalDeploymentDenied",
+    "ceiling": [
+      "192.168.0.0/24"
+    ]
+  },
+  {
+    "name": "private DNS without eligibility",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "redis",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "redis",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Denied",
+    "runtimeReason": "ManagedNetworkDenied"
+  },
+  {
+    "name": "IP Allow",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "IP",
+        "destination": "192.168.0.109",
+        "ports": "6379",
+        "protocol": "tcp",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Allowed",
+    "reason": "DestinationAllowed",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "CIDR Allow",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "CIDR",
+        "destination": "192.168.0.0/24",
+        "ports": "6379",
+        "protocol": "tcp",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Allowed",
+    "reason": "DestinationAllowed",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "Agent IP Allow",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Agent"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "IP",
+        "destination": "192.168.0.109",
+        "ports": "6379",
+        "protocol": "tcp",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Agent",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Allowed",
+    "reason": "DestinationAllowed",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "TLS IP Allow",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tls",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "IP",
+        "destination": "192.168.0.109",
+        "ports": "6379",
+        "protocol": "tls",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Allowed",
+    "reason": "DestinationAllowed",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "Default Allow",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Allowed",
+    "reason": "DefaultAllow",
+    "runtime": "Allowed",
+    "runtimeReason": "DefaultAllow",
+    "defaultAction": "Allow"
+  },
+  {
+    "name": "Default Deny",
+    "context": {
+      "host": "192.168.0.109",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "192.168.0.109"
+    ],
+    "static": "Denied",
+    "reason": "NoMatchingAllowRule",
+    "runtime": "Denied",
+    "runtimeReason": "NoMatchingAllowRule",
+    "defaultAction": "Deny"
+  },
+  {
+    "name": "protected literal",
+    "context": {
+      "host": "169.254.169.254",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "IP",
+        "destination": "192.168.0.109",
+        "ports": "6379",
+        "protocol": "tcp",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [
+        {
+          "id": "private",
+          "network": "192.168.0.0/24",
+          "enabled": true
+        }
+      ],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "169.254.169.254"
+    ],
+    "static": "Denied",
+    "reason": "ExplicitDenyRule",
+    "runtime": "Denied",
+    "runtimeReason": "ExplicitDenyRule"
+  },
+  {
+    "name": "public http hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "http",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "http",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public https hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "https",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "https",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public postgres hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "postgres",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "postgres",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public mysql hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "mysql",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "mysql",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public grpc hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "grpc",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "grpc",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public tcp hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "tcp",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "tcp",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "public tls hostname",
+    "context": {
+      "host": "redis.example.test",
+      "port": 6379,
+      "protocol": "tls",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [
+      {
+        "id": "fixture-rule",
+        "name": "Fixture Allow",
+        "justification": "Isolated conformance fixture",
+        "action": "Allow",
+        "destinationType": "Hostname",
+        "destination": "redis.example.test",
+        "ports": "6379",
+        "protocol": "tls",
+        "environmentId": "*",
+        "serviceId": "{{service}}",
+        "executionSource": "Core",
+        "enabled": true
+      }
+    ],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [
+      "44.213.29.96"
+    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed"
+  },
+  {
+    "name": "authorized DNS question",
+    "context": {
+      "host": "question.example.test",
+      "port": 0,
+      "protocol": "dns",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [],
+    "static": "Allowed",
+    "reason": "ResolverOnly",
+    "runtime": "Allowed",
+    "runtimeReason": "ResolverOnly",
+    "dnsNames": [
+      "question.example.test"
+    ]
+  },
+  {
+    "name": "protected DNS question",
+    "context": {
+      "host": "metadata.google.internal",
+      "port": 0,
+      "protocol": "dns",
+      "environmentId": "{{environment}}",
+      "serviceId": "{{service}}",
+      "executionSource": "Core"
+    },
+    "rules": [],
+    "authorization": {
+      "managementMode": "runtime-managed",
+      "networks": [],
+      "allowPublicHostnames": true
+    },
+    "addresses": [],
+    "static": "Denied",
+    "reason": "ExplicitDenyRule",
+    "runtime": "Denied",
+    "runtimeReason": "ExplicitDenyRule",
+    "dnsNames": [
+      "metadata.google.internal"
+    ]
+  }
+]

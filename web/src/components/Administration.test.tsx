@@ -512,3 +512,27 @@ it("keeps native rule validation beside the footer and removes errors for hidden
   expect(modal.getByLabelText("Justification")).toHaveValue("Authorize the fixture integration");
   expect(modal.getByRole("button",{name:"Create rule"})).toHaveAttribute("data-variant","primary");
 });
+
+it("preserves Redis application protocol and makes health purpose selection explicit", async () => {
+  render(<PolicyEvaluator catalog={catalog} initial={{host:"redis.example.test",port:6379,protocol:"redis",environmentId:"development",serviceId:"postgres",executionSource:"Core"}} />);
+  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Health check"}});
+  expect(screen.getByLabelText("Protocol")).toHaveValue("redis");
+  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Secret provider"}});
+  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Health check"}});
+  expect(screen.getByLabelText("Protocol")).toHaveValue("");
+});
+
+it("restores UTC expiration and clears it without a native date control", async () => {
+  api.mockResolvedValue({});
+  render(<NetworkRuleDialog mode="edit" catalog={catalog} initial={{id:"redis",name:"Redis",action:"Allow",destinationType:"Hostname",destination:"redis.example.test",ports:"6379",protocol:"redis",environmentId:"*",serviceId:"*",executionSource:"Core",enabled:true,expiresAtUtc:"2027-05-03T14:35:00Z"}} onClose={()=>{}} onSaved={()=>{}} />);
+  expect(document.querySelector('input[type="datetime-local"]')).toHaveAttribute("tabindex", "-1");
+  expect(screen.getByRole("group", {name:"Expiration (UTC)"})).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Justification"), {target:{value:"Review exact public Redis grant"}});
+  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await waitFor(()=>expect(api.mock.calls.some(([,options])=>JSON.parse(options?.body as string || "{}").expiresAtUtc==="2027-05-03T14:35:00.000Z")).toBe(true));
+  fireEvent.click(screen.getByRole("button",{name:"Clear expiration"}));
+  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await waitFor(()=>expect(api.mock.calls.filter(([path])=>path.endsWith("/redis"))).toHaveLength(2));
+  const calls=api.mock.calls.filter(([path])=>path.endsWith("/redis")); const last=calls[calls.length-1];
+  expect(JSON.parse(last[1]?.body as string).expiresAtUtc).toBeUndefined();
+});

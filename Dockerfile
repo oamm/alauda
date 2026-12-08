@@ -69,6 +69,12 @@ COPY --from=executor-builder /alauda-executor /alauda-executor
 USER 65532:65532
 ENTRYPOINT ["/alauda-executor"]
 
+# Optional Linux conformance gate; reuses the production compiler and source.
+# The default/final runtime target remains core.
+FROM backend-builder AS security-conformance
+COPY tests ./tests
+RUN go test -p 2 -count=1 ./cmd/alauda-agent ./cmd/alauda-executor ./internal/agentwire ./internal/health ./internal/api ./internal/storage ./tests/integration
+
 FROM alpine:3.23 AS core
 
 WORKDIR /app

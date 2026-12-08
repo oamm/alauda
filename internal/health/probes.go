@@ -385,7 +385,11 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		if typ == "AAAA" {
 			family = "ip6"
 		}
-		ips, lookupErr := net.DefaultResolver.LookupNetIP(ctx, family, strings.TrimSuffix(name, ".")+".")
+		resolver := x.resolver
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		ips, lookupErr := resolver.LookupNetIP(ctx, family, strings.TrimSuffix(name, ".")+".")
 		err = lookupErr
 		for _, ip := range ips {
 			if typ == "A" {

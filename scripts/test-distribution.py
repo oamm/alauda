@@ -89,7 +89,9 @@ agents:
                        "-e", "POSTGRES_USER=fixture", "-e", "POSTGRES_DB=fixture",
                        "postgres:16-alpine", env=child_env)
                 containers.append(pg)
-                wait_for(lambda: subprocess.run(["docker", "exec", pg, "pg_isready", "-U", "fixture"],
+                # The image's temporary initialization server accepts Unix sockets
+                # before the final TCP server starts. Core connects over TCP.
+                wait_for(lambda: subprocess.run(["docker", "exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "fixture", "-d", "fixture"],
                          capture_output=True, timeout=5).returncode == 0, "PostgreSQL")
                 child_env["ALAUDA_DATABASE_URL"] = (
                     f"postgres://fixture:{child_env['POSTGRES_PASSWORD']}@{pg}:5432/fixture?sslmode=disable")
@@ -211,13 +213,35 @@ agents:
                 "protocol": "redis", "environmentId": source["id"], "serviceId": service["id"],
                 "executionSource": "Core", "enabled": True}
             allow = api(policy_path, rule_input, expected=201)
+            # Diagnostics use the exact shipped CLI and the authoritative saved scope.
+            docker("exec", core, "alauda", "security", "network-policies", "evaluate", "--help")
+            configuration = cli("security", "network-policies", "configuration")
+            assert configuration["policyVersion"]
+            policies = cli("security", "network-policies", "list", "--page-size", "100")
+            assert any(item["id"] == allow["id"] for item in policies["items"])
+            checks = api("/api/v1/health/checks?serviceId=" + service["id"] + "&environmentId=" + source["id"])["items"]
+            saved = next(item for item in checks if item["name"] == "ping")
+            evaluation = root / "evaluation.json"
+            evaluation.write_text(json.dumps({"healthCheckId": saved["id"]}))
+            docker("cp", str(evaluation), core + ":/tmp/evaluation.json")
+            explanation = cli("security", "network-policies", "evaluate", "--file", "/tmp/evaluation.json")
+            assert explanation["decision"] == "Allowed" and explanation["matchedRuleId"] == allow["id"]
+            assert explanation["evaluationPhase"] == "Static" and explanation["networkConnectivity"] == "NotTested"
+            assert explanation["destination"]["protocol"] == "redis" and explanation["executionSource"] == "Core"
+            assert explanation["serviceId"] == service["id"] and explanation["environmentId"] == source["id"]
+
             result = cli("health", "checks", "run", *check_args, "--name", "ping")
+            assert result["policy"]["reasonCode"] == explanation["reasonCode"] and result["policy"]["evaluationPhase"] == "Runtime"
             assert result["success"], "Redis PING/PONG verification failed: " + str(result.get("evidence", {}).get("diagnosticCode", "no diagnostic code"))
             results = cli("health", "results", "list", "--service", "SmokeRedis", "--environment", "source")
             assert results["results"] and results["results"][0]["success"], "Redis PING/PONG failed"
             rule_input["action"] = "Deny"
             deny = api(policy_path, rule_input, expected=201)
-            assert not cli("health", "checks", "run", *check_args, "--name", "ping")["success"], "Deny precedence lost"
+            explanation = cli("security", "network-policies", "evaluate", "--file", "/tmp/evaluation.json")
+            assert explanation["decision"] == "Denied" and explanation["reasonCode"] == "ExplicitDenyRule"
+            blocked = cli("health", "checks", "run", *check_args, "--name", "ping")
+            assert not blocked["success"], "Deny precedence lost"
+            assert blocked["policy"]["reasonCode"] == explanation["reasonCode"] == "ExplicitDenyRule"
             api(policy_path + "/" + deny["id"], deny, method="DELETE")
             # Source-scoped authority must be resolved explicitly before transfer.
             api(policy_path + "/" + allow["id"], allow, method="DELETE")

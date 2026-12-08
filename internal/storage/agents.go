@@ -409,14 +409,11 @@ func definitionForAgent(t HealthCheckTarget, env, check string) (out AgentCheck,
 	if t.Check.Type != health.ParseProviderType(protocol) || m[health.ObjectiveKey] != objective {
 		return out, ErrAdminInvalid
 	}
-	port := int(t.Port)
-	if raw := m["portOverride"]; raw != "" {
-		port, err = strconv.Atoi(raw)
-		if err != nil {
-			return out, ErrAdminInvalid
-		}
+	scope, err := health.HealthConnectionScope(health.Target{Check: t.Check, Address: t.Address, Port: t.Port, Path: t.Path, ServiceID: t.ServiceID, EnvironmentID: t.EnvironmentID, Source: "Agent"})
+	if err != nil {
+		return out, ErrAdminInvalid
 	}
-	out.Definition = health.LocalDefinition{ID: check, Environment: env, Service: t.ServiceID, Host: t.Address, Port: port, Protocol: protocol, Objective: objective}
+	out.Definition = health.LocalDefinition{ID: check, Environment: env, Service: t.ServiceID, Host: scope.Host, Port: int(scope.Port), Protocol: scope.Protocol, Objective: objective}
 	out.Timeout = int(t.Check.TimeoutSeconds)
 	out.Interval = max(5, int(t.Check.IntervalSeconds))
 	return out, nil

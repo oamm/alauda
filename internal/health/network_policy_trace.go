@@ -105,3 +105,40 @@ func (e *Executor) NetworkBoundary() NetworkBoundary {
 	}
 	return b
 }
+
+// networkResolution describes the authoritative blocking restriction before
+// considering near matches. Presentation clients never infer authorization here.
+func networkResolution(d NetworkDecision) string {
+	if d.ReasonCode == "ResolverOnly" {
+		return "Run the authorized DNS question through the system resolver. Answers are observations and do not authorize an application connection."
+	}
+	if d.Decision == "Denied" && (d.Origin == "System" || d.Origin == "Deployment") {
+		if d.Setting != "" {
+			return d.Message + " Review " + d.Setting + "."
+		}
+		return d.Message
+	}
+	if d.ReasonCode == "ExplicitDenyRule" {
+		return "Review the applicable Deny rule and its scope. An Allow cannot override it."
+	}
+	if d.Decision == "Allowed" {
+		return "Run the configured check or provider test; policy admission alone does not establish connectivity or TLS success."
+	}
+	for _, rule := range d.RuleDiagnostics {
+		if rule.Matched {
+			continue
+		}
+		for _, a := range rule.Attributes {
+			if a.Status == "Mismatch" {
+				return "Review candidate " + rule.RuleName + ": " + a.Attribute + " expects " + a.Expected + "; requested " + a.Requested + ". " + d.Message
+			}
+		}
+	}
+	if d.ReasonCode == "ManagedNetworkDenied" || d.ReasonCode == "PublicHostnameAuthorizationDisabled" {
+		return d.Message + " An exact public hostname grant requires explicit protocol and execution source, and public hostname eligibility enabled."
+	}
+	if d.Decision == "Denied" {
+		return d.Message + " Review the exact purpose, destination, port, protocol, service, environment and execution source."
+	}
+	return "Run the configured check or provider test to obtain runtime evidence. Every resolved address, current policy, connected peer and applicable TLS identity must pass; static evaluation does not test connectivity."
+}

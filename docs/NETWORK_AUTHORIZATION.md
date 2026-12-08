@@ -198,3 +198,66 @@ through the protected provider client can establish DNS, policy, TCP and TLS
 success, but cannot establish Infisical authentication, project permissions or
 remote environment access. Preserve historical blocked records when comparing
 new attempts with pre-migration failures.
+
+## Verified external Redis incident evidence (2026-12-08)
+
+Read-only inspection of the running deployment configuration and a PostgreSQL
+`BEGIN READ ONLY` / `ROLLBACK` inspection of the selected policy, retained check
+metadata, audit and result fields established:
+
+- Current revision 11 is runtime-managed, Default deny, public hostname eligibility
+  enabled, and only `192.168.0.109/32` is managed. The process configuration declares
+  the independent external ceiling disabled.
+- The enabled, unexpired `redis` Allow for the reported exact Upstash hostname and
+  port 6379 matches the retained service ID, all environments and Redis protocol,
+  but stores source `*`. Its create audit is 2026-12-08T10:19:51.803161369Z. That
+  wildcard is not the explicit Core source required for public hostname eligibility.
+- Retained `redis-readiness` is genuinely Redis with `tls=true`, port 6379, no
+  override and no Agent assignment. It was not normalized to HTTPS. Redis results
+  show DeploymentNetworkDenied at revisions 2-8, then ManagedNetworkDenied at
+  revisions 9-10. Those Redis attempts predate the current hostname rule's creation;
+  its current settings must not be retroactively attributed to earlier revisions.
+- A separate retained `https-readiness` is HTTPS against the same port/service.
+  It accounts for the HTTPS runtime attempts, including six ManagedNetworkDenied
+  records at revision 11 (latest 2026-12-08T10:21:41.835346294Z). HTTPS does not match
+  the Redis rule, independently of the wildcard eligibility restriction.
+- Both retained check definitions are now soft-deleted. No live check was restored
+  or executed, no credentials were retrieved, and no production policy was changed.
+
+Thus the visible protocol discrepancy does not explain the historical Redis
+failures. The layers and revisions changed, and the current wildcard grant cannot
+establish public eligibility even for a correctly configured Redis check. The
+shared fixture proves an explicit Core Redis grant with public eligibility can
+pass pinned, verified TLS without managed provider IP entries; the legacy wildcard
+and HTTPS mismatch remain denied. An administrator must deliberately review the
+source on upgrade; silently rewriting the stored wildcard would broaden authority.
+These measurements do not establish current provider availability or credential
+validity. The original production result history is retained unchanged.
+
+### Deployment verification (2026-12-08 18:31 UTC)
+
+At the administrator's request, the validated Core image
+`sha256:420f774db3a7aecee51aa8a3e3d1a385049d2e8692c9919f244c5b186348b400`
+replaced the running `alauda` container. Readiness and Docker health passed.
+Environment, bind mounts, port bindings, network mode, extra hosts and restart
+policy were preserved. Both the CA and leaf TLS identity were verified unchanged.
+Encrypted database, data-volume and container-configuration backups are retained
+under `/root/alauda-upgrades/security-consolidation-20261208T183119Z`; the database
+archive was decrypted and its PostgreSQL table of contents validated without a
+production restore. The previous container remains stopped as
+`alauda-rollback-20261208t183119z`.
+
+Post-deployment read-only inspection confirmed policy revision 11, Default deny,
+the original managed network and hostname switch, and Redis rule version 1 with
+execution source `*`. No policy was changed. The shipped container CLI without a
+credential returned `authentication_required`; with the available command-session
+credential it returned `permission_denied: insufficient scope`. No bootstrap
+credential file remains in the container. Rule administration therefore awaits
+an existing unrestricted human administrator credential; local Docker access was
+not used to bypass server authorization.
+
+The retained Redis and HTTPS checks are still soft-deleted, and neither has an
+existing health-secret binding. No external check was restored or executed during
+this deployment. Live DNS, TCP, TLS, Redis authentication and operational health
+must be measured after authorized rule correction and check configuration; the
+isolated regression results must not be substituted for those live measurements.

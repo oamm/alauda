@@ -45,3 +45,18 @@ func sanitizedResult(ctx context.Context, result *v1.HealthResult) *v1.HealthRes
 	sanitizeHealthResult(ctx, result)
 	return result
 }
+
+// Public health and diagnostic surfaces use the same positive read authority.
+func visiblePolicy(ctx context.Context, result *v1.HealthResult) *health.DiagnosticPolicy {
+	d := visibleDiagnostic(ctx, result)
+	if d == nil {
+		return nil
+	}
+	if d.Policy == nil {
+		return nil
+	}
+	// Public registry DTOs expose the common decision, not administrative rule metadata.
+	policy := *d.Policy
+	policy.MatchedRuleID, policy.MatchedRuleName, policy.Setting = "", "", ""
+	return &policy
+}

@@ -121,3 +121,22 @@ alauda environment delete SOURCE_ID --destination-id DESTINATION_ID --confirm-na
 ```
 
 Omit the destination for an empty environment. Inspect and resolve every blocker before executing; a changed revision requires another review. The old identifier-only deletion RPC deliberately rejects this operation.
+
+## Security diagnostics
+
+The CLI delegates these administrator operations to the existing primary API:
+
+```sh
+alauda security network-policies configuration --output json
+alauda security network-policies list --output json
+alauda security network-policies evaluate --file connection.json --output json
+```
+
+The evaluation file is either the existing connection request or
+`{"healthCheckId":"<saved check ID>"}`. Do not combine the selector with connection
+overrides or credentials. Core derives saved execution settings; no DNS, socket,
+secret read or health execution occurs. The input is bounded to 16 KiB. A completed
+diagnostic returns exit zero even when its structured decision is Denied; normal
+HTTP authentication/authorization/error exit codes still apply. Configuration,
+revision, candidate mismatches, blocking setting, phase and recommended resolution
+are server output. Runtime updates retain the existing API/UI CAS and audit flow.

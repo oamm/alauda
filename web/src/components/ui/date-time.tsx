@@ -129,7 +129,7 @@ function CalendarContents() {
 
 function CalendarButton() {
   return (
-    <Button className="alauda-date-trigger">
+    <Button className="alauda-date-trigger" aria-label="Open calendar">
       <CalendarDays size={16} aria-hidden="true" />
     </Button>
   );

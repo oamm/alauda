@@ -33,7 +33,7 @@ Public registration serializes changes within the deployment. Material changes t
 
 | Caller | Permitted use and boundary |
 | --- | --- |
-| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, managed Deny, managed Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Legacy empty deployment CIDRs block service sockets. Runtime-managed CIDRs establish eligibility only, and optional external ceilings stay mandatory; see [network authorization](NETWORK_AUTHORIZATION.md). Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
+| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, explicit Deny, destination eligibility, explicit Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Legacy empty deployment CIDRs block service sockets. Runtime-managed CIDRs establish eligibility only, and optional external ceilings stay mandatory; see [network authorization](NETWORK_AUTHORIZATION.md). Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
 | Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
 | Health protocol adapters | TCP, configurable TLS for PostgreSQL, Redis and gRPC, fixed HTTP checks and credentialless operations. Core enforces the deployment floor before dialing. Authenticated operations require a current approved binding and full verification, with an explicit development-only exception for precisely granted cleartext PostgreSQL or Redis reference revisions. |
 | Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core admits the protected group adapter only with native TLS and working credential custody; legacy resolution remains gated. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
@@ -101,3 +101,71 @@ http_api_transport application setting is read for every request; it is independ
 of outbound eligibility and primary TLS/Agent transport. No browser cookies or
 privileged routes are admitted. Trusted proxy networks reuse ingress parsing and
 remain deployment-owned for this listener. See [HTTP compatibility](HTTP_API_COMPATIBILITY.md).
+
+## Enforcement inventory and ownership
+
+This inventory identifies active responsibilities, rather than treating every
+network operation as an application health destination.
+
+| Domain / entry points | Authority and configuration | Shared implementation / independent limit |
+| --- | --- | --- |
+| Human sessions, PATs, application keys; REST and Connect middleware | Live identity records, current role intersected with issued scopes, environment/service writer assignments | `auth.Service`, `HasScope`, resource-aware handlers and repositories; API authentication does not authorize egress |
+| Inbound registry HTTP | Revisioned `http_api_transport`, operator proxy declarations and listener configuration | `httpaccess` admission plus normal bearer/resource authorization; no outbound rule can admit an inbound request |
+| Inbound TLS and certificate activation | Deployment transport floor, managed TLS custody or operator certificates, trusted ingress | `servertls`; self-probes target the configured local listener, outside destination policy |
+| Network policy management | `network_policy_revision` and `network_policy_rules` in one SQL snapshot | Storage normalization, transactional CAS revision and audit; `Config.CorePolicy` supplies independent deployment restrictions |
+| Core scheduler, manual checks, recovery | Registered check and endpoint, actual Core execution source | `ClaimHealthCheck` excludes Agent assignments atomically for manual Core execution; `HealthConnectionScope` -> `Executor.evaluateConnection`; `evaluateAddresses` applies the same decision to the entire DNS evidence set |
+| Secret-provider verification, renewal and retrieval | Exact provider origin/environment; same network snapshot; independent profile, custody and binding authority | Same evaluator and all-address gate, pinned TLS transport, no redirects/proxy; credential permission remains a separate check |
+| Agent Core preflight and lease/report admission | Current registered target, authenticated agent, assigned environments, central revision and installed fingerprints | Same scope derivation/evaluator; transactional `validateAgentGrant` fences concurrent changes, identity and capability checks remain mandatory |
+| Agent and standalone local execution | Operator-installed exact definition, executor ID, local CIDRs, budget and SHA-256 revisions | `NewLocalExecution` builds an exact rule for the same `Executor`; local job cannot supply target, service, environment or protocol |
+| DNS-only probes | Exact deployment `health.allowedDnsNames` and applicable Deny | Same initial policy evaluator; system resolver only, answers are observations and confer no socket permission |
+| Notifications | Operator-approved exact HTTPS URL/IP pin | `address.WebhookTarget` and `DialPinned`; independent recipient/data-delivery boundary, not an implicit health/service grant; unbound webhooks/SMTP remain disabled |
+| PostgreSQL storage | Operator DSN and minimum TLS policy | Driver transport validation; bootstrap infrastructure is not authorized by application egress rules |
+| Agent control client, management CLI and separate SDK | Explicit registry origin, credential and TLS identity | Control-plane clients call server authorization; they cannot construct workload permissions |
+| CLI diagnostics and Web evaluator | Global human administrator, same administration endpoints | No local authorization engine; saved-check context is derived server-side; older response messages are displayed without reinterpreting their decision |
+
+### Consolidation and invariants
+
+`ConnectionScope` remains the network authorization context. Application protocol
+is derived once by `HealthConnectionScope`; transport requirements remain in the
+existing execution/transport model and are independently enforced. Redis and
+PostgreSQL with TLS retain their application protocols. Legacy transport-only
+adapters map to TCP; TCP is not equivalent to other application protocols.
+
+Rule attribute predicates now feed both enforcement and near-match diagnostics.
+Saved-check diagnostics and runtime also share `transportDenial` for known deployment TLS floors and exact cleartext exceptions. The repeated Core, provider and authenticated-operation all-address loops now
+call `evaluateAddresses`, against one atomic snapshot per admission. DNS lookup,
+capacity admission, credential guards and TLS are deliberately outside that pure
+function. Invalid/empty evidence is denied. Every new operation re-reads the
+snapshot, including after a bounded queue; provider traffic also rechecks after
+TLS. There is no decision cache, synchronization service or new policy entity.
+Expiration uses the time of admission and revocation governs subsequent checks;
+already admitted bounded operations can finish.
+
+The static endpoint may accept a saved check selector instead of an explicit
+simulation context. It rejects combined overrides and derives assignment/source,
+port overrides, protocol and scopes from server-owned configuration. It never
+resolves DNS or retrieves credentials. Its phase and recommended resolution are
+server-produced; connectivity remains untested. Runtime evidence retains the
+same reason, origin and revision in `DiagnosticPolicy`; provider diagnostics adapt
+that decision into their existing credential-domain response without granting
+credential access.
+
+The local Agent policy is not a replica of the mutable central database. Central
+admission and the immutable installed ceiling intersect. Offline local execution
+requires matching installed revisions and has no permissive synchronization
+fallback; disconnection prevents new Core-issued leases. A lease already admitted
+can finish within its deadline. The host's OS identity, read-only installation and
+external firewall remain operator responsibilities. Applying global managed
+policies to standalone jobs without a trusted distribution contract would expand
+this architecture and is intentionally not inferred.
+
+DNS questions are now explainable through the same offline endpoint using protocol
+`dns` and port zero. This does not add DNS Allow-rule semantics: only the existing
+exact deployment name grant can authorize the question, and existing Deny rules
+still apply. Answers remain observations, never destination/socket authority.
+
+The external Redis investigation and its measured revision chronology are retained
+in [network authorization](NETWORK_AUTHORIZATION.md#verified-external-redis-incident-evidence-2026-12-08).
+Public health CLI output now projects the same stable policy reason/phase through
+the existing visibility filter; administrative rule metadata is omitted from
+registry-facing DTOs. The Security evaluator retains the full authorized view.

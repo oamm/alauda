@@ -50,6 +50,10 @@ type TargetPolicy struct {
 	PerDestination            int
 }
 
+type ipResolver interface {
+	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
+}
+
 type Executor struct {
 	networkDeployment     *NetworkDeployment
 	ceilingPrefixes       []netip.Prefix
@@ -67,18 +71,17 @@ type Executor struct {
 	prefixes              []netip.Prefix
 	ports                 map[int]bool
 	invalidPolicy         bool
-	resolver              interface {
-		LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
-	}
-	dialContext    func(context.Context, string, string) (net.Conn, error)
-	global         chan struct{}
-	perDestination int
-	mu             sync.Mutex
-	active         map[string]int
-	available      chan struct{}
+	resolver              ipResolver
+	dialContext           func(context.Context, string, string) (net.Conn, error)
+	global                chan struct{}
+	perDestination        int
+	mu                    sync.Mutex
+	active                map[string]int
+	available             chan struct{}
 }
 
 type execution struct {
+	resolver ipResolver
 	tlsMode  string
 	tlsRoots *x509.CertPool
 	Target
@@ -298,14 +301,13 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	if (p.ID == "http" || p.ID == "https") && config["path"] == "" && (address.ValidatePath(target.Path) != nil || strings.Contains(target.Path, "@")) {
 		return invalid("invalid_target", "InvalidConfiguration", "The registered HTTP path is invalid.")
 	}
-	d.Target = DiagnosticTarget{Host: target.Address, Port: target.Port, Protocol: p.ID}
-	switch p.ID {
-	case "sql-server", "mongodb", "rabbitmq", "grpc-transport":
-		d.Target.Protocol = "tcp"
+	scopeTarget := target
+	scopeTarget.Source = e.source
+	scope, err := HealthConnectionScope(scopeTarget)
+	if err != nil {
+		return invalid("invalid_target", "InvalidConfiguration", err.Error())
 	}
-	if p.ID == "http" && config["scheme"] == "https" {
-		d.Target.Protocol = "https"
-	}
+	d.Target = scope.DiagnosticTarget
 	d.identify(target, config)
 	d.stage(stageConfig, "Passed", "", start)
 	if p.ID != "dns" {
@@ -328,11 +330,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		d.stage(stageDNS, "NotApplicable", "", time.Time{})
 		d.stage(stageAddress, "NotApplicable", "", time.Time{})
 	}
-	host, err := normalizeHost(target.Address)
-	if err != nil {
-		return invalid("invalid_target", "InvalidConfiguration", err.Error())
-	}
-	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: target.Port, Protocol: d.Target.Protocol}, EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID, Source: e.source}
+	host := scope.Host
 	d.EnvironmentID, d.ServiceID = scope.EnvironmentID, scope.ServiceID
 	deny := func(stage int, decision NetworkDecision, started time.Time) *v1.HealthResult {
 		// Group equivalent destinations in security history. The configuration
@@ -343,20 +341,10 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		fail(result, "policy_denied", "PolicyDenied", decision.Message, "Unknown")
 		return result
 	}
-	if d.tlsMode == TLSDisabled && d.objective == OperationalObjective && d.AuthenticationMode == "ExternalSecretProvider" {
-		if err := e.ValidateCleartextCredentialTarget(target); err != nil {
-			return deny(stageDestination, NetworkDecision{
-				DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: "health.cleartextCredentialGrants"},
-				Message:          err.Error(),
-			}, policyStart)
-		}
+	if denied := e.transportDenial(target); denied != nil {
+		return deny(stageDestination, *denied, policyStart)
 	}
-	if err := e.ValidateTransport(check.Type, config); err != nil {
-		return deny(stageDestination, NetworkDecision{
-			DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: "health.minimumTLSMode"},
-			Message:          err.Error(),
-		}, policyStart)
-	}
+
 	unavailable := NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Decision: "Denied", ReasonCode: "PolicyUnavailable", Origin: "System"}, Message: "Current outbound policies are unavailable."}
 	snapshot, err := e.snapshot(ctx)
 	if err != nil {
@@ -386,7 +374,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		}
 		defer slot()
 		started := time.Now()
-		p.run(ctx, execution{Target: target}, result)
+		p.run(ctx, execution{Target: target, resolver: e.resolver}, result)
 		d.recordDNS(started, result)
 		return result
 	}
@@ -406,11 +394,9 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		}
 		d.stage(stageDNS, "Passed", "", started)
 		started = time.Now()
-		for _, resolved := range ips {
-			decision = e.evaluate(scope, resolved, snapshot, time.Now())
-			if decision.Decision != "Allowed" {
-				return deny(stageAddress, decision, started)
-			}
+		decision = e.evaluateAddresses(scope, ips, snapshot, time.Now())
+		if decision.Decision != "Allowed" {
+			return deny(stageAddress, decision, started)
 		}
 		candidates = ips
 		ip = ips[0]
@@ -431,11 +417,9 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	if len(candidates) == 0 {
 		candidates = []netip.Addr{ip}
 	}
-	for _, candidate := range candidates {
-		decision = e.evaluate(scope, candidate, snapshot, started)
-		if decision.Decision != "Allowed" {
-			return deny(stageDestination, decision, started)
-		}
+	decision = e.evaluateAddresses(scope, candidates, snapshot, started)
+	if decision.Decision != "Allowed" {
+		return deny(stageDestination, decision, started)
 	}
 	d.Policy = &decision.DiagnosticPolicy
 	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && (e.credentials == nil || check.Id == "") {

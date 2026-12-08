@@ -212,3 +212,28 @@ the 0.13.0 production image with its CLI on both databases over HTTP/verified HT
 The existing browser fixture provided 21 responsive/theme dialog checks and
 inspected screenshots, with authenticated manual and scheduled Redis verification.
 This supersedes the earlier unavailable browser-host result.
+
+## Consolidated policy validation
+
+Run `go test ./...` and the health/API/storage/CLI race suites. Shared vectors live
+in `tests/fixtures/network-policy-conformance.json`; domain and authenticated
+API/CLI drivers assert decisions and stable reasons. Core/installed-executor
+controlled transports assert equivalent evidence and revisions; Agent lease,
+identity, expiry and local request tests retain their independent limits.
+
+Use the existing production Docker target and `scripts/test-distribution.py` for
+shipped CLI validation on SQLite/PostgreSQL and HTTP/verified HTTPS. The Security
+CLI is read-only and delegates to existing endpoints. Run the UI fixture with
+`node scripts/test-network-policy-ui.mjs` and an installed Playwright package
+selected with `PLAYWRIGHT_PACKAGE_ROOT`; it writes fixture screenshots, cleans
+its temporary entrypoints and stops its server. Preserve the live deployment's
+policies and credentials while testing. Do not accept static diagnostics as a
+runtime authorization ticket or a proof of provider credential validity.
+
+The optional `docker build --target security-conformance -t local/alauda:security-conformance-tests .`
+reuses the production compiler/source stages to run the Linux Agent, standalone
+host, wire, health, API, storage and architecture suites. It is not a runtime
+image; the default final target remains `core`. Systemd lifecycle still requires
+the explicitly provisioned `deploy/agent/test-systemd.sh` fixture. DNS tests inject
+finite answers through the same private resolver seam; no production resolver or
+network policy is relaxed to accommodate a container test.

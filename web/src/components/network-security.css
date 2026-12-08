@@ -1025,3 +1025,50 @@
     padding: 16px;
   }
 }
+/* Compact desktop workspaces; the outer shared dialog scroll remains the small-screen fallback. */
+.network-rule-dialog .network-rule-content { padding: 16px 24px; }
+.network-rule-configuration { gap: 12px; }
+.network-rule-section + .network-rule-section { padding-top: 12px; }
+.network-rule-section h3 { margin-bottom: 8px; }
+.network-rule-fields { row-gap: 8px; }
+.network-rule-fields .alauda-field { gap: 4px; }
+.network-rule-fields :is(input:not([type="radio"], [type="checkbox"]), select),
+.network-action-segments label, .network-expiration .alauda-temporal-control { height: 35px; }
+.network-rule-fields textarea { min-height: 48px; height: 48px; }
+.network-expiration { display: grid; gap: 3px; min-width: 0; }
+.network-expiration .alauda-temporal-field { min-width: 0; }
+.network-evaluation-scroll { min-height: 0; }
+.network-evaluation-scroll > .alauda-scroll-viewport { padding-inline-start: 16px; }
+.network-evaluation-scroll h3 { margin-top: 0; }
+.network-policy-trace li { padding-block: 5px; font-size: 12px; }
+@media (min-width: 960px) and (min-height: 720px) {
+  .alauda-dialog.network-evaluator-dialog { height: min(820px, 92dvh); }
+  .network-evaluator-dialog .alauda-dialog-scroll > .alauda-dialog-viewport { overflow: hidden; }
+  .network-evaluator-dialog .alauda-dialog-body, .network-evaluator-dialog .admin-evaluator { height: 100%; min-height: 0; }
+  .network-evaluator-dialog .admin-evaluator { align-items: stretch; }
+  .network-evaluator-dialog .admin-evaluator > section { align-self: start; }
+  .network-evaluator-dialog .admin-evaluator { gap: 12px; }
+  .network-evaluator-dialog .admin-stack { gap: 10px; }
+}
+@media (min-width: 1160px) and (min-height: 900px) {
+  .alauda-dialog.network-rule-dialog { height: min(900px, 94dvh); }
+  .network-rule-dialog .alauda-dialog-scroll > .alauda-dialog-viewport { overflow: hidden; }
+  .network-rule-dialog .network-rule-content, .network-rule-layout { height: 100%; min-height: 0; }
+  .network-preview-scroll { max-height: 100%; height: 100%; }
+  .network-rule-layout { grid-template-columns: minmax(0, 65fr) minmax(0, 35fr); }
+}
+@media (max-width: 959px), (max-height: 719px) {
+  .network-evaluation-scroll > .alauda-scroll-viewport { overflow: visible; padding: 0; }
+  .network-evaluator-dialog .admin-evaluator { grid-template-columns: minmax(0, 1fr); }
+}
+
+.network-expiration-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.network-expiration-actions .alauda-button { min-height: 22px; height: 22px; padding: 0 6px; font-size: 12px; }
+
+.network-evaluator-dialog .alauda-dialog-header, .network-evaluator-dialog .alauda-dialog-footer { padding: 16px 24px; }
+.network-evaluator-dialog .alauda-dialog-body { padding: 16px 24px; }
+.network-evaluator-dialog .alauda-control { min-height: 35px; height: 35px; }
+
+@media (max-width: 1159px), (max-height: 899px) {
+ .network-preview-scroll > .alauda-scroll-viewport { overflow: visible; }
+}

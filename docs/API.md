@@ -1233,3 +1233,41 @@ plugins:
 - Designed for service-to-service discovery (applications asking "where is this service?")
 
 This API provides a clean, idiomatic gRPC interface for all registry operations.
+
+### Offline network policy diagnostics
+
+POST `/api/v1/security/network-policies/evaluate` retains its strict connection
+request and existing decision fields. Global human administrator authorization
+is required. Additive fields: `staticPolicyMatch` (Matched / Not matched),
+`effectiveAuthorization` (Allowed / Denied / Pending runtime validation),
+`pendingRuntimeValidations` and up to ten `ruleDiagnostics` for matching
+destinations. Each diagnostic identifies its rule, action, origin, whether all
+static attributes match, and expected/requested attribute comparisons. Candidates
+never grant permission. The full trace is ordered by security evaluation stages.
+The operation performs no DNS, socket, credential retrieval or health execution.
+Connectivity remains NotTested; even a statically allowed decision requires current-policy, connected
+peer and configured transport validation during execution.
+
+### Saved-check policy evaluation
+
+The existing POST `/api/v1/security/network-policies/evaluate` additionally accepts
+`{"healthCheckId":"<saved check ID>"}` instead of connection fields. Combining
+this selector with connection overrides is rejected. The global human security
+administrator boundary is unchanged. Core loads the registered target, saved
+metadata and current Agent assignment and derives the same connection scope as
+execution. Disabled checks may be inspected; evaluation does not enable or run
+them. A missing/deleted target fails closed. The response contains the resolved
+connection fields, `evaluationPhase: Static`, and `recommendedResolution` from the
+shared domain decision; it contains no check metadata or credentials.
+
+Public health run/result responses add optional `policy` using the existing
+DiagnosticPolicy (decision, stable reason, origin, revision and phase). Existing
+health/evidence error codes remain unchanged. Public registry DTOs always omit
+rule identifiers, names and configuration properties; the full administrative
+view stays on Security endpoints. The existing `visibleDiagnostic` read-authority
+filter also removes the revision without unrestricted policy-read authority. No
+raw check metadata or secret values enter this projection.
+
+DNS-only diagnostics accept protocol `dns` with port zero and an exact hostname.
+They retain the existing `health.allowedDnsNames` grant, Deny precedence and system
+resolver boundary. They cannot grant a service socket or public-IP eligibility.

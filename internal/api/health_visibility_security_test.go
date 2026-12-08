@@ -48,3 +48,19 @@ func TestCleanupRejectsAbsentPrincipalBeforeHandlingPayload(t *testing.T) {
 		t.Fatalf("missing principal: %d", w.Code)
 	}
 }
+
+func TestPublicPolicyProjectionPreservesReadBoundary(t *testing.T) {
+	d := health.Diagnostic{ExecutionID: "fixture", Policy: &health.DiagnosticPolicy{Phase: "Runtime", Decision: "Denied", ReasonCode: "ManagedNetworkDenied", Origin: "Application", Version: "private revision", MatchedRuleID: "private id", MatchedRuleName: "private rule", Setting: "private setting"}}
+	data, _ := json.Marshal(d)
+	result := &v1.HealthResult{Metadata: map[string]string{"diagnostics": string(data)}}
+	for _, read := range []bool{false, true} {
+		ctx := t.Context()
+		if read {
+			ctx = auth.WithPrincipal(ctx, &auth.Principal{Scopes: []auth.Scope{"security.policies.read"}})
+		}
+		policy := visiblePolicy(ctx, result)
+		if policy == nil || policy.ReasonCode != "ManagedNetworkDenied" || policy.Phase != "Runtime" || policy.MatchedRuleID != "" || policy.MatchedRuleName != "" || policy.Setting != "" || (policy.Version != "") != read {
+			t.Fatal("public policy projection exceeded authority", policy)
+		}
+	}
+}
