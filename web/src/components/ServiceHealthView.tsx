@@ -18,6 +18,7 @@ import { displayObservedAvailability } from "../lib/observed-availability";
 import { formatTimestamp, pluralize } from "../utils/format";
 import { getEndpointKindCapabilities } from "../lib/endpoint-form";
 import {
+  DialogFeedback,
   Alert,
   Button,
   DefinitionList,
@@ -640,8 +641,8 @@ export function ServiceHealthView(props: Props) {
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="max-h-none">
-            {props.error ? <Alert tone="danger" title={props.error} /> : null}
-            {drawerError ? <Alert tone="danger" title={drawerError} /> : null}
+            {props.error ? <DialogFeedback title="Health check operation failed" message={props.error} /> : null}
+            {drawerError ? <DialogFeedback title="Health check operation failed" message={drawerError} /> : null}
             {preview && (
               <Alert tone="info" title="Test result">
                 <HealthStatus status={preview.status} />{" "}

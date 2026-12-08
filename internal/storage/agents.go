@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/company/service-registry/internal/agentwire"
@@ -17,6 +19,7 @@ type AgentView struct {
 	ID                string                         `json:"id"`
 	Name              string                         `json:"name"`
 	Environment       string                         `json:"environmentId"`
+	Environments      []string                       `json:"environmentIds"`
 	Status            string                         `json:"administrativeStatus"`
 	Enrollment        string                         `json:"enrollment"`
 	Expires           int64                          `json:"enrollmentExpires"`
@@ -40,13 +43,21 @@ type AgentView struct {
 	RenewalOutcome    string                         `json:"renewalOutcome,omitempty"`
 }
 
-const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome"
+const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome,COALESCE((SELECT string_agg(m.environment_id,',') FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id),'')"
 
 func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	var a AgentView
-	var pem, invitationResult string
+	var pem, invitationResult, grants string
 	var expires int64
-	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome)
+	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome, &grants)
+	if grants != "" {
+		a.Environments = strings.Split(grants, ",")
+		slices.Sort(a.Environments)
+		// The protocol's original environment remains stable for old identities and renewals.
+		if !slices.Contains(a.Environments, a.Environment) {
+			a.Environment = a.Environments[0]
+		}
+	}
 	now := time.Now().Unix()
 	a.classify(invitationResult, expires, now)
 	a.CertificateStatus = "Unknown"
@@ -127,8 +138,12 @@ type AgentCounts struct {
 	Revoked    int `json:"revoked"`
 }
 
-func (d *Database) AgentCounts(ctx context.Context) (AgentCounts, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT status,enrollment_expires,registered,heartbeat,readiness,identity_mode,certificate_expires,invitation_result FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", nil)
+func (d *Database) AgentCounts(ctx context.Context, environment string) (AgentCounts, error) {
+	q, args := appendAgentAccess(ctx, "SELECT status,enrollment_expires,registered,heartbeat,readiness,identity_mode,certificate_expires,invitation_result FROM monitoring_agents WHERE status<>'Deleted'", nil)
+	if environment != "" {
+		q += agentEnvironmentFilter
+		args = append(args, environment)
+	}
 	rows, err := d.Query(ctx, q, args...)
 	if err != nil {
 		return AgentCounts{}, err
@@ -152,7 +167,7 @@ func (d *Database) AgentCounts(ctx context.Context) (AgentCounts, error) {
 		Disabled: buckets["Disabled"], Pending: buckets["Pending"], Revoked: buckets["Revoked"]}, rows.Err()
 }
 func (d *Database) Agents(ctx context.Context, check, search, env string, limit, offset int) ([]AgentView, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", nil)
+	q, args := appendAgentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE status<>'Deleted'", nil)
 	if check != "" {
 		q += " AND (local_check=? OR assigned_check=?)"
 		args = append(args, check, check)
@@ -162,7 +177,7 @@ func (d *Database) Agents(ctx context.Context, check, search, env string, limit,
 		args = append(args, "%"+search+"%")
 	}
 	if env != "" {
-		q += " AND environment_id=?"
+		q += agentEnvironmentFilter
 		args = append(args, env)
 	}
 	q += " ORDER BY CASE WHEN assigned_check IS NULL THEN 1 ELSE 0 END,COALESCE(display_name,name),id LIMIT ? OFFSET ?"
@@ -182,18 +197,18 @@ func (d *Database) Agents(ctx context.Context, check, search, env string, limit,
 	return out, rows.Err()
 }
 func (d *Database) Agent(ctx context.Context, id string) (AgentView, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE id=? AND status<>'Deleted'", "environment_id", []any{id})
+	q, args := appendAgentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE id=? AND status<>'Deleted'", []any{id})
 	return scanAgent(d.QueryRow(ctx, q, args...))
 }
 
 func (d *Database) CheckRequiresAgentReassignment(ctx context.Context, check string) (bool, error) {
 	var required bool
-	q, args := appendEnvironmentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted'", "environment_id", []any{check})
+	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted'", []any{check})
 	err := d.QueryRow(ctx, "SELECT EXISTS("+q+")", args...).Scan(&required)
 	return required, err
 }
 func (d *Database) HasAssignedAgent(ctx context.Context) (bool, error) {
-	q, args := appendEnvironmentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check IS NOT NULL", "environment_id", nil)
+	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check IS NOT NULL", nil)
 	var found bool
 	err := d.QueryRow(ctx, "SELECT EXISTS("+q+")", args...).Scan(&found)
 	return found, err
@@ -233,9 +248,12 @@ func exactlyOne(res sql.Result, e error) error {
 func (d *Database) InviteAgent(ctx context.Context, actor AdminActor, id, name, env, hash string, expires int64) error {
 	return d.InviteAgentMode(ctx, actor, id, name, env, hash, expires, agentwire.Legacy)
 }
-func (d *Database) InviteAgentMode(ctx context.Context, actor AdminActor, id, name, env, hash string, expires int64, mode string) error {
+func (d *Database) InviteAgentMode(ctx context.Context, actor AdminActor, id, name, env, hash string, expires int64, mode string, additional ...string) error {
 	return agentChange(ctx, d, actor, "AgentEnrollmentCreated", id, func(tx *Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_hash,enrollment_expires,identity_mode) SELECT ?,?,id,?,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL", id, name, hash, expires, mode, env))
+		if err := exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_hash,enrollment_expires,identity_mode) SELECT ?,?,id,?,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL", id, name, hash, expires, mode, env)); err != nil {
+			return err
+		}
+		return writeAgentEnvironments(ctx, tx, id, append([]string{env}, additional...))
 	})
 }
 func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in agentwire.Enrollment) (out agentwire.Identity, e error) {
@@ -255,7 +273,7 @@ func (d *Database) EnrollAgent(ctx context.Context, invite, identity string, in 
 	return
 }
 func (d *Database) AgentToken(ctx context.Context, identity, access string, expires int64) error {
-	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET access_hash=?,access_expires=?,sequence_no=0 WHERE identity_hash=? AND identity_mode='Legacy' AND status='Enabled' AND EXISTS(SELECT 1 FROM environments WHERE id=monitoring_agents.environment_id AND enabled=TRUE AND deleted_at IS NULL)", access, expires, identity))
+	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET access_hash=?,access_expires=?,sequence_no=0 WHERE identity_hash=? AND identity_mode='Legacy' AND status='Enabled' "+activeAgentEnvironment, access, expires, identity))
 }
 func (d *Database) AgentSession(ctx context.Context, hash string, seq int64) (AgentView, error) {
 	return d.AgentSessionForCertificate(ctx, hash, seq, "")
@@ -266,13 +284,33 @@ func (d *Database) AgentSessionForCertificate(ctx context.Context, hash string, 
 	return scanAgent(d.QueryRow(ctx, "UPDATE monitoring_agents SET sequence_no=? WHERE access_hash=? AND sequence_no<? AND access_expires>? AND status='Enabled'"+activeAgentCertificate+activeAgentEnvironment+" RETURNING "+agentColumns, seq, hash, seq, now, fingerprint, fingerprint, now))
 }
 func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agentwire.Beat) error {
-	return exactlyOne(d.Exec(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=?,readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=? WHERE id=? AND access_hash=? AND status='Enabled'"+activeAgentEnvironment, time.Now().Unix(), b.Version, b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, id, access))
+	tx, err := d.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=? WHERE id=? AND access_hash=? AND status='Enabled'"+activeAgentEnvironment, time.Now().Unix(), b.Version, id, access)); err != nil {
+		return err
+	}
+	if b.Readiness == "Ready" {
+		// An old local policy can outlive a removed grant. Keep connectivity but suppress its check metadata.
+		err = checkAgentAssignmentEnvironment(ctx, tx, id, b.Check)
+		if errors.Is(err, sql.ErrNoRows) {
+			b = agentwire.Beat{Readiness: "Restricted"}
+		} else if err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=? WHERE id=?", b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, status string) error {
 	if status != "Enabled" && status != "Disabled" && status != "Revoked" {
 		return ErrAdminInvalid
 	}
-	return agentChange(ctx, d, actor, "Agent"+status, id, func(tx *Tx) error {
+	return agentMutation(ctx, d, actor, "Agent"+status, id, func(tx *Tx) error {
 		q := "UPDATE monitoring_agents SET status=?,access_hash=NULL,readiness='Restricted'"
 		if status == "Revoked" {
 			q += ", enrollment_receipt=COALESCE(enrollment_hash,enrollment_receipt),invitation_result=CASE WHEN enrollment_hash IS NOT NULL THEN 'EnrollmentTokenRevoked' ELSE invitation_result END, enrollment_hash=NULL,staged_fingerprint=NULL,staged_key_fingerprint=NULL,staged_pem='',staged_until=0,revoked=" + strconv.FormatInt(time.Now().Unix(), 10)
@@ -285,7 +323,7 @@ func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, sta
 	})
 }
 func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, check, rev, expected string) error {
-	return agentChange(ctx, d, actor, "AgentAssignmentChanged", id, func(tx *Tx) error {
+	return agentMutation(ctx, d, actor, "AgentAssignmentChanged", id, func(tx *Tx) error {
 		if check != "" {
 			if e := lockCheckSource(ctx, tx, check); e != nil {
 				return e
@@ -317,6 +355,11 @@ func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, chec
 		if e := exactlyOne(tx.ExecContext(ctx, q, args...)); e != nil {
 			return e
 		}
+		if check != "" {
+			if e := checkAgentAssignmentEnvironment(ctx, tx, id, check); e != nil {
+				return e
+			}
+		}
 		_, e := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id)
 		return e
 	})
@@ -328,9 +371,13 @@ type AgentCheck struct {
 	Central           string
 }
 
-func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, env, check string) (out AgentCheck, err error) {
+func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, agentID, check string) (out AgentCheck, err error) {
 	t, err := readCheckTarget(ctx, d.QueryRow, check, true, true)
 	if err != nil {
+		return out, err
+	}
+	env := t.EnvironmentID
+	if err = checkAgentEnvironment(ctx, d.QueryRow, agentID, env); err != nil {
 		return out, err
 	}
 	out, err = definitionForAgent(t, env, check)
@@ -374,9 +421,12 @@ func definitionForAgent(t HealthCheckTarget, env, check string) (out AgentCheck,
 	out.Interval = max(5, int(t.Check.IntervalSeconds))
 	return out, nil
 }
-func validateAgentGrant(ctx context.Context, tx *Tx, c AgentCheck) error {
+func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentCheck) error {
 	t, e := readCheckTarget(ctx, tx.QueryRowContext, c.Definition.ID, true, true)
 	if e != nil {
+		return e
+	}
+	if e = checkAgentEnvironment(ctx, tx.QueryRowContext, agentID, t.EnvironmentID); e != nil {
 		return e
 	}
 	fresh, e := definitionForAgent(t, c.Definition.Environment, c.Definition.ID)
@@ -399,8 +449,14 @@ func (d *Database) QueueAgentTest(ctx context.Context, actor AdminActor, a Agent
 	id := uuid.NewString()
 	now := time.Now()
 	e := agentChange(ctx, d, actor, "AgentTestRequested", id, func(tx *Tx) error {
+		if err := authorizeAgentMutation(ctx, tx, a.ID); err != nil {
+			return err
+		}
 		if e := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET next_due=0 WHERE id=? AND assigned_check=? AND config_rev=? AND status='Enabled' AND heartbeat>?", a.ID, c.Definition.ID, c.Definition.Revision(), now.Unix()-60)); e != nil {
 			return e
+		}
+		if err := validateAgentGrant(ctx, tx, a.ID, c); err != nil {
+			return err
 		}
 		if _, e := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Expired' WHERE agent_id=? AND state IN ('Pending','Leased') AND deadline<=?", a.ID, now.UnixMilli()); e != nil {
 			return e
@@ -426,7 +482,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 	if e != nil {
 		return nil, e
 	}
-	if e = validateAgentGrant(ctx, tx, c); e != nil {
+	if e = validateAgentGrant(ctx, tx, a.ID, c); e != nil {
 		return nil, e
 	}
 	_, e = tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Expired' WHERE agent_id=? AND state IN ('Leased','Pending') AND deadline<=?", a.ID, now.UnixMilli())
@@ -439,7 +495,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 		return nil, e
 	}
 	deadline := now.Add(time.Duration(min(30, timeout, c.Timeout)) * time.Second)
-	j := agentwire.Job{Agent: a.ID, Environment: a.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
+	j := agentwire.Job{Agent: a.ID, Environment: def.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
 	var pending string
 	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agent_jobs SET state='Leased',issued=?,deadline=? WHERE agent_id=? AND state='Pending' AND check_id=? AND config_rev=? AND policy_rev=? AND central_rev=? RETURNING id", now.UnixMilli(), deadline.Add(5*time.Second).UnixMilli(), a.ID, def.ID, rev, a.Policy, c.Central).Scan(&pending)
 	if e == nil {
@@ -470,7 +526,7 @@ func (d *Database) CompleteAgent(ctx context.Context, a AgentView, access string
 	if e = exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND access_hash=? AND assigned_check=? AND config_rev=? AND policy_rev=?"+activeAgentEnvironment, a.ID, access, c.Definition.ID, c.Definition.Revision(), a.Policy)); e != nil {
 		return e
 	}
-	if e = validateAgentGrant(ctx, tx, c); e != nil {
+	if e = validateAgentGrant(ctx, tx, a.ID, c); e != nil {
 		return e
 	}
 	var state, old string
@@ -514,7 +570,8 @@ type AgentObservation struct {
 }
 
 func (d *Database) AgentResults(ctx context.Context, id string) ([]AgentObservation, error) {
-	rows, e := d.Query(ctx, "SELECT id,check_id,objective,CASE WHEN state IN ('Leased','Pending') AND deadline<=? THEN 'Expired' ELSE state END,issued,COALESCE(finished,0),COALESCE(report,'') FROM monitoring_agent_jobs WHERE agent_id=? ORDER BY issued DESC LIMIT 100", time.Now().UnixMilli(), id)
+	query, args := appendEnvironmentAccess(ctx, "SELECT id,check_id,objective,CASE WHEN state IN ('Leased','Pending') AND deadline<=? THEN 'Expired' ELSE state END,issued,COALESCE(finished,0),COALESCE(report,'') FROM monitoring_agent_jobs WHERE agent_id=?", "("+checkEnvironmentSQL+" WHERE hc.id=monitoring_agent_jobs.check_id)", []any{time.Now().UnixMilli(), id})
+	rows, e := d.Query(ctx, query+" ORDER BY issued DESC LIMIT 100", args...)
 	if e != nil {
 		return nil, e
 	}

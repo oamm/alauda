@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  APIError,
   restRequest,
   type Environment,
   type HealthPreview,
@@ -15,10 +16,11 @@ import {
 } from "../api";
 import { send, useAdminData, errorText } from "./AdministrationUI";
 import {
+  DialogFeedback,
   ActionMenu,
   Alert,
   Button,
-  Checkbox,
+  notify,
   Dialog,
   DialogBody,
   DialogContent,
@@ -34,6 +36,7 @@ import {
   ResourceRow,
   SearchInput,
   Select,
+  MultiSelect,
   StatusIndicator,
   Table,
   TableBody,
@@ -63,14 +66,18 @@ import {
   type AgentFilter,
 } from "./agent-inventory";
 import type { AgentCertificate } from "./AgentIdentitySettings";
-import { AgentEnrollment } from "./AgentEnrollment";
+import {
+  AgentEnrollment,
+  EnrollmentCoreURL,
+  enrollmentOrigin,
+} from "./AgentEnrollment";
 import "./agents.css";
 
 export { agentsURL };
 export type AgentIdentityMode = "Legacy" | "Managed" | "External";
 const identityModes: Record<AgentIdentityMode, string> = {
-  Managed: "Alauda Managed",
-  External: "Externally Managed",
+  Managed: "Managed certificates",
+  External: "External certificates",
   Legacy: "Legacy credential",
 };
 
@@ -85,6 +92,7 @@ export type Agent = {
   id: string;
   name: string;
   environmentId: string;
+  environmentIds?: string[];
   administrativeStatus: string;
   enrollment: string;
   enrollmentExpires: number;
@@ -225,6 +233,13 @@ function AgentPlatform({ agent }: { agent: Agent }) {
   );
 }
 
+function deletionBlocked(error: unknown) {
+  return (
+    error instanceof APIError &&
+    (error.code === "agent_not_found" || error.code === "agent_has_assignments")
+  );
+}
+
 export function Agents({
   environments,
   environmentScope = "",
@@ -243,7 +258,7 @@ export function Agents({
   const [action, setAction] = useState<"" | "add" | AgentLifecycleAction>("");
   const [target, setTarget] = useState<Agent>();
   const [name, setName] = useState("");
-  const [environment, setEnvironment] = useState("");
+  const [selectedEnvironments, setEnvironments] = useState<string[]>([]);
   const [minutes, setMinutes] = useState(15);
   const [mode, setMode] = useState<AgentIdentityMode>("Legacy");
   const [publicCertificate, setPublicCertificate] = useState("");
@@ -251,8 +266,7 @@ export function Agents({
   const [bearer, setBearer] = useState("");
   const [invited, invite] = useState("");
   const [enrollmentGeneration, setEnrollmentGeneration] = useState(0);
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Error>();
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
   const scopeRevision = refreshRevision + "/" + revision;
@@ -321,7 +335,7 @@ export function Agents({
       setPublicCertificate("");
       invite("");
       setName("");
-      setError("");
+      setError(undefined);
     }
   }, [list.forbidden]);
 
@@ -343,18 +357,19 @@ export function Agents({
     setPublicCertificate("");
     invite("");
     setName("");
-    setError("");
+    setError(undefined);
   }
   async function work(fn: () => Promise<void>) {
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try {
       await fn();
       refresh((r) => r + 1);
     } catch (e) {
-      setError(errorText(e));
+      setError(e instanceof Error ? e : new Error(errorText(e)));
+      if (action === "delete" && deletionBlocked(e)) refresh((r) => r + 1);
     } finally {
       operation.current = false;
       setBusy(false);
@@ -362,12 +377,12 @@ export function Agents({
   }
   function addAgent() {
     if (!mayEnroll) return;
-    setEnvironment(
+    setEnvironments(
       environments.some((e) => e.enabled && e.id === environmentScope)
-        ? environmentScope
-        : "",
+        ? [environmentScope]
+        : [],
     );
-    setError("");
+    setError(undefined);
     const preferred = modes.includes("Managed")
       ? "Managed"
       : modes.includes("External")
@@ -390,10 +405,9 @@ export function Agents({
     setTarget(agent);
     select("");
     setName(agent.name);
-    setEnvironment(agent.environmentId);
-    setAcknowledged(false);
+    setEnvironments(agent.environmentIds ?? [agent.environmentId]);
     setPublicCertificate("");
-    setError("");
+    setError(undefined);
     setAction(next);
   }
   const permittedAction =
@@ -406,7 +420,8 @@ export function Agents({
 
   const validAgentForm =
     !!name.trim() &&
-    !!environment &&
+    selectedEnvironments.length > 0 &&
+    !!enrollmentOrigin(list.data?.coreUrl ?? "") &&
     modes.includes(mode) &&
     (mode === "External"
       ? looksLikePublicCertificate(publicCertificate)
@@ -428,6 +443,49 @@ export function Agents({
     setAction("add");
   }
 
+  const environmentField = (
+    <>
+      <FormField label="Environments">
+        <MultiSelect
+          aria-label="Environments"
+          searchable={environments.length > 8}
+          options={environments
+            .filter((e) => e.enabled)
+            .map((e) => ({ value: e.id, label: e.name }))}
+          value={selectedEnvironments}
+          onValueChange={setEnvironments}
+          placeholder="Select environments"
+        />
+      </FormField>
+      <div className="agent-chips">
+        {selectedEnvironments.map((id) => (
+          <button
+            type="button"
+            key={id}
+            aria-label={"Remove " + envName(id)}
+            onClick={() =>
+              setEnvironments(
+                selectedEnvironments.filter((value) => value !== id),
+              )
+            }
+          >
+            {envName(id)} ×
+          </button>
+        ))}
+      </div>
+    </>
+  );
+  function environmentChips(agent: Agent) {
+    const names = (agent.environmentIds ?? [agent.environmentId]).map(envName);
+    return (
+      <span className="agent-chips" title={names.join(", ")}>
+        {names.slice(0, 3).map((n, i) => (
+          <span key={i}>{n}</span>
+        ))}
+        {names.length > 3 && <span>+{names.length - 3}</span>}
+      </span>
+    );
+  }
   function menu(agent: Agent) {
     return (
       <ActionMenu
@@ -530,14 +588,8 @@ export function Agents({
       ) : list.data && !list.data.enabled ? (
         <Alert tone="warning" title="Distributed monitoring unavailable">
           <p>
-            Enrollment is disabled on this connection. Core requires{" "}
-            <code>agents.enabled</code>, an HTTPS <code>agents.coreUrl</code>,
-            and authentication.
-          </p>
-          <p>
-            Configure Core with a trusted certificate and key using{" "}
-            <code>server.tlsCert</code> and <code>server.tlsKey</code>. A
-            reverse proxy must also connect to Core over HTTPS.
+            {list.data.enrollmentIssue ||
+              "Core requires agents.enabled, an agent-accessible HTTPS agents.coreUrl, and authentication."}
           </p>
         </Alert>
       ) : list.data && !permissions.enroll ? (
@@ -654,7 +706,7 @@ export function Agents({
                       <span className="agent-cell">
                         {agentName(agent)}
                         <small className="agent-muted">
-                          {envName(agent.environmentId)}
+                          {environmentChips(agent)}
                         </small>
                         {(!agent.identityMode ||
                           agent.identityMode === "Legacy") &&
@@ -703,7 +755,7 @@ export function Agents({
                   action={menu(agent)}
                   description={
                     <div className="agent-cell">
-                      <span>{envName(agent.environmentId)}</span>
+                      <span>{environmentChips(agent)}</span>
                       <div className="agent-mobile-states">
                         <AgentConnectivity agent={agent} />
                         {readiness(agent)}
@@ -794,7 +846,9 @@ export function Agents({
           className={
             action === "add"
               ? "agent-dialog agent-enrollment-dialog"
-              : "agent-dialog"
+              : action === "delete"
+                ? "agent-dialog agent-delete-dialog"
+                : "agent-dialog"
           }
           dismissLocked={busy}
           dismissDirty={false}
@@ -806,7 +860,7 @@ export function Agents({
                   <span className="agent-dialog-icon">
                     <Server size={17} aria-hidden="true" />
                   </span>
-                  Enroll agent
+                  {invited ? "Connect your agent" : "Enroll agent"}
                 </span>
               ) : action === "delete" ? (
                 <span className="agent-dialog-title">
@@ -829,15 +883,29 @@ export function Agents({
             </DialogTitle>
             <DialogDescription>
               {action === "add"
-                ? "Connect an agent to your Alauda Core instance."
+                ? invited
+                  ? "Install the agent and run the join command on the target server."
+                  : "Choose the environments and authentication for this agent."
                 : target?.name}
             </DialogDescription>
+            {action === "add" && (
+              <ol
+                className="agent-enrollment-steps"
+                aria-label="Enrollment progress"
+              >
+                <li aria-current={!invited ? "step" : undefined}>
+                  1. Configure
+                </li>
+                <li aria-current={invited ? "step" : undefined}>2. Connect</li>
+              </ol>
+            )}
           </DialogHeader>
           <DialogBody className="agent-dialog-body">
             {error && (
-              <Alert tone="danger" title="Agent operation failed">
-                {error}
-              </Alert>
+              <DialogFeedback title={action === "delete"
+                    ? "Agent deletion failed"
+                    : "Agent operation failed"
+                } message={error.message} />
             )}
             {action === "add" ? (
               !invited ? (
@@ -849,73 +917,88 @@ export function Agents({
                       onChange={(e) => setName(e.target.value)}
                     />
                   </FormField>
-                  <FormField label="Environment">
-                    <Select
-                      value={environment}
-                      onChange={(e) => setEnvironment(e.target.value)}
-                    >
-                      <option value="">Select environment</option>
-                      {environments
-                        .filter((e) => e.enabled)
-                        .map((e) => (
-                          <option key={e.id} value={e.id}>
-                            {e.name}
-                          </option>
-                        ))}
-                    </Select>
-                  </FormField>
-                  <FormField label="Certificate management">
-                    <Select
-                      value={mode}
-                      onChange={(e) =>
-                        configureMode(e.target.value as AgentIdentityMode)
-                      }
-                    >
-                      {modes.map((item) => (
-                        <option key={item} value={item}>
-                          {identityModes[item]}
-                        </option>
-                      ))}
-                    </Select>
-                  </FormField>
-                  {mode === "External" ? (
-                    <FormField
-                      label="Public client certificate chain"
-                      hint="Paste the PEM leaf first, followed by any intermediates. Keep the private key on the agent."
-                    >
-                      <Textarea
-                        rows={4}
-                        value={publicCertificate}
-                        maxLength={20000}
-                        onChange={(e) => setPublicCertificate(e.target.value)}
-                      />
-                    </FormField>
-                  ) : (
-                    <FormField label="Expiration (minutes)">
-                      <Input
-                        type="number"
-                        min={1}
-                        max={maximumMinutes}
-                        value={minutes}
-                        onChange={(e) => setMinutes(Number(e.target.value))}
-                      />
-                    </FormField>
-                  )}
+                  {environmentField}
+                  <fieldset className="agent-auth-picker">
+                    <legend>Agent authentication</legend>
+                    {(["Managed", "External", "Legacy"] as const).map(
+                      (item) => (
+                        <label
+                          key={item}
+                          data-selected={mode === item}
+                          aria-disabled={!modes.includes(item)}
+                        >
+                          <input
+                            type="radio"
+                            name="agent-authentication"
+                            checked={mode === item}
+                            disabled={!modes.includes(item)}
+                            onChange={() => configureMode(item)}
+                          />
+                          <span>
+                            <strong>{identityModes[item]}</strong>{" "}
+                            {item === "Managed" && modes.includes(item) && (
+                              <small>Recommended</small>
+                            )}
+                            <span>
+                              {!modes.includes(item)
+                                ? list.data?.unavailableModes?.[item] ||
+                                  "Unavailable on this Core. Check Agent identity settings."
+                                : item === "Managed"
+                                  ? "Core issues and renews the client certificate."
+                                  : item === "External"
+                                    ? "Register a public certificate issued by your CA."
+                                    : "Use a bearer credential for compatibility."}
+                            </span>
+                          </span>
+                        </label>
+                      ),
+                    )}
+                  </fieldset>
+                  <div className="agent-enrollment-fields">
+                    <EnrollmentCoreURL url={list.data?.coreUrl ?? ""} />
+                    {mode === "External" ? (
+                      <FormField
+                        label="Public client certificate chain"
+                        hint="Paste the PEM leaf first, followed by any intermediates. Keep the private key on the agent."
+                      >
+                        <Textarea
+                          rows={4}
+                          value={publicCertificate}
+                          maxLength={20000}
+                          onChange={(e) => setPublicCertificate(e.target.value)}
+                        />
+                      </FormField>
+                    ) : (
+                      <FormField label="Expiration (minutes)">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={maximumMinutes}
+                          value={minutes}
+                          onChange={(e) => setMinutes(Number(e.target.value))}
+                        />
+                      </FormField>
+                    )}
+                  </div>
                 </>
               ) : (
                 <AgentEnrollment
                   key={enrollmentGeneration}
                   id={invited}
                   name={name}
-                  environment={envName(environment)}
+                  environment={selectedEnvironments.map(envName)}
                   mode={mode}
                   advertisedCore={list.data?.coreUrl ?? ""}
-                  requiresCA={Boolean(list.data?.serverCARequired)}
+                  managedServerCA={Boolean(
+                    list.data?.serverUsesManagedCA ??
+                    list.data?.serverCARequired,
+                  )}
                   token={bearer}
                   expires={expires}
                   busy={busy}
                   clearToken={clearBearer}
                   onConnected={refreshConnected}
+                  onEnrolled={refreshConnected}
                   regenerate={
                     mayEnroll && mode !== "External"
                       ? () => void work(() => replaceEnrollment(invited, mode))
@@ -924,51 +1007,65 @@ export function Agents({
                 />
               )
             ) : action === "edit" ? (
-              <FormField label="Agent name">
-                <Input
-                  value={name}
-                  maxLength={63}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </FormField>
+              <>
+                <FormField label="Agent name">
+                  <Input
+                    value={name}
+                    maxLength={63}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </FormField>
+                {permissions.enroll && environmentField}
+              </>
             ) : action === "delete" && target ? (
               <>
                 <dl className="agent-enrollment-summary">
                   <div>
                     <dt>Environment</dt>
-                    <dd>{envName(target.environmentId)}</dd>
+                    <dd>{environmentChips(target)}</dd>
                   </div>
                   <div>
                     <dt>Administrative status</dt>
-                    <dd>{target.administrativeStatus}</dd>
+                    <dd>
+                      <StatusIndicator
+                        domain={
+                          target.administrativeStatus === "Enabled"
+                            ? "configuration"
+                            : "security"
+                        }
+                        status={target.administrativeStatus}
+                        variant="badge"
+                      />
+                    </dd>
                   </div>
                   <div>
                     <dt>Assigned health checks</dt>
-                    <dd>{target.assignedCheck ? 1 : 0}</dd>
+                    <dd>
+                      {target.assignedCheck ||
+                      (error instanceof APIError &&
+                        error.code === "agent_has_assignments")
+                        ? 1
+                        : 0}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Connectivity</dt>
+                    <dd>
+                      <AgentConnectivity agent={target} />
+                    </dd>
                   </div>
                 </dl>
-                <p>
-                  This action permanently removes the agent from inventory and
-                  invalidates its enrollment, credentials, and sessions.
-                  Historical results and audit events are preserved.
-                </p>
+                <Alert tone="danger" title="Permanent deletion">
+                  Deleting this agent removes it from the inventory and
+                  permanently invalidates its enrollment credentials and active
+                  sessions. Historical health check results and audit events
+                  will be preserved.
+                </Alert>
                 {target.assignedCheck && (
-                  <>
-                    <p>
-                      The assigned check will require reassignment and remain
-                      unavailable until a replacement Agent is assigned.
-                    </p>
-                    <label className="agent-inline-check">
-                      <Checkbox
-                        checked={acknowledged}
-                        onCheckedChange={(value) =>
-                          setAcknowledged(value === true)
-                        }
-                      />
-                      I understand the affected health check will require
-                      reassignment.
-                    </label>
-                  </>
+                  <Alert tone="warning" title="Assigned health check">
+                    Reassign or detach the health check before deleting this
+                    agent.
+                  </Alert>
                 )}
               </>
             ) : action === "replace-certificate" ? (
@@ -997,7 +1094,7 @@ export function Agents({
           </DialogBody>
           <DialogFooter>
             <Button variant="secondary" disabled={busy} onClick={close}>
-              {action === "add" ? "Close" : "Cancel"}
+              {action === "add" && invited ? "Close" : "Cancel"}
             </Button>
             {action === "add" ? (
               invited ? (
@@ -1021,7 +1118,7 @@ export function Agents({
                         expiresAt?: number;
                       }>(agentsURL + "/enrollments", "POST", {
                         name,
-                        environmentId: environment,
+                        environmentIds: selectedEnvironments,
                         ...(mode === "Legacy"
                           ? { minutes }
                           : mode === "Managed"
@@ -1038,7 +1135,7 @@ export function Agents({
                 >
                   {mode === "External"
                     ? "Register public certificate"
-                    : "Generate token"}
+                    : "Generate enrollment token"}
                 </Button>
               )
             ) : (
@@ -1053,10 +1150,11 @@ export function Agents({
                 disabled={
                   busy ||
                   !permittedAction ||
-                  (action === "edit" && !name.trim()) ||
+                  (action === "edit" &&
+                    (!name.trim() || !selectedEnvironments.length)) ||
                   (action === "delete" &&
-                    Boolean(target?.assignedCheck) &&
-                    !acknowledged) ||
+                    (Boolean(target?.assignedCheck) ||
+                      deletionBlocked(error))) ||
                   (action === "replace-certificate" &&
                     !looksLikePublicCertificate(publicCertificate))
                 }
@@ -1080,13 +1178,29 @@ export function Agents({
                         certificate: publicCertificate,
                       });
                     } else if (action === "edit") {
-                      await send(path, "PUT", { name: name.trim() });
+                      const previous = target.environmentIds ?? [
+                        target.environmentId,
+                      ];
+                      const changed =
+                        previous.length !== selectedEnvironments.length ||
+                        previous.some(
+                          (id) => !selectedEnvironments.includes(id),
+                        );
+                      await send(path, "PUT", {
+                        name: name.trim(),
+                        ...(permissions.enroll && changed
+                          ? {
+                              environmentIds: selectedEnvironments,
+                              expectedEnvironmentIds: previous,
+                            }
+                          : {}),
+                      });
                     } else if (action === "delete") {
                       await send(path, "DELETE", {
                         confirmed: true,
                         expectedCheck: target.assignedCheck ?? "",
-                        acknowledgeAssignment: acknowledged,
                       });
+                      notify.success("Agent deleted", target.name);
                     } else {
                       await send(path + "/" + action, "POST", {});
                     }
@@ -1096,7 +1210,9 @@ export function Agents({
                 }}
               >
                 {action === "delete"
-                  ? "Delete agent"
+                  ? busy
+                    ? "Deleting…"
+                    : "Delete agent"
                   : action === "edit"
                     ? "Save changes"
                     : "Confirm"}

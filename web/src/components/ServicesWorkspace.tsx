@@ -47,6 +47,7 @@ import {
   pluralize,
 } from "../utils/format";
 import {
+  DialogFeedback,
   ActionGroup,
   ActionMenu,
   notify,
@@ -978,7 +979,7 @@ function InstanceDetails(
           <EndpointForm {...props} onClose={closeEditor} />
         ) : (
           <DialogBody>
-            {props.error ? <Alert tone="danger" title={props.error} /> : null}
+            {props.error ? <DialogFeedback title="Instance operation failed" message={props.error} /> : null}
             <>
               <Inline>
                 <StatusIndicator domain="configuration" variant="badge"
@@ -1144,6 +1145,7 @@ function InstanceDetails(
                     {props.editingInstanceId === instance.id ? (
                       <form
                         className="grid gap-3"
+                        id="edit-service-instance"
                         onSubmit={props.handleUpdateInstance}
                       >
                         <FormField label="Address">
@@ -1181,21 +1183,6 @@ function InstanceDetails(
                             }
                           />
                         </FormField>
-                        <ActionGroup>
-                          <Button
-                            variant="ghost"
-                            onClick={() => props.setEditingInstanceId("")}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={props.savingRuntimeEdit}
-                          >
-                            Save instance
-                          </Button>
-                        </ActionGroup>
                       </form>
                     ) : (
                       <DefinitionList>
@@ -1225,6 +1212,14 @@ function InstanceDetails(
         )}
         {!editorOpen ? (
           <DialogFooter>
+            {props.editingInstanceId === instance.id && tab === "details" && (
+              <>
+                <Button variant="ghost" onClick={() => props.setEditingInstanceId("")}>Cancel</Button>
+                <Button type="submit" form="edit-service-instance" variant="primary" loading={props.savingRuntimeEdit}>
+                  Save instance
+                </Button>
+              </>
+            )}
             <Button onClick={props.onClose}>Done</Button>
           </DialogFooter>
         ) : null}
@@ -1258,7 +1253,7 @@ function EndpointForm(
   return (
     <form onSubmit={props.handleUpdateEndpoint}>
       <DialogBody className="grid gap-3">
-        {props.error && !nameError ? <Alert tone="danger" title={props.error} /> : null}
+        {props.error ? <DialogFeedback title="Unable to save endpoint" message={nameError ? "Review the highlighted endpoint name." : props.error} focusInvalid={!!nameError} /> : null}
         <EndpointEditor
         value={props.endpointEditForm}
         onChange={props.setEndpointEditForm}
@@ -1318,7 +1313,7 @@ function ServiceFormDialog({
         </DialogHeader>
         <form onSubmit={onSubmit}>
           <DialogBody>
-            {error ? <Alert tone="danger" title={error} /> : null}
+            {error ? <DialogFeedback title="Unable to save service" message={error} /> : null}
             <div className="form-stack-new">
               <FormField label="Name">
                 <Input
@@ -1399,7 +1394,7 @@ function AddInstanceDialog(
         </DialogHeader>
         <form onSubmit={props.handleRegisterInstance}>
           <DialogBody>
-            {props.error ? <Alert tone="danger" title={props.error} /> : null}
+            {props.error ? <DialogFeedback title="Unable to register instance" message={props.error} /> : null}
             <div className="form-stack-new">
               <FormField label="Environment">
                 <Select

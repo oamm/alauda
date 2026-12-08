@@ -678,6 +678,7 @@ export async function restRequest<T>(
       response,
       `Request failed with status ${response.status}`,
     );
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
@@ -713,6 +714,9 @@ export async function getPublicServiceStatus<T>(signal: AbortSignal): Promise<T>
 
 export type ApplicationBuild = {
   version: string;
+  productVersion?: string;
+  buildType?: string;
+  branch?: string;
   channel?: "development" | "prerelease" | "stable";
   commit?: string;
   buildDate?: string;
@@ -728,11 +732,14 @@ export async function getCoreBuild(signal: AbortSignal): Promise<ApplicationBuil
   });
   if (!response.ok) throw new Error("Core build information is unavailable.");
   const data = await response.json();
-  if (typeof data?.version !== "string" || !/^(?:dev|\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)$/.test(data.version)) {
+  if (typeof data?.version !== "string" || !/^(?:dev|v?\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?)$/.test(data.version)) {
     throw new Error("Core build information is unavailable.");
   }
   return {
     version: data.version,
+    productVersion: typeof data.productVersion === "string" && /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(data.productVersion) ? data.productVersion : undefined,
+    buildType: ["release", "local", "development", "rc", "beta", "alpha", "prerelease"].includes(data.buildType) ? data.buildType : undefined,
+    branch: typeof data.branch === "string" && data.branch.length <= 1024 && !/[\r\n\0]/.test(data.branch) ? data.branch : undefined,
     channel: ["development", "prerelease", "stable"].includes(data.channel) ? data.channel : undefined,
     commit: typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit.slice(0,7) : undefined,
     buildDate: typeof data.buildDate === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(data.buildDate) ? data.buildDate : undefined,

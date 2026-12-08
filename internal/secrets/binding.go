@@ -24,17 +24,18 @@ type Store interface {
 	SecretEvent(context.Context, Event) error
 }
 type Event struct {
-	Actor       string `json:"actor"`
-	ExecutionID string `json:"executionId"`
-	CheckID     string `json:"checkId"`
-	Binding     string `json:"bindingRevision"`
-	Provider    string `json:"providerId"`
-	Reference   string `json:"referenceId"`
-	Service     string `json:"serviceId"`
-	Environment string `json:"environmentId"`
-	Source      string `json:"executionSource"`
-	Action      string `json:"action"`
-	Outcome     string `json:"outcome"`
+	PolicyDiagnostics []ProviderPolicyDiagnostic `json:"networkPolicy,omitempty"`
+	Actor             string                     `json:"actor"`
+	ExecutionID       string                     `json:"executionId"`
+	CheckID           string                     `json:"checkId"`
+	Binding           string                     `json:"bindingRevision"`
+	Provider          string                     `json:"providerId"`
+	Reference         string                     `json:"referenceId"`
+	Service           string                     `json:"serviceId"`
+	Environment       string                     `json:"environmentId"`
+	Source            string                     `json:"executionSource"`
+	Action            string                     `json:"action"`
+	Outcome           string                     `json:"outcome"`
 }
 
 // Guard is executor-local. It cannot be supplied on an HTTP request or encoded in a check.

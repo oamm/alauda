@@ -13,6 +13,7 @@ import {
 } from "./ServiceStatus";
 import { errorText, send, useAdminData } from "./AdministrationUI";
 import {
+  DialogFeedback,
   Alert,
   Button,
   Card,
@@ -195,9 +196,7 @@ function VisibilityFields({
         </div>
       )}
       {error && (
-        <Alert tone="danger" title="Could not save status visibility">
-          {error}
-        </Alert>
+        <DialogFeedback title="Could not save status visibility" message={error} />
       )}
       {message && <p role="status">{message}</p>}
       <div>
@@ -461,9 +460,7 @@ function PublicStatusFields({ initial }: { initial: Settings }) {
           </Card>
         </fieldset>
         {error && (
-          <Alert tone="danger" title="Could not save public status settings">
-            {error}
-          </Alert>
+          <Alert tone="danger" title="Could not save public status settings">{error}</Alert>
         )}
         <footer className="public-status-settings-footer">
           <span className="settings-supporting" role="status">

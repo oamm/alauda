@@ -28,7 +28,7 @@ type AgentCertificatePeer struct {
 
 // The certificate proof and per-request session predicates use the same row as
 // disablement, environment authorization, leasing and reporting.
-const activeAgentEnvironment = " AND EXISTS(SELECT 1 FROM environments WHERE id=monitoring_agents.environment_id AND enabled=TRUE AND deleted_at IS NULL)"
+const activeAgentEnvironment = " AND EXISTS(SELECT 1 FROM monitoring_agent_environments m JOIN environments e ON e.id=m.environment_id WHERE m.agent_id=monitoring_agents.id AND e.enabled=TRUE AND e.deleted_at IS NULL)"
 const activeAgentCertificate = " AND ((identity_mode='Legacy' AND ?='') OR (certificate_fingerprint=? AND certificate_expires>? AND identity_mode IN ('Managed','External')))"
 
 func (d *Database) AgentCA(ctx context.Context) (pem, envelope string, err error) {
@@ -91,11 +91,11 @@ func (d *Database) EnrollManagedAgent(ctx context.Context, actor AdminActor, id,
 
 func (d *Database) ChangeManagedInvitation(ctx context.Context, actor AdminActor, id, hash string, expires, now int64) error {
 	if hash == "" {
-		return agentChange(ctx, d, actor, "AgentEnrollmentRevoked", id, func(tx *Tx) error {
+		return agentMutation(ctx, d, actor, "AgentEnrollmentRevoked", id, func(tx *Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET enrollment_receipt=enrollment_hash,enrollment_hash=NULL,invitation_result='EnrollmentTokenRevoked' WHERE id=? AND identity_mode='Managed' AND enrollment_hash IS NOT NULL", id))
 		})
 	}
-	return agentChange(ctx, d, actor, "AgentEnrollmentReplaced", id, func(tx *Tx) error {
+	return agentMutation(ctx, d, actor, "AgentEnrollmentReplaced", id, func(tx *Tx) error {
 		if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET status='Enabled',registered=0,heartbeat=0,revoked=0,readiness='Restricted',enrollment_receipt=enrollment_hash,enrollment_hash=?,enrollment_expires=?,invitation_result='',certificate_fingerprint=NULL,certificate_key_fingerprint=NULL,certificate_pem='',certificate_expires=0,renewal_at=0,renewed_at=0,renewal_outcome='',staged_fingerprint=NULL,staged_key_fingerprint=NULL,staged_pem='',staged_until=0,access_hash=NULL WHERE id=? AND identity_mode='Managed' AND (status='Revoked' OR status='Enabled' AND (certificate_fingerprint IS NULL OR certificate_expires<=?))"+activeAgentEnvironment, hash, expires, id, now)); err != nil {
 			return err
 		}
@@ -106,14 +106,17 @@ func (d *Database) ChangeManagedInvitation(ctx context.Context, actor AdminActor
 
 const externalCertificateNotRetired = " AND NOT EXISTS (SELECT 1 FROM monitoring_agent_retired_certificates WHERE fingerprint=?)"
 
-func (d *Database) RegisterExternalAgent(ctx context.Context, actor AdminActor, id, name, env string, c AgentCertificate, now int64) error {
+func (d *Database) RegisterExternalAgent(ctx context.Context, actor AdminActor, id, name, env string, c AgentCertificate, now int64, additional ...string) error {
 	return agentChange(ctx, d, actor, "AgentExternalCertificateRegistered", id, func(tx *Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_expires,registered,identity_mode,certificate_fingerprint,certificate_key_fingerprint,certificate_pem,certificate_expires) SELECT ?,?,id,0,?,'External',?,?,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL"+externalCertificateNotRetired+" ON CONFLICT DO NOTHING", id, name, now, c.Fingerprint, nullIfEmptyAudit(c.KeyFingerprint), c.PEM, c.Expires, env, c.Fingerprint))
+		if err := exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agents(id,name,environment_id,enrollment_expires,registered,identity_mode,certificate_fingerprint,certificate_key_fingerprint,certificate_pem,certificate_expires) SELECT ?,?,id,0,?,'External',?,?,?,? FROM environments WHERE id=? AND enabled=TRUE AND deleted_at IS NULL"+externalCertificateNotRetired+" ON CONFLICT DO NOTHING", id, name, now, c.Fingerprint, nullIfEmptyAudit(c.KeyFingerprint), c.PEM, c.Expires, env, c.Fingerprint)); err != nil {
+			return err
+		}
+		return writeAgentEnvironments(ctx, tx, id, append([]string{env}, additional...))
 	})
 }
 
 func (d *Database) ReplaceExternalAgentCertificate(ctx context.Context, actor AdminActor, id string, c AgentCertificate, now int64, recoverRevoked bool) error {
-	return agentChange(ctx, d, actor, "AgentExternalCertificateReplaced", id, func(tx *Tx) error {
+	return agentMutation(ctx, d, actor, "AgentExternalCertificateReplaced", id, func(tx *Tx) error {
 		var previous string
 		var expires int64
 		// Lock the current identity before retiring it and registering the replacement.
@@ -156,14 +159,14 @@ func (d *Database) ActivateAgentCertificate(ctx context.Context, actor AdminActo
 
 func (d *Database) AgentPublicCertificate(ctx context.Context, id string) (string, error) {
 	var cert string
-	q, args := appendEnvironmentAccess(ctx, "SELECT certificate_pem FROM monitoring_agents WHERE id=? AND status<>'Deleted' AND certificate_pem<>''", "environment_id", []any{id})
+	q, args := appendAgentAccess(ctx, "SELECT certificate_pem FROM monitoring_agents WHERE id=? AND status<>'Deleted' AND certificate_pem<>''", []any{id})
 	err := d.QueryRow(ctx, q, args...).Scan(&cert)
 	return cert, err
 }
 
 func (d *Database) CertificateCounts(ctx context.Context) (map[string]int, error) {
 	now := time.Now().Unix()
-	q, args := appendEnvironmentAccess(ctx, "SELECT COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? AND certificate_expires<=? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires BETWEEN 1 AND ? THEN 1 END),COUNT(CASE WHEN status='Revoked' AND identity_mode<>'Legacy' THEN 1 END),COUNT(CASE WHEN status='Enabled' AND enrollment_hash IS NOT NULL AND enrollment_expires>? AND identity_mode='Managed' THEN 1 END) FROM monitoring_agents WHERE status<>'Deleted'", "environment_id", []any{now, now, now + 7*86400, now, now})
+	q, args := appendAgentAccess(ctx, "SELECT COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires>? AND certificate_expires<=? THEN 1 END),COUNT(CASE WHEN status<>'Revoked' AND certificate_expires BETWEEN 1 AND ? THEN 1 END),COUNT(CASE WHEN status='Revoked' AND identity_mode<>'Legacy' THEN 1 END),COUNT(CASE WHEN status='Enabled' AND enrollment_hash IS NOT NULL AND enrollment_expires>? AND identity_mode='Managed' THEN 1 END) FROM monitoring_agents WHERE status<>'Deleted'", []any{now, now, now + 7*86400, now, now})
 	var valid, expiring, expired, revoked, pending int
 	err := d.QueryRow(ctx, q, args...).Scan(&valid, &expiring, &expired, &revoked, &pending)
 	return map[string]int{"valid": valid, "expiring": expiring, "expired": expired, "revoked": revoked, "pending": pending}, err

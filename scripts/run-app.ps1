@@ -192,11 +192,13 @@ if ($DatabaseProvider -eq "postgres" -and $env:ALAUDA_DATABASE_URL) {
 $buildDate = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
 $buildCommit = $null
 $buildModified = $null
+$buildBranch = $null
 if (Get-Command git -ErrorAction SilentlyContinue) {
     try {
         $revision = git rev-parse HEAD 2>$null
         if ($LASTEXITCODE -eq 0 -and $revision -cmatch '^[0-9a-f]{7,64}$') {
             $buildCommit = $revision
+            $buildBranch = git symbolic-ref --short HEAD 2>$null
             $changes = git status --porcelain 2>$null
             if ($LASTEXITCODE -eq 0) {
                 $buildModified = ([bool]$changes).ToString().ToLowerInvariant()
@@ -208,7 +210,8 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
     }
 }
 $buildPackage = "github.com/company/service-registry/internal/buildinfo"
-$buildFlags = @("-X $buildPackage.Date=$buildDate")
+$buildFlags = @("-X $buildPackage.Date=$buildDate", "-X $buildPackage.Type=local")
+if ($buildBranch) { $buildFlags += "-X $buildPackage.Branch=$buildBranch" }
 if ($buildCommit) { $buildFlags += "-X $buildPackage.Commit=$buildCommit" }
 if ($buildModified) { $buildFlags += "-X $buildPackage.Modified=$buildModified" }
 
@@ -235,6 +238,8 @@ if (-not $SkipUiBuild) {
 
     $buildInputs = @{
         BUILD_VERSION = $null
+        BUILD_TYPE = "local"
+        BUILD_BRANCH = $buildBranch
         BUILD_COMMIT = $buildCommit
         BUILD_DATE = $buildDate
         BUILD_MODIFIED = $buildModified
@@ -328,6 +333,8 @@ try {
     Write-Host "UI:      $url"
     Write-Host "Health:  $url/healthz"
     Write-Host "DB:      $DatabaseProvider"
+    Write-Host "Network: Security > Network policies (new databases start fail-closed; legacy boundaries remain deployment-managed)."
+    Write-Host "Network environment overrides are inherited unchanged; see docs/NETWORK_AUTHORIZATION.md."
     if ($managedCaPath) {
         Write-Host "TLS CA:  $managedCaPath"
         Write-Host "Trust this public CA in your browser's trust store before signing in."

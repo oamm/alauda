@@ -31,7 +31,9 @@ The relevant crossings are browser or SDK → API → database, worker → DNS �
 
 External TLS trusts the last proxy to enforce client-side HTTPS, validate the host and overwrite forwarding headers. Core accepts application requests only from a configured proxy peer with one HTTPS protocol and the exact public authority. An optional single proxy-supplied client IP affects rate limits and audit attribution. No proxy metadata supplies a native TLS connection or client certificate. Direct requests are limited to unauthenticated health and readiness probes. The private HTTP hop exposes request data to parties able to observe or control that hop. Restrict it independently and keep trust ranges narrow. HTTP-only browser sessions require an explicit HTTP origin in production. Tests exercise untrusted IPs, incorrect schemes and hosts, list-form headers, cross-origin writes, and Secure cookies through an actual TLS reverse proxy.
 
-Agent deletion is a transaction that invalidates invitations, machine credentials, sessions and jobs and records the deleting actor and assignment impact. A hidden identity preserves historical job links and reserves a formerly assigned check until an authorized replacement is compatible and the old lease expires. Deletion cannot recall an operation already in flight. TestAgentInvitationReplacementAndDeletion and the SQLite and PostgreSQL lease contracts check deletion races, scope and retained evidence. Copy-ready inline enrollment may expose the token to local history, process inspection or host command auditing until consumption or expiry. Use the hidden prompt or protected standard input to avoid that local exposure.
+A shared Agent retains one machine identity. Migration 042 preserves each original grant. An authorized lifecycle operation covers every environment on the identity. Grant edits also check the new environments and the prior selection in the transaction. Core resolves the check environment from its deployment and verifies current membership, policy revision and the actual assigned check before accepting execution evidence. Removing an assigned environment requires detaching its check first. The Linux executor accepts only the environment in the operator-installed local definition. A stolen Agent identity can act within its current grants until revocation. A previously issued network operation can finish within its lease deadline. The dual-engine lease tests, TestAgentLifecycleTLS and TestAgentMultiEnvironmentProcess exercise these boundaries.
+
+Agent deletion is a transaction that invalidates invitations, machine credentials, sessions and jobs and records the deleting actor and assignment impact. Core locks the agent row within the caller's environment scope and rejects deletion while an assignment exists. The tombstone preserves historical job links. Reservations written by older versions remain in force. Deletion cannot recall an operation already in flight. TestAgentInvitationReplacementAndDeletion and the SQLite and PostgreSQL lease contracts check deletion races, scope and retained evidence. Copy-ready inline enrollment may expose the token to local history, process inspection or host command auditing until consumption or expiry. Use the hidden prompt or protected standard input to avoid that local exposure.
 
 Managed ingress TLS adds a distinct server signing key to Core's deployment trust boundary. Core issues only its configured server SANs, protects local state with private permissions and a single-writer lock, and validates replacement material before activation. Missing or corrupt state with an initialization marker fails closed. A compromised Core account or readable backup can expose the server signing key. Deleting all state and its marker erases evidence of initialization. Clients must receive the public CA through an authenticated deployment channel and independently verify server identity. [Server TLS lifecycle and recovery](SERVER_TLS.md)
 
@@ -53,3 +55,38 @@ Authenticate privileged entry points, including diagnostic and infrastructure en
 The review uses the following specifications as engineering references. The repository has no formal certification. [NIST SP 800-207](https://doi.org/10.6028/NIST.SP.800-207), [OWASP ASVS 5](https://asvs.owasp.org/), [OWASP API Security Top 10 2023](https://api-security.owasp.org/editions/2023/en/0x11-t10/), [CWE-862](https://cwe.mitre.org/data/definitions/862.html).
 
 The outbound controls, secret lifecycle, audit design, client lifetime and provider bootstrap were reviewed against the relevant primary guidance. [OWASP SSRF](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html), [OWASP Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html), [OWASP Logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html), [Microsoft HttpClient](https://learn.microsoft.com/en-us/dotnet/fundamentals/networking/http/httpclient-guidelines), [Infisical Universal Auth](https://infisical.com/docs/documentation/platform/identities/universal-auth).
+
+
+## Provider policy scope consolidation
+
+Application provider traffic uses the existing Secret provider HTTPS purpose, exact host and port, Core source and an explicit Global or effective environment grant. Global grants carry no service association and do not bypass reference bindings or provider mappings. Generic HTTPS and historical protocol/source wildcard Allow rules retain their prior permissions. Generic HTTPS Deny rules continue to cover provider HTTPS. The shared evaluator checks protected destinations, deployment boundaries and Deny rules before the explicit provider grant. Deployment profiles retain their existing deployment authorization path through an internal context flag, which cannot be submitted through the evaluation API. Policy-only hostname results remain indeterminate pending validation of every resolved address. Residual uncertainty includes external DNS changes and upstream availability, which require the existing pinned dial and TLS identity checks.
+
+
+## Runtime network authorization boundary
+
+A global security administrator in runtime-managed mode can expand destination
+eligibility and explicitly opt matching public hostname rules into public
+egress. A stolen administrator session can therefore expand Core egress within
+any operator ceiling. New databases start empty and Default deny, and public
+hostname eligibility is disabled. An eligibility expansion requires server-side
+confirmation, optimistic revision checking and an atomic audit record. CIDR
+membership is not permission. Protected destinations, purpose-specific provider
+grants, explicit Deny, DNS answer validation, pinned sockets, peer checks and TLS
+identity verification still apply. Hostname eligibility excludes private,
+shared, loopback, transition, documentation and protected addresses.
+
+Legacy boundaries remain authoritative until an explicit operator transition.
+An omitted ceiling retains legacy limits; removing a recorded operator ceiling
+requires an explicit enabled:false declaration. The initialization marker
+distinguishes empty persisted state from uninitialized state, preventing restart
+from restoring revoked bootstrap ranges. Database or configuration failures
+fail closed. A superseded deployment fingerprint blocks mismatched replicas.
+All instances must be upgraded and configured consistently before migration.
+
+Core does not remotely edit an Agent's installed local ceiling. Central
+eligibility and Agent-specific rules are preflight gates; the existing policy
+revision and lease checks reject stale assignments, and local execution still
+checks the installed identity, environment, capabilities and networks. A network
+operation already admitted may finish within its bounded timeout or lease;
+subsequent admissions and provider reconnects use the current snapshot. These
+application controls do not replace independent OS/container egress containment.

@@ -41,7 +41,7 @@ func adminAudit(ctx context.Context, tx *Tx, actor AdminActor, action, resource,
 }
 
 func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
+	rows, err := d.Query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,p.authorization_document,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
 	if err != nil {
 		return health.PolicySnapshot{}, err
 	}
@@ -50,10 +50,18 @@ func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, er
 	for rows.Next() {
 		var version int64
 		var raw sql.NullString
-		if err = rows.Scan(&version, &out.DeploymentFingerprint, &out.DefaultAction, &raw); err != nil {
+		var authorization string
+		if err = rows.Scan(&version, &out.DeploymentFingerprint, &out.DefaultAction, &authorization, &raw); err != nil {
 			return out, err
 		}
 		out.Version = strconv.FormatInt(version, 10)
+		if authorization != "" {
+			var a health.NetworkAuthorization
+			if err = json.Unmarshal([]byte(authorization), &a); err != nil {
+				return out, err
+			}
+			out.Authorization = &a
+		}
 		if raw.Valid {
 			var rule health.NetworkRule
 			if err = json.Unmarshal([]byte(raw.String), &rule); err != nil {
@@ -110,18 +118,31 @@ func (d *Database) SetNetworkDefault(ctx context.Context, actor AdminActor, acti
 	return tx.Commit()
 }
 
-func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint string, rules []health.NetworkRule) error {
+func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint string, rules []health.NetworkRule, bootstrap ...health.NetworkBootstrap) error {
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE network_policy_revision SET deployment_fingerprint=?,version=version+1 WHERE id=1 AND deployment_fingerprint<>?`, fingerprint, fingerprint)
-	if err != nil {
+	// All publication of the effective snapshot uses this one revision lock.
+	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET version=version WHERE id=1"); err != nil {
 		return err
 	}
-	count, err := res.RowsAffected()
-	if err != nil || count == 0 {
+	changed := false
+	if len(bootstrap) > 0 {
+		changed, err = syncNetworkAuthorization(ctx, tx, bootstrap[0])
+		if err != nil {
+			return err
+		}
+	}
+	var priorFingerprint string
+	if err = tx.QueryRowContext(ctx, "SELECT deployment_fingerprint FROM network_policy_revision WHERE id=1").Scan(&priorFingerprint); err != nil {
+		return err
+	}
+	if priorFingerprint == fingerprint && !changed {
+		return tx.Commit()
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET deployment_fingerprint=?,version=version+1 WHERE id=1", fingerprint); err != nil {
 		return err
 	}
 	var previous sql.NullString
@@ -137,7 +158,11 @@ func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint stri
 			return err
 		}
 	}
-	if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "deployment.sync", "network_policy", "deployment", "Effective outbound deployment configuration changed.", "success", prior.After, rules); err != nil {
+	var after any = rules
+	if len(bootstrap) > 0 {
+		after = map[string]any{"rules": rules, "networkSecurity": bootstrap[0].Deployment}
+	}
+	if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "deployment.sync", "network_policy", "deployment", "Effective outbound deployment configuration changed.", "success", prior.After, after); err != nil {
 		return err
 	}
 	return tx.Commit()

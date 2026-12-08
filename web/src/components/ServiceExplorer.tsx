@@ -34,6 +34,7 @@ import {
   type ServiceSort,
 } from "../lib/service-explorer";
 import {
+  DialogFeedback,
   Alert,
   Button,
   Card,
@@ -1075,7 +1076,7 @@ function BulkCategoryDialog({
             </>
           }
         >
-          {error && <Alert tone="danger" title={error} />}
+          {error && <DialogFeedback title="Unable to change category" message={error} />}
           <ServiceCategoryPicker
             categories={categories}
             value={id}

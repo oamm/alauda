@@ -6,10 +6,12 @@ Core admite tres fuentes complementarias de evidencia. Los checks existentes sig
 
 Alauda inicia con SQLite o PostgreSQL sin configurar Infisical. Abra **Settings → Secret providers → Add provider** y mantenga **Configure credentials**. El alta o reemplazo no requiere un perfil, variables de Infisical, cambios a YAML ni reiniciar Core. La regla de red y el alcance se aplican en caliente.
 
-1. En **Security → Network policies**, autorice el hostname o IP exacto y el puerto con una regla **Allow** de **Secret provider HTTPS**, para el entorno Alauda y el ejecutor **Core**, con **All services**. El destino debe estar dentro de los límites existentes del despliegue. Una política general de Allow no autoriza este tráfico.
+1. En **Security → Network policies**, autorice el hostname o IP exacto y el puerto con una regla **Allow** de **Secret provider HTTPS**, para el entorno Alauda o el alcance **Global**, con ejecutor **Core**, con **All services**. El destino debe estar dentro de los límites existentes del despliegue. Una política general de Allow no autoriza este tráfico.
 2. Escriba el origen HTTPS autorizado y seleccione **Universal Auth** (Client ID y Client Secret) o **Token Auth** (access token). Introduzca el ID del proyecto y asocie explícitamente cada ID de entorno de Alauda con su identificador de Infisical. Autorice la conexión en cada entorno. Core cifra las credenciales antes de guardarlas y vincula el cifrado al proveedor, origen, método y alcance. **Security → Credential management** muestra el estado de la clave.
 3. Ejecute **Test connection** y guarde. Universal Auth verifica el login. Token Auth verifica conectividad HTTPS sin enviar el token. La lectura de un secreto y su autorización requieren una referencia individual aprobada y un ejecutor compatible. El registro y los tests de conexión están disponibles sin habilitar la resolución de secretos en Core.
 4. En **Secret references**, configure una referencia a un secreto concreto y apruebe su destino. **Test access** y los health checks autenticados siguen sujetos al modo de resolución aislado descrito abajo. Al reemplazar credenciales, vuelva a aprobar las referencias y vincule de nuevo los checks afectados.
+
+Si la política de red impide la conexión, Core identifica los entornos afectados en `blockedEnvironmentIds` al probar y en `errors.blockedEnvironmentIds` al guardar. El editor conserva el borrador al abrir **Review network policies** en otra pestaña. Los identificadores corresponden a las asociaciones evaluadas para ese proveedor.
 
 ## Actualización de proveedores existentes
 
@@ -196,3 +198,17 @@ La migración aditiva `034_external_secret_providers.sql` crea `secret_providers
 Migration `038_provider_credential_policy.sql` adds registration policy and the automatic key marker to existing application settings. It preserves provider IDs, credential ciphertext, references, and audit history on SQLite and PostgreSQL. Application-managed responses return fixed **Configured** markers and safe timestamps and revisions. The API has no retrieval operation for provider credentials.
 
 En caso de `SecretBindingRevisionMismatch`, actualice los detalles de proveedor y referencia, revise el destino, apruebe y guarde de nuevo. Para `AuthenticationProfileUnavailable`, compruebe que todas las réplicas carguen el mismo perfil y que el proceso reciba las credenciales externas que requiere el método o la clave de custodia en el flujo directo. En `SecretAccessDenied` revise por separado RBAC, las políticas de salida y el acceso de la Machine Identity al proyecto, entorno y carpeta. Para incidentes TLS, compruebe SAN, caducidad, SNI y CA de confianza en el ejecutor.
+
+
+## Elegibilidad de red administrada en runtime
+
+En modo `runtime-managed`, **Security → Network policies → Manage networks**
+administra los rangos elegibles. No conceden permiso de conexión por sí solos.
+Para destinos cloud dinámicos, habilite explícitamente **Allow explicitly
+authorized public hostnames** y conserve la regla exacta **Secret provider
+HTTPS**, el puerto y el ejecutor Core. Una regla HTTPS genérica no sustituye este
+permiso. La clasificación de cada respuesta DNS, los Deny y cualquier límite
+externo siguen siendo obligatorios. Los entornos provienen de los mappings del
+proveedor y de la referencia, nunca de un contexto global más privilegiado.
+Vea [modelo y migración de red](NETWORK_AUTHORIZATION.md); el cambio no habilita
+la lectura de secretos en producción ni cambia la custodia cifrada.

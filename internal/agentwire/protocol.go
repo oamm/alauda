@@ -22,12 +22,15 @@ var Digest = regexp.MustCompile("^[0-9a-f]{64}$")
 var Label = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")
 
 func ID(s string) bool { u, e := uuid.Parse(s); return e == nil && u != uuid.Nil && u.String() == s }
+
+var endpointPath = regexp.MustCompile(`^(/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*/?$`)
+
 func Origin(raw string) (string, error) {
 	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#\\") {
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || !endpointPath.MatchString(u.Path) || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, "?#\\") {
 		return "", errors.New("Core requires an HTTPS origin")
 	}
-	return "https://" + u.Host, nil
+	return "https://" + u.Host + strings.TrimSuffix(u.Path, "/"), nil
 }
 
 type Identity struct {

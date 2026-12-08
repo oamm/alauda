@@ -1,0 +1,170 @@
+[
+  {
+    "name": "official",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "v0.11.1",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.11.1",
+      "productVersion": "0.11.1",
+      "buildType": "release",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "local",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.11.1+local.20261207.network-dialog",
+      "BUILD_TYPE": "local"
+    },
+    "expected": {
+      "version": "0.11.1+local.20261207.9e6d2fe",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "development",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.11.1",
+      "BUILD_TYPE": "development"
+    },
+    "expected": {
+      "version": "0.11.1-dev+9e6d2fe",
+      "productVersion": "0.11.1",
+      "buildType": "development",
+      "channel": "development"
+    }
+  },
+  {
+    "name": "alpha",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.12.0-alpha.1",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.12.0-alpha.1",
+      "productVersion": "0.12.0-alpha.1",
+      "buildType": "alpha",
+      "channel": "prerelease"
+    }
+  },
+  {
+    "name": "beta",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.12.0-beta.1",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.12.0-beta.1",
+      "productVersion": "0.12.0-beta.1",
+      "buildType": "beta",
+      "channel": "prerelease"
+    }
+  },
+  {
+    "name": "rc",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.12.0-rc.1",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.12.0-rc.1",
+      "productVersion": "0.12.0-rc.1",
+      "buildType": "rc",
+      "channel": "prerelease"
+    }
+  },
+  {
+    "name": "missing provenance",
+    "input": {
+      "BUILD_VERSION": "0.11.1",
+      "BUILD_TYPE": "local"
+    },
+    "expected": {
+      "version": "0.11.1+local",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "legacy",
+    "input": {
+      "BUILD_VERSION": "0.11.1+local.20261207.network-dialog"
+    },
+    "expected": {
+      "version": "0.11.1+local.20261207.network-dialog",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "dirty release",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "true",
+      "BUILD_VERSION": "0.11.1",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.11.1+local.20261207.9e6d2fe",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "unofficial stable",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.11.1"
+    },
+    "expected": {
+      "version": "0.11.1+local.20261207.9e6d2fe",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  },
+  {
+    "name": "numeric prerelease leading zero",
+    "input": {
+      "BUILD_COMMIT": "9e6d2fe1234567890",
+      "BUILD_DATE": "2026-12-07T12:00:00Z",
+      "BUILD_MODIFIED": "false",
+      "BUILD_VERSION": "0.12.0-rc.01",
+      "BUILD_TYPE": "release"
+    },
+    "expected": {
+      "version": "0.11.1+local.20261207.9e6d2fe",
+      "productVersion": "0.11.1",
+      "buildType": "local",
+      "channel": "stable"
+    }
+  }
+]

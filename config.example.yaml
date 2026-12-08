@@ -33,11 +33,12 @@ health:
   defaultSuccessThreshold: 2
   # Optional: seeds the persistent policy once when migrating a previous installation.
   # resultRetentionHours: 24
-  # An empty network ceiling blocks all managed outbound connections.
+  # Legacy installations may retain allowedNetworks and allowedNetworksAsBoundary.
+  # Do not remove a legacy boundary without the explicit migration below.
   allowedDnsNames: []  # Exact names for standalone DNS checks.
-  # Set this to true to require a managed Allow rule within a nonempty boundary.
-  allowedNetworksAsBoundary: false
-  allowedNetworks: []
+  # Legacy deployment-managed mode (optional):
+  # allowedNetworksAsBoundary: false
+  # allowedNetworks: []
   allowedPorts: []
   # Existing checks keep their transport by default. A stricter floor applies
   # to Core protocol and certificate probes, independently of socket policy.
@@ -132,3 +133,13 @@ secretProviders:
   #       allowedProjects: ["<infisical-project-id>"]
   #       allowedProviderEnvironments: ["dev"]
   #       allowedSecretPaths: ["/monitoring"]
+
+
+# New installations: runtime eligibility starts empty, with Default deny and
+# public hostname authorization disabled. Existing installations must follow
+# docs/NETWORK_AUTHORIZATION.md before changing management mode.
+networkSecurity:
+  managementMode: runtime-managed
+  deploymentCeiling:
+    enabled: false
+    allowedNetworks: []

@@ -33,7 +33,7 @@ Public registration serializes changes within the deployment. Material changes t
 
 | Caller | Permitted use and boundary |
 | --- | --- |
-| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, managed Deny, managed Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Empty deployment CIDRs block service sockets. Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
+| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, managed Deny, managed Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Legacy empty deployment CIDRs block service sockets. Runtime-managed CIDRs establish eligibility only, and optional external ceilings stay mandatory; see [network authorization](NETWORK_AUTHORIZATION.md). Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
 | Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
 | Health protocol adapters | TCP, configurable TLS for PostgreSQL, Redis and gRPC, fixed HTTP checks and credentialless operations. Core enforces the deployment floor before dialing. Authenticated operations require a current approved binding and full verification, with an explicit development-only exception for precisely granted cleartext PostgreSQL or Redis reference revisions. |
 | Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core registers zero adapters. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
@@ -52,7 +52,7 @@ See the [threat model](THREAT_MODEL.md), [decisions](SECURITY_DECISIONS.md), [op
 
 ## Local execution contract
 
-Core uses `HealthConfig.CorePolicy` when constructing the shared `health.Executor`. API tests, manual checks, recovery and the scheduler use the same protocol implementations. The engine requires an explicit deployment network ceiling and a separate exact-name grant for standalone DNS. Loopback needs a prefix inside the loopback range.
+Core uses `Config.CorePolicy` when constructing the shared `health.Executor`. API tests, manual checks, recovery and the scheduler use the same protocol implementations. The engine preserves the legacy deployment-managed ceiling or uses persistent runtime eligibility with an optional external ceiling. Standalone DNS still requires its separate exact-name grant. Loopback needs a prefix inside the loopback range.
 
 `cmd/alauda-executor` is a one-shot offline host for a locally installed TCP reachability or TLS trust check. Its only inputs are two local regular JSON files, each limited to 16 KiB. The policy binds one executor ID, configuration ID, environment, service, canonical host, port, protocol, objective, CIDR ceiling and time budget of 1?30 seconds. The job contains IDs, two SHA-256 revisions and an absolute deadline. Changing the installed definition or ceiling invalidates an existing request. An unknown field, unsupported operation, expired deadline or mismatched binding stops before dialing. Stdin, HTTP listeners, queues, provider profiles, secret bindings and arbitrary protocol settings are outside this host's contract.
 
@@ -69,3 +69,21 @@ Agent certificates authenticate through proof of possession on Core's native TLS
 | Production isolation | Production secret resolution stays disabled. Distributed credentialless execution defaults off. | Verify the actual non-root installation, signed artifacts, trusted control ingress and subnet firewall. See [Agent operations](AGENT.md). |
 
 The local revisions are consistency checks. Anyone with OS permission to replace both files and launch the process can select a different locally reachable target. The host does not authenticate a remote issuer or persist replay history. Keep the policy directory read-only to the runtime account and control who may invoke the binary. Use the [operator runbook](SECURITY_OPERATIONS.md) to reproduce the harness.
+
+
+## Runtime network eligibility
+
+The existing network revision row stores the managed networks, public-hostname
+switch and management mode in the same atomic snapshot as rules and default
+behavior. The immutable process configuration supplies any independent ceiling;
+its fingerprint fences replicas with mismatched effective restrictions. No
+separate authorization cache or policy engine exists.
+
+Evaluation applies protected destinations and operator restrictions, applicable
+Deny, eligibility, applicable Allow and permitted fallback. An exact hostname
+Allow may establish eligibility for public addresses only with its separate
+switch enabled. Every DNS answer is validated before the pinned dial. Managed
+CIDRs alone never grant a connection. The application administrator now controls
+Core eligibility in runtime mode; an external ceiling remains available for
+operators requiring an independent limit. Agent-local ceilings, identities,
+capabilities and environment grants remain independently enforced.

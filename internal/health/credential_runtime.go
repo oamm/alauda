@@ -57,34 +57,36 @@ func secretProviderScope(p secrets.Provider, origin *url.URL) ConnectionScope {
 	if origin.Port() != "" {
 		port, _ = strconv.Atoi(origin.Port())
 	}
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.NetworkEnvironment(), ServiceID: "secret-provider:" + p.ID, Source: "Core"}
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToLower(origin.Hostname()), Port: int32(port), Protocol: "secret-provider-https"}, EnvironmentID: p.NetworkEnvironment(), Source: "Core", deploymentProvider: p.Profile != secrets.RuntimeProfileID}
 }
 
 // CheckProviderPolicy validates the known destination without resolving DNS or dialing.
 func (e *Executor) CheckProviderPolicy(ctx context.Context, p secrets.Provider) error {
-	u, err := url.Parse(p.Endpoint)
-	if err != nil || e.provider == nil || u.Scheme != "https" || u.Hostname() == "" {
-		return secrets.Code("SecretBindingDenied")
-	}
-	d, err := e.EvaluatePolicy(ctx, secretProviderScope(p, u))
+	d, err := e.ExplainProviderPolicy(ctx, p)
 	if err != nil || d.Decision == "Denied" {
 		return secrets.Code("SecretBindingDenied")
-	}
-	if p.Profile == secrets.RuntimeProfileID {
-		snapshot, err := e.snapshot(ctx)
-		if err != nil || !applicationProviderAllowed(secretProviderScope(p, u), snapshot, time.Now()) {
-			return secrets.Code("SecretBindingDenied")
-		}
 	}
 	return nil
 }
 
+func (e *Executor) ExplainProviderPolicy(ctx context.Context, p secrets.Provider) (NetworkDecision, error) {
+	u, err := url.Parse(p.Endpoint)
+	if err != nil || e.provider == nil || u.Scheme != "https" || u.Hostname() == "" {
+		return NetworkDecision{}, secrets.Code("SecretBindingDenied")
+	}
+	return e.ExplainPolicy(ctx, secretProviderScope(p, u))
+}
+
 func applicationProviderAllowed(scope ConnectionScope, snapshot PolicySnapshot, now time.Time) bool {
 	return slices.ContainsFunc(snapshot.Rules, func(rule NetworkRule) bool {
-		return rule.Action == "Allow" && rule.Protocol == scope.Protocol && rule.Source == "Core" &&
-			rule.EnvironmentID == scope.EnvironmentID && rule.Ports == strconv.Itoa(int(scope.Port)) &&
-			rule.DestinationType != "CIDR" && rule.MatchesDestination(scope.Host) && rule.scopeMatches(scope, now)
+		return providerRuleMatches(scope, rule, now)
 	})
+}
+
+func providerRuleMatches(scope ConnectionScope, rule NetworkRule, now time.Time) bool {
+	return rule.Action == "Allow" && rule.Protocol == scope.Protocol && rule.Source == "Core" &&
+		(rule.EnvironmentID == All || rule.EnvironmentID == scope.EnvironmentID) && rule.ServiceID == All && rule.Ports == strconv.Itoa(int(scope.Port)) &&
+		rule.DestinationType != "CIDR" && rule.MatchesDestination(scope.Host) && rule.scopeMatches(scope, now)
 }
 
 // Provider traffic has its own HTTPS policy scope. Every request obtains a fresh
@@ -105,8 +107,11 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		ip, _ := netip.ParseAddr(host)
 		snapshot, err := e.snapshot(ctx)
 		now := time.Now()
-		if err != nil || e.evaluate(scope, ip, snapshot, now).Decision == "Denied" ||
-			p.Profile == secrets.RuntimeProfileID && !applicationProviderAllowed(scope, snapshot, now) {
+		decision := e.evaluate(scope, ip, snapshot, now)
+		if err != nil || decision.Decision == "Denied" {
+			if err == nil {
+				markProviderDenial(ctx, decision)
+			}
 			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			return nil, secrets.Code("SecretBindingDenied")
 		}
@@ -125,18 +130,25 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 			}
 			snap, err := e.snapshot(ctx)
 			now := time.Now()
-			if err != nil || p.Profile == secrets.RuntimeProfileID && !applicationProviderAllowed(scope, snap, now) {
+			if err != nil {
+				secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 				return secrets.Code("SecretBindingDenied")
 			}
 			for _, a := range ips {
-				if e.evaluate(scope, a, snap, now).Decision != "Allowed" {
+				decision := e.evaluate(scope, a, snap, now)
+				if decision.Decision != "Allowed" {
+					markProviderDenial(ctx, decision, a)
+					secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 					return secrets.Code("SecretBindingDenied")
 				}
 			}
-			return secrets.Revalidate(ctx)
+			if err := secrets.Revalidate(ctx); err != nil {
+				secrets.MarkConnectionStage(ctx, secrets.TestScope, "Blocked")
+				return err
+			}
+			return nil
 		}
 		if err := authorize(); err != nil {
-			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			return nil, err
 		}
 		secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Passed")
@@ -154,7 +166,6 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		}
 		secrets.MarkConnectionStage(ctx, secrets.TestTLS, "Passed")
 		if err := authorize(); err != nil {
-			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			conn.Close()
 			return nil, err
 		}
@@ -162,6 +173,18 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
+func markProviderDenial(ctx context.Context, d NetworkDecision, resolved ...netip.Addr) {
+	ip := ""
+	if len(resolved) > 0 && resolved[0].IsValid() {
+		ip = resolved[0].Unmap().String()
+	}
+	secrets.MarkProviderPolicy(ctx, secrets.ProviderPolicyDiagnostic{
+		Version: d.Version, Protocol: d.Destination.Protocol, Source: d.Source, ResolvedAddress: ip,
+		Environment: d.EnvironmentID, Host: d.Destination.Host, Port: d.Destination.Port,
+		Reason: d.ReasonCode, Message: d.Message, Setting: d.Setting, Rule: d.MatchedRuleID,
+	})
+}
+
 func CredentialFingerprint(t Target) string {
 	return secrets.Digest([]any{t.Check.GetId(), t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), t.Check.GetMetadata(), t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
 }

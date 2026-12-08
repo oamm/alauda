@@ -9,8 +9,11 @@ type InventoryPage = {
   enabled: boolean;
   coreUrl: string;
   serverCARequired?: boolean;
+  serverUsesManagedCA?: boolean;
   certificateModes?: AgentIdentityMode[];
   enrollmentMinutes?: number;
+  unavailableModes?: Partial<Record<AgentIdentityMode, string>>;
+  enrollmentIssue?: string;
   permissions: Record<string, boolean>;
   agents: Agent[] | null;
   nextPageToken: string;
@@ -72,7 +75,10 @@ export function useAgentInventory(
             enabled: page.enabled,
             coreUrl: page.coreUrl,
             serverCARequired: page.serverCARequired,
+            serverUsesManagedCA: page.serverUsesManagedCA,
             certificateModes: page.certificateModes,
+            unavailableModes: page.unavailableModes,
+            enrollmentIssue: page.enrollmentIssue,
             enrollmentMinutes: page.enrollmentMinutes,
             permissions: page.permissions,
             agents: [...agents.values()],

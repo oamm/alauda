@@ -35,6 +35,7 @@ type Config struct {
 		AuthenticationProfiles      []secrets.Profile                   `yaml:"authenticationProfiles"`
 		ApplicationCredentials      secrets.ApplicationCredentialConfig `yaml:"applicationCredentials"`
 	} `yaml:"secretProviders"`
+	NetworkSecurity     NetworkSecurityConfig   `yaml:"networkSecurity"`
 	Server              ServerConfig            `yaml:"server"`
 	Storage             StorageConfig           `yaml:"storage"`
 	Health              HealthConfig            `yaml:"health"`
@@ -180,9 +181,14 @@ func Load() (*Config, error) {
 		configFile = "config.yaml"
 	}
 
-	if _, err := os.Stat(configFile); err == nil {
+	if _, err := os.Stat(configFile); err != nil && os.Getenv("REGISTRY_CONFIG") != "" {
+		return nil, errors.New("the configured REGISTRY_CONFIG file is unavailable")
+	} else if err == nil {
 		data, err := os.ReadFile(configFile)
 		if err != nil {
+			return nil, err
+		}
+		if err := validateNetworkSecurityYAML(data); err != nil {
 			return nil, err
 		}
 		if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -206,6 +212,9 @@ func Load() (*Config, error) {
 		rawConfig = data
 	}
 
+	if err := cfg.loadNetworkSecurityEnvironment(); err != nil {
+		return nil, err
+	}
 	cfg.OperationalOrigins = map[string]string{}
 	if err := cfg.operationalSources(rawConfig); err != nil {
 		return nil, errors.New("invalid deployment YAML while resolving operational settings")
@@ -435,6 +444,9 @@ func unwrapEnvValue(value string) string {
 }
 
 func (c *Config) Validate() error {
+	if _, err := c.NetworkDeployment(); err != nil {
+		return err
+	}
 	if _, err := c.ServerTLS(); err != nil {
 		return err
 	}

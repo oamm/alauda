@@ -24,6 +24,9 @@ func TestInvalidDeploymentYAMLDoesNotExposeScalarValues(t *testing.T) {
 func TestDiscoveryInsightsConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("REGISTRY_CONFIG", path)
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	loaded, err := Load()
 	if err != nil || loaded.DiscoveryInsights != DefaultDiscoveryInsights() {
 		t.Fatalf("discovery defaults: %+v, %v", loaded, err)
@@ -144,7 +147,7 @@ func TestAgentEnvironmentRequiresAuthenticatedTLS(t *testing.T) {
 }
 
 func TestLoadAppliesEnvironmentOverrides(t *testing.T) {
-	t.Setenv("REGISTRY_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	t.Setenv("REGISTRY_CONFIG", emptyNetworkConfigFixture(t))
 	t.Setenv("REGISTRY_PORT", "9800")
 	t.Setenv("REGISTRY_ADDRESS", "127.0.0.1")
 	t.Setenv("REGISTRY_LOG_LEVEL", "debug")
@@ -186,7 +189,7 @@ func TestLoadAppliesEnvironmentOverrides(t *testing.T) {
 }
 
 func TestLoadBuildsPostgresURLFromComponentEnvironment(t *testing.T) {
-	t.Setenv("REGISTRY_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	t.Setenv("REGISTRY_CONFIG", emptyNetworkConfigFixture(t))
 	t.Setenv("REGISTRY_DEV_MODE", "true")
 	t.Setenv("ALAUDA_POSTGRES_HOST", "host.docker.internal")
 	t.Setenv("ALAUDA_POSTGRES_PORT", "5432")
@@ -219,7 +222,7 @@ func TestLoadBuildsPostgresURLFromComponentEnvironment(t *testing.T) {
 }
 
 func TestLoadUnwrapsQuotedDatabaseURL(t *testing.T) {
-	t.Setenv("REGISTRY_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	t.Setenv("REGISTRY_CONFIG", emptyNetworkConfigFixture(t))
 	t.Setenv("REGISTRY_DEV_MODE", "true")
 	t.Setenv("ALAUDA_STORAGE_PROVIDER", "postgres")
 	t.Setenv("ALAUDA_DATABASE_URL", "'postgres://elephas:secret@db.example.test:5432/alauda?sslmode=require'")

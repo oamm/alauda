@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -68,8 +70,18 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 		executor = executors[0]
 	}
 	if executor == nil {
-		executor = health.NewPolicyExecutor(cfg.Health.CorePolicy(db))
+		effective := *cfg
+		if prior, err := db.NetworkPolicy(context.Background()); err == nil {
+			effective.ResolveNetworkManagement(prior)
+		}
+		cfg = &effective
+		executor = health.NewPolicyExecutor(cfg.CorePolicy(db))
 	}
+	ctx, cancelNetwork := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := db.RecordNetworkDeployment(ctx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules(), executor.NetworkBootstrap()); err != nil {
+		slog.Error("Network authorization initialization failed")
+	}
+	cancelNetwork()
 	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
 	declarations := append(cfg.SecretProviders.ApplicationCredentials.Profiles(), cfg.SecretProviders.AuthenticationProfiles...)
 	protection := loadProviderCustody(db, cfg, declarations, resolution)
@@ -113,7 +125,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	registerPublicContractREST(apiMux, db, insights, tracker, topology, executor, cfg.Auth.RegistryWriters)
 	registerHealthMonitoring(apiMux, db, executor, cfg.Agents.Enabled)
 	registerReportedHealth(apiMux, db)
-	registerAgents(mux, apiMux, db, cfg, executor)
+	registerAgents(mux, apiMux, db, cfg, executor, manager)
 	registerAdministration(apiMux, db, cfg, executor, operational)
 	if operational != nil {
 		registerOperationalSettings(apiMux, operational)

@@ -42,14 +42,53 @@ func (a secretAdmin) providerDefaults(w http.ResponseWriter, r *http.Request, p 
 	return true
 }
 
-func (a secretAdmin) checkMappedPolicies(ctx context.Context, p secrets.Provider) error {
+func (a secretAdmin) blockedProviderEnvironments(ctx context.Context, p secrets.Provider) ([]string, []secrets.ProviderPolicyDiagnostic) {
+	var blocked []string
+	var diagnostics []secrets.ProviderPolicyDiagnostic
 	for _, m := range p.Mappings {
 		p.ExecutionEnvironment = m.Environment
-		if err := a.executor.CheckProviderPolicy(ctx, p); err != nil {
-			return err
+		decision, err := a.executor.ExplainProviderPolicy(ctx, p)
+		if err != nil || decision.Decision == "Denied" {
+			blocked = append(blocked, m.Environment)
+			d := secrets.ProviderPolicyDiagnostic{Version: decision.Version, Protocol: decision.Destination.Protocol, Source: decision.Source, Environment: m.Environment, Host: decision.Destination.Host, Port: decision.Destination.Port,
+				Reason: decision.ReasonCode, Message: decision.Message, Setting: decision.Setting, Rule: decision.MatchedRuleID}
+			if err != nil {
+				d.Reason, d.Message = "PolicyUnavailable", "The effective network policy could not be evaluated."
+			}
+			diagnostics = append(diagnostics, d)
 		}
 	}
-	return nil
+	return blocked, diagnostics
+}
+
+func blockedMappingFields(ids []string, diagnostics []secrets.ProviderPolicyDiagnostic) map[string][]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	fields := map[string][]string{"blockedEnvironmentIds": ids}
+	for _, d := range diagnostics {
+		value := d.Environment + ": " + d.Reason + ". " + d.Message
+		if d.Setting != "" {
+			value += " Configuration property: " + d.Setting + "."
+		}
+		if d.Rule != "" {
+			value += " Policy: " + d.Rule + "."
+		}
+		if d.Version != "" {
+			value += " Policy revision: " + d.Version + "."
+		}
+		if d.Protocol != "" {
+			value += " Protocol: " + d.Protocol + "."
+		}
+		if d.Source != "" {
+			value += " Execution source: " + d.Source + "."
+		}
+		if d.ResolvedAddress != "" {
+			value += " Resolved address: " + d.ResolvedAddress + "."
+		}
+		fields["networkPolicy"] = append(fields["networkPolicy"], value)
+	}
+	return fields
 }
 
 // prepareProvider validates both persisted and draft input before any adapter
@@ -133,11 +172,11 @@ func (a secretAdmin) verifyProviderWrite(w http.ResponseWriter, r *http.Request,
 	if id == "" {
 		id = "draft"
 	}
-	if adminError(w, a.db.SecretEvent(r.Context(), secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: id, Environment: p.Environment, Source: "Core", Action: "secret.provider.credentials.verify", Outcome: result.Result})) {
+	if adminError(w, a.db.SecretEvent(r.Context(), secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: id, Environment: p.Environment, Source: "Core", Action: "secret.provider.credentials.verify", Outcome: result.Result, PolicyDiagnostics: result.PolicyDiagnostics})) {
 		return "", false
 	}
 	if result.Result != "Passed" && result.Result != "ProviderAuthenticationNotVerified" {
-		publicError(w, 422, result.Result, result.Action, nil)
+		publicError(w, 422, result.Result, result.Action, blockedMappingFields(result.BlockedEnvironments, result.PolicyDiagnostics))
 		return "", false
 	}
 	return providerVerification(result.Result), true
@@ -184,7 +223,8 @@ func (a secretAdmin) verifyProvider(ctx context.Context, p secrets.Provider) sec
 	default:
 		result.Destination = profile.Endpoint
 		secrets.MarkConnectionStage(ctx, secrets.TestConfiguration, "Passed")
-		if a.checkMappedPolicies(ctx, p) != nil {
+		result.BlockedEnvironments, result.PolicyDiagnostics = a.blockedProviderEnvironments(ctx, p)
+		if len(result.BlockedEnvironments) > 0 {
 			secrets.MarkConnectionStage(ctx, secrets.TestPolicy, "Blocked")
 			err = secrets.Code("SecretBindingDenied")
 		} else {
@@ -193,6 +233,10 @@ func (a secretAdmin) verifyProvider(ctx context.Context, p secrets.Provider) sec
 		}
 	}
 	result.Stages = trace.Stages()
+	if diagnostic := trace.ProviderPolicy(); diagnostic != nil {
+		result.PolicyDiagnostics = append(result.PolicyDiagnostics, *diagnostic)
+		result.BlockedEnvironments = append(result.BlockedEnvironments, diagnostic.Environment)
+	}
 	result.VerifiedAt = time.Now().UTC()
 	result.DurationMS = time.Since(started).Milliseconds()
 	if err == nil {
@@ -209,6 +253,9 @@ func (a secretAdmin) verifyProvider(ctx context.Context, p secrets.Provider) sec
 	for _, stage := range result.Stages {
 		switch {
 		case stage.Name == secrets.TestPolicy && stage.Status == "Blocked":
+			if len(result.BlockedEnvironments) == 0 {
+				result.BlockedEnvironments = []string{p.NetworkEnvironment()}
+			}
 			result.Action = "Review the deployment network limits and the Secret provider HTTPS rule. Application-managed origins require an Allow rule for the exact host, port, and Alauda environment with execution source Core."
 		case stage.Name == secrets.TestDNS && stage.Status == "Failed":
 			result.Action = "Check that the configured hostname resolves from Alauda Core."

@@ -15,6 +15,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +33,7 @@ type agentFixture struct {
 	policy health.LocalPolicy
 }
 
-func agentSetup(t *testing.T, port int) *agentFixture {
+func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	t.Helper()
 	f := newPublicFixture(t)
 	ctx := context.Background()
@@ -44,6 +46,10 @@ func agentSetup(t *testing.T, port int) *agentFixture {
 	s := httptest.NewTLSServer(f.mux)
 	t.Cleanup(s.Close)
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}, Health: config.HealthConfig{AllowedNetworks: []string{agentFixtureIP + "/32"}, AllowedPorts: []int{port}}}
+	if len(runtimeMode) > 0 && runtimeMode[0] {
+		disabled := false
+		cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabled}}
+	}
 	cfg.Agents.Enabled = true
 	cfg.Agents.CoreURL = s.URL
 	RegisterRoutesWithConfig(f.mux, f.db, cfg)
@@ -100,7 +106,12 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	ctx := context.Background()
 	const prefix = agentwire.Prefix
 	f.want(t, 401, "POST", agentsAPI+"/enrollments", "", 0, nil, nil)
-	i := f.invite(t)
+	first, err := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "agent-home", Name: "Agent home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var i invitation
+	f.want(t, 201, "POST", agentsAPI+"/enrollments", f.token, 0, map[string]any{"name": "Shared runner", "environmentIds": []string{first.Id, f.environmentID}}, &i)
 	in := agentwire.Enrollment{Host: "local", Architecture: "amd64", Version: "0.1.0"}
 	// A consumed token must have exactly one winner even with two simultaneous join attempts.
 	var wg sync.WaitGroup
@@ -164,7 +175,7 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	f.want(t, 202, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, nil, &ticket)
 	var job agentwire.Job
 	f.want(t, 200, "POST", prefix+"jobs/poll", s.Token, 4, nil, &job)
-	if job.Agent != id.ID || job.Request.ID != ticket.ID || job.Environment != id.Environment || job.Request.LocalRevisions != x.Revisions() {
+	if job.Agent != id.ID || job.Request.ID != ticket.ID || job.Environment != f.environmentID || id.Environment != first.Id || job.Request.LocalRevisions != x.Revisions() {
 		t.Fatal("invalid lease scope")
 	}
 	f.want(t, 204, "POST", prefix+"jobs/poll", s.Token, 5, nil, nil)
@@ -178,6 +189,36 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	if e != nil || len(runs) != 1 || runs[0].State != "Completed" {
 		t.Fatal("missing individual observation", e)
 	}
+	// The same identity cannot reuse staging's allow rule in another mapped environment.
+	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"agent-home","instance":{"name":"second-fixture","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":16379}]}`, agentFixtureIP)))
+	second, e := repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Second check", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.ObjectiveKey: health.NetworkObjective}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	assign := agentsAPI + "/" + id.ID + "/assignment"
+	f.want(t, 200, "PUT", assign, f.token, 0, map[string]string{"expectedCheck": f.check}, nil)
+	policy := f.policy
+	policy.Definition.ID, policy.Definition.Environment = second.Id, first.Id
+	secondExec, e := health.NewLocalExecution(policy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	secondBeat := beat
+	secondBeat.Check, secondBeat.LocalRevisions = second.Id, secondExec.Revisions()
+	f.want(t, 204, "POST", prefix+"heartbeat", s.Token, 9, secondBeat, nil)
+	f.want(t, 403, "PUT", assign, f.token, 0, map[string]string{"checkId": second.Id}, nil)
+	rule, _ := json.Marshal(health.NetworkRule{Name: "Home Agent TCP", Action: "Allow", Justification: "Controlled fixture", Source: "Agent", Protocol: "tcp", DestinationType: "IP", Destination: agentFixtureIP, Ports: "16379", EnvironmentID: first.Id, ServiceID: f.serviceID, Enabled: true})
+	if r := f.request("POST", networkAPI, string(rule)); r.Code != 201 {
+		t.Fatal("second policy", r.Code)
+	}
+	f.want(t, 200, "PUT", assign, f.token, 0, map[string]string{"checkId": second.Id}, nil)
+	f.want(t, 200, "POST", prefix+"jobs/poll", s.Token, 10, nil, &job)
+	if job.Agent != id.ID || job.Environment != first.Id || job.Request.ConfigurationID != second.Id {
+		t.Fatal("wrong job environment")
+	}
+	forged.ID = job.Request.ID
+	f.want(t, 204, "POST", prefix+"jobs/complete", s.Token, 11, forged, nil)
+	f.want(t, 409, "PUT", agentsAPI+"/"+id.ID, f.token, 0, map[string]any{"name": "Shared runner", "environmentIds": []string{f.environmentID}, "expectedEnvironmentIds": []string{first.Id, f.environmentID}}, nil)
 	for _, table := range []string{"audit_logs", "monitoring_agents", "monitoring_agent_jobs"} {
 		rows, e := f.db.Query(ctx, "SELECT * FROM "+table)
 		if e != nil {
@@ -204,9 +245,9 @@ func TestAgentLifecycleTLS(t *testing.T) {
 		rows.Close()
 	}
 	f.want(t, 200, "POST", agentsAPI+"/"+id.ID+"/revoke", f.token, 0, nil, nil)
-	f.want(t, 401, "POST", prefix+"jobs/poll", s.Token, 9, nil, nil)
+	f.want(t, 401, "POST", prefix+"jobs/poll", s.Token, 12, nil, nil)
 	f.want(t, 410, "POST", prefix+"auth/token", id.Credential, 0, nil, nil)
-	if _, ok, e := repo.ClaimHealthCheck(ctx, check.Check, false); e != nil || ok {
+	if _, ok, e := repo.ClaimHealthCheck(ctx, second, false); e != nil || ok {
 		t.Fatal("revocation enabled Core fallback")
 	}
 	// Credential lifetime is independent from heartbeat freshness.
@@ -237,6 +278,7 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 	deletion := map[string]any{"confirmed": true, "expectedCheck": ""}
 	f.want(t, 404, "DELETE", agentsAPI+"/"+invite.ID, wrong, 0, deletion, nil)
 	f.want(t, 403, "POST", agentsAPI+"/enrollments", wrong, 0, map[string]any{"name": "x", "environmentId": f.environmentID}, nil)
+	f.want(t, 403, "POST", agentsAPI+"/enrollments", wrong, 0, map[string]any{"name": "Shared", "environmentIds": []string{f.environmentID}}, nil)
 	var page struct {
 		Counts storage.AgentCounts
 		Agents []storage.AgentView
@@ -245,9 +287,22 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 	if page.Counts.Total != 0 || len(page.Agents) != 0 {
 		t.Fatal("unscoped inventory")
 	}
+	otherEnvironment, err := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "agent-remote", Name: "Remote"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := token(f.environmentID, "agents.read", "agents.enroll", "agents.manage")
+	both := []string{f.environmentID, otherEnvironment.Id}
+	f.want(t, 403, "POST", agentsAPI+"/enrollments", limited, 0, map[string]any{"name": "Unauthorized shared identity", "environmentIds": both}, nil)
+	f.want(t, 403, "PUT", agentsAPI+"/"+invite.ID, limited, 0, map[string]any{"name": "Scoped runner", "environmentIds": both, "expectedEnvironmentIds": []string{f.environmentID}}, nil)
+	f.want(t, 400, "POST", agentsAPI+"/enrollments", limited, 0, map[string]any{"name": "Duplicate", "environmentIds": []string{f.environmentID, f.environmentID}}, nil)
 	read := token(f.environmentID, "agents.read")
 	f.want(t, 200, "GET", agentsAPI+"/"+invite.ID, read, 0, nil, nil)
 	f.want(t, 403, "DELETE", agentsAPI+"/"+invite.ID, read, 0, deletion, nil)
+	manageOnly := token(f.environmentID, "agents.manage")
+	for _, id := range []string{invite.ID, uuid.NewString()} {
+		f.want(t, 403, "DELETE", agentsAPI+"/"+id, manageOnly, 0, deletion, nil)
+	}
 	f.want(t, 200, "GET", agentsAPI+"?search=Local&pageSize=1", read, 0, nil, &page)
 	if page.Counts.Total != 1 || len(page.Agents) != 1 {
 		t.Fatal("missing scoped agent")
@@ -344,4 +399,190 @@ func TestAgentInvitationReplacementAndDeletion(t *testing.T) {
 	if page.Counts.Total != 0 {
 		t.Fatal("deleted agents remain in inventory")
 	}
+}
+
+func TestAgentDeletionInventoryStates(t *testing.T) {
+	f := agentSetup(t, 18044)
+	input := agentDeletionInput{Confirmed: true, ExpectedCheck: new(string)}
+	for _, tc := range []struct {
+		state, status         string
+		registered, heartbeat int64
+		readiness             string
+	}{
+		{"Pending", "Enabled", 0, 0, "Restricted"},
+		{"Restricted", "Enabled", 1, time.Now().Unix(), "Restricted"},
+		{"Offline", "Enabled", 1, 1, "Ready"},
+		{"Online", "Enabled", 1, time.Now().Unix(), "Ready"},
+		{"Disabled", "Disabled", 1, 1, "Restricted"},
+		{"Revoked", "Revoked", 0, 0, "Restricted"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			a := f.invite(t)
+			path := agentsAPI + "/" + a.ID
+			if _, err := f.db.Exec(t.Context(), "UPDATE monitoring_agents SET status=?,registered=?,heartbeat=?,readiness=? WHERE id=?", tc.status, tc.registered, tc.heartbeat, tc.readiness, a.ID); err != nil {
+				t.Fatal(err)
+			}
+			var view storage.AgentView
+			f.want(t, 200, "GET", path, f.token, 0, nil, &view)
+			if view.InventoryStatus != tc.state || view.ID != a.ID {
+				t.Fatal("unexpected fixture state", view.InventoryStatus)
+			}
+			f.want(t, 204, "DELETE", path, f.token, 0, input, nil)
+			var result struct {
+				Code string `json:"code"`
+			}
+			f.want(t, 404, "DELETE", path, f.token, 0, input, &result)
+			if result.Code != "agent_not_found" {
+				t.Fatal("unexpected repeat response", result.Code)
+			}
+			var page struct {
+				Counts storage.AgentCounts
+				Agents []storage.AgentView
+			}
+			f.want(t, 200, "GET", agentsAPI, f.token, 0, nil, &page)
+			if len(page.Agents) != 0 || page.Counts.Total != 0 {
+				t.Fatal("deleted row remained visible")
+			}
+		})
+	}
+	a := f.invite(t)
+	path := agentsAPI + "/" + a.ID
+	if _, err := f.db.Exec(t.Context(), "UPDATE monitoring_agents SET assigned_check=? WHERE id=?", f.check, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.ExpectedCheck = &f.check
+	input.AcknowledgeAssignment = true
+	var denied struct {
+		Code string `json:"code"`
+	}
+	f.want(t, 409, "DELETE", path, f.token, 0, input, &denied)
+	if denied.Code != "agent_has_assignments" {
+		t.Fatal("missing dependency error", denied.Code)
+	}
+	var view storage.AgentView
+	f.want(t, 200, "GET", path, f.token, 0, nil, &view)
+	if view.Check != f.check {
+		t.Fatal("deletion detached a health check")
+	}
+}
+
+func TestAgentAuthenticationRacingDeletion(t *testing.T) {
+	f := agentSetup(t, 18045)
+	a := f.invite(t)
+	var identity agentwire.Identity
+	f.want(t, 201, "POST", agentwire.Prefix+"enroll", a.EnrollmentToken, 0, agentwire.Enrollment{Host: "fixture", Architecture: "amd64", Version: agentwire.Version}, &identity)
+	var previous agentwire.Session
+	f.want(t, 200, "POST", agentwire.Prefix+"auth/token", identity.Credential, 0, nil, &previous)
+	input := agentDeletionInput{Confirmed: true, ExpectedCheck: new(string)}
+	start := make(chan struct{})
+	deleted := make(chan int, 2)
+	var session agentwire.Session
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			<-start
+			code, _, err := f.call("DELETE", agentsAPI+"/"+a.ID, f.token, 0, input)
+			if err != nil {
+				t.Error(err)
+			}
+			deleted <- code
+		})
+	}
+	wg.Go(func() {
+		<-start
+		code, data, err := f.call("POST", agentwire.Prefix+"auth/token", identity.Credential, 0, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		switch code {
+		case 200:
+			if err := json.Unmarshal(data, &session); err != nil {
+				t.Error(err)
+			}
+		case 401:
+		default:
+			t.Errorf("unexpected authentication status %d", code)
+		}
+	})
+	close(start)
+	wg.Wait()
+	close(deleted)
+	counts := map[int]int{}
+	for code := range deleted {
+		counts[code]++
+	}
+	if counts[204] != 1 || counts[404] != 1 {
+		t.Fatalf("duplicate deletion outcomes %v", counts)
+	}
+	for _, token := range []string{previous.Token, session.Token} {
+		if token != "" {
+			f.want(t, 401, "POST", agentwire.Prefix+"heartbeat", token, 1, agentwire.Beat{Version: agentwire.Version, Readiness: "Restricted"}, nil)
+		}
+	}
+	f.want(t, 401, "POST", agentwire.Prefix+"auth/token", identity.Credential, 0, nil, nil)
+	f.want(t, 404, "GET", agentsAPI+"/"+a.ID, f.token, 0, nil, nil)
+}
+
+func TestAgentDeletionAuditFailureRollsBack(t *testing.T) {
+	f := agentSetup(t, 18046)
+	invite := f.invite(t)
+	path := agentsAPI + "/" + invite.ID
+	// Force a storage constraint failure after credential invalidation, before commit.
+	_, err := f.db.Exec(t.Context(), `CREATE TRIGGER deletion_fixture BEFORE INSERT ON audit_logs
+		WHEN NEW.action='AgentDeleted' BEGIN SELECT RAISE(ABORT,'private fixture detail'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, data, err := f.call("DELETE", path, f.token, 0, agentDeletionInput{Confirmed: true, ExpectedCheck: new(string)})
+	var problem struct{ Code string }
+	if err != nil || code != 409 || json.Unmarshal(data, &problem) != nil || problem.Code != "agent_deletion_conflict" || bytes.Contains(data, []byte("private fixture detail")) {
+		t.Fatalf("expected sanitized storage conflict, got %d (%v)", code, err)
+	}
+	f.want(t, 200, "GET", path, f.token, 0, nil, nil)
+	var identity agentwire.Identity
+	f.want(t, 201, "POST", agentwire.Prefix+"enroll", invite.EnrollmentToken, 0, agentwire.Enrollment{Host: "fixture", Architecture: "amd64", Version: agentwire.Version}, &identity)
+	f.want(t, 200, "POST", agentwire.Prefix+"auth/token", identity.Credential, 0, nil, nil)
+}
+
+func TestAgentEnrollmentThroughConfiguredProxy(t *testing.T) {
+	f := newPublicFixture(t)
+	core := httptest.NewTLSServer(http.NewServeMux())
+	t.Cleanup(core.Close)
+	upstream, _ := url.Parse(core.URL)
+	handler := httputil.NewSingleHostReverseProxy(upstream)
+	handler.Transport = core.Client().Transport
+	proxy := httptest.NewTLSServer(http.StripPrefix("/alauda", handler))
+	t.Cleanup(proxy.Close)
+	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
+	cfg.Agents.Enabled = true
+	cfg.Agents.CoreURL = proxy.URL + "/alauda"
+	RegisterRoutesWithConfig(core.Config.Handler.(*http.ServeMux), f.db, cfg)
+	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/alauda"+agentsAPI, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("X-Forwarded-Host", "untrusted.invalid")
+	resp, err := proxy.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var metadata struct {
+		CoreURL          string
+		CertificateModes []string
+		UnavailableModes map[string]string
+	}
+	if err = json.NewDecoder(resp.Body).Decode(&metadata); err != nil || metadata.CoreURL != cfg.Agents.CoreURL || len(metadata.CertificateModes) != 1 || metadata.CertificateModes[0] != "Legacy" || metadata.UnavailableModes["Managed"] == "" || metadata.UnavailableModes["External"] == "" {
+		t.Fatal("incorrect advertised enrollment capabilities", err)
+	}
+	fixture := agentFixture{publicFixture: f, server: proxy}
+	var invitation invitation
+	fixture.want(t, 201, "POST", "/alauda"+agentsAPI+"/enrollments", f.token, 0, map[string]any{"name": "Proxied agent", "environmentIds": []string{f.environmentID}}, &invitation)
+	var machine agentwire.Identity
+	fixture.want(t, 201, "POST", "/alauda"+agentwire.Prefix+"enroll", invitation.EnrollmentToken, 0, agentwire.Enrollment{Host: "proxied", Architecture: "amd64", Version: agentwire.Version}, &machine)
+	var session agentwire.Session
+	fixture.want(t, 200, "POST", "/alauda"+agentwire.Prefix+"auth/token", machine.Credential, 0, nil, &session)
+	fixture.want(t, 204, "POST", "/alauda"+agentwire.Prefix+"heartbeat", session.Token, 1, agentwire.Beat{Readiness: "Restricted", Version: agentwire.Version}, nil)
 }

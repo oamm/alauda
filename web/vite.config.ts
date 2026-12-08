@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { buildMetadata } from "./build-metadata";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const apiTarget = process.env.VITE_API_PROXY_TARGET || "http://localhost:9700";
@@ -32,40 +33,15 @@ function webBuild() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const release = process.env.BUILD_VERSION ?? "";
-  const version =
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(
-      release,
-    )
-      ? release
-      : base
-        ? `${base}-dev`
-        : "dev";
-  const prerelease = version.split("+", 1)[0].split("-").slice(1).join("-");
-  const channel =
-    version === "dev" || /^dev(?:\.|$)/.test(prerelease)
-      ? "development"
-      : prerelease
-        ? "prerelease"
-        : "stable";
-  const hash = process.env.BUILD_COMMIT || git("rev-parse", "HEAD");
-  const suppliedState = process.env.BUILD_MODIFIED;
-  const status =
-    suppliedState === "true" || suppliedState === "false"
-      ? suppliedState === "true"
-        ? "modified"
-        : ""
-      : git("status", "--porcelain");
-  const date = new Date(process.env.BUILD_DATE ?? "");
-  return {
-    application: "Alauda",
-    version,
-    channel,
-    commit:
-      hash && /^[0-9a-f]{7,64}$/.test(hash) ? hash.slice(0, 7) : undefined,
-    buildDate: Number.isNaN(date.getTime()) ? undefined : date.toISOString(),
-    modified: status === undefined ? undefined : status !== "",
-  };
+  const inputs = { ...process.env };
+  inputs.BUILD_COMMIT ??= git("rev-parse", "HEAD");
+  inputs.BUILD_BRANCH ??= git("symbolic-ref", "--short", "HEAD");
+  if (inputs.BUILD_MODIFIED !== "true" && inputs.BUILD_MODIFIED !== "false") {
+    const status = git("status", "--porcelain");
+    inputs.BUILD_MODIFIED =
+      status === undefined ? undefined : String(status !== "");
+  }
+  return buildMetadata(base, inputs);
 }
 
 export default defineConfig({

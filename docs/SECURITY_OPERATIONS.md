@@ -41,6 +41,16 @@ Pull requests and publication enforce the 80% Go statement coverage threshold an
 
 Critical or High findings block release, including unfixed findings. Confirm scope and reachability before choosing remediation. An exception requires the exact component and advisory, reason, compensating control, accountable owner, expiry date, retest and remediation deadline recorded in a reviewed change. A scanner outage leaves the gate unverified. Use separate deployment approval for production capabilities. No exceptions were granted in this review.
 
+## Product release and recovery
+
+1. Merge the changelog, release notes and `internal/buildinfo/VERSION` through CI. Require the **CI / test** gate on the latest PR revision in branch protection. It waits for source validation and every Agent or runtime validation selected by the PR diff.
+2. From the reviewed commit on `main`, create an annotated `vX.Y.Z` tag matching the embedded version and push that tag. The protected tag starts **Publish Alauda**. A protected SemVer prerelease tag produces versioned Core image tags only. Keep release registry credentials exclusive to this workflow.
+3. Publish Alauda holds one repository-wide slot through verification and promotion. GitHub accepts up to 100 pending runs with `queue: max`. Waiting order can differ from version order. Each stable release can advance only the major, minor and latest aliases for which it is the highest published stable version. The GitHub Release records the source commit and the immutable Core digest. [GitHub concurrency semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
+4. After a partial push, failed attestation, interrupted draft upload or failed public install, select **Re-run failed jobs** on the original run while its artifacts are available. The publisher reuses matching immutable image references and fills missing draft assets. It verifies the stored digest, provenance and checksums before promotion. A promotion retry recomputes eligibility using current published releases.
+5. If a version tag, draft file or published checksum conflicts, stop and investigate the recorded commit, image ID, registry digest and asset hashes. Preserve the original run and artifacts. A release owner can remove a verified corrupt **unpublished draft** asset before retrying the original run. For a public conflict or expired candidate, issue a new reviewed version. Never move the Git tag or replace public assets to make a retry pass.
+
+At rollout, finish or cancel obsolete pending publications using the old workflow before enabling the new group. Historical runs retain their original workflow definition. Avoid rerunning those publishers or writing release aliases from another credential. GitHub concurrency coordinates runs in the same repository and group only.
+
 ## Priorities
 
 - **P0 before production secrets or agents** — Security and platform owners must provide an isolated executor, verified managed or external agent identity, egress segmentation and independently testable local restrictions. Keep both gates closed.
@@ -119,3 +129,18 @@ trivy image --format cyclonedx --output executor.cdx.json local/alauda:executor
 ```
 
 Run the two Trivy commands for `local/alauda:core` as well. CI validates both candidates, including their IDs and default users. Core publication separately verifies each scanned local tag's image ID immediately before pushing. The executor candidate workflow only builds and inspects. The executor image is a non-root static binary with CA roots, requires no writable data volume, and has no listener. Leave registry publication, admission and signing controls to the authorized release workflow.
+
+
+## Runtime network management rollout
+
+Follow [Network authorization and migration](NETWORK_AUTHORIZATION.md) before
+switching an existing installation. Upgrade all replicas, preserve the database
+and configuration backup, explicitly select management mode, and explicitly
+retain or release the operator ceiling. Default deny and public-hostname
+eligibility disabled remain the bootstrap defaults. Validate managed membership
+and granular permission independently, then exercise the protected transport.
+Runtime eligibility and the public-hostname switch use the existing policy
+revision and atomic audit. A restrictive update governs new admissions;
+already-admitted bounded operations can finish. Agent-local limits stay local.
+Do not modify production automatically or treat successful DNS/static evaluation
+as proof of TCP, TLS, authentication or secret access.

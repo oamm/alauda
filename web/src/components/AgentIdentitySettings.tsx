@@ -3,11 +3,11 @@ import { ArrowUpRight, Download, Fingerprint } from "lucide-react";
 import { DetailsList, errorText, send, useAdminData } from "./AdministrationUI";
 import { agentsURL } from "./agent-inventory";
 import {
+  DialogFeedback,
   Alert,
   Button,
   Card,
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -339,11 +339,7 @@ export function AgentIdentitySettings() {
             </DialogDescription>
           </DialogHeader>
           {error && (
-            <DialogBody>
-              <Alert tone="danger" title="Initialization failed">
-                {error}
-              </Alert>
-            </DialogBody>
+            <DialogFeedback title="Initialization failed" message={error} />
           )}
           <DialogFooter>
             <Button disabled={saving} onClick={() => setConfirm(false)}>

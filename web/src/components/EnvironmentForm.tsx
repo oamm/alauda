@@ -6,9 +6,9 @@ import {
   type EnvironmentValue,
 } from "../lib/environment-form";
 import {
+  DialogFeedback,
   DialogForm,
   DialogCancel,
-  Alert,
   Button,
   FormField,
   Input,
@@ -38,12 +38,16 @@ export function EnvironmentForm({
   const [saved, setSaved] = useState(false);
   function change(patch: Partial<EnvironmentValue>) {
     setValue((current) => ({ ...current, ...patch }));
-    setErrors({});
-    setError("");
+    setErrors((previous) =>
+      Object.fromEntries(
+        Object.entries(previous).filter(([key]) => !(key in patch)),
+      ),
+    );
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (saving || saved) return;
+    setError("");
     const validated = environmentSchema.safeParse(value);
     const next: typeof errors = {};
     if (!validated.success)
@@ -56,7 +60,6 @@ export function EnvironmentForm({
       return;
     }
     setSaving(true);
-    setError("");
     try {
       const fields = validated.success ? validated.data : value;
       const result = environment
@@ -119,13 +122,17 @@ export function EnvironmentForm({
         </>
       }
     >
+      {Object.keys(errors).length > 0 && (
+        <DialogFeedback
+          title="Check the highlighted environment fields"
+          focusInvalid
+        />
+      )}
       {error ? (
-        <Alert
-          tone="danger"
+        <DialogFeedback
           title={saved ? "Environment saved" : "Could not save environment"}
-        >
-          {error}
-        </Alert>
+          message={error}
+        />
       ) : null}
       <div className="grid min-w-0 gap-4 sm:grid-cols-2">
         <FormField label="Name" error={errors.name}>

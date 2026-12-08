@@ -14,6 +14,7 @@ import {
   requestTLSActivation,
 } from "../api";
 import {
+  DialogFeedback,
   Alert,
   Button,
   Dialog,
@@ -93,11 +94,10 @@ function ValidationResults({
           </span>
         </div>
       </div>
-      <h3 role="status">
-        {blockers
-          ? `${blockers} blocking requirement${blockers === 1 ? "" : "s"} must be resolved`
-          : "No blocking requirements found"}
-      </h3>
+      {blockers ? (
+        <DialogFeedback title={`${blockers} blocking requirement${blockers === 1 ? "" : "s"} must be resolved`}
+          message={visible.find((item) => item.status === "Blocking")?.title} />
+      ) : <h3 role="status">No blocking requirements found</h3>}
       <ul>
         {visible.map((r) => {
           const Icon =
@@ -654,7 +654,7 @@ export function ServerTLSActivationProvider({
                                   : "Core can issue a new managed certificate or, when authorized, verify a deployment certificate."))}
               </Alert>
             )}
-            {error && <Alert tone="warning" title={error} />}
+            {error && <DialogFeedback title="Transport operation failed" message={error} />}
             {tx && (
               <DetailsList
                 items={[

@@ -22,6 +22,7 @@ import {
 } from "../api";
 import { formatTimestamp } from "../utils/format";
 import {
+  DialogFeedback,
   ActionMenu,
   Alert,
   Button,
@@ -438,20 +439,21 @@ export function SecurityWorkspace({ environments, tab = "users" }: { environment
             <>
               <DialogBody><div className="flex min-w-0 items-center gap-2">
                 <code className="min-w-0 flex-1 break-all rounded border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-xs">{secret}</code>
-                <IconButton label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret).then(() => notify.success("Copied to clipboard")).catch(() => notify.error("Unable to copy secret"))}><Copy size={16} /></IconButton>
+                <IconButton label="Copy secret" onClick={() => void navigator.clipboard.writeText(secret).then(() => { setError(""); notify.success("Copied to clipboard"); }).catch(() => setError("Select the displayed credential and copy it manually."))}><Copy size={16} /></IconButton>
               </div></DialogBody>
+              {error && <DialogFeedback title="Unable to copy credential" message={error} />}
               <DialogFooter><Button variant="primary" onClick={closeDialog}>Done</Button></DialogFooter>
             </>
           ) : dialog === "revoke" ? (
             <>
-              <DialogBody>{error ? <Alert tone="danger" title="Revoke failed">{error}</Alert> : null}
+              <DialogBody>{error ? <DialogFeedback title="Revoke failed" message={error} /> : null}
                 The selected {revokeTarget?.kind} will no longer grant access.</DialogBody>
               <DialogFooter><DialogCancel disabled={busy} onClick={closeDialog}>Cancel</DialogCancel><Button variant="danger" disabled={busy} onClick={() => void confirmRevoke()}>Revoke</Button></DialogFooter>
             </>
           ) : (
             <form onSubmit={(event) => void submit(event)}>
               <DialogBody>
-                {error ? <Alert tone="danger" title="Unable to create resource">{error}</Alert> : null}
+                {error ? <DialogFeedback title="Unable to create resource" message={error} /> : null}
                 <div className="grid gap-4">
                   {dialog === "user" ? (
                     <>

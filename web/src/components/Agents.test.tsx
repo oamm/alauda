@@ -89,11 +89,13 @@ it("generates the invitation only on request and clears the one-time value on cl
   fireEvent.change(modal.getByLabelText("Agent name"), {
     target: { value: "East probe" },
   });
-  fireEvent.change(modal.getByLabelText("Environment"), {
-    target: { value: "fixture" },
-  });
+  fireEvent.click(modal.getByRole("button", { name: "Environments" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Fixture" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(api.mock.calls.some(([p]) => p.endsWith("/enrollments"))).toBe(false);
-  fireEvent.click(modal.getByRole("button", { name: "Generate token" }));
+  fireEvent.click(
+    modal.getByRole("button", { name: "Generate enrollment token" }),
+  );
   expect(await modal.findByDisplayValue(token)).toHaveAttribute(
     "type",
     "password",
@@ -228,10 +230,8 @@ it("explains disabled monitoring and keeps enrollment gated", async () => {
   expect(
     await screen.findByText("Distributed monitoring unavailable"),
   ).toBeVisible();
-  expect(screen.getByText("agents.enabled")).toBeVisible();
-  expect(
-    screen.getByText(/reverse proxy must also connect to Core over HTTPS/),
-  ).toBeVisible();
+  expect(screen.getByText(/agents.enabled/)).toBeVisible();
+
   expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
   expect(screen.getByText("No registered agents")).toBeVisible();
   expect(
@@ -307,15 +307,19 @@ it("prefers managed enrollment and sends only the selected public configuration"
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
   const modal = within(screen.getByRole("dialog"));
-  expect(modal.getByLabelText("Certificate management")).toHaveValue("Managed");
+  expect(
+    modal.getByRole("radio", { name: /Managed certificates/ }),
+  ).toBeChecked();
   expect(modal.getByLabelText("Expiration (minutes)")).toHaveValue(10);
   fireEvent.change(modal.getByLabelText("Agent name"), {
     target: { value: "East probe" },
   });
-  fireEvent.change(modal.getByLabelText("Environment"), {
-    target: { value: "fixture" },
-  });
-  fireEvent.click(modal.getByRole("button", { name: "Generate token" }));
+  fireEvent.click(modal.getByRole("button", { name: "Environments" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Fixture" }));
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  fireEvent.click(
+    modal.getByRole("button", { name: "Generate enrollment token" }),
+  );
   expect(
     await modal.findByDisplayValue("synthetic-managed-invitation"),
   ).toBeVisible();
@@ -327,7 +331,7 @@ it("prefers managed enrollment and sends only the selected public configuration"
       method: "POST",
       body: JSON.stringify({
         name: "East probe",
-        environmentId: "fixture",
+        environmentIds: ["fixture"],
         minutes: 10,
         mode: "Managed",
       }),
@@ -378,7 +382,7 @@ it("quotes every argument and validates the enrollment origin", () => {
   );
   for (const url of [
     "http://agent.example",
-    "https://agent.example/path",
+    "https://agent.example/../path",
     "https://user@agent.example",
     "https://agent.example/?token=x",
   ]) {
@@ -394,6 +398,84 @@ it("quotes every argument and validates the enrollment origin", () => {
   ).toBe(
     `sudo alauda-agent join --core 'https://agent.example' --managed --token 'fixture' --server-ca '/opt/a'"` +
       `'"'b.pem'`,
+  );
+});
+
+it("edits explicit grants through the existing agent dialog", async () => {
+  const other = { ...environments[0], id: "second", name: "Second" };
+  api.mockImplementation(async (_path, init) =>
+    init?.method === "PUT"
+      ? undefined
+      : {
+          ...page,
+          agents: [{ ...agent, environmentIds: ["fixture", "second"] }],
+          permissions: { manage: true, enroll: true },
+        },
+  );
+  render(<Agents environments={[...environments, other]} />);
+  fireEvent.keyDown(
+    (
+      await screen.findAllByRole("button", { name: "Actions for East probe" })
+    )[0],
+    { key: "Enter" },
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Edit agent" }));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Edit agent" }),
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "Remove Second" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      agentsURL + "/a1",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({
+          name: "East probe",
+          environmentIds: ["fixture"],
+          expectedEnvironmentIds: ["fixture", "second"],
+        }),
+      }),
+    ),
+  );
+});
+
+it("generates a private CA command immediately and supports system trust and token stdin", async () => {
+  api.mockResolvedValue(agent);
+  userEvent.setup();
+  render(
+    <AgentEnrollment
+      id="a1"
+      name="Fixture"
+      environment={["Development", "Staging"]}
+      mode="Managed"
+      advertisedCore="https://edge.example:8443/alauda"
+      managedServerCA
+      token="test-invite"
+      expires={Date.now() / 1000 + 90}
+      busy={false}
+      clearToken={vi.fn()}
+      onConnected={vi.fn()}
+    />,
+  );
+  const copy = screen.getByRole("button", { name: "Copy command" });
+  fireEvent.click(copy);
+  await waitFor(async () =>
+    expect(await navigator.clipboard.readText()).toContain(
+      "--server-ca '/etc/alauda-agent/core-ca.crt'",
+    ),
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Use a private Core CA file" }),
+  );
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /protected standard input/ }),
+  );
+  expect(screen.getByText(/sudo alauda-agent join/)).toHaveTextContent(
+    "sudo alauda-agent join --core 'https://edge.example:8443/alauda' --managed --token-stdin",
+  );
+  expect(screen.getByText(/sudo alauda-agent join/)).not.toHaveTextContent(
+    "test-invite",
   );
 });
 
@@ -420,7 +502,7 @@ it("waits for an authenticated heartbeat after accepting enrollment", async () =
         environment="Development"
         mode="Managed"
         advertisedCore="https://core.example"
-        requiresCA={false}
+        managedServerCA={false}
         token="fixture-invitation"
         expires={Date.now() / 1000 + 60}
         busy={false}
@@ -458,7 +540,7 @@ it("offers explicit replacement after expiry and clears the original token", () 
       environment="Development"
       mode="Managed"
       advertisedCore="https://core.example"
-      requiresCA={false}
+      managedServerCA={false}
       token="expired-fixture-invitation"
       expires={Date.now() / 1000 - 5}
       busy={false}
@@ -478,7 +560,7 @@ it("offers explicit replacement after expiry and clears the original token", () 
   expect(api).not.toHaveBeenCalled();
 });
 
-it("requires acknowledgement before deleting an assigned agent", async () => {
+it("blocks deletion of an assigned agent", async () => {
   api.mockResolvedValue({
     ...page,
     agents: [{ ...agent, assignedCheck: "fixture-check" }],
@@ -499,22 +581,98 @@ it("requires acknowledgement before deleting an assigned agent", async () => {
   );
   const confirm = dialog.getByRole("button", { name: "Delete agent" });
   expect(confirm).toBeDisabled();
-  expect(
-    dialog.getByText(/wait|remain unavailable until a replacement/),
-  ).toBeVisible();
-  fireEvent.click(dialog.getByRole("checkbox"));
+  expect(dialog.getByText(/Reassign or detach/)).toBeVisible();
   fireEvent.click(confirm);
-  await waitFor(() =>
-    expect(api).toHaveBeenCalledWith(
-      agentsURL + "/a1",
-      expect.objectContaining({
-        method: "DELETE",
-        body: JSON.stringify({
-          confirmed: true,
-          expectedCheck: "fixture-check",
-          acknowledgeAssignment: true,
-        }),
-      }),
-    ),
+  expect(api.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(
+    false,
   );
 });
+
+it("keeps the modal on conflict, then refreshes the inventory and counters after confirmed deletion", async () => {
+  let deleted = false;
+  let attempts = 0;
+  api.mockImplementation(async (_path, init) => {
+    if (init?.method === "DELETE") {
+      if (++attempts === 1) throw new APIError("The assignment changed.", 409);
+      deleted = true;
+      return undefined;
+    }
+    return {
+      ...page,
+      agents: deleted ? [] : [agent],
+      counts: { ...page.counts, total: deleted ? 0 : 1 },
+      permissions: { delete: true },
+    };
+  });
+  render(<Agents environments={environments} />);
+  fireEvent.keyDown(
+    (
+      await screen.findAllByRole("button", { name: "Actions for East probe" })
+    )[0],
+    { key: "Enter" },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete agent" }),
+  );
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Delete agent" }),
+  );
+  const confirm = dialog.getByRole("button", { name: "Delete agent" });
+  fireEvent.click(confirm);
+  expect(await dialog.findByText("The assignment changed.")).toBeVisible();
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryAllByRole("button", { name: "Actions for East probe" }),
+    ).toHaveLength(0),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Total agents, 0" }),
+  ).toBeVisible();
+  expect(attempts).toBe(2);
+});
+
+it.each([
+  [
+    "agent_has_assignments",
+    "Reassign or detach the assigned health check before deleting this agent.",
+  ],
+  [
+    "agent_not_found",
+    "This agent is no longer in the inventory. Refresh the agent list.",
+  ],
+])(
+  "keeps the server's deletion blocker visible and disables resubmission for %s",
+  async (code, message) => {
+    api.mockImplementation(async (_path, init) => {
+      if (init?.method === "DELETE")
+        throw new APIError(
+          message,
+          code === "agent_not_found" ? 404 : 409,
+          code,
+        );
+      return { ...page, agents: [agent], permissions: { delete: true } };
+    });
+    render(<Agents environments={environments} />);
+    fireEvent.keyDown(
+      (
+        await screen.findAllByRole("button", { name: "Actions for East probe" })
+      )[0],
+      { key: "Enter" },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete agent" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Delete agent" }),
+    );
+    const confirm = dialog.getByRole("button", { name: "Delete agent" });
+    fireEvent.click(confirm);
+    expect(await dialog.findByText(message)).toBeVisible();
+    expect(confirm).toBeDisabled();
+  },
+);

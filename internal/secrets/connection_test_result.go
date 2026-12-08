@@ -21,15 +21,32 @@ type ConnectionStage struct {
 	Status string `json:"status"`
 }
 
+type ProviderPolicyDiagnostic struct {
+	Version         string `json:"policyVersion,omitempty"`
+	Protocol        string `json:"protocol,omitempty"`
+	Source          string `json:"executionSource,omitempty"`
+	ResolvedAddress string `json:"resolvedAddress,omitempty"`
+	Environment     string `json:"environmentId"`
+	Host            string `json:"host"`
+	Port            int32  `json:"port"`
+	Reason          string `json:"reasonCode"`
+	Message         string `json:"message"`
+	Setting         string `json:"configurationProperty,omitempty"`
+	Rule            string `json:"matchedRuleId,omitempty"`
+}
+
 type ConnectionTest struct {
-	Result      string            `json:"result"`
-	Provider    string            `json:"provider"`
-	Destination string            `json:"destination,omitempty"`
-	Scope       string            `json:"executionScope"`
-	DurationMS  int64             `json:"durationMs"`
-	VerifiedAt  time.Time         `json:"verifiedAt"`
-	Action      string            `json:"recommendedAction"`
-	Stages      []ConnectionStage `json:"stages"`
+	PolicyDiagnostics []ProviderPolicyDiagnostic `json:"policyDiagnostics,omitempty"`
+
+	BlockedEnvironments []string          `json:"blockedEnvironmentIds,omitempty"`
+	Result              string            `json:"result"`
+	Provider            string            `json:"provider"`
+	Destination         string            `json:"destination,omitempty"`
+	Scope               string            `json:"executionScope"`
+	DurationMS          int64             `json:"durationMs"`
+	VerifiedAt          time.Time         `json:"verifiedAt"`
+	Action              string            `json:"recommendedAction"`
+	Stages              []ConnectionStage `json:"stages"`
 }
 
 type connectionTraceKey struct{}
@@ -37,6 +54,7 @@ type connectionTraceKey struct{}
 type ConnectionTrace struct {
 	mu     sync.Mutex
 	stages []ConnectionStage
+	policy *ProviderPolicyDiagnostic
 }
 
 func NewConnectionTrace(ctx context.Context) (context.Context, *ConnectionTrace) {
@@ -66,4 +84,25 @@ func MarkConnectionStage(ctx context.Context, name, status string) {
 			return
 		}
 	}
+}
+
+// MarkProviderPolicy preserves only sanitized evaluator metadata for connection diagnostics.
+func MarkProviderPolicy(ctx context.Context, diagnostic ProviderPolicyDiagnostic) {
+	trace, _ := ctx.Value(connectionTraceKey{}).(*ConnectionTrace)
+	if trace == nil {
+		return
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.policy = &diagnostic
+}
+
+func (trace *ConnectionTrace) ProviderPolicy() *ProviderPolicyDiagnostic {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.policy == nil {
+		return nil
+	}
+	copy := *trace.policy
+	return &copy
 }

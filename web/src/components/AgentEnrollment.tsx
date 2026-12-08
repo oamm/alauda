@@ -1,37 +1,75 @@
 import { useEffect, useState } from "react";
-import { Check, Clipboard, Eye, EyeOff } from "lucide-react";
+import { Check, Clipboard, Eye, EyeOff, Lock } from "lucide-react";
 import { APIError, restRequest } from "../api";
 import type { Agent, AgentIdentityMode } from "./Agents";
 import { agentsURL } from "./agent-inventory";
-import { Alert, Button, FormField, Input, StatusIndicator } from "./ui";
+import { Button, DialogFeedback, FormField, Input, StatusIndicator } from "./ui";
 
 export function enrollmentOrigin(raw: string) {
   try {
-    if (/[\s?#\\]/.test(raw)) return;
+    if (
+      !raw.startsWith("https://") ||
+      /[\s?#%\\]/.test(raw) ||
+      raw.split("/").some((part) => part === "." || part === "..")
+    )
+      return;
     const url = new URL(raw);
     if (
       url.protocol === "https:" &&
       !url.username &&
       !url.password &&
-      url.pathname === "/"
+      /^\/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*(?:\/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*\/?)?$/.test(
+        url.pathname,
+      )
     )
-      return url.origin;
+      return raw.replace(/\/$/, "");
   } catch {
     return undefined;
   }
   return undefined;
 }
 
-function needsConfirmation(raw: string) {
-  const origin = enrollmentOrigin(raw);
-  if (!origin) return true;
-  const host = new URL(origin).hostname;
+export function EnrollmentCoreURL({ url }: { url: string }) {
+  const [copyState, setCopyState] = useState("");
+  const endpoint = enrollmentOrigin(url);
+  const local =
+    endpoint &&
+    /^(localhost|.*\.localhost|127\..*|\[::1\])$/i.test(
+      new URL(endpoint).hostname,
+    );
   return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    /^127\./.test(host) ||
-    host === "[::1]" ||
-    (!host.includes(".") && !host.startsWith("["))
+    <FormField
+      label="Core URL"
+      hint={
+        copyState ||
+        (!endpoint
+          ? "Configure agents.coreUrl with a trusted HTTPS endpoint in the deployment."
+          : local
+            ? "This is a loopback address. For a remote host, configure agents.coreUrl with a reachable HTTPS endpoint."
+            : undefined)
+      }
+    >
+      <div className="agent-core-url">
+        <Lock size={15} aria-hidden="true" />
+        <Input readOnly value={url} aria-label="Core URL" />
+        <Button
+          type="button"
+          size="sm"
+          disabled={!url}
+          aria-label="Copy Core URL"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(url);
+              setCopyState("Core URL copied.");
+            } catch {
+              setCopyState("Select the Core URL to copy it manually.");
+            }
+          }}
+        >
+          <Clipboard size={14} />
+        </Button>
+      </div>
+    </FormField>
   );
 }
 
@@ -45,6 +83,7 @@ export function agentJoinCommand({
   ca,
   certificate,
   key,
+  stdin = false,
 }: {
   core: string;
   mode: AgentIdentityMode;
@@ -52,6 +91,7 @@ export function agentJoinCommand({
   ca?: string;
   certificate?: string;
   key?: string;
+  stdin?: boolean;
 }) {
   const args = ["sudo alauda-agent"];
   if (mode === "External") {
@@ -66,10 +106,11 @@ export function agentJoinCommand({
       shellQuote(key),
     );
   } else {
-    if (!token) return;
+    if (!token && !stdin) return;
     args.push("join", "--core", shellQuote(core));
     if (mode === "Managed") args.push("--managed");
-    args.push("--token", shellQuote(token));
+    if (stdin) args.push("--token-stdin");
+    else if (token) args.push("--token", shellQuote(token));
   }
   if (ca) args.push("--server-ca", shellQuote(ca));
   return args.join(" ");
@@ -84,30 +125,32 @@ export function AgentEnrollment({
   environment,
   mode,
   advertisedCore,
-  requiresCA,
+  managedServerCA,
   token,
   expires,
   busy,
   clearToken,
   onConnected,
+  onEnrolled,
   regenerate,
 }: {
   id: string;
   name: string;
-  environment: string;
+  environment: string | string[];
   mode: AgentIdentityMode;
   advertisedCore: string;
-  requiresCA: boolean;
+  managedServerCA: boolean;
   token: string;
   expires: number;
   busy: boolean;
   clearToken: () => void;
   onConnected: () => void;
+  onEnrolled?: () => void;
   regenerate?: () => void;
 }) {
-  const [url, setURL] = useState(advertisedCore);
-  const [confirmedOrigin, setConfirmedOrigin] = useState(false);
-  const [ca, setCA] = useState("");
+  const [useFile, setUseFile] = useState(managedServerCA);
+  const [ca, setCA] = useState("/etc/alauda-agent/core-ca.crt");
+  const [stdin, setStdin] = useState(false);
   const [certificate, setCertificate] = useState("");
   const [key, setKey] = useState("");
   const [visible, setVisible] = useState(false);
@@ -134,8 +177,9 @@ export function AgentEnrollment({
     if (expired || accepted || failure) clearToken();
   }, [expired, accepted, failure, clearToken]);
   useEffect(() => {
+    if (accepted && !connected && mode !== "External") onEnrolled?.();
     if (connected) onConnected();
-  }, [connected, onConnected]);
+  }, [accepted, connected, mode, onEnrolled, onConnected]);
   useEffect(() => {
     if (terminal) return;
     const controller = new AbortController();
@@ -191,18 +235,38 @@ export function AgentEnrollment({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  const origin = enrollmentOrigin(url);
-  const originReady = origin && (!needsConfirmation(url) || confirmedOrigin);
-  const pathsReady =
-    (!requiresCA || localPath(ca)) &&
-    (!ca || localPath(ca)) &&
-    (mode !== "External" || (localPath(certificate) && localPath(key)));
+  const origin = enrollmentOrigin(advertisedCore);
+  const prerequisite = !origin
+    ? "Configure agents.coreUrl with a trusted HTTPS endpoint in the deployment."
+    : useFile && !localPath(ca)
+      ? "Enter the absolute path of the trusted public Core CA on the agent."
+      : mode === "External" && !localPath(certificate)
+        ? "Enter the absolute path of the provisioned client certificate chain."
+        : mode === "External" && !localPath(key)
+          ? "Enter the absolute path of its private key on the target server."
+          : "";
   const command =
-    !terminal && originReady && pathsReady
-      ? agentJoinCommand({ core: origin, mode, token, ca, certificate, key })
+    !terminal &&
+    origin &&
+    !prerequisite &&
+    (mode === "External" || (token && !accepted))
+      ? agentJoinCommand({
+          core: origin,
+          mode,
+          token,
+          ca: useFile ? ca : undefined,
+          certificate,
+          key,
+          stdin,
+        })
       : undefined;
   async function copy(value: string, kind: "token" | "command") {
     setError("");
+    if (
+      mode !== "External" &&
+      (accepted || !expires || Date.now() >= expires * 1000)
+    )
+      return;
     try {
       await navigator.clipboard.writeText(value);
       setCopied(kind);
@@ -222,21 +286,43 @@ export function AgentEnrollment({
           : "Waiting for enrollment");
   return (
     <>
-      <dl className="agent-enrollment-summary">
+      <dl className="agent-enrollment-summary agent-connection-summary">
         <div>
           <dt>Agent name</dt>
           <dd>{name}</dd>
         </div>
         <div>
-          <dt>Environment</dt>
-          <dd>{environment}</dd>
+          <dt>Environments</dt>
+          <dd className="agent-chips">
+            {[environment].flat().map((env, i) => (
+              <span key={i}>{env}</span>
+            ))}
+          </dd>
+        </div>
+        <div>
+          <dt>Authentication</dt>
+          <dd>
+            {mode === "Managed"
+              ? "Managed certificates"
+              : mode === "External"
+                ? "External certificates"
+                : "Legacy credential"}
+          </dd>
         </div>
       </dl>
       <section className="agent-enrollment-section">
         <h3>1. Install the agent</h3>
         <p>
-          Install and start the Linux agent on the target machine before
-          joining.{" "}
+          Download and{" "}
+          <a
+            href="https://github.com/oamm/alauda/blob/main/docs/AGENT.md#install-an-official-release"
+            target="_blank"
+            rel="noopener"
+          >
+            verify the release installer
+          </a>
+          , then run <code>sudo bash install.sh</code> on the target Linux
+          server.{" "}
           <a
             href="https://github.com/oamm/alauda/releases/latest"
             target="_blank"
@@ -250,67 +336,6 @@ export function AgentEnrollment({
       {!connected && !failure && (
         <section className="agent-enrollment-section">
           <h3>2. Connect to Alauda Core</h3>
-          <div className="agent-enrollment-fields">
-            <FormField
-              label="Agent-accessible Core URL"
-              hint="Enter the trusted HTTPS origin the target machine can reach."
-              error={
-                url && !origin
-                  ? "Use an HTTPS origin without a path or credentials."
-                  : undefined
-              }
-            >
-              <Input
-                value={url}
-                onChange={(e) => {
-                  setURL(e.target.value);
-                  setConfirmedOrigin(false);
-                }}
-                type="url"
-                spellCheck={false}
-              />
-            </FormField>
-            <FormField
-              label="Core CA file on the agent"
-              hint={
-                requiresCA
-                  ? "Provision the trusted public Core CA, then enter its absolute path on the agent."
-                  : "For private Core CAs, enter the absolute path of the provisioned CA file."
-              }
-              error={
-                ca && !localPath(ca) ? "Use an absolute Linux path." : undefined
-              }
-            >
-              <Input
-                value={ca}
-                onChange={(e) => setCA(e.target.value)}
-                spellCheck={false}
-              />
-            </FormField>
-            {mode === "External" && (
-              <>
-                <FormField label="Client certificate path">
-                  <Input
-                    value={certificate}
-                    onChange={(e) => setCertificate(e.target.value)}
-                  />
-                </FormField>
-                <FormField label="Client key path">
-                  <Input value={key} onChange={(e) => setKey(e.target.value)} />
-                </FormField>
-              </>
-            )}
-          </div>
-          {origin && needsConfirmation(url) && (
-            <label className="agent-inline-check">
-              <input
-                type="checkbox"
-                checked={confirmedOrigin}
-                onChange={(e) => setConfirmedOrigin(e.target.checked)}
-              />
-              The agent can reach this local or short hostname.
-            </label>
-          )}
           <div className="agent-join-terminal">
             <div>
               <span>Join command</span>
@@ -340,11 +365,67 @@ export function AgentEnrollment({
                     ? "Generate a new token to continue."
                     : accepted && mode !== "External"
                       ? "The token has been consumed."
-                      : "Complete the connection fields to generate a command."}
+                      : prerequisite ||
+                        "Generate an enrollment token to continue."}
               </code>
             </pre>
           </div>
-          {token && !expired && (
+          <div className="agent-enrollment-fields">
+            <label className="agent-inline-check">
+              <input
+                type="checkbox"
+                checked={useFile}
+                onChange={(e) => setUseFile(e.target.checked)}
+              />
+              Use a private Core CA file
+            </label>
+            {useFile && (
+              <FormField
+                label="Core CA file on the agent"
+                hint="Provision the verified public CA at this absolute path before joining."
+              >
+                <Input value={ca} onChange={(e) => setCA(e.target.value)} />
+              </FormField>
+            )}
+            {managedServerCA && (
+              <p>
+                For direct TLS to Core, provision its managed public CA on the
+                target host.{" "}
+                {useFile
+                  ? "Use the file above."
+                  : "Install it in the operating system trust store."}{" "}
+                An administrator can{" "}
+                <a href="/api/v1/settings/tls/ca" download>
+                  download the public Core CA
+                </a>{" "}
+                over trusted HTTPS.
+              </p>
+            )}
+            {mode === "External" && (
+              <>
+                <FormField label="Client certificate path">
+                  <Input
+                    value={certificate}
+                    onChange={(e) => setCertificate(e.target.value)}
+                  />
+                </FormField>
+                <FormField label="Client key path">
+                  <Input value={key} onChange={(e) => setKey(e.target.value)} />
+                </FormField>
+              </>
+            )}
+          </div>
+          {mode !== "External" && !accepted && !expired && (
+            <label className="agent-inline-check">
+              <input
+                type="checkbox"
+                checked={stdin}
+                onChange={(e) => setStdin(e.target.checked)}
+              />
+              Read the token from protected standard input
+            </label>
+          )}
+          {token && !expired && !accepted && (
             <div className="agent-token-section">
               <FormField label="Enrollment token">
                 <Input
@@ -369,9 +450,7 @@ export function AgentEnrollment({
                 {String(remaining % 60).padStart(2, "0")} remaining.
               </p>
               <p>
-                This token works once. Inline arguments can appear in shell
-                history and process listings. Use <code>--token-stdin</code>{" "}
-                with protected input when that exposure matters.
+                Single use. Inline tokens may appear in shell history and process listings.
               </p>
             </div>
           )}
@@ -405,9 +484,7 @@ export function AgentEnrollment({
         )}
       </section>
       {error && (
-        <Alert tone="warning" title="Copy unavailable">
-          {error}
-        </Alert>
+        <DialogFeedback title="Copy unavailable" message={error} />
       )}
     </>
   );

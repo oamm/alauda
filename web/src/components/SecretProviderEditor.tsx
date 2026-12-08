@@ -10,10 +10,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { APIError } from "../api";
 import {
   Choice,
   date,
-  errorText,
   Field,
   send,
   settingsURL,
@@ -33,6 +33,7 @@ import {
   DialogCancel,
   DialogContent,
   DialogDescription,
+  DialogFeedback,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -145,6 +146,20 @@ export const newProvider: Provider = {
 };
 
 export type ConnectionTest = {
+  blockedEnvironmentIds?: string[];
+  policyDiagnostics?: {
+    policyVersion?: string;
+    protocol?: string;
+    executionSource?: string;
+    resolvedAddress?: string;
+    environmentId: string;
+    host: string;
+    port: number;
+    reasonCode: string;
+    message: string;
+    configurationProperty?: string;
+    matchedRuleId?: string;
+  }[];
   result: string;
   provider: string;
   destination?: string;
@@ -229,6 +244,78 @@ export function ConnectionDetails({ result }: { result: ConnectionTest }) {
       )}
       <p>{result.recommendedAction}</p>
     </section>
+  );
+}
+
+export function ProviderPolicyFeedback({
+  blocked,
+  environments,
+  endpoint,
+  runtime,
+  diagnostics,
+}: {
+  blocked: string[];
+  environments: { id: string; name: string }[];
+  endpoint: string;
+  runtime: boolean;
+  diagnostics?: string[];
+}) {
+  const affected = blocked.map(
+    (id) => environments.find((env) => env.id === id)?.name ?? id,
+  );
+
+  // Core reports only mappings rejected by the policy check for this validated origin.
+  const origin = new URL(endpoint);
+  const guidance = diagnostics?.length
+    ? diagnostics[0]
+    : runtime
+      ? "An applicable Secret provider HTTPS Allow rule is required for this destination. Deployment network limits and Deny rules still apply."
+      : "Review the effective outbound policy and deployment network limits for this destination.";
+  const summary =
+    affected.length <= 3
+      ? affected.join(", ")
+      : affected.slice(0, 2).join(", ") + ` (+${affected.length - 2})`;
+  return (
+    <DialogFeedback
+      title="Connection blocked by network policy"
+      details={
+        <>
+          {diagnostics?.length ? (
+            <ul>
+              {diagnostics.map((value, i) => (
+                <li key={i}>{value}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>{guidance}</p>
+          )}
+          <p>
+            {origin.hostname} · Port {origin.port || "443"} · Alauda Core
+          </p>
+          <ul aria-label="Affected environments">
+            {affected.map((env, i) => (
+              <li key={blocked[i]}>{env}</li>
+            ))}
+          </ul>
+        </>
+      }
+    >
+      <p className="secret-policy-guidance">{guidance.length > 175 ? guidance.slice(0, 170) + "…" : guidance}</p>
+      <p className="secret-policy-target">
+        {origin.hostname} · Port {origin.port || "443"} · Alauda Core
+      </p>
+      <p className="secret-policy-target">Affected environments: {summary}</p>
+      <Button asChild size="sm" variant="link">
+        <a
+          href="/security/network-policies"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Review network policies
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      </Button>
+    </DialogFeedback>
   );
 }
 
@@ -319,7 +406,12 @@ export function ProviderEditor({
     "UniversalAuth";
   const [credentials, setCredentials] = useState(emptyCredentials);
   const [replacement, setReplacement] = useState(replaceOnly);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    kind: "test" | "save";
+    message: string;
+    blocked?: string[];
+    diagnostics?: string[];
+  }>();
   const [test, setTest] = useState<{
     snapshot: string;
     result: ConnectionTest;
@@ -387,7 +479,11 @@ export function ProviderEditor({
           ? !!credentials.accessToken
           : !!credentials.clientId && !!credentials.clientSecret)));
   const snapshot = JSON.stringify([
-    draft,
+    draft.projectId,
+    mappings,
+    draft.enabled,
+    draft.timeoutSeconds,
+    draft.maxRetries,
     source,
     profileId,
     endpoint,
@@ -413,7 +509,7 @@ export function ProviderEditor({
   const busy = !!operation;
   function resetTest() {
     setTest(undefined);
-    setError("");
+    setError(undefined);
   }
   function change(patch: Partial<Provider>) {
     setDraft((current) => ({
@@ -422,7 +518,10 @@ export function ProviderEditor({
       environmentMappings:
         patch.environmentMappings ?? current.environmentMappings,
     }));
-    resetTest();
+    if (
+      Object.keys(patch).some((key) => key !== "name" && key !== "description")
+    )
+      resetTest();
   }
   function resetCredentialSelection(patch: Partial<Provider> = {}) {
     setCredentials(emptyCredentials);
@@ -455,7 +554,8 @@ export function ProviderEditor({
     if (pending.current || !valid || !form.current?.reportValidity()) return;
     const controller = new AbortController();
     pending.current = controller;
-    resetTest();
+    setError(undefined);
+    if (kind === "test") setTest(undefined);
     setOperation(kind);
     const input = {
       ...providerInput(draft),
@@ -489,7 +589,22 @@ export function ProviderEditor({
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(errorText(failure));
+        setError({
+          kind,
+          message:
+            failure instanceof APIError && failure.code
+              ? failure.message
+              : "Core could not complete the request. Check the connection and try again.",
+          diagnostics:
+            failure instanceof APIError
+              ? failure.fields.networkPolicy
+              : undefined,
+          blocked:
+            failure instanceof APIError &&
+            failure.code === "SecretBindingDenied"
+              ? failure.fields.blockedEnvironmentIds
+              : undefined,
+        });
       }
     } finally {
       pending.current = null;
@@ -497,6 +612,11 @@ export function ProviderEditor({
     }
   }
 
+  const failedTest =
+    !error && tested && verificationState(tested.result) === "Failed"
+      ? tested
+      : undefined;
+  const blocked = error?.blocked ?? failedTest?.blockedEnvironmentIds;
   const allowedProjects = selected?.allowedProjects ?? [];
 
   const unavailable = inventory.filter(
@@ -633,6 +753,11 @@ export function ProviderEditor({
                     {runtime ? (
                       <FormField
                         label="Infisical server URL"
+                        error={
+                          draft.endpoint && !validOrigin
+                            ? "Enter an HTTPS origin with a hostname and optional port."
+                            : undefined
+                        }
                         hint="The HTTPS origin must match a Secret provider HTTPS Allow rule for this environment."
                       >
                         <Input
@@ -1041,7 +1166,16 @@ export function ProviderEditor({
                     </section>
                   )}
                   <div className="secret-form-grid">
-                    <FormField label="Request timeout (seconds)">
+                    <FormField
+                      label="Request timeout (seconds)"
+                      error={
+                        Number.isInteger(draft.timeoutSeconds) &&
+                        draft.timeoutSeconds >= 1 &&
+                        draft.timeoutSeconds <= 30
+                          ? undefined
+                          : "Enter a whole number from 1 to 30."
+                      }
+                    >
                       <Input
                         type="number"
                         min={1}
@@ -1052,7 +1186,16 @@ export function ProviderEditor({
                         }
                       />
                     </FormField>
-                    <FormField label="Maximum retries">
+                    <FormField
+                      label="Maximum retries"
+                      error={
+                        Number.isInteger(draft.maxRetries) &&
+                        draft.maxRetries >= 0 &&
+                        draft.maxRetries <= 2
+                          ? undefined
+                          : "Enter a whole number from 0 to 2."
+                      }
+                    >
                       <Input
                         type="number"
                         min={0}
@@ -1067,30 +1210,55 @@ export function ProviderEditor({
                 </details>
               </fieldset>
             )}
-            {error && (
-              <Alert
-                title="Provider configuration could not be applied"
-                tone="danger"
-              >
-                {error}
-              </Alert>
-            )}
-            {tested && (
-              <details open={verificationState(tested.result) === "Failed"}>
+            {tested && !failedTest && !error && (
+              <details>
                 <summary>Verification details</summary>
                 <ConnectionDetails result={tested} />
               </details>
             )}
           </DialogBody>
+          {blocked?.length && endpoint ? (
+            <ProviderPolicyFeedback
+              blocked={blocked}
+              environments={environments}
+              endpoint={endpoint}
+              runtime={runtime}
+              diagnostics={
+                error?.diagnostics ??
+                failedTest?.policyDiagnostics?.map(
+                  (d) =>
+                    `${environments.find((e) => e.id === d.environmentId)?.name ?? d.environmentId}: ${d.reasonCode}. ${d.message} ${d.configurationProperty ?? ""} ${d.matchedRuleId ?? ""} ${d.resolvedAddress ? `Resolved: ${d.resolvedAddress}.` : ""} ${d.policyVersion ? `Policy revision ${d.policyVersion}.` : ""}`,
+                )
+              }
+            />
+          ) : error || failedTest ? (
+            <DialogFeedback
+              title={
+                error?.kind === "save"
+                  ? "Unable to save provider"
+                  : failedTest?.stages?.some(
+                        (stage) =>
+                          stage.name === "Security policy" &&
+                          stage.status === "Blocked",
+                      )
+                    ? "Connection blocked by network policy"
+                    : "Connection test failed"
+              }
+              message={error?.message ?? failedTest?.recommendedAction}
+              details={failedTest && <ConnectionDetails result={failedTest} />}
+            />
+          ) : null}
           <DialogFooter className="secret-provider-footer">
             <span role="status" className="secret-name">
               <State
                 value={
                   operation === "test"
                     ? "Testing"
-                    : tested
-                      ? verificationState(tested.result)
-                      : savedVerification
+                    : error?.kind === "test"
+                      ? "Failed"
+                      : tested
+                        ? verificationState(tested.result)
+                        : savedVerification
                 }
               />
               {tested?.result === "Passed" && (

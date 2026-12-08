@@ -47,7 +47,7 @@ Single selects retain native form and keyboard behavior. Browsers with customiza
 
 - Use the Unified Contextual Header for route identity and section-wide actions. Use a single primary action per action region. Use `ActionMenu` when a row has several secondary actions.
 - Use `Card` or `Workspace` as the panel boundary. Use `Table` for tabular data and its local overflow container. Mark numeric columns with `numeric` for end alignment and tabular figures.
-- Use `FormField` for control labels, hints, and field validation. `DialogForm` keeps long forms scrollable between the fixed title and actions. Keep failed operations open with their values and error feedback.
+- Use `FormField` for control labels, hints, and field validation. `DialogForm` keeps long forms scrollable between the fixed title and actions. Use `DialogFeedback` for operation failures. The nearest dialog footer provides its persistent region, including for nested editors. Keep field validation on the input, preserve the draft, and provide full diagnostics through the details disclosure when needed.
 - Use `ConfirmationDialog` for destructive catalog operations. Identify the resource and put initial focus on Cancel. Security keeps one-time credential disclosure inside the existing creation dialog.
 - Use `notify` for transient results. Success and information last five seconds, warnings last eight, and errors persist until dismissed. The countdown pauses while the notification has pointer hover or keyboard focus. Persistent failures belong in an inline `Alert`.
 - Use `LoadingState`, `Skeleton`, and `EmptyState` for initial loading and empty views. Existing data remains visible during a catalog refresh.

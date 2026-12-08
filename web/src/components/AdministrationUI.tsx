@@ -135,6 +135,7 @@ export function useAdminPage<T>(
 
 export function Choice({
   label,
+  error,
   value,
   choices,
   set,
@@ -143,6 +144,7 @@ export function Choice({
   disabled,
 }: {
   label: string;
+  error?: string;
   value: string;
   choices: Option[];
   set: (v: string) => void;
@@ -151,7 +153,7 @@ export function Choice({
   disabled?: boolean;
 }) {
   return (
-    <FormField label={label}>
+    <FormField label={label} error={error}>
       <Select
         value={value}
         required={required}
@@ -175,6 +177,7 @@ export function Choice({
 
 export function Field({
   label,
+  error,
   value,
   set,
   type = "text",
@@ -184,6 +187,7 @@ export function Field({
   maxLength,
 }: {
   label: string;
+  error?: string;
   value: string | number;
   set: (v: string) => void;
   type?: string;
@@ -193,7 +197,7 @@ export function Field({
   maxLength?: number;
 }) {
   return (
-    <FormField label={label}>
+    <FormField label={label} error={error}>
       <Input
         type={type}
         value={value}

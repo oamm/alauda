@@ -18,7 +18,7 @@ scripts:
       pm.test("An unlisted address is denied on an isolated installation", () => {
         const decision = pm.response.json();
         pm.expect(decision.decision).to.equal("Denied");
-        pm.expect(["NoMatchingAllowRule", "DeploymentNetworkDenied"]).to.include(decision.reasonCode);
+        pm.expect(["NoMatchingAllowRule", "DeploymentNetworkDenied", "ManagedNetworkDenied", "ExternalDeploymentDenied"]).to.include(decision.reasonCode);
       });
       pm.test("Evaluation did not test connectivity", () => {
         const decision = pm.response.json();

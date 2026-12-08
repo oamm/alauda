@@ -5,6 +5,7 @@ import {
   listEnvironments,
   listServices,
   registerServiceInstance,
+  restRequest,
   setAuthenticationFailureHandler,
   setBearerToken,
 } from "./api";
@@ -25,6 +26,10 @@ afterEach(() => {
 });
 
 describe("Public browser contract", () => {
+  it("accepts an empty 204 response to a confirmed agent deletion", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    await expect(restRequest<void>("/api/v1/settings/agents/fixture", { method: "DELETE" })).resolves.toBeUndefined();
+  });
   it("registers by keys in one request and consumes canonical addresses", async () => {
     const fetch = vi.fn(async () =>
       response({

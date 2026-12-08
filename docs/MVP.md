@@ -820,13 +820,7 @@ docker-compose up
 
 ### Release Process
 
-- Tag version: `git tag v1.0.0`
-- Build artifacts:
-  - Linux binary
-  - macOS binary
-  - Windows binary
-  - Docker image
-- Create GitHub release with notes
+Follow the [product release and recovery procedure](SECURITY_OPERATIONS.md#product-release-and-recovery).
 
 ---
 

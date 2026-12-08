@@ -107,11 +107,55 @@ For an existing container or a deployment without a checkout, use the [Infisical
 
 ### Application build identity
 
-`internal/buildinfo/VERSION` supplies the base version to Core and Web. A local build appends `-dev`. A release build uses its SemVer tag without the `v` prefix. The build channel is independent of Core runtime mode and registry environments.
+`internal/buildinfo/VERSION` is the product-version authority for Core and Web.
+Both builds expose `version` (the full technical identifier), `productVersion`,
+`buildType`, the existing release `channel`, and available commit, UTC build
+timestamp, branch and source-modified state. The authenticated `/version`
+endpoint retains its existing fields; the additional fields are optional to
+older clients. One UI projection handles both structured and legacy responses.
 
-`run-app.ps1` captures the Git revision and source state before generating assets, and passes them with a UTC timestamp to both builds. A plain Go build can read the embedded Go VCS revision and source state. A plain Vite build reads Git metadata when available. The build timestamp is included when supplied by the build tooling, keeping timestamps out of otherwise reproducible bundles. Version fields remain available independently of optional infrastructure and missing provenance fields are omitted.
+| Build | Technical identifier |
+| --- | --- |
+| Official stable | `v0.11.1` |
+| Development | `v0.11.1-dev+9e6d2fe` |
+| Local | `v0.11.1+local.20261207.9e6d2fe` |
+| Prerelease | `v0.12.0-alpha.1`, `v0.12.0-beta.1`, `v0.12.0-rc.1` |
 
-The image workflow passes `BUILD_VERSION`, `BUILD_COMMIT`, `BUILD_DATE`, and `BUILD_MODIFIED` as optional Docker build arguments. When building the Web bundle independently, the same values can be supplied to Vite as build-time environment variables. The Core linker targets are `internal/buildinfo.Version`, `Commit`, `Date`, and `Modified` under the Go module path. Release images do not need a Git checkout at runtime.
+The leading `v` is for display/tags; JSON and Go metadata use unprefixed
+SemVer. Generated identifiers never include branch, feature or ticket names.
+Existing legacy local identifiers remain inspectable verbatim. Product versions
+are never incremented for local builds. Numeric prerelease identifiers cannot
+have leading zeroes. Docker image tags remain independent of SemVer metadata.
+
+`run-app.ps1` explicitly supplies `BUILD_TYPE=local`, Git revision, branch and
+source state, with one UTC timestamp for both builds. Docker builds default to
+local even when deployed to production. Bare Go/Vite builds default to
+development and include the available short commit; they do not invent a build
+timestamp. Missing Git or provenance fields are omitted. Local builds lacking a
+timestamp or commit omit those identifier segments, e.g. `0.11.1+local`.
+Shared conformance fixtures check Go and Vite naming together.
+
+The existing optional Docker/Vite inputs are `BUILD_VERSION`, `BUILD_COMMIT`,
+`BUILD_DATE` and `BUILD_MODIFIED`, plus `BUILD_TYPE` and `BUILD_BRANCH`.
+Supported explicit types are `local`, `development` and `release`. Only official
+release orchestration sets `release`; it supplies the validated tag without
+`v` and clean-source metadata. Alpha/Beta/RC types are derived from that
+release's prerelease suffix. Modified official inputs are reported as local.
+Supplying only a stable version without release provenance identifies a local
+build. Older manually assembled build commands should add
+`-X github.com/company/service-registry/internal/buildinfo.Type=release`
+only when actually building an official release.
+
+Core linker targets under `internal/buildinfo` are `Version`, `Commit`,
+`Date`, `Modified`, `Type` and `Branch`. Release images do not require a Git
+checkout at runtime. This metadata describes the artifact; runtime environment,
+hostname and deployment mode never relabel it.
+
+The sidebar shows the product version (including Alpha/Beta/RC sequence),
+optional build-type badge and short commit. The anchored information popover
+retains full metadata and a plain-text copy action. When Core metadata is
+unavailable the fallback is explicitly identified as the Web build in details.
+The collapsed sidebar retains the same keyboard-accessible information action.
 
 The web console is available at `http://127.0.0.1:9700`. Use `docker compose down` with the same Compose files you used to start the stack. The data volumes persist. To inspect the first-run credential in a container, use `docker compose exec registry cat /data/bootstrap-admin-credential` with the same Compose files.
 

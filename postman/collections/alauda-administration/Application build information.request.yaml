@@ -17,8 +17,15 @@ scripts:
       pm.test("Only non-sensitive build fields are returned", () => {
         const build = pm.response.json();
         for (const key of Object.keys(build)) {
-          pm.expect(["application", "version", "channel", "commit", "buildDate", "modified"]).to.include(key);
+          pm.expect(["application", "version", "channel", "commit", "buildDate", "modified", "productVersion", "buildType", "branch"]).to.include(key);
         }
         if (build.commit !== undefined) pm.expect(build.commit).to.match(/^[a-f0-9]{7}$/);
         if (build.modified !== undefined) pm.expect(build.modified).to.be.a("boolean");
+      });
+      pm.test("Product and technical versions are separated", () => {
+        const build = pm.response.json();
+        pm.expect(build.productVersion).to.match(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
+        pm.expect(["release", "local", "development", "alpha", "beta", "rc", "prerelease"]).to.include(build.buildType);
+        if (build.modified === true) pm.expect(build.buildType).not.to.equal("release");
+        if (build.branch !== undefined) pm.expect(build.branch).to.be.a("string");
       });

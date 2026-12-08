@@ -6,8 +6,8 @@ import { AgentIdentitySettings } from "./AgentIdentitySettings";
 import { ServerTLSSettings } from "./ServerTLSSettings";
 import { OperationalSettings } from "./OperationalSettings";
 import {
+  DialogFeedback,
   ActionMenu,
-  Alert,
   Button,
   Dialog,
   DialogBody,
@@ -262,6 +262,7 @@ function RetentionEditor({
     }
   }
   async function save(confirmed: boolean) {
+    if (working) return;
     setWorking("save");
     setError("");
     try {
@@ -269,12 +270,12 @@ function RetentionEditor({
         ...change,
         confirmed,
       });
+      setConfirm(false);
       saved();
     } catch (error) {
       setError(errorText(error));
     } finally {
       setWorking(undefined);
-      setConfirm(false);
     }
   }
   async function submit(event: FormEvent) {
@@ -393,10 +394,8 @@ function RetentionEditor({
                 </>
               }
             />
-            {error && (
-              <div role="alert" className="admin-inline-error">
-                {error}
-              </div>
+            {error && !confirm && (
+              <DialogFeedback title="Retention operation failed" message={error} />
             )}
             <DialogFooter>
               <span className="admin-state">
@@ -450,6 +449,7 @@ function RetentionEditor({
                 </p>
               </div>
             </DialogBody>
+            {error && <DialogFeedback title="Retention change failed" message={error} />}
             <DialogFooter>
               <Button onClick={() => setConfirm(false)} disabled={!!working}>
                 Cancel
@@ -774,9 +774,7 @@ function ScheduleEditor({
                 </label>
               )}
               {error && (
-                <Alert tone="danger" title="Schedule not saved">
-                  {error}
-                </Alert>
+                <DialogFeedback title="Schedule not saved" message={error} />
               )}
             </div>
           </DialogBody>
@@ -930,9 +928,7 @@ function ManualCleanup({
                 </>
               )}
               {error && (
-                <Alert tone="danger" title="Cleanup unavailable">
-                  {error}
-                </Alert>
+                <DialogFeedback title="Cleanup unavailable" message={error} />
               )}
             </div>
           </DialogBody>

@@ -2,7 +2,7 @@ import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import * as Popover from "@radix-ui/react-popover";
 import { Check, ChevronDown } from "lucide-react";
-import { forwardRef, useId, type SelectHTMLAttributes } from "react";
+import { forwardRef, useId, useState, type SelectHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 import { useFieldControl } from "./form";
 
@@ -107,6 +107,7 @@ export function MultiSelect({
   value,
   onValueChange,
   placeholder = "Select options",
+  searchable = false,
   disabled,
   ...props
 }: {
@@ -114,14 +115,20 @@ export function MultiSelect({
   value: string[];
   onValueChange: (value: string[]) => void;
   placeholder?: string;
+  searchable?: boolean;
   disabled?: boolean;
   id?: string;
   "aria-label"?: string;
 }) {
+  const [filter, setFilter] = useState("");
   const field = useFieldControl(props);
   const optionsId = useId();
   return (
-    <Popover.Root>
+    <Popover.Root
+      onOpenChange={(open) => {
+        if (!open) setFilter("");
+      }}
+    >
       <Popover.Trigger
         {...props}
         {...field}
@@ -146,23 +153,41 @@ export function MultiSelect({
           className="alauda-options"
         >
           <div role="group" aria-label={props["aria-label"] ?? "Options"}>
-            {options.map((option, index) => (
-              <label className="alauda-choice" key={option.value}>
-                <Checkbox
-                  id={`${optionsId}-${index}`}
-                  aria-labelledby={`${optionsId}-${index}-label`}
-                  checked={value.includes(option.value)}
-                  onCheckedChange={(checked) =>
-                    onValueChange(
-                      checked === true
-                        ? [...value, option.value]
-                        : value.filter((item) => item !== option.value),
-                    )
-                  }
-                />
-                <span id={`${optionsId}-${index}-label`}>{option.label}</span>
-              </label>
-            ))}
+            {searchable && (
+              <input
+                type="search"
+                className="alauda-control"
+                aria-label="Search options"
+                placeholder="Search…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            )}
+            {options
+              .filter(
+                (option) =>
+                  !filter ||
+                  option.label
+                    .toLocaleLowerCase()
+                    .includes(filter.toLocaleLowerCase()),
+              )
+              .map((option, index) => (
+                <label className="alauda-choice" key={option.value}>
+                  <Checkbox
+                    id={`${optionsId}-${index}`}
+                    aria-labelledby={`${optionsId}-${index}-label`}
+                    checked={value.includes(option.value)}
+                    onCheckedChange={(checked) =>
+                      onValueChange(
+                        checked === true
+                          ? [...value, option.value]
+                          : value.filter((item) => item !== option.value),
+                      )
+                    }
+                  />
+                  <span id={`${optionsId}-${index}-label`}>{option.label}</span>
+                </label>
+              ))}
           </div>
         </Popover.Content>
       </Popover.Portal>

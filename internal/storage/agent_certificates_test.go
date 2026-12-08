@@ -129,4 +129,16 @@ func agentCertificateStorageContract(t *testing.T, db *Database) {
 	if err = db.RegisterExternalAgent(ctx, actor, uuid.NewString(), "Retired cert", env.Id, AgentCertificate{PEM: "first external", Fingerprint: "first-external", Expires: now + 90}, now); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("retired external certificate accepted", err)
 	}
+	if err = db.DeleteAgent(ctx, actor, external, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.AgentCertificateToken(ctx, external, "second-external", "denied", now+90, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("deleted certificate authenticated", err)
+	}
+	if err = db.ReplaceExternalAgentCertificate(ctx, actor, external, AgentCertificate{PEM: "new certificate", Fingerprint: "third-external", Expires: now + 90}, now, true); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("certificate replacement revived a deleted agent", err)
+	}
+	if err = db.RegisterExternalAgent(ctx, actor, uuid.NewString(), "Reuse deleted credential", env.Id, AgentCertificate{PEM: "second external", Fingerprint: "second-external", Expires: now + 100}, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("deleted certificate registered a new agent", err)
+	}
 }

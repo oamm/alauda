@@ -5,15 +5,13 @@ on:
     tags:
       - "v*.*.*"
 
-env:
-  IMAGE_REPOSITORY: alauda
-
 permissions:
   contents: read
 
 concurrency:
-  group: alauda-product-tags
+  group: alauda-release-publish
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release-ref:
@@ -31,27 +29,23 @@ jobs:
       - id: ref
         env:
           REF_PROTECTED: ${{ github.ref_protected }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+          version="^v$number\\.$number\\.$number"
+          prerelease="$version-$identifier(\\.$identifier)*$"
           stable=false
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            [[ "$GITHUB_REPOSITORY" == oamm/alauda && "$GITHUB_EVENT_NAME" == push && "$REF_PROTECTED" == true ]] ||
-              { echo "Official releases require a protected product tag pushed to oamm/alauda." >&2; exit 1; }
-            [[ "${GITHUB_REF_NAME#v}" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]] ||
-              { echo "The protected tag must match the embedded product version." >&2; exit 1; }
-            [[ $(git cat-file -t "$GITHUB_REF") == tag && $(git rev-parse "$GITHUB_REF^{commit}") == "$GITHUB_SHA" &&
-               $(git rev-parse HEAD) == "$GITHUB_SHA" ]] ||
-              { echo "The annotated tag, checkout and triggering commit must agree." >&2; exit 1; }
-            git merge-base --is-ancestor HEAD origin/main ||
-              { echo "The tagged commit must be reachable from main." >&2; exit 1; }
-            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-            [[ "$latest" != "$GITHUB_REF_NAME" ]] ||
-              { echo "This product version is already published. Rerun only failed jobs to resume verification." >&2; exit 1; }
-            [[ $(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -1) == "$GITHUB_REF_NAME" ]] ||
-              { echo "A newer stable product release already exists." >&2; exit 1; }
+          if [[ "$GITHUB_REF_NAME" =~ $version$ ]]; then
             stable=true
+          elif ! [[ "$GITHUB_REF_NAME" =~ $prerelease ]]; then
+            echo "Expected a stable or prerelease product version." >&2; exit 1
           fi
+          [[ "$GITHUB_REPOSITORY" == oamm/alauda && "$GITHUB_EVENT_NAME" == push && "$REF_PROTECTED" == true ]]
+          [[ "${GITHUB_REF_NAME#v}" == "$(tr -d '\r\n' < internal/buildinfo/VERSION)" ]]
+          [[ $(git cat-file -t "$GITHUB_REF") == tag && $(git rev-parse "$GITHUB_REF^{commit}") == "$GITHUB_SHA" ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor HEAD origin/main
           echo "stable=$stable" >> "$GITHUB_OUTPUT"
 
   agent-packages:
@@ -60,79 +54,17 @@ jobs:
     uses: ./.github/workflows/agent-release.yml
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: alauda
-          POSTGRES_USER: alauda
-          POSTGRES_PASSWORD: alauda_dev
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U alauda -d alauda"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      CGO_ENABLED: "1"
-      CC: gcc
-      GOCACHE: ${{ github.workspace }}/.artifacts/gocache
-      GOMODCACHE: ${{ github.workspace }}/.artifacts/gomodcache
-      ALAUDA_TEST_POSTGRES_URL: postgres://alauda:alauda_dev@localhost:5432/alauda?sslmode=disable
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version-file: go.mod
-
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci
-        working-directory: web
-
-      - uses: ./.github/actions/security-gates
-
-      - name: Require PostgreSQL recovery tools
-        shell: bash
-        run: |
-          bin=$(pg_config --bindir)
-          test -x "$bin/initdb" && test -x "$bin/pg_amcheck"
-          echo "ALAUDA_TEST_PG_BIN=$bin" >> "$GITHUB_ENV"
-
-      - name: Run Go tests
-        shell: bash
-        run: go test -count=1 $(go list ./... | grep -v '/web/' | grep -v '/gen/')
-
-      - name: Enforce Go coverage threshold
-        shell: pwsh
-        run: ./scripts/coverage.ps1
-
-      - name: Run frontend tests
-        run: npm test -- --run
-        working-directory: web
-
-      - name: Build frontend
-        run: npm run build
-        working-directory: web
+    needs: release-ref
+    uses: ./.github/workflows/source-checks.yml
 
   runtime-images:
+    needs: release-ref
     uses: ./.github/workflows/boundary-images.yml
+    with:
+      release_candidate: true
 
   publish:
-    name: Build and publish image
+    name: Publish the verified Core image
     runs-on: ubuntu-latest
     needs: [release-ref, test, runtime-images, agent-packages]
     if: >-
@@ -151,72 +83,27 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Read build identity
-        id: build-info
-        shell: bash
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-core-image
+          path: ${{ runner.temp }}/verified
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-core-inventory
+          path: ${{ runner.temp }}/verified
+      - name: Verify candidate identity
         run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          modified=false
-          if [[ -n "$(git status --porcelain)" ]]; then modified=true; fi
-          {
-            echo "version=$version"
-            echo "commit=$(git rev-parse HEAD)"
-            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "modified=$modified"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
-        with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPOSITORY }}
-          flavor: latest=false
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern=v{{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha
-
-      - name: Build candidate image
-        id: candidate
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: ./Dockerfile
-          load: true
-          build-args: |
-            BUILD_VERSION=${{ steps.build-info.outputs.version }}
-            BUILD_COMMIT=${{ steps.build-info.outputs.commit }}
-            BUILD_DATE=${{ steps.build-info.outputs.date }}
-            BUILD_MODIFIED=${{ steps.build-info.outputs.modified }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Scan candidate image before granting registry access
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.77.0
-          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-          scanners: vuln,secret
-          severity: HIGH,CRITICAL
-          exit-code: '1'
-
-      - name: Generate candidate SBOM
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          version: v0.77.0
-          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-          format: cyclonedx
-          output: alauda.cdx.json
-
+          cd "$RUNNER_TEMP/verified"
+          docker load -i core.tar
+          test "$(docker inspect -f '{{.Id}}' local/alauda:core)" = "$(cat core.id)"
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' local/alauda:core)" = "$GITHUB_SHA"
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' local/alauda:core)" = "${GITHUB_REF_NAME#v}"
+          cp candidate.cdx.json "$GITHUB_WORKSPACE/alauda.cdx.json"
       - name: Save release inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: alauda-sbom
+          overwrite: true
           path: alauda.cdx.json
           if-no-files-found: error
 
@@ -228,27 +115,7 @@ jobs:
 
       - name: Publish scanned local image
         id: push
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-          VERIFIED_ID: ${{ steps.candidate.outputs.imageid }}
-          STABLE: ${{ needs.release-ref.outputs.stable }}
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_REPOSITORY }}
-        run: |
-          set -euo pipefail
-          while IFS= read -r tag; do
-            [[ -n "$tag" ]] || continue
-            test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$VERIFIED_ID"
-            docker push "$tag"
-          done <<< "$IMAGE_TAGS"
-          if [[ "$STABLE" == true ]]; then
-            [[ "$IMAGE" == "$GITHUB_REPOSITORY" ]]
-            tagged="$IMAGE:$GITHUB_REF_NAME"
-            docker pull "$tagged"
-            [[ $(docker image inspect --format '{{.Id}}' "$tagged") == "$VERIFIED_ID" ]]
-            digest=$(docker buildx imagetools inspect "$tagged" | awk '$1=="Digest:" && !seen++ {print $2}')
-            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-            echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash scripts/publish-core-image.sh
 
   release:
     name: Attest and publish the product release
@@ -256,9 +123,6 @@ jobs:
     if: needs.release-ref.outputs.stable == 'true'
     runs-on: ubuntu-24.04
     environment: agent-release
-    concurrency:
-      group: alauda-release-${{ github.ref }}
-      cancel-in-progress: false
     permissions:
       contents: write
       attestations: write
@@ -296,7 +160,7 @@ jobs:
           for file in dist/*; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml" \
-              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
@@ -331,25 +195,34 @@ jobs:
           cosign verify-blob-attestation --bundle "$downloads/provenance.sigstore.json" --type slsaprovenance1 \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/docker-publish.yml@$GITHUB_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$downloads/install.sh"
-          sudo bash "$downloads/install.sh"
+          sudo bash "$downloads/install.sh" --version "$GITHUB_REF_NAME"
           sudo /usr/local/bin/alauda-agent version | grep -Fx "alauda-agent ${GITHUB_REF_NAME#v} protocol 1"
           sudo bash dist/uninstall-agent.sh --purge --yes
+
+      - name: Mark the newest verified stable GitHub Release as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions=$(bash scripts/stable-release-tags.sh)
+          grep -Fxq -- "$GITHUB_REF_NAME" <<< "$versions"
+          if [[ ${versions%%$'\n'*} == "$GITHUB_REF_NAME" ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest
+          fi
 
   promote-stable-image:
     name: Promote the verified Core image to latest
     needs: [publish, release]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - env:
+          GH_TOKEN: ${{ github.token }}
           CORE_IMAGE: ${{ github.repository }}@${{ needs.publish.outputs.digest }}
-        run: |
-          set -euo pipefail
-          latest="${CORE_IMAGE%@*}:latest"
-          docker buildx imagetools create --prefer-index=false --tag "$latest" "$CORE_IMAGE"
-          digest=$(docker buildx imagetools inspect "$latest" | awk '$1=="Digest:" && !seen++ {print $2}')
-          [[ "$digest" == "${CORE_IMAGE#*@}" ]]
+        run: bash scripts/promote-core-image.sh

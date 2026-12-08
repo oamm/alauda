@@ -26,8 +26,10 @@ if [[ -n $tag ]]; then
     [[ $(git rev-parse --verify "refs/tags/$tag^{commit}") == "$commit" ]] ||
         die "The release tag must reference the compiled source."
 fi
+kind=development
+if [[ -n $tag ]]; then kind=release; fi
 metadata=()
-for pair in "Version=$version" "Commit=$commit" "Date=$build_date" "Modified=$modified"; do
+for pair in "Version=$version" "Commit=$commit" "Date=$build_date" "Modified=$modified" "Type=$kind"; do
     metadata+=("-X $module/internal/buildinfo.$pair")
 done
 work=$(mktemp -d)

@@ -7,10 +7,13 @@ import (
 )
 
 func TestCoreOrigin(t *testing.T) {
-	for _, raw := range []string{"http://core.test", "https://user@core.test", "https://core.test/token", "https://core.test/#", "https://core.test/?", "https://core.test\\elsewhere", "https:///foo", "https://%"} {
+	for _, raw := range []string{"http://core.test", "https://user@core.test", "https://core.test/../token", "https://core.test/a%2Fb", "https://core.test//other", "https://core.test/#", "https://core.test/?", "https://core.test\\elsewhere", "https:///foo", "https://%"} {
 		if _, e := Origin(raw); e == nil {
 			t.Error("accepted invalid origin")
 		}
+	}
+	if got, err := Origin("https://core.test:8443/alauda/"); err != nil || got != "https://core.test:8443/alauda" {
+		t.Fatal("lost proxy prefix")
 	}
 	if u, e := Origin("https://core.test:8443/"); e != nil || u != "https://core.test:8443" {
 		t.Fatal("lost deployment port")

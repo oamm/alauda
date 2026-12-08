@@ -146,7 +146,6 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.alauda-dialog.admin-policy-modal,
 .alauda-dialog.admin-retention-modal {
   width: min(960px, calc(100vw - 48px));
   max-width: unset;
@@ -200,11 +199,6 @@
   margin-bottom: 6px;
 }
 .admin-editor-form footer {
-  flex-shrink: 0;
-}
-.admin-inline-error {
-  color: var(--danger-indicator);
-  padding: 4px 24px;
   flex-shrink: 0;
 }
 .admin-editor-form .alauda-dialog-footer {
@@ -286,7 +280,6 @@
   .admin-metrics {
     grid-template-columns: 1fr;
   }
-  .alauda-dialog.admin-policy-modal,
   .alauda-dialog.admin-retention-modal {
     width: calc(100vw - 24px);
     height: calc(100dvh - 24px);

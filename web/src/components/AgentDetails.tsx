@@ -8,6 +8,7 @@ import {
 } from "./AgentIdentitySettings";
 import { DetailsList } from "./AdministrationUI";
 import {
+  DialogFeedback,
   Alert,
   Button,
   DialogBody,
@@ -267,7 +268,9 @@ export function AgentDetails({
           <DialogTitle>{agent?.name || name || "Agent details"}</DialogTitle>
           <DialogDescription>
             {agent
-              ? environment(agent.environmentId)
+              ? (agent.environmentIds ?? [agent.environmentId])
+                  .map(environment)
+                  .join(", ")
               : "Agent activity and configuration"}
           </DialogDescription>
         </DialogHeader>
@@ -393,7 +396,7 @@ export function AgentDetails({
                     >
                       Download public certificate
                     </Button>
-                    {downloadError && <p role="alert">{downloadError}</p>}
+                    {downloadError && <DialogFeedback title="Download failed" message={downloadError} />}
                   </>
                 )}
                 <DetailsList
