@@ -34,9 +34,13 @@ func TestVersionHandlerIsReadOnlyAndIndependentOfStorage(t *testing.T) {
 			json.Unmarshal(rec.Body.Bytes(), &fields) != nil || fields["application"] != "Alauda" || fields["version"] != buildinfo.Current().Version {
 			t.Fatal("missing or cacheable build metadata")
 		}
+		identity := buildinfo.Current()
+		if fields["productVersion"] != identity.ProductVersion || fields["buildType"] != identity.BuildType {
+			t.Fatal("structured build identity does not match the running Core")
+		}
 		for key := range fields {
 			switch key {
-			case "application", "version", "channel", "commit", "buildDate", "modified":
+			case "application", "version", "productVersion", "buildType", "branch", "channel", "commit", "buildDate", "modified":
 			default:
 				t.Fatalf("unexpected field %s", key)
 			}
