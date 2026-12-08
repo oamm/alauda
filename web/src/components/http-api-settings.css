@@ -1,0 +1,164 @@
+.http-api-settings {
+  min-width: 0;
+  padding: 20px;
+}
+.http-api-settings header p,
+.http-api-settings p,
+.http-api-settings small {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.http-api-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.http-api-settings h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.http-api-settings h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.http-api-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 24px;
+  margin-top: 20px;
+}
+.http-api-toggle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.http-api-toggle strong {
+  font-size: 13px;
+}
+.http-api-toggle p {
+  margin: 4px 0 0;
+}
+.http-api-toggle [role="switch"] {
+  flex-shrink: 0;
+}
+.http-api-networks {
+  margin-top: 20px;
+}
+.http-api-network {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+  min-width: 0;
+}
+.http-api-network code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.http-api-network small {
+  display: block;
+  margin-top: 3px;
+}
+.http-api-row-actions {
+  display: flex;
+  flex-shrink: 0;
+}
+.http-api-entry {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.http-api-entry > .alauda-field {
+  min-width: 0;
+  flex: 1;
+}
+.http-api-entry > button {
+  margin-bottom: 1px;
+  flex-shrink: 0;
+  height: 38px;
+}
+.http-api-effective {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  min-width: 0;
+  align-self: start;
+}
+.http-api-effective dl {
+  margin: 12px 0 20px;
+  font-size: 12px;
+}
+.http-api-effective dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 8px 0;
+}
+.http-api-effective dt {
+  color: var(--text-muted);
+}
+.http-api-effective dd {
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.http-api-effective p svg {
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.http-api-footer {
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.http-api-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.http-api-save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.http-api-save > div {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+@media (max-width: 1000px) {
+  .http-api-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .http-api-settings {
+    padding: 16px;
+  }
+  .http-api-save {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .http-api-save > div {
+    justify-content: flex-end;
+  }
+  .http-api-entry {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .http-api-effective dl > div {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

@@ -28,7 +28,7 @@ import (
 )
 
 func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
-	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth"} {
+	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth", "RuntimeGroupTokenAuth"} {
 		t.Run(source, func(t *testing.T) { testPersistedRedisCredentialBindingExecution(t, source) })
 	}
 }
@@ -36,6 +36,7 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	t.Helper()
 	applicationManaged := source != "deployment"
+	groupMode := strings.Contains(source, "Group")
 	runtimeRegistration := strings.HasPrefix(source, "Runtime")
 	tokenAuth := strings.HasSuffix(source, "TokenAuth")
 	f := newPublicFixture(t)
@@ -58,6 +59,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		}
 	}()
 	var gets atomic.Int32
+	var retrievalFailure atomic.Int32
 	inf := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/auth/universal-auth/login":
@@ -71,6 +73,20 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 			}
 			fmt.Fprint(w, `{}`)
 		case "/api/v4/secrets/MONITOR":
+			switch retrievalFailure.Load() {
+			case 1:
+				w.WriteHeader(404)
+				return
+			case 2:
+				w.WriteHeader(401)
+				return
+			case 3:
+				w.WriteHeader(403)
+				return
+			case 4:
+				w.WriteHeader(503)
+				return
+			}
 			if r.Header.Get("Authorization") != "Bearer test-provider-session" {
 				t.Error("approved secret read did not authenticate")
 			}
@@ -114,7 +130,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	p := secrets.Profile{ID: "deployment", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_FIXTURE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_FIXTURE_SECRET"}
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
 	cfg.Server.DevMode = true
-	cfg.SecretProviders.EnableDevelopmentResolution = true
+	cfg.SecretProviders.EnableDevelopmentResolution = !groupMode
 	if applicationManaged {
 		t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", "")
 		cfg.Server.TLSCert, cfg.Server.TLSKey = "fixture.crt", "fixture.key"
@@ -168,6 +184,9 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		if w.Code != code {
 			t.Fatalf("%s %s returned %d: %.500s", method, path, w.Code, w.Body.String())
 		}
+		if strings.Contains(path, secretGroupsPath) && w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("group response can be cached")
+		}
 		if strings.Contains(w.Body.String(), canary) || strings.Contains(w.Body.String(), "test-bootstrap") || strings.Contains(w.Body.String(), "test-provider-session") {
 			t.Fatal("API leaked credential")
 		}
@@ -206,8 +225,51 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		req("POST", providersPath, provider, 200, &provider)
 	}
 	reference := secrets.Reference{Name: "Monitoring password", ProviderID: provider.ID, Project: "project", ProviderEnvironment: "prod", Key: "MONITOR", Path: "/redis", Enabled: true, Role: "credential", Destination: secrets.Destination{Protocol: "redis", Host: "127.0.0.1", Port: port, Source: "Core", Service: f.serviceID, Environment: f.environmentID, Operation: "RedisPing"}}
-	req("POST", referencesPath, reference, 200, &reference)
-	req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
+	var group storage.SecretGroup
+	if groupMode {
+		group = storage.SecretGroup{Name: "Redis credentials", ProviderID: provider.ID, Enabled: true, References: []secrets.Reference{{Alias: "password", Path: "/redis", Key: "MONITOR", Enabled: true}}}
+		req("POST", secretGroupsPath, group, 200, &group)
+		reference = group.References[0]
+		entry, e := f.db.SecretEntry(t.Context(), reference.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		reference.Approval = entry.DefinitionStamp()
+		var verified struct {
+			Items []struct{ Status, Preview string }
+		}
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "showSuffix": true}, 200, &verified)
+		if len(verified.Items) != 1 || verified.Items[0].Status != "Retrieved" || verified.Items[0].Preview != "••••••••-7z9" {
+			t.Fatal("group retrieval did not return a safe mask")
+		}
+		for _, scenario := range []struct {
+			mode int32
+			want string
+		}{{1, "Missing secret"}, {2, "Authentication failed"}, {3, "Permission denied"}, {4, "Provider unavailable"}} {
+			retrievalFailure.Store(scenario.mode)
+			verified.Items = nil
+			req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID}, 200, &verified)
+			if len(verified.Items) != 1 || verified.Items[0].Status != scenario.want || verified.Items[0].Preview != "" {
+				t.Fatal("retrieval failure classification", scenario.want)
+			}
+		}
+		retrievalFailure.Store(0)
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": "unmapped"}, 200, &verified)
+		if verified.Items[0].Status != "Environment mapping missing" {
+			t.Fatal("environment silently substituted")
+		}
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "referenceIds": []string{"unknown"}}, 400, nil)
+		req("POST", secretGroupsPath+"/test", map[string]any{"environmentId": f.environmentID, "group": group}, 200, &verified)
+		if verified.Items[0].Preview != "••••••••" {
+			t.Fatal("draft retrieval disclosed a suffix by default")
+		}
+		gets.Store(0)
+		// The legacy reference editor cannot rewrite reusable definitions.
+		req("PUT", referencesPath+"/"+reference.ID, reference, 400, nil)
+	} else {
+		req("POST", referencesPath, reference, 200, &reference)
+		req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
+	}
 	checks := registerRoute + "/redis/health-checks"
 	req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, 201, nil)
 	var id string
@@ -234,10 +296,14 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	if gets.Load() != 0 {
 		t.Fatal("invalid draft caused secret retrieval")
 	}
-	if len(choices.Items) != 1 || choices.Items[0].ID != reference.ID {
+	expectedChoices := 1
+	if groupMode {
+		expectedChoices = 2
+	}
+	if len(choices.Items) != expectedChoices || choices.Items[0].ID != reference.ID {
 		t.Fatal("authorized mapping missing from configuration preview")
 	}
-	if len(state.Choices) != 1 {
+	if len(state.Choices) != expectedChoices {
 		t.Fatal("missing compatible reference")
 	}
 	req("PUT", bindingsPath+"/"+id, secrets.Binding{CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}, 200, nil)
@@ -249,10 +315,40 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		t.Fatalf("evidence: %+v", result.Evidence)
 	}
 	reference.Enabled = false
-	req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
+	if groupMode {
+		group.Enabled = false
+		req("PUT", secretGroupsPath+"/"+group.ID, group, 200, &group)
+	} else {
+		req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
+	}
 	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
 	if result.Evidence.Operational != "Unknown" || gets.Load() != 1 {
 		t.Fatal("revoked reference resolved")
+	}
+	if groupMode {
+		req("DELETE", secretGroupsPath+"/"+group.ID, group, 409, nil)
+		var binding struct{ Binding secrets.Binding }
+		req("GET", bindingsPath+"/"+id, nil, 200, &binding)
+		if binding.Binding.GroupID != group.ID || binding.Binding.Destination.Host != "127.0.0.1" {
+			t.Fatal("consumption not bound to exact target")
+		}
+		req("DELETE", bindingsPath+"/"+id, map[string]any{"revision": binding.Binding.Revision}, 200, nil)
+		req("DELETE", secretGroupsPath+"/"+group.ID, group, 200, nil)
+		for _, query := range []string{"SELECT document FROM secret_providers", "SELECT metadata FROM health_results", "SELECT COALESCE(changes,'') FROM audit_logs"} {
+			rows, e := f.db.Query(t.Context(), query)
+			if e != nil {
+				t.Fatal(e)
+			}
+			for rows.Next() {
+				var raw string
+				rows.Scan(&raw)
+				if strings.Contains(raw, canary) || strings.Contains(raw, "-7z9") {
+					t.Fatal("verification persisted sensitive data")
+				}
+			}
+			rows.Close()
+		}
+		return
 	}
 	var providers struct{ Items []secrets.Provider }
 	req("GET", providersPath+"?environment="+f.environmentID, nil, 200, &providers)

@@ -1,35 +1,19 @@
 import {
-  createContext,
-  useContext,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
-import { ExternalLink, Eye, Link2 } from "lucide-react";
-import {
-  PublicServiceStatus,
-  publicStatusPagePath,
-  serviceStatusSettingsURL,
-} from "./ServiceStatus";
+  StatusCompositionFields,
+  type StatusSettings as Settings,
+} from "./StatusComposition";
+import { createContext, useContext, useRef, useState } from "react";
+import { serviceStatusSettingsURL } from "./ServiceStatus";
 import { errorText, send, useAdminData } from "./AdministrationUI";
 import {
   DialogFeedback,
   Alert,
   Button,
-  Card,
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   FormField,
   Input,
   LoadingState,
   Select,
   Switch,
-  Textarea,
 } from "./ui";
 
 export const StatusAdministration = createContext(false);
@@ -43,14 +27,6 @@ type Visibility = {
   revision: number;
   checkRevision: string;
   needsReview?: boolean;
-};
-type Settings = {
-  enabled: boolean;
-  title: string;
-  description: string;
-  days: number;
-  groupByCategory: boolean;
-  revision: number;
 };
 
 function VisibilityFields({
@@ -196,7 +172,10 @@ function VisibilityFields({
         </div>
       )}
       {error && (
-        <DialogFeedback title="Could not save status visibility" message={error} />
+        <DialogFeedback
+          title="Could not save status visibility"
+          message={error}
+        />
       )}
       {message && <p role="status">{message}</p>}
       <div>
@@ -260,261 +239,6 @@ export function HealthStatusVisibility({
   );
 }
 
-function PublicStatusFields({ initial }: { initial: Settings }) {
-  const [value, setValue] = useState(initial);
-  const [saved, setSaved] = useState(initial);
-  const [saving, setSaving] = useState(false);
-  const [preview, setPreview] = useState(false);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const pending = useRef(false);
-  const url = new URL(publicStatusPagePath, window.location.origin);
-  const loopback =
-    /^127\./.test(url.hostname) ||
-    url.hostname === "[::1]" ||
-    url.hostname === "localhost" ||
-    url.hostname.endsWith(".localhost");
-  const draft = {
-    ...value,
-    title: value.title.trim(),
-    description: value.description.replace(/\r\n?|\n/g, " ").trim(),
-  };
-  const dirty =
-    draft.enabled !== saved.enabled ||
-    draft.title !== saved.title ||
-    draft.description !== saved.description ||
-    draft.days !== saved.days ||
-    draft.groupByCategory !== saved.groupByCategory;
-  const canSave = dirty && draft.title !== "" && !saving;
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (pending.current || !canSave) return;
-    pending.current = true;
-    setSaving(true);
-    setError("");
-    setMessage("");
-    try {
-      const result = await send<Settings>(
-        serviceStatusSettingsURL,
-        "PUT",
-        draft,
-      );
-      setValue(result);
-      setSaved(result);
-      setMessage("Public status settings saved.");
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      pending.current = false;
-      setSaving(false);
-    }
-  }
-
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(url.href);
-      setMessage("Public status link copied.");
-    } catch {
-      setMessage("Clipboard unavailable. Select the public URL to copy it.");
-    }
-  }
-
-  return (
-    <>
-      <form onSubmit={(event) => void save(event)} className="settings-content">
-        <fieldset disabled={saving} className="public-status-settings-fields">
-          <Card
-            className="settings-card shadow-none"
-            aria-labelledby="public-status-access-heading"
-          >
-            <h2 id="public-status-access-heading">Public access</h2>
-            <p>
-              Anyone who can reach the page can view explicitly approved public
-              health information without signing in.
-            </p>
-            <div className="public-status-switch-row">
-              <FormField label="Enable public status page">
-                <Switch
-                  checked={value.enabled}
-                  onCheckedChange={(enabled) => setValue({ ...value, enabled })}
-                />
-              </FormField>
-              <span className="public-status-saved-state">
-                {saved.enabled ? "Saved: enabled" : "Saved: disabled"}
-              </span>
-            </div>
-            <div className="public-status-url-row">
-              <FormField label="Public status URL">
-                <Input
-                  value={url.href}
-                  readOnly
-                  onFocus={(event) => event.target.select()}
-                />
-              </FormField>
-              <div className="service-status-actions">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void copyLink()}
-                >
-                  <Link2 size={16} aria-hidden="true" /> Copy link
-                </Button>
-                {saved.enabled ? (
-                  <Button size="sm" variant="secondary" asChild>
-                    <a
-                      href={url.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <ExternalLink size={16} aria-hidden="true" /> Open public
-                      page
-                    </a>
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setPreview(true)}
-                  >
-                    <Eye size={16} aria-hidden="true" /> Preview public page
-                  </Button>
-                )}
-              </div>
-            </div>
-            <p className="settings-supporting">
-              {loopback
-                ? "This URL opens on this device. Use the address visitors can reach before sharing."
-                : "This URL uses the address in your browser. Verify that visitors can reach it before sharing."}
-            </p>
-          </Card>
-          <Card
-            className="settings-card shadow-none"
-            aria-labelledby="public-status-appearance-heading"
-          >
-            <h2 id="public-status-appearance-heading">Page appearance</h2>
-            <FormField label="Public page title">
-              <Input
-                required
-                maxLength={100}
-                value={value.title}
-                onChange={(event) =>
-                  setValue({ ...value, title: event.target.value })
-                }
-              />
-            </FormField>
-            <FormField
-              label="Public page description"
-              hint="Line breaks are saved as spaces."
-            >
-              <Textarea
-                rows={3}
-                maxLength={240}
-                value={value.description}
-                onChange={(event) =>
-                  setValue({ ...value, description: event.target.value })
-                }
-              />
-            </FormField>
-          </Card>
-          <Card
-            className="settings-card shadow-none"
-            aria-labelledby="public-status-history-heading"
-          >
-            <h2 id="public-status-history-heading">
-              History &amp; organization
-            </h2>
-            <FormField
-              label="Public historical range"
-              className="public-status-range"
-            >
-              <Select
-                value={value.days}
-                onChange={(event) =>
-                  setValue({ ...value, days: Number(event.target.value) })
-                }
-              >
-                {[7, 30, 90].map((days) => (
-                  <option value={days} key={days}>
-                    {days} days
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            <div className="public-status-switch-row">
-              <FormField label="Group by approved public category">
-                <Switch
-                  checked={value.groupByCategory}
-                  onCheckedChange={(groupByCategory) =>
-                    setValue({ ...value, groupByCategory })
-                  }
-                />
-              </FormField>
-            </div>
-            <p className="settings-supporting">
-              Grouping uses approved public category labels from published
-              checks.
-            </p>
-          </Card>
-        </fieldset>
-        {error && (
-          <Alert tone="danger" title="Could not save public status settings">{error}</Alert>
-        )}
-        <footer className="public-status-settings-footer">
-          <span className="settings-supporting" role="status">
-            {message}
-          </span>
-          <div>
-            <div className="service-status-actions">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={saving}
-                onClick={() => setPreview(true)}
-              >
-                <Eye size={16} aria-hidden="true" /> Preview saved page
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                loading={saving}
-                disabled={!canSave}
-              >
-                Save changes
-              </Button>
-            </div>
-            {dirty && (
-              <p className="settings-supporting">
-                Preview uses the saved settings.
-              </p>
-            )}
-          </div>
-        </footer>
-      </form>
-      {preview && (
-        <Dialog open onOpenChange={(open) => setPreview(open)}>
-          <DialogContent size="lg">
-            <DialogHeader>
-              <DialogTitle>Public status preview</DialogTitle>
-              <DialogDescription>
-                Preview of the saved public presentation.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogBody>
-              <PublicServiceStatus preview />
-            </DialogBody>
-            <DialogFooter>
-              <Button onClick={() => setPreview(false)}>Close</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
-    </>
-  );
-}
-
 export function PublicStatusSettings() {
   const admin = useContext(StatusAdministration);
   const state = useAdminData<Settings>(admin ? serviceStatusSettingsURL : "");
@@ -526,6 +250,6 @@ export function PublicStatusSettings() {
       {state.error}
     </Alert>
   ) : (
-    state.data && <PublicStatusFields initial={state.data} />
+    state.data && <StatusCompositionFields initial={state.data} />
   );
 }

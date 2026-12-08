@@ -18,6 +18,7 @@ import (
 	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/httpaccess"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
@@ -82,6 +83,8 @@ func DefaultDiscoveryInsights() DiscoveryInsightsConfig {
 type ServerConfig struct {
 	Address             string            `yaml:"address"`
 	Port                int               `yaml:"port"`
+	HTTPPort            int               `yaml:"httpPort"`
+	API                 httpaccess.Policy `yaml:"api"`
 	TLSCert             string            `yaml:"tlsCert"`
 	TLSKey              string            `yaml:"tlsKey"`
 	TLSModeSetting      string            `yaml:"tlsMode"`
@@ -249,6 +252,9 @@ func Load() (*Config, error) {
 		cfg.Server.TLSKey = key
 	}
 	if err := cfg.Server.applyTLSEnvironment(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Server.applyHTTPEnvironment(); err != nil {
 		return nil, err
 	}
 	cfg.Server.TLSOrigins["agentsEnabled"] = agentsSource
@@ -447,6 +453,9 @@ func (c *Config) Validate() error {
 	if _, err := c.NetworkDeployment(); err != nil {
 		return err
 	}
+	if err := c.Server.validateHTTP(); err != nil {
+		return err
+	}
 	if _, err := c.ServerTLS(); err != nil {
 		return err
 	}
@@ -611,6 +620,7 @@ func defaultConfig() *Config {
 		Server: ServerConfig{
 			Address:      "0.0.0.0",
 			Port:         9700,
+			HTTPPort:     0,
 			LogLevel:     "info",
 			ReadTimeout:  15 * time.Second,
 			WriteTimeout: 15 * time.Second,

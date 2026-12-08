@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
+  Moon,
+  Sun,
   ExternalLink,
   Maximize,
   Minimize,
@@ -36,7 +38,7 @@ type Bucket = {
   covered?: boolean;
   checkSuccessRate?: number;
 };
-type StatusItem = {
+export type StatusItem = {
   name: string;
   description?: string;
   category?: string;
@@ -47,12 +49,14 @@ type StatusItem = {
   coveredDays: number;
 };
 type StatusRow = StatusItem & {
+  componentId?: string;
   checkId: string;
   serviceId: string;
   environmentId: string;
 };
-type Snapshot<T> = {
+export type Snapshot<T> = {
   title: string;
+  emptyReason?: string;
   description?: string;
   days: number;
   overall: Status;
@@ -68,7 +72,7 @@ type Snapshot<T> = {
   };
 };
 const statements = {
-  Operational: "All monitored components operational",
+  Operational: "Overall service status operational",
   Degraded: "Partial service degradation",
   Unavailable: "Service disruption detected",
   Unknown: "Monitoring status unknown",
@@ -209,7 +213,9 @@ function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
             type="button"
             key={bucket.date}
             data-status={bucket.status}
-            data-semantic-role={resolveStatus("availability", bucket.status).role}
+            data-semantic-role={
+              resolveStatus("availability", bucket.status).role
+            }
             aria-label={dayLabel(bucket.date) + " UTC, " + bucket.status}
             aria-pressed={selected === index}
             title={dayLabel(bucket.date) + " UTC: " + bucket.status}
@@ -300,7 +306,7 @@ function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
   );
 }
 
-function StatusPresentation<T extends StatusItem>({
+export function StatusPresentation<T extends StatusItem>({
   snapshot,
   controls,
   access,
@@ -371,9 +377,21 @@ function StatusPresentation<T extends StatusItem>({
       {snapshot.items.length === 0 ? (
         <div className="service-status-empty">
           <Activity size={22} aria-hidden="true" />
-          <h2>No monitored components</h2>
+          <h2>
+            {snapshot.emptyReason === "NoConfiguredComponents"
+              ? "No configured presentation components"
+              : snapshot.emptyReason === "NoMatchingComponents"
+                ? "No components match this view"
+                : snapshot.emptyReason === "NoMonitoredServices"
+                  ? "No monitored services"
+                  : "No monitored components"}
+          </h2>
           <p>
-            Components will appear here when they are available in this scope.
+            {snapshot.emptyReason === "NoConfiguredComponents"
+              ? "Choose All monitored services or configure the layout in Public status page settings."
+              : snapshot.emptyReason === "NoMatchingComponents"
+                ? "Adjust filters or choose All monitored services to view other authorized checks."
+                : "No components are currently available in this view."}
           </p>
         </div>
       ) : (
@@ -468,12 +486,17 @@ export function PublicServiceStatus({
           <strong>Alauda</strong>
           <Button
             variant="ghost"
+            aria-label={dark ? "Use light theme" : "Use dark theme"}
             onClick={() => {
               localStorage.setItem("alauda.theme", dark ? "light" : "dark");
               setDark(!dark);
             }}
           >
-            {dark ? "Light theme" : "Dark theme"}
+            {dark ? (
+              <Sun size={18} aria-hidden="true" />
+            ) : (
+              <Moon size={18} aria-hidden="true" />
+            )}
           </Button>
         </div>
       </header>
@@ -493,6 +516,7 @@ export function InternalServiceStatus({
   onHistory: (service: string, check: string, environment: string) => void;
 }) {
   const [days, setDays] = useState(30);
+  const [layout, setLayout] = useState("");
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState("");
   const [querySearch, setQuerySearch] = useState("");
@@ -508,6 +532,7 @@ export function InternalServiceStatus({
     return () => document.removeEventListener("fullscreenchange", change);
   }, []);
   const params = new URLSearchParams({ days: String(days) });
+  if (layout) params.set("layout", layout);
   if (environment) params.set("environmentId", environment);
   if (category) params.set("categoryId", category);
   if (querySearch) params.set("search", querySearch);
@@ -517,6 +542,13 @@ export function InternalServiceStatus({
   );
   const controls = (
     <div className="service-status-toolbar">
+      <FormField label="Layout">
+        <Select value={layout} onChange={(e) => setLayout(e.target.value)}>
+          <option value="">Configured layout (all monitored if empty)</option>
+          <option value="configured">Configured layout</option>
+          <option value="all">All monitored services</option>
+        </Select>
+      </FormField>
       <FormField label="Search components">
         <Input
           type="search"
@@ -595,7 +627,11 @@ export function InternalServiceStatus({
           access={(item) => (
             <Button
               variant="ghost"
-              aria-label={"View health history for " + item.name}
+              aria-label={
+                (item.componentId
+                  ? "View service monitoring for "
+                  : "View health history for ") + item.name
+              }
               onClick={() =>
                 onHistory(item.serviceId, item.checkId, item.environmentId)
               }

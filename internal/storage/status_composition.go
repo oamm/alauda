@@ -1,0 +1,387 @@
+package storage
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+type StatusPublishedEnvironment struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+type StatusPresentationGroup struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Components []StatusComponent `json:"components"`
+}
+type StatusComponent struct {
+	ID            string   `json:"id"`
+	ServiceID     string   `json:"serviceId"`
+	EnvironmentID string   `json:"environmentId"`
+	Name          string   `json:"displayName"`
+	CheckIDs      []string `json:"checkIds"`
+	Visibility    string   `json:"visibility"`
+}
+type StatusCatalogItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	ServiceID       string `json:"serviceId"`
+	ServiceName     string `json:"serviceName"`
+	EnvironmentID   string `json:"environmentId"`
+	EnvironmentName string `json:"environmentName"`
+	CategoryID      string `json:"categoryId"`
+	Category        string `json:"category"`
+	Public          bool   `json:"publicApproved"`
+	AffectsOverall  bool   `json:"affectsOverallStatus"`
+}
+
+func (d *Database) StatusCatalog(ctx context.Context) ([]StatusCatalogItem, error) {
+	return d.statusCatalog(ctx, nil)
+}
+func (d *Database) statusCatalog(ctx context.Context, selected []string) ([]StatusCatalogItem, error) {
+	q := `SELECT h.id,h.name,s.id,s.display_name,e.id,e.name,COALESCE(c.id,''),COALESCE(c.name,''),(h.status_visibility='public' AND h.status_published_revision=h.updated_at),h.status_affects_overall FROM health_checks h JOIN service_instances i ON i.id=h.instance_id AND i.deleted_at IS NULL JOIN service_deployments sd ON sd.id=i.deployment_id AND sd.deleted_at IS NULL JOIN services s ON s.id=sd.service_id AND s.deleted_at IS NULL JOIN environments e ON e.id=sd.environment_id AND e.deleted_at IS NULL LEFT JOIN service_categories c ON c.id=s.category_id WHERE h.deleted_at IS NULL`
+	q, args := appendEnvironmentAccess(ctx, q, "e.id", nil)
+	if len(selected) > 0 {
+		if len(selected) > 250 {
+			return nil, ErrAdminInvalid
+		}
+		q += " AND h.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(selected)), ",") + ")"
+		for _, id := range selected {
+			args = append(args, id)
+		}
+	}
+	q += " ORDER BY s.display_name,h.name,h.id"
+	rows, err := d.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StatusCatalogItem{}
+	for rows.Next() {
+		var v StatusCatalogItem
+		if err = rows.Scan(&v.ID, &v.Name, &v.ServiceID, &v.ServiceName, &v.EnvironmentID, &v.EnvironmentName, &v.CategoryID, &v.Category, &v.Public, &v.AffectsOverall); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Pending approvals are explicit administrator intent, bound to current check revisions.
+func (d *Database) pendingStatusApprovals(ctx context.Context, s PublicStatusSettings) (map[string]StatusCheckApproval, error) {
+	out := map[string]StatusCheckApproval{}
+	if len(s.CheckApprovals) > 250 || s.Groups == nil && len(s.CheckApprovals) > 0 {
+		return nil, ErrAdminInvalid
+	}
+	selected := map[string]bool{}
+	for _, g := range s.Groups {
+		for _, c := range g.Components {
+			if c.Visibility == "public" {
+				for _, id := range c.CheckIDs {
+					selected[id] = true
+				}
+			}
+		}
+	}
+	for _, a := range s.CheckApprovals {
+		if !selected[a.ID] || out[a.ID].ID != "" || strings.TrimSpace(a.DisplayName) == "" || !statusText(a.DisplayName, 100) {
+			return nil, ErrAdminInvalid
+		}
+		current, err := d.StatusVisibility(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if current.Revision != a.Revision || current.CheckRevision != a.CheckRevision {
+			return nil, ErrAdminConflict
+		}
+		out[a.ID] = a
+	}
+	return out, nil
+}
+func (d *Database) ValidateStatusComposition(ctx context.Context, s PublicStatusSettings) error {
+	if len(s.Groups) > 100 || len(s.Environments) > 100 {
+		return ErrAdminInvalid
+	}
+	if s.Groups == nil {
+		if len(s.CheckApprovals) > 0 {
+			return ErrAdminInvalid
+		}
+		return nil
+	} // legacy request; existing composition is preserved
+	pending, err := d.pendingStatusApprovals(ctx, s)
+	if err != nil {
+		return err
+	}
+	catalog, err := d.StatusCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	checks := map[string]StatusCatalogItem{}
+	for _, v := range catalog {
+		checks[v.ID] = v
+	}
+	approved := map[string]bool{}
+	labels := map[string]bool{}
+	for _, e := range s.Environments {
+		if e.ID == "" || approved[e.ID] || !statusText(e.Label, 100) {
+			return ErrAdminInvalid
+		}
+		var exists bool
+		if err = d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM environments WHERE id=? AND deleted_at IS NULL AND enabled=1)", e.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrAdminInvalid
+		}
+		if len(s.Environments) > 1 && (strings.TrimSpace(e.Label) == "" || labels[strings.ToLower(e.Label)]) {
+			return ErrAdminInvalid
+		}
+		approved[e.ID] = true
+		labels[strings.ToLower(e.Label)] = true
+	}
+	groups := map[string]bool{}
+	names := map[string]bool{}
+	components := map[string]bool{}
+	identities := map[string]bool{}
+	total := 0
+	checkTotal := 0
+	for _, g := range s.Groups {
+		name := strings.TrimSpace(g.Name)
+		if g.ID == "" || groups[g.ID] || name == "" || !statusText(name, 80) || names[strings.ToLower(name)] {
+			return ErrAdminInvalid
+		}
+		groups[g.ID] = true
+		names[strings.ToLower(name)] = true
+		for _, c := range g.Components {
+			total++
+			identity := c.ServiceID + "|" + c.EnvironmentID
+			if total > 250 || c.ID == "" || components[c.ID] || identities[identity] || strings.TrimSpace(c.Name) == "" || !statusText(c.Name, 100) || len(c.CheckIDs) == 0 || len(c.CheckIDs) > 250 || c.Visibility != "internal" && c.Visibility != "public" {
+				return ErrAdminInvalid
+			}
+			components[c.ID] = true
+			identities[identity] = true
+			checkTotal += len(c.CheckIDs)
+			if checkTotal > 250 {
+				return ErrAdminInvalid
+			}
+			seen := map[string]bool{}
+			for _, id := range c.CheckIDs {
+				v, ok := checks[id]
+				if !ok || seen[id] || v.ServiceID != c.ServiceID || v.EnvironmentID != c.EnvironmentID {
+					return ErrAdminInvalid
+				}
+				seen[id] = true
+				if c.Visibility == "public" && (!v.Public && pending[id].ID == "" || !approved[c.EnvironmentID]) {
+					return ErrAdminPermission
+				}
+			}
+		}
+	}
+	return nil
+}
+func (d *Database) importLegacyStatusComposition(ctx context.Context, s *PublicStatusSettings) error {
+	s.Groups = []StatusPresentationGroup{}
+	s.Environments = []StatusPublishedEnvironment{}
+	rows, err := d.Query(ctx, `SELECT h.id,sd.service_id,sd.environment_id,h.status_name,h.status_public_category,h.status_visibility FROM health_checks h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments sd ON sd.id=i.deployment_id WHERE h.deleted_at IS NULL AND h.status_visibility IN ('internal','public') ORDER BY CASE WHEN h.status_visibility='public' THEN 0 ELSE 1 END,h.id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	groups := map[string]int{}
+	env := map[string]bool{}
+	count := 0
+	identities := map[string][2]int{}
+	for rows.Next() {
+		count++
+		if count > 250 {
+			s.MigrationNotice = "Legacy layout exceeded 250 selected checks. Review additional monitored services in the composition catalog."
+			break
+		}
+		var id, svc, e, name, category, visibility string
+		if err = rows.Scan(&id, &svc, &e, &name, &category, &visibility); err != nil {
+			return err
+		}
+		if name == "" {
+			name = "Monitored component"
+		}
+		if category == "" || visibility == "public" && !s.GroupByCategory {
+			// Previously hidden category labels are not new publication approval.
+			category = "Services"
+		}
+		gi, ok := groups[category]
+		if !ok {
+			gi = len(s.Groups)
+			groups[category] = gi
+			s.Groups = append(s.Groups, StatusPresentationGroup{ID: "legacy-group:" + id, Name: category, Components: []StatusComponent{}})
+		}
+		identity := svc + "|" + e
+		if at, exists := identities[identity]; exists {
+			c := &s.Groups[at[0]].Components[at[1]]
+			if c.Visibility == visibility && s.Groups[at[0]].Name == category {
+				c.CheckIDs = append(c.CheckIDs, id)
+			} else {
+				s.MigrationNotice = "Some legacy checks had conflicting presentation settings for the same service and environment. Review their representative check selection."
+			}
+		} else {
+			identities[identity] = [2]int{gi, len(s.Groups[gi].Components)}
+			s.Groups[gi].Components = append(s.Groups[gi].Components, StatusComponent{ID: "legacy:" + id, ServiceID: svc, EnvironmentID: e, Name: name, CheckIDs: []string{id}, Visibility: visibility})
+		}
+		if visibility == "public" && !env[e] {
+			env[e] = true
+			s.Environments = append(s.Environments, StatusPublishedEnvironment{ID: e})
+		}
+	}
+	if len(s.Environments) > 1 {
+		s.MigrationNotice = "Review public environment labels before publishing multiple environments. Existing internal names were not published automatically."
+	}
+	return rows.Err()
+}
+func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f StatusFilter, now time.Time) ([]InternalStatusItem, bool, error) {
+	pending, err := d.pendingStatusApprovals(ctx, s)
+	if err != nil {
+		return nil, false, err
+	}
+	ids := []string{}
+	for _, g := range s.Groups {
+		for _, c := range g.Components {
+			ids = append(ids, c.CheckIDs...)
+		}
+	}
+	if len(ids) == 0 {
+		return []InternalStatusItem{}, false, nil
+	}
+	catalog, err := d.statusCatalog(ctx, ids)
+	if err != nil {
+		return nil, false, err
+	}
+	visible := map[string]bool{}
+	categories := map[string]string{}
+	environmentNames := map[string]string{}
+	contributes := map[string]bool{}
+	for _, c := range catalog {
+		visible[c.ServiceID+"|"+c.EnvironmentID] = true
+		categories[c.ServiceID+"|"+c.EnvironmentID] = c.CategoryID
+		environmentNames[c.EnvironmentID] = c.EnvironmentName
+		contributes[c.ID] = c.AffectsOverall
+	}
+	category, search := f.Category, strings.ToLower(f.Search)
+	f.CheckIDs = ids
+	f.AllMonitored = !f.Public
+	f.Category = ""
+	f.Search = ""
+	rows, limited, err := d.ServiceStatus(ctx, f, now)
+	if err != nil {
+		return nil, false, err
+	}
+	byID := map[string]InternalStatusItem{}
+	for _, row := range rows {
+		byID[row.CheckID] = row
+	}
+	environments := map[string]string{}
+	for _, e := range s.Environments {
+		environments[e.ID] = e.Label
+	}
+	out := []InternalStatusItem{}
+	for _, g := range s.Groups {
+		for _, c := range g.Components {
+			if !visible[c.ServiceID+"|"+c.EnvironmentID] {
+				continue
+			}
+			if category != "" && categories[c.ServiceID+"|"+c.EnvironmentID] != category {
+				continue
+			}
+			if search != "" && !strings.Contains(strings.ToLower(c.Name+" "+g.Name), search) {
+				continue
+			}
+			label, approved := environments[c.EnvironmentID]
+			if f.Public && (c.Visibility != "public" || !approved || len(s.Environments) > 1 && strings.TrimSpace(label) == "") {
+				continue
+			}
+			if f.Environment != "" && f.Environment != c.EnvironmentID {
+				continue
+			}
+			item := InternalStatusItem{ComponentID: c.ID, ServiceID: c.ServiceID, EnvironmentID: c.EnvironmentID, StatusItem: StatusItem{Name: c.Name, Category: g.Name, Status: StatusOperational, Days: make([]StatusDay, f.Days)}}
+			if f.Public {
+				item.Description = label
+			} else {
+				item.Description = environmentNames[c.EnvironmentID]
+			}
+			invalid := false
+			incomplete := false
+			for i := 0; i < f.Days; i++ {
+				item.Days[i] = StatusDay{Date: now.UTC().Truncate(24*time.Hour).AddDate(0, 0, i+1-f.Days).Format(time.DateOnly), Status: StatusOperational}
+			}
+			for _, id := range c.CheckIDs {
+				item.AffectsOverall = item.AffectsOverall || contributes[id]
+				row, ok := byID[id]
+				if !ok || row.ServiceID != c.ServiceID || row.EnvironmentID != c.EnvironmentID {
+					incomplete = true
+					if !f.Public || pending[id].ID == "" {
+						invalid = true
+					}
+					item.Status = StatusUnknown
+					for i := range item.Days {
+						item.Days[i].Status = StatusUnknown
+					}
+					continue
+				}
+				if f.Public {
+					v, e := d.StatusVisibility(ctx, id)
+					if e != nil || v.Visibility != "public" || v.NeedsReview {
+						invalid = true
+					}
+				}
+				item.Status = worseStatus(item.Status, row.Status)
+				for i, b := range row.Days {
+					if i >= len(item.Days) {
+						break
+					}
+					dst := &item.Days[i]
+					dst.Status = worseStatus(dst.Status, b.Status)
+					dst.Passed += b.Passed
+					dst.Degraded += b.Degraded
+					dst.Failed += b.Failed
+					dst.Unknown += b.Unknown
+				}
+			}
+			if f.Public && invalid {
+				continue
+			}
+			var known, passed int
+			for _, b := range item.Days {
+				n := b.Passed + b.Degraded + b.Failed
+				if n > 0 {
+					item.CoveredDays++
+				}
+				known += n
+				passed += b.Passed + b.Degraded
+			}
+			if known > 0 && !invalid && !incomplete {
+				v := 100 * float64(passed) / float64(known)
+				item.CheckSuccessRate = &v
+			}
+			out = append(out, item)
+		}
+	}
+	return out, limited, nil
+}
+func worseStatus(a, b string) string {
+	rank := func(s string) int {
+		switch s {
+		case StatusUnavailable:
+			return 3
+		case StatusDegraded:
+			return 2
+		case StatusUnknown:
+			return 1
+		case StatusOperational:
+			return 0
+		}
+		return 1
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
+}

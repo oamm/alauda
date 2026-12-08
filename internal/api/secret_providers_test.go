@@ -16,7 +16,7 @@ func TestSecretAdministrationRequiresExplicitIdentityAndScope(t *testing.T) {
 	for _, route := range []struct {
 		path, method string
 		scope        auth.Scope
-	}{{providersPath, "POST", "secrets.providers.manage"}, {referencesPath, "POST", "secrets.references.manage"}, {referencesPath + "/id/approve", "POST", "secrets.bindings.approve"}, {bindingsPath + "/id", "PUT", "secrets.use"}, {providersPath + "/profiles", "GET", "secrets.read"}} {
+	}{{providersPath, "POST", "secrets.providers.manage"}, {referencesPath, "POST", "secrets.references.manage"}, {referencesPath + "/id/approve", "POST", "secrets.bindings.approve"}, {bindingsPath + "/id", "PUT", "secrets.use"}, {providersPath + "/profiles", "GET", "secrets.read"}, {secretGroupsPath, "POST", auth.ScopeAdmin}, {secretGroupsPath, "GET", auth.ScopeAdmin}, {secretGroupsPath + "/id/test", "POST", auth.ScopeAdmin}} {
 		if scope := auth.RequiredScope(route.method, route.path); scope != route.scope {
 			t.Fatal(route.path, scope)
 		}

@@ -40,6 +40,7 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 			f(w, r)
 		})
 	}
+	a.registerGroups(route)
 	route("GET "+providersPath+"/profiles", a.profiles)
 	route("POST "+providersPath+"/test", a.testDraft)
 	route("POST "+bindingsPath+"/choices", a.choices)
@@ -245,6 +246,20 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref.ID = id
+	if ref.Reusable || ref.GroupID != "" {
+		adminError(w, storage.ErrAdminInvalid)
+		return
+	}
+	if id != "" {
+		existing, e := a.db.SecretEntry(ctx, id)
+		if adminError(w, e) {
+			return
+		}
+		if existing.Reference.Reusable {
+			publicError(w, 409, "group_managed", "Edit reusable definitions through Secret groups.", nil)
+			return
+		}
+	}
 	action := "update"
 	var profile secrets.Profile
 	if del {
@@ -423,6 +438,23 @@ func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.CheckID = id
+	selected, selectErr := a.db.SecretEntry(ctx, input.CredentialID)
+	if selectErr != nil {
+		adminError(w, selectErr)
+		return
+	}
+	if selected.Reference.Reusable {
+		principal, _ := auth.PrincipalFromContext(ctx)
+		if principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation || !auth.HasScope(principal.Scopes, auth.ScopeAdmin) {
+			adminError(w, storage.ErrAdminPermission)
+			return
+		}
+		input.GroupID = selected.Reference.GroupID
+		input.Destination, err = a.runtime.ConsumptionDestination(t)
+		if adminError(w, err) {
+			return
+		}
+	}
 	if err = a.runtime.ValidateMapping(ctx, t, input); err != nil {
 		publicError(w, 409, string(secrets.Diagnostic(err)), "Review the current check, scope and approved references.", nil)
 		return

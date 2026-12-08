@@ -4,6 +4,12 @@
 server:
   address: "0.0.0.0"
   port: 9700
+  # Dedicated registry-only HTTP capability. Set 0 to disable the listener.
+  # Binding this port does not publish it through Docker or an external firewall.
+  httpPort: 9701
+  api:
+    allowHttp: false # Bootstrap only; persisted settings win after initialization.
+    allowedHttpNetworks: [] # Inbound private source networks, NOT outbound allowedNetworks.
   logLevel: "debug"
   devMode: true
   # Enable managed HTTPS for a new installation after configuring client trust.

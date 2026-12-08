@@ -257,6 +257,9 @@ func (d Destination) Valid() bool {
 }
 
 type Reference struct {
+	GroupID  string `json:"groupId,omitempty"`
+	Alias    string `json:"alias,omitempty"`
+	Reusable bool   `json:"reusable,omitempty"`
 	Lifecycle
 	UsedBy              int         `json:"usedBy,omitempty"`
 	ID                  string      `json:"id"`
@@ -288,6 +291,10 @@ type Entry struct {
 
 func (e Entry) Stamp(profile Profile) string {
 	r := e.Reference
+	if !r.Reusable {
+		r.GroupID = ""
+		r.Alias = ""
+	}
 	r.Approval = ""
 	r.UsedBy = 0
 	r.Lifecycle = Lifecycle{}
@@ -333,3 +340,29 @@ type Adapter interface {
 	Verify(context.Context, Provider, Profile) error
 	Resolve(context.Context, Entry, Profile) ([]byte, error)
 }
+
+// DefinitionStamp excludes display aliases and consumption context. It is never
+// authority by itself: a binding must independently authorize a concrete target.
+func (e Entry) DefinitionStamp() string {
+	r := e.Reference
+	return Digest([]any{r.ID, r.GroupID, r.Path, r.Key, r.Revision, r.Enabled, e.Provider.ID, e.Provider.Revision})
+}
+func (e Entry) ForConsumption(dest Destination, role string, profile Profile) (Entry, error) {
+	if !e.Reference.Reusable {
+		return e, nil
+	}
+	remote, ok := e.Provider.Mapping(dest.Environment)
+	if !ok || !e.Reference.Enabled || !e.Provider.Enabled || !dest.Valid() || !validPath(e.Reference.Path) || !nameRE.MatchString(e.Reference.Key) || !profile.AllowsPath(e.Reference.Path) || !(e.Provider.Path == "/" || e.Reference.Path == e.Provider.Path || strings.HasPrefix(e.Reference.Path, e.Provider.Path+"/")) {
+		return e, Code("SecretBindingDenied")
+	}
+	e.Provider.ExecutionEnvironment = dest.Environment
+	e.Reference.Destination = dest
+	e.Reference.Role = role
+	e.Reference.Project = e.Provider.Project
+	e.Reference.ProviderEnvironment = remote
+	e.Reference.Approval = e.Stamp(profile)
+	return e, nil
+}
+
+func ValidAlias(s string) bool       { return nameRE.MatchString(s) }
+func ValidLocation(p, k string) bool { return validPath(p) && nameRE.MatchString(k) }

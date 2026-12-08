@@ -1,0 +1,17 @@
+$kind: http-request
+name: Read authenticated composition catalogue
+method: GET
+url: '{{baseUrl}}/api/v1/settings/service-status/catalog'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Catalogue exposes publication approval, not monitoring secrets", () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().items).to.be.an("array");
+        for (const check of pm.response.json().items) {
+          pm.expect(check.publicApproved).to.be.a("boolean");
+          for (const key of ["address","port","metadata","secretValue","credentials"])
+            pm.expect(check).not.to.have.property(key);
+        }
+      });

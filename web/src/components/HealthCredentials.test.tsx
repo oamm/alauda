@@ -77,3 +77,38 @@ it("leaves the provider untouched for a new credentialless check", async () => {
   await result.current.persist("check", "None", false);
   expect(read).not.toHaveBeenCalled();
 });
+
+it("maps stable references within one group and clears incompatible mappings after group changes", async () => {
+  const groupChoice = {
+    ...choice,
+    groupId: "g1",
+    groupName: "Redis credentials",
+  };
+  read.mockResolvedValue({
+    items: [
+      groupChoice,
+      { ...groupChoice, id: "username", role: "username" },
+      {
+        ...groupChoice,
+        id: "other",
+        groupId: "g2",
+        groupName: "Other credentials",
+      },
+    ],
+  });
+  const { result } = renderHook(() =>
+    useCheckCredentials("", { instanceId: "a" }, true, false),
+  );
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  act(() => result.current.selectGroup("g1"));
+  act(() => result.current.set("credential", "key"));
+  expect(result.current.valid).toBe(true); // Redis password-only is supported.
+  act(() => result.current.set("username", "username"));
+  expect(result.current.selection.usernameId).toBe("username");
+  act(() => result.current.selectGroup("g2"));
+  expect(result.current.selection.credentialId).toBe("");
+  expect(result.current.selection.usernameId).toBe("");
+  expect(result.current.valid).toBe(false);
+  act(() => result.current.set("credential", "other"));
+  expect(result.current.users).toHaveLength(0);
+});

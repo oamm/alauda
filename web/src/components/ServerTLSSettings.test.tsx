@@ -172,6 +172,7 @@ it("shows effective external TLS and previews deployment choices without a mutat
   expect(within(external).getByText("Active")).toBeVisible();
   expect(request.mock.calls.map(([path]) => path)).toEqual([
     "/api/v1/settings/tls",
+    "/api/v1/settings/tls/http-api",
   ]);
 });
 

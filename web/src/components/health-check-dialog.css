@@ -326,3 +326,12 @@
 .health-outcomes-bar { display:flex; height:6px; border-radius:8px; overflow:hidden; }
 .health-outcomes ul { display:flex; flex-wrap:wrap; gap:4px 12px; padding:0; margin:0; list-style:none; }
 .health-outcomes li { display:flex; gap:4px; align-items:center; }
+
+.alauda-dialog.health-check-dialog{width:min(1280px,94vw);height:auto;max-height:92dvh}
+.health-editor-panels{grid-template-columns:minmax(0,65fr) minmax(0,35fr)}
+.health-check-editor>.alauda-dialog-header{flex-shrink:0}
+.health-editor-panels>.health-diagnostics{overflow:visible;align-self:start}
+.credential-consumption{padding:12px;background:var(--surface-muted);border:1px solid var(--border);border-radius:8px;font-size:12px}
+.credential-consumption dl>div{display:flex;gap:12px;justify-content:space-between;margin-block:8px}
+.credential-consumption dt,.credential-consumption p{color:var(--text-secondary)}
+@media(max-width:1024px){.health-editor-panels{grid-template-columns:minmax(0,1fr)}}

@@ -7,7 +7,7 @@ The deployed Core is a Go modular monolith. The React management UI and the sepa
 | Management | `web/src`, `internal/api`, `registryctl` | UI and CLI submit requests. Middleware authenticates each protected operation. Handlers resolve resource IDs. |
 | Control | `internal/discovery`, registry repositories, health and retention workers | Registration changes discovery metadata. Scheduling selects existing checks. Registration grants no outbound permission. |
 | Security | `internal/auth`, `internal/address`, `internal/health/network_policy.go`, deployment configuration and credential bindings | Key, session, deployment and scope checks run server-side. A denied operation stops before delivery. |
-| Execution | `internal/health`, `internal/secrets`, `internal/alerts` | Core runs fixed protocol operations. The development-only adapter resolves individual secrets. The optional Linux agent authenticates to a dedicated polling API and invokes the existing one-shot executor for its locally installed TCP/TLS definition. |
+| Execution | `internal/health`, `internal/secrets`, `internal/alerts` | Core runs fixed protocol operations. Reusable group bindings allow individual reads for fixed authenticated Core operations over verified TLS; legacy references retain their development gate. The optional Linux agent authenticates to a dedicated polling API and invokes the existing one-shot executor for its locally installed TCP/TLS definition. |
 | Data | SQLite or PostgreSQL via `internal/storage` | Inventory, provenance, rollups, audit and retention share the database. Production PostgreSQL uses a verified server identity. Local DB administrators remain trusted. |
 
 ## Identities and Registry writes
@@ -36,11 +36,11 @@ Public registration serializes changes within the deployment. Material changes t
 | Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, managed Deny, managed Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Legacy empty deployment CIDRs block service sockets. Runtime-managed CIDRs establish eligibility only, and optional external ceilings stay mandatory; see [network authorization](NETWORK_AUTHORIZATION.md). Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
 | Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
 | Health protocol adapters | TCP, configurable TLS for PostgreSQL, Redis and gRPC, fixed HTTP checks and credentialless operations. Core enforces the deployment floor before dialing. Authenticated operations require a current approved binding and full verification, with an explicit development-only exception for precisely granted cleartext PostgreSQL or Redis reference revisions. |
-| Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core registers zero adapters. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
+| Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core admits the protected group adapter only with native TLS and working credential custody; legacy resolution remains gated. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
 | Notifications | HTTPS POST to an exact URL with a deployment-pinned IP, TLS identity validation, no redirects or ambient proxy. Four concurrent connections per pin and at most five attempts per channel delivery. Unbound webhooks and legacy SMTP return an error. |
 | Storage, observability and SDK | The deployment provisions DB access separately. Core's telemetry package currently installs a tracer without an OTLP exporter. SDK calls go to its configured registry origin. SDK bearer tokens require HTTPS except local loopback. |
 
-No additional schema change is needed for runtime registration. Existing reference and binding revisions remain in migrations 031–034. Runtime credentials are encrypted with a separate custody key. Core can use them for provider authentication testing over an independently authorized connection. A compromised Core with access to the database and key can decrypt them. Keep credentials out of the process environment and workload identity, and preserve the production secret-resolution gate.
+No additional schema change is needed for runtime registration. Existing reference and binding revisions remain in migrations 031–034. Runtime credentials are encrypted with a separate custody key. Core can use them for provider authentication testing over an independently authorized connection. A compromised Core with access to the database and key can decrypt them. Keep credentials out of the process environment and workload identity, and preserve the separate legacy resolution gate. Reusable group execution requires an administrator-created exact consumer binding; a group definition or network Allow is not credential-use authority.
 
 ## Evidence and client failure isolation
 
@@ -66,7 +66,7 @@ Agent certificates authenticate through proof of possession on Core's native TLS
 | Process | A separate executable ran a controlled check, returned local provenance and exited. | Install policy files and the binary under an operator-controlled parent directory. |
 | Identity | The executor ID binds a request to installed configuration. | Use a dedicated least-privilege account. File ownership, caller identity and workload attestation require independent controls. |
 | Network | Application policy restricts hosts, ports, resolved IPs and connected peers. | Verify OS/container egress policy from the actual executor context. |
-| Production isolation | Production secret resolution stays disabled. Distributed credentialless execution defaults off. | Verify the actual non-root installation, signed artifacts, trusted control ingress and subnet firewall. See [Agent operations](AGENT.md). |
+| Production isolation | Legacy production resolution stays disabled; explicitly bound reusable groups use the protected native-TLS Core path. Distributed credentialless execution defaults off. | Verify the actual non-root installation, signed artifacts, trusted control ingress and subnet firewall. See [Agent operations](AGENT.md). |
 
 The local revisions are consistency checks. Anyone with OS permission to replace both files and launch the process can select a different locally reachable target. The host does not authenticate a remote issuer or persist replay history. Keep the policy directory read-only to the runtime account and control who may invoke the binary. Use the [operator runbook](SECURITY_OPERATIONS.md) to reproduce the harness.
 
@@ -87,3 +87,17 @@ CIDRs alone never grant a connection. The application administrator now controls
 Core eligibility in runtime mode; an external ceiling remains available for
 operators requiring an independent limit. Agent-local ceilings, identities,
 capabilities and environment grants remain independently enforced.
+
+## Reusable definitions and presentation composition
+Migration 044 adds provider-owned secret groups and reference membership. It does not rewrite legacy destination/environment approvals. New references have no consumer scope; bindings authorize stable reference IDs, definition revisions and the exact registered service, environment, endpoint, operation, executor and configuration fingerprint. Only global human administrators can establish or modify reusable bindings. Alias renames do not change identity; location, provider, target or environment changes invalidate consumption authority.
+Independent retrieval tests are administrative reads through the existing protected Infisical client. The server discards values and optionally returns only a fixed mask plus at most four safe ASCII suffix characters for sufficiently long values. Audit records contain outcomes, never previews. Core/DB/custody-key compromise remains outside credential confidentiality guarantees.
+Status composition extends the existing revisioned settings document. Anonymous output uses a separate allowlisted DTO, explicit environment approval, public component visibility and current per-check publication approval. No public fallback exists. Internal All monitored services applies repository environment access before aggregation. Draft previews require a global human administrator and use the same sanitized public projection.
+
+### Registry-only HTTP compatibility
+
+The dedicated server.httpPort listener uses the existing registry handlers after
+private source/operation admission and normal bearer authorization. Its persistent
+http_api_transport application setting is read for every request; it is independent
+of outbound eligibility and primary TLS/Agent transport. No browser cookies or
+privileged routes are admitted. Trusted proxy networks reuse ingress parsing and
+remain deployment-owned for this listener. See [HTTP compatibility](HTTP_API_COMPATIBILITY.md).

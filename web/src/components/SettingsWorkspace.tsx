@@ -1,3 +1,4 @@
+import {SecretGroups} from "./SecretGroups";
 import { useEffect, useState, type FormEvent } from "react";
 import { Lock, Shield } from "lucide-react";
 import { AdministrationLayout, administrationRoute, useAdministrationLocation } from "./AdministrationLayout";
@@ -1225,13 +1226,13 @@ export function SettingsWorkspace() {
     if (schedule.data) setEditing(schedule.data);
   };
   return (
-    <AdministrationLayout area="settings" description={tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." : tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments." : tab === "secret-references" ? "Define secret locations for authorized health checks." : undefined}>
+    <AdministrationLayout area="settings" description={tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." : tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments."  : undefined}>
       {tab === "general" && <GeneralSettings />}
       {tab === "public-status" && <PublicStatusSettings />}
       {tab === "agent-identity" && <AgentIdentitySettings />}
       {tab === "tls" && <ServerTLSSettings />}
       {tab === "secret-providers" && <SecretProviders key="providers" />}
-      {tab === "secret-references" && <SecretProviders key="references" refs />}
+      {tab === "secret-groups" && <SecretGroups />}
       {tab === "retention" && (
         <RetentionWorkspace
           policies={policies}

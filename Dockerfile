@@ -91,12 +91,13 @@ COPY --from=frontend-builder /app/web/dist ./web/dist
 # Create data directory
 RUN install -d -m 0700 -o registry -g registry /data
 
-ENV REGISTRY_STORAGE_PATH=/data/alauda.db \
+ENV REGISTRY_HTTP_PORT=9701 \
+    REGISTRY_STORAGE_PATH=/data/alauda.db \
     REGISTRY_BOOTSTRAP_CREDENTIAL_PATH=/data/bootstrap-admin-credential
 
 USER registry
 
-EXPOSE 9700
+EXPOSE 9700 9701
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["/usr/local/bin/registry", "probe"]

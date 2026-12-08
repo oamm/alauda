@@ -35,3 +35,18 @@ Static evaluation identifies candidate rules but never resolves DNS or confirms
 connectivity. A read/configuration failure denies new authorization. Restrictive
 updates apply to each subsequent admission and pinned-dial revalidation; sockets
 already executing may finish within their existing bounded operation deadline.
+
+## Reusable secret definitions and explicit consumption
+Secret groups intentionally extend protected authenticated execution beyond the former development-only legacy reference workflow. Native TLS and valid custody are required; groups alone confer no consumption permission. Global human security administrators authorize exact stable consumer bindings, while monitoring editors cannot attach arbitrary reusable credentials. Group verification is a distinct administrative read and does not authorize a destination. Legacy restrictions migrate unchanged. No agent receives retrieved values.
+Status presentation groups are stored in existing revisioned settings rather than registry categories. Public visibility requires both explicit composition approval and existing check publication approval. Saved empty layouts stay empty; internal authenticated all-monitored fallback never becomes public.
+
+### ADR — Registry HTTP compatibility
+
+Retain secure primary TLS and Agent channels. An independently bound registry-only
+HTTP capability uses explicit operation and private-source admission with existing
+bearer/resource authorization. Bootstrap seeds one application setting once;
+complete updates and audit commit atomically with CAS. Read committed policy per
+request instead of a mutable admission cache. This trades one bounded database
+read per eligible request for immediate fail-closed revocation across pooled
+connections and shared-database Core instances. HTTP source restrictions cannot
+provide confidentiality or cryptographic identity.

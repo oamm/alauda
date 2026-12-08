@@ -7,6 +7,10 @@ services:
       - "127.0.0.1:9700:9700"
       - "127.0.0.1:9090:9090"  # Prometheus metrics
     environment:
+      # Optional bootstrap inputs. Unset values preserve persisted application policy.
+      REGISTRY_HTTP_PORT: "${REGISTRY_HTTP_PORT:-9701}"
+      REGISTRY_API_ALLOW_HTTP:
+      REGISTRY_API_ALLOWED_HTTP_NETWORKS:
       REGISTRY_DEV_MODE: "true"
       REGISTRY_TLS_MODE: "${REGISTRY_TLS_MODE:-}"
       REGISTRY_TLS_HOSTS: "${REGISTRY_TLS_HOSTS:-}"

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
@@ -15,13 +16,16 @@ func canRunCheck(ctx context.Context, c *v1.HealthCheck) bool {
 }
 
 type referenceChoice struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Role        string              `json:"role"`
-	Stamp       string              `json:"revision"`
-	Operation   string              `json:"operation"`
-	Provider    string              `json:"provider"`
-	Destination secrets.Destination `json:"destination"`
+	GroupID             string              `json:"groupId,omitempty"`
+	ProviderEnvironment string              `json:"providerEnvironment,omitempty"`
+	GroupName           string              `json:"groupName,omitempty"`
+	ID                  string              `json:"id"`
+	Name                string              `json:"name"`
+	Role                string              `json:"role"`
+	Stamp               string              `json:"revision"`
+	Operation           string              `json:"operation"`
+	Provider            string              `json:"provider"`
+	Destination         secrets.Destination `json:"destination"`
 }
 
 func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
@@ -56,10 +60,37 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 	}
 	items := []referenceChoice{}
 	for _, entry := range entries {
+		if entry.Reference.Reusable {
+			principal, _ := auth.PrincipalFromContext(r.Context())
+			if principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation || len(principal.EnvironmentIDs) > 0 || !auth.HasScope(principal.Scopes, auth.ScopeAdmin) {
+				continue
+			}
+			dest, e := a.runtime.ConsumptionDestination(t)
+			if e != nil {
+				continue
+			}
+			profile := a.providerProfile(entry.Provider)
+			projected, e := entry.ForConsumption(dest, "credential", profile)
+			if e != nil || projected.Authorize(profile, dest) != nil {
+				continue
+			}
+			g, e := a.db.SecretGroup(r.Context(), entry.Reference.GroupID)
+			if e != nil {
+				return nil, e
+			}
+			remote, _ := entry.Provider.Mapping(dest.Environment)
+			for _, role := range []string{"credential", "username"} {
+				if role == "username" && !(dest.Operation == "RedisPing" || dest.Operation == "PostgresSelectOne" || dest.Operation == "HttpsBasic") {
+					continue
+				}
+				items = append(items, referenceChoice{GroupID: g.ID, GroupName: g.Name, ProviderEnvironment: remote, ID: entry.Reference.ID, Name: entry.Reference.Alias, Role: role, Stamp: entry.DefinitionStamp(), Operation: dest.Operation, Provider: entry.Provider.Name, Destination: dest})
+			}
+			continue
+		}
 		dest, err := a.runtime.CredentialDestination(t, entry.Reference)
 		if err == nil && entry.Authorize(a.runtime.Profile(entry.Provider), dest) == nil {
 			ref := entry.Reference
-			items = append(items, referenceChoice{ref.ID, ref.Name, ref.Role, ref.Approval, dest.Operation, entry.Provider.Name, dest})
+			items = append(items, referenceChoice{ID: ref.ID, Name: ref.Name, Role: ref.Role, Stamp: ref.Approval, Operation: dest.Operation, Provider: entry.Provider.Name, Destination: dest})
 		}
 	}
 	return items, nil

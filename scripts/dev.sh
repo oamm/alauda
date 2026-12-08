@@ -3,7 +3,7 @@ set -eu
 
 db=${ALAUDA_STORAGE_PROVIDER:-sqlite}
 reset_password=0
-tls_mode= tls_hosts= tls_cert= tls_key= agent_core_url=
+http_port= tls_mode= tls_hosts= tls_cert= tls_key= agent_core_url=
 enable_agents=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -16,9 +16,10 @@ while [ "$#" -gt 0 ]; do
       reset_password=1
       shift
       ;;
-    --tls-mode|--tls-hosts|--tls-cert|--tls-key|--agent-core-url)
+    --http-port|--tls-mode|--tls-hosts|--tls-cert|--tls-key|--agent-core-url)
       [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "Missing value for $1." >&2; exit 2; }
       case "$1" in
+        --http-port) http_port=$2 ;;
         --tls-mode) tls_mode=$2 ;;
         --tls-hosts) tls_hosts=$2 ;;
         --tls-cert) tls_cert=$2 ;;
@@ -44,6 +45,7 @@ esac
 
 set -- -NoProfile -File "$(dirname "$0")/run-app.ps1" -DatabaseProvider "$db"
 if [ "$reset_password" -eq 1 ]; then set -- "$@" -ResetDevPassword; fi
+if [ -n "$http_port" ]; then set -- "$@" -HttpPort "$http_port"; fi
 if [ -n "$tls_mode" ]; then set -- "$@" -TlsMode "$tls_mode"; fi
 if [ -n "$tls_hosts" ]; then set -- "$@" -TlsHosts "$tls_hosts"; fi
 if [ -n "$tls_cert" ]; then set -- "$@" -TlsCert "$tls_cert"; fi

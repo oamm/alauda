@@ -211,7 +211,12 @@ func (d *Database) Ready(ctx context.Context) error {
 func (d *Database) RunMigrations(ctx context.Context) error { return RunMigrations(ctx, d) }
 
 func RunMigrations(ctx context.Context, d *Database) error {
-	return runMigrationsBefore(ctx, d, "")
+	if err := runMigrationsBefore(ctx, d, ""); err != nil {
+		return err
+	}
+	// Initialize the additive composition document once, retaining existing approvals.
+	_, err := d.PublicStatusSettings(ctx)
+	return err
 }
 
 func runMigrationsBefore(ctx context.Context, d *Database, before string) error {

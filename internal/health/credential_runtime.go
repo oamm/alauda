@@ -25,6 +25,7 @@ type CredentialRuntime struct {
 	Profiles           map[string]secrets.Profile
 	Adapters           map[string]secrets.Adapter
 	ApplicationAdapter secrets.Adapter
+	GroupAdapter       secrets.Adapter
 }
 
 func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
@@ -35,11 +36,11 @@ func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
 	e.credentials = r
 }
 func (e *Executor) SupportsCredentials() bool {
-	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil)
+	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil || e.credentials.GroupAdapter != nil)
 }
 
 func (r *CredentialRuntime) Profile(p secrets.Provider) secrets.Profile {
-	if r.ApplicationAdapter != nil && p.Profile == secrets.RuntimeProfileID {
+	if (r.ApplicationAdapter != nil || r.GroupAdapter != nil) && p.Profile == secrets.RuntimeProfileID {
 		return p.ApplicationProfile()
 	}
 	return r.Profiles[p.Profile]
@@ -237,6 +238,39 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 	return d, nil
 }
 
+// Consumption is derived from registered target metadata, never a caller URL.
+func (r *CredentialRuntime) ConsumptionDestination(t Target) (secrets.Destination, error) {
+	p, ok := providerFor(t.Check.GetType())
+	if !ok {
+		return secrets.Destination{}, secrets.Code("SecretBindingDenied")
+	}
+	op := t.Check.Metadata["credentialOperation"]
+	protocol := p.ID
+	if op == "" {
+		switch protocol {
+		case "redis":
+			op = "RedisPing"
+		case "postgres":
+			op = "PostgresSelectOne"
+		default:
+			op = "HttpsBearer"
+		}
+	}
+	d := secrets.Destination{Service: t.ServiceID, Environment: t.EnvironmentID, Source: "Core", Host: strings.ToLower(t.Address), Port: settingInt(t.Check.Metadata, "portOverride", int(t.Port)), Protocol: protocol, Operation: op}
+	if protocol == "http" || protocol == "https" {
+		d.Protocol = "https"
+		d.Path = t.Path
+		if d.Path == "" {
+			d.Path = "/"
+		}
+		d.Path = setting(t.Check.Metadata, "path", d.Path)
+	}
+	if protocol == "postgres" {
+		d.Database = setting(t.Check.Metadata, "database", "postgres")
+	}
+	return r.CredentialDestination(t, secrets.Reference{Destination: d})
+}
+
 type authorizedReferences struct {
 	binding              secrets.Binding
 	credential, username secrets.Entry
@@ -252,6 +286,16 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		entry, err := r.Store.SecretEntry(ctx, id)
 		if err != nil {
 			return entry, secrets.Code("SecretAccessDenied")
+		}
+		if entry.Reference.Reusable {
+			if b.GroupID != entry.Reference.GroupID || b.GroupID == "" || entry.DefinitionStamp() != stamp {
+				return entry, secrets.Code("SecretBindingRevisionMismatch")
+			}
+			dest, err := r.ConsumptionDestination(t)
+			if err != nil || dest != b.Destination {
+				return entry, secrets.Code("SecretBindingRevisionMismatch")
+			}
+			return entry.ForConsumption(dest, role, r.Profile(entry.Provider))
 		}
 		dest, err := r.CredentialDestination(t, entry.Reference)
 		if err != nil {
@@ -272,7 +316,7 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		if err != nil {
 			return out, err
 		}
-		if out.username.Reference.Destination != d {
+		if out.username.Reference.Destination != d || out.credential.Reference.Reusable && (!out.username.Reference.Reusable || out.username.Reference.GroupID != out.credential.Reference.GroupID) {
 			return out, secrets.Code("SecretBindingDenied")
 		}
 	}
@@ -374,6 +418,9 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 			return nil, secrets.Code("SecretAccessDenied")
 		}
 		adapter := r.Adapter(entry.Provider)
+		if entry.Reference.Reusable && r.GroupAdapter != nil && entry.Provider.Profile == secrets.RuntimeProfileID {
+			adapter = r.GroupAdapter
+		}
 		if adapter == nil {
 			return nil, secrets.Code("AuthenticationProfileUnavailable")
 		}
@@ -453,4 +500,11 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		result.Metadata["status"] = "Healthy"
 		x.diag.operational("Healthy")
 	}
+}
+
+func (e *Executor) CredentialDestinationForGroup(t Target) (secrets.Destination, error) {
+	if e.credentials == nil {
+		return secrets.Destination{}, secrets.Code("SecretAccessDenied")
+	}
+	return e.credentials.ConsumptionDestination(t)
 }

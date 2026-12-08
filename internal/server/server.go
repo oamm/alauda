@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -20,6 +23,7 @@ import (
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/httpaccess"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
@@ -31,6 +35,7 @@ type Server struct {
 	cfg              *config.Config
 	webFS            fs.FS
 	server           *http.Server
+	httpServer       *http.Server
 	listen           net.Listener
 	monitor          *health.Monitor
 	discoveryTracker *discovery.Tracker
@@ -93,6 +98,34 @@ func (s *Server) Start() error {
 	if event != "" {
 		record(event, nil)
 	}
+	// Persist bootstrap exactly once; invalid persisted configuration stops startup.
+	if err := s.db.InitializeHTTPAPI(initCtx, s.cfg.Server.API); err != nil {
+		return fmt.Errorf("initialize HTTP API policy: %w", err)
+	}
+	resolver, err := httpaccess.NewSourceResolver(s.cfg.Server.TrustedProxies)
+	if err != nil {
+		return err
+	}
+	capability := api.HTTPAPIListener{Limitation: "The compatibility listener is disabled. Configure server.httpPort and publish that port through your deployment."}
+	var httpListener net.Listener
+	var compatibilityAvailable atomic.Bool
+	capability.Current = compatibilityAvailable.Load
+	if s.cfg.Server.HTTPPort > 0 && s.cfg.Server.HTTPPort == s.cfg.Server.Port {
+		capability.Limitation = "The HTTP compatibility port conflicts with the primary listener. Configure a distinct server.httpPort in the deployment."
+	}
+	if s.cfg.Server.HTTPPort > 0 && s.cfg.Server.HTTPPort != s.cfg.Server.Port {
+		httpListener, err = net.Listen("tcp", net.JoinHostPort(s.cfg.Server.Address, strconv.Itoa(s.cfg.Server.HTTPPort)))
+		if err != nil {
+			capability.Limitation = "The configured server.httpPort could not be bound. Check the bind address and port availability in the deployment."
+			slog.Warn("HTTP compatibility listener unavailable")
+		} else {
+			defer httpListener.Close()
+			capability.Available = true
+			compatibilityAvailable.Store(true)
+			capability.Address = httpListener.Addr().String()
+			capability.Limitation = ""
+		}
+	}
 	// Create HTTP mux
 	mux := http.NewServeMux()
 
@@ -140,7 +173,7 @@ func (s *Server) Start() error {
 	if err := s.db.InitializeRetention(initCtx, legacyHours); err != nil {
 		return fmt.Errorf("initialize retention: %w", err)
 	}
-	api.RegisterServerRoutes(mux, s.db, &cfg, s.discoveryTracker, tlsManager, executor, operational)
+	api.RegisterServerRoutes(mux, s.db, &cfg, s.discoveryTracker, tlsManager, executor, &capability, operational)
 
 	// Create HTTP server
 	s.server = &http.Server{
@@ -222,6 +255,33 @@ func (s *Server) Start() error {
 	}()
 	defer func() { cancelCleanup(); <-renewalDone }()
 
+	// A dedicated HTTP listener never serves the UI or privileged operations,
+	// even when the primary listener is deliberately configured HTTP-only.
+	if httpListener != nil {
+		var lastDenial atomic.Int64
+		denied := func(source netip.Addr, revision int64, reason string) {
+			now := time.Now().Unix()
+			prior := lastDenial.Load()
+			if now-prior < 60 || !lastDenial.CompareAndSwap(prior, now) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, _ = audit.Create(ctx, storage.AuditLog{Actor: "http-client", Action: "transport.http-api.denied",
+				ResourceType: "http-api", ResourceID: "core", Status: "failure",
+				Metadata: map[string]string{"source": source.String(), "revision": strconv.FormatInt(revision, 10), "reason": reason, "sampling": "at most one denial per minute per Core"}})
+		}
+		s.httpServer = &http.Server{Handler: resolver.Wrap(mux, s.db.HTTPAPI, denied),
+			ReadTimeout: cfg.Server.ReadTimeout, WriteTimeout: cfg.Server.WriteTimeout, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+		defer s.httpServer.Close()
+		go func() {
+			defer compatibilityAvailable.Store(false)
+			if err := s.httpServer.Serve(httpListener); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+				// A serving failure cannot authorize traffic; close admission, report failure.
+				slog.Error("HTTP compatibility listener stopped")
+			}
+		}()
+	}
 	// Start server (blocks until shutdown)
 	serve := s.server.Serve
 	protocol, source := "http", "none"
@@ -270,7 +330,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	slog.Info("Shutting down server...")
-	err := s.server.Shutdown(ctx)
+	var httpErr error
+	if s.httpServer != nil {
+		httpErr = s.httpServer.Shutdown(ctx)
+	}
+	err := errors.Join(s.server.Shutdown(ctx), httpErr)
 	s.discoveryTracker.Stop(ctx)
 	return err
 }
