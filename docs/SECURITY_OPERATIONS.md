@@ -144,3 +144,18 @@ revision and atomic audit. A restrictive update governs new admissions;
 already-admitted bounded operations can finish. Agent-local limits stay local.
 Do not modify production automatically or treat successful DNS/static evaluation
 as proof of TCP, TLS, authentication or secret access.
+
+## Secret groups and status composition rollout
+Follow [Secret groups and status composition](SECRET_GROUPS_STATUS_COMPOSITION.md) for additive migration and rollback. Back up the database and custody key and upgrade all replicas before using composition publication. Independently verify mapped retrieval, exact consumer binding, verified TLS, scheduled execution and revocation in an isolated environment. Public approval requires explicit environments, component visibility and current per-check approval. A downgrade must not leave the public endpoint serving old per-check semantics against new composition-only restrictions.
+
+### HTTP registry compatibility release gate
+
+Run httpaccess, storage HTTPAPI contract (SQLite and isolated PostgreSQL), API
+administration and server dual-listener integration tests, plus the full/race and
+web suites. Verify HTTPS survives runtime changes, HTTP privileged routes stay
+denied, spoofed forwarding metadata cannot grant access, and a reused HTTP socket
+observes revocation. Confirm database/audit failure does not partially apply a
+policy. Operators must separately validate private host port publication, trusted
+proxy source preservation and firewall isolation. Do not expose new production
+ports or relax outbound/Agent policies to satisfy fixtures. See
+[configuration and operational limits](HTTP_API_COMPATIBILITY.md).

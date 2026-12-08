@@ -1,13 +1,18 @@
 import { HealthStatusVisibility } from "./StatusPublication";
-import {agentsURL,testAgent,type Agent} from "./Agents";
-import {useAdminData,send} from "./AdministrationUI";
+import { agentsURL, testAgent, type Agent } from "./Agents";
+import { useAdminData, send } from "./AdministrationUI";
 import { notify } from "./ui/sonner";
-import {useCheckCredentials,CredentialFields} from "./HealthCredentials";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCheckCredentials, CredentialFields } from "./HealthCredentials";
+import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { tlsLabels, tlsDescriptions, tlsModes } from "./health-transport";
-import { diagnosticTarget, objectiveLabels, TestDiagnostics } from "./HealthDiagnostics";
+import {
+  diagnosticTarget,
+  objectiveLabels,
+  TestDiagnostics,
+} from "./HealthDiagnostics";
 import "./health-check-dialog.css";
+import "./secret-groups.css";
 import { ServiceIdentityPicker } from "./ServiceCategoryPicker";
 import {
   APIError,
@@ -41,10 +46,6 @@ import {
   DialogHeader,
   DialogTitle,
   ScrollArea,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   useDialogFormState,
   Button,
   FormField,
@@ -72,53 +73,21 @@ export type HealthCheckFormProps = {
 };
 
 export function HealthCheckDialog(props: HealthCheckFormProps) {
-  const instance = props.instances.find(
-    (item) =>
-      item.id ===
-      (props.check?.instanceId || props.instanceId || props.initialInstanceId),
-  );
-  const deployment = props.deployments?.find(
-    (item) => item.id === instance?.deploymentId,
-  );
-  const service = props.services?.find(
-    (item) => item.id === (deployment?.serviceId || props.serviceId),
-  );
-  const context = [
-    service?.displayName || service?.name || instance?.name,
-    props.check?.name,
-  ]
-    .filter(Boolean)
-    .join(" / ");
   return (
     <Dialog open onOpenChange={(open) => !open && props.onCancel()}>
       <DialogContent size="lg" className="health-check-dialog">
-        <DialogHeader>
-          <DialogTitle>
-            {props.check ? "Edit health check" : "Create health check"}
-          </DialogTitle>
-          <DialogDescription title={context}>
-            {context || "Define how Alauda monitors this service."}
-          </DialogDescription>
-        </DialogHeader>
         <HealthCheckForm {...props} inDialog />
       </DialogContent>
     </Dialog>
   );
 }
 
-const compactQuery = "(width < 900px)";
-function subscribeCompact(change: () => void) {
-  const query = window.matchMedia?.(compactQuery);
-  query?.addEventListener("change", change);
-  return () => query?.removeEventListener("change", change);
-}
-const compactSnapshot = () =>
-  window.matchMedia?.(compactQuery)?.matches ?? false;
-
-const objectiveDescriptions: Record<string,string> = {
+const objectiveDescriptions: Record<string, string> = {
   NetworkReachability: "Verify that the destination accepts TCP connections.",
-  SecureConnectivity: "Verify that a trusted TLS connection can be established.",
-  ProtocolAvailability: "Verify that the destination responds using the expected protocol. A valid authentication challenge can provide this evidence.",
+  SecureConnectivity:
+    "Verify that a trusted TLS connection can be established.",
+  ProtocolAvailability:
+    "Verify that the destination responds using the expected protocol. A valid authentication challenge can provide this evidence.",
   OperationalHealth: "Require a successful application-level health operation.",
   DNSResolution: "Verify the configured DNS record through the Core resolver.",
 };
@@ -155,12 +124,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const [testError, setTestError] = useState("");
   const testRequest = useRef<AbortController>();
   const savePending = useRef(false);
-  const [activeTab, setActiveTab] = useState("configuration");
-  const compact = useSyncExternalStore(subscribeCompact, compactSnapshot);
   const [providers, setProviders] = useState<HealthProvider[]>([]);
   const [providerError, setProviderError] = useState(false);
-  const [agentAdministration,setAgentAdministration]=useState(false);
-  const [canAuthenticate,setCanAuthenticate]=useState(false);
+  const [agentAdministration, setAgentAdministration] = useState(false);
+  const [canAuthenticate, setCanAuthenticate] = useState(false);
   const [minimumTLSMode, setMinimumTLSMode] = useState("disable");
   const [cleartextProtocols, setCleartextProtocols] = useState<string[]>([]);
   const [options, setOptions] = useState<Record<string, string>>(
@@ -186,16 +153,26 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   useEffect(() => {
     const controller = new AbortController();
     listHealthProviders(controller.signal)
-      .then(({ providers, externalAuthenticationAvailable,agentAdministration,minimumTLSMode,cleartextAuthenticationProtocols }) => {
-        if (!controller.signal.aborted) {
-          setMinimumTLSMode(minimumTLSMode ?? "disable");
-          setCleartextProtocols(cleartextAuthenticationProtocols ?? []);
-        }
-        if(!controller.signal.aborted)setAgentAdministration(Boolean(agentAdministration));
-        if(!controller.signal.aborted)setCanAuthenticate(Boolean(externalAuthenticationAvailable));
-        if (!controller.signal.aborted && Array.isArray(providers))
-          setProviders(providers);
-      })
+      .then(
+        ({
+          providers,
+          externalAuthenticationAvailable,
+          agentAdministration,
+          minimumTLSMode,
+          cleartextAuthenticationProtocols,
+        }) => {
+          if (!controller.signal.aborted) {
+            setMinimumTLSMode(minimumTLSMode ?? "disable");
+            setCleartextProtocols(cleartextAuthenticationProtocols ?? []);
+          }
+          if (!controller.signal.aborted)
+            setAgentAdministration(Boolean(agentAdministration));
+          if (!controller.signal.aborted)
+            setCanAuthenticate(Boolean(externalAuthenticationAvailable));
+          if (!controller.signal.aborted && Array.isArray(providers))
+            setProviders(providers);
+        },
+      )
       .catch(() => {
         if (!controller.signal.aborted) setProviderError(true);
       });
@@ -205,32 +182,55 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const provider = providers.find((item) => item.type === value.type);
   const usesHttp = value.type.startsWith("HEALTH_CHECK_TYPE_HTTP");
   const editing = !!props.check;
- const [agentRevision,refreshAgents]=useState(0);
-  const sources = useAdminData<{ agents: Agent[]; canAssign: boolean; requiresReassignment?: boolean }>(
-    props.check && agentAdministration ? agentsURL + "/options/checks/" + props.check.id : "", agentRevision,
+  const [agentRevision, refreshAgents] = useState(0);
+  const sources = useAdminData<{
+    agents: Agent[];
+    canAssign: boolean;
+    requiresReassignment?: boolean;
+  }>(
+    props.check && agentAdministration
+      ? agentsURL + "/options/checks/" + props.check.id
+      : "",
+    agentRevision,
   );
- const assignedAgent=sources.data?.agents?.find(a=>a.assignedCheck===props.check?.id);
- const needsReplacement = Boolean(sources.data?.requiresReassignment);
- const [sourceChoice,setSourceChoice]=useState<string>();
+  const assignedAgent = sources.data?.agents?.find(
+    (a) => a.assignedCheck === props.check?.id,
+  );
+  const needsReplacement = Boolean(sources.data?.requiresReassignment);
+  const [sourceChoice, setSourceChoice] = useState<string>();
   const allowLegacy = editing && !props.check?.metadata?.verificationObjective;
-  const tlsChoices = provider?.fields.find(({ key }) => key === "tlsMode")?.options;
-  const legacyPostgres = editing && provider?.id === "postgres" && options.tlsMode === undefined;
+  const tlsChoices = provider?.fields.find(
+    ({ key }) => key === "tlsMode",
+  )?.options;
+  const legacyPostgres =
+    editing && provider?.id === "postgres" && options.tlsMode === undefined;
   const authenticationMode = options.authenticationMode || "None";
-  const selectedMode = options.tlsMode ?? (
-    legacyPostgres ? "" : options.tls === "false" ? "disable" : "verify-full"
-  );
-  const authenticated = authenticationMode === "ExternalSecretProvider" &&
-    (options.verificationObjective || provider?.defaultVerificationObjective) === "OperationalHealth";
-  const actualMode = tlsChoices ? selectedMode || (authenticated ? "verify-full" : "disable") :
-    provider?.id === "https" || provider?.id === "tls" || provider?.id === "http" && options.scheme === "https"
-      ? "verify-full" : "disable";
+  const selectedMode =
+    options.tlsMode ??
+    (legacyPostgres ? "" : options.tls === "false" ? "disable" : "verify-full");
+  const authenticated =
+    authenticationMode === "ExternalSecretProvider" &&
+    (options.verificationObjective ||
+      provider?.defaultVerificationObjective) === "OperationalHealth";
+  const actualMode = tlsChoices
+    ? selectedMode || (authenticated ? "verify-full" : "disable")
+    : provider?.id === "https" ||
+        provider?.id === "tls" ||
+        (provider?.id === "http" && options.scheme === "https")
+      ? "verify-full"
+      : "disable";
   const secureTransport = actualMode !== "disable";
   const compatibleObjectives = (provider?.verificationObjectives ?? []).filter(
     (objective) => objective !== "SecureConnectivity" || secureTransport,
   );
-  const verificationObjective = options.verificationObjective && (
-    compatibleObjectives.includes(options.verificationObjective) || !provider?.verificationObjectives
-  ) ? options.verificationObjective : allowLegacy ? "" : provider?.defaultVerificationObjective ?? "";
+  const verificationObjective =
+    options.verificationObjective &&
+    (compatibleObjectives.includes(options.verificationObjective) ||
+      !provider?.verificationObjectives)
+      ? options.verificationObjective
+      : allowLegacy
+        ? ""
+        : (provider?.defaultVerificationObjective ?? "");
   const immutable = editing;
   const targets = props.instances.filter((instance) => {
     const d = props.deployments?.find((d) => d.id === instance.deploymentId);
@@ -272,24 +272,48 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     intervalSeconds: value.intervalSeconds,
     metadata: configuration(),
   };
-  const modePermitted = (mode: string) => tlsModes.indexOf(mode) >= tlsModes.indexOf(minimumTLSMode) &&
-    (!authenticated || mode === "verify-full" || mode === "disable" && cleartextProtocols.includes(provider?.id ?? ""));
-  const transportApplies = !!provider && provider.id !== "dns" && provider.verificationLevel !== "Network" &&
+  const modePermitted = (mode: string) =>
+    tlsModes.indexOf(mode) >= tlsModes.indexOf(minimumTLSMode) &&
+    (!authenticated ||
+      mode === "verify-full" ||
+      (mode === "disable" && cleartextProtocols.includes(provider?.id ?? "")));
+  const transportApplies =
+    !!provider &&
+    provider.id !== "dns" &&
+    provider.verificationLevel !== "Network" &&
     verificationObjective !== "NetworkReachability";
   const transportDenied = transportApplies && !modePermitted(actualMode);
   const transportError = transportDenied
-    ? authenticated && actualMode === "disable" && !cleartextProtocols.includes(provider.id)
+    ? authenticated &&
+      actualMode === "disable" &&
+      !cleartextProtocols.includes(provider.id)
       ? "Unencrypted authenticated connections are restricted by the deployment security policy."
       : "The selected transport mode is restricted by the deployment security policy."
     : errors.tlsMode;
-  const authSupported=["http","https","postgres","redis"].includes(provider?.id??"");
-  const external=authenticationMode==="ExternalSecretProvider"&&verificationObjective==="OperationalHealth";
-  const credentials=useCheckCredentials(props.check?.id??"",testInput,external&&!!value.instanceId,props.check?.metadata?.authenticationMode==="ExternalSecretProvider");
-  useDialogFormState({dirty: !saved && (currentForm !== initialForm.current || credentials.dirty || sourceChoice !== undefined), saving});
-  const pendingCheck=useRef<HealthCheck>();
+  const authSupported = ["http", "https", "postgres", "redis"].includes(
+    provider?.id ?? "",
+  );
+  const external =
+    authenticationMode === "ExternalSecretProvider" &&
+    verificationObjective === "OperationalHealth";
+  const credentials = useCheckCredentials(
+    props.check?.id ?? "",
+    testInput,
+    external && !!value.instanceId,
+    props.check?.metadata?.authenticationMode === "ExternalSecretProvider",
+  );
+  useDialogFormState({
+    dirty:
+      !saved &&
+      (currentForm !== initialForm.current ||
+        credentials.dirty ||
+        sourceChoice !== undefined),
+    saving,
+  });
+  const pendingCheck = useRef<HealthCheck>();
   const testKey = JSON.stringify([
     assignedAgent?.id,
-    external?credentials.selection:null,
+    external ? credentials.selection : null,
     testInput,
     effectiveTarget,
     selectedEndpoint?.path,
@@ -301,7 +325,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     setTestError("");
   }
   function setConfiguration(key: string, val: string) {
-    setOptions((current) => ({ ...current, ...(key === "tlsMode" ? { tls: "" } : {}), [key]: val }));
+    setOptions((current) => ({
+      ...current,
+      ...(key === "tlsMode" ? { tls: "" } : {}),
+      [key]: val,
+    }));
     setChangedOptions(true);
     setErrors({});
     setTestError("");
@@ -317,6 +345,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       "latencyWarningMs",
       "jitterSeconds",
       ...(supportsPort ? ["portOverride"] : []),
+      "credentialOperation",
     ]) {
       const fieldValue =
         key === "path"
@@ -326,10 +355,20 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             : options[key];
       if (fieldValue) data[key] = fieldValue;
     }
-    if (tlsChoices && !editing && !data.tls && !data.tlsMode) data.tlsMode = selectedMode;
-    if (options.authenticationMode && ["http","https","postgres","redis"].includes(provider?.id??"")) data.authenticationMode=options.authenticationMode;
-    if (verificationObjective) data.verificationObjective = verificationObjective;
-    if (props.check?.metadata?.policyVersion || verificationObjective || !editing && (provider || changedOptions))
+    if (tlsChoices && !editing && !data.tls && !data.tlsMode)
+      data.tlsMode = selectedMode;
+    if (
+      options.authenticationMode &&
+      ["http", "https", "postgres", "redis"].includes(provider?.id ?? "")
+    )
+      data.authenticationMode = options.authenticationMode;
+    if (verificationObjective)
+      data.verificationObjective = verificationObjective;
+    if (
+      props.check?.metadata?.policyVersion ||
+      verificationObjective ||
+      (!editing && (provider || changedOptions))
+    )
       data.policyVersion = "1";
     if (usesHttp && options.scheme) data.scheme = options.scheme;
     return data;
@@ -346,9 +385,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         expectedCheck: assignedAgent?.assignedCheck ?? "",
       });
       setSourceChoice(undefined);
-      refreshAgents(r => r + 1);
+      refreshAgents((r) => r + 1);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Assignment failed.");
+      setError(
+        failure instanceof Error ? failure.message : "Assignment failed.",
+      );
     } finally {
       setSaving(false);
     }
@@ -358,31 +399,44 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     const invalid = executionErrors();
     if (Object.keys(invalid).length) {
       setErrors(invalid);
-      setActiveTab("configuration");
+
       return;
     }
     const controller = new AbortController();
     testRequest.current = controller;
     setAgentTestState(assignedAgent ? "Pending" : undefined);
     setTesting(true);
-    setActiveTab("diagnostics");
+
     setTestError("");
     setPreview(undefined);
     try {
-      if (sourceChoice !== undefined || (assignedAgent && currentForm !== initialForm.current)) {
-        throw Error("Save the check and apply its execution source before testing.");
+      if (
+        sourceChoice !== undefined ||
+        (assignedAgent && currentForm !== initialForm.current)
+      ) {
+        throw Error(
+          "Save the check and apply its execution source before testing.",
+        );
       }
       const result = assignedAgent
-        ? await testAgent(assignedAgent, {
-            host: effectiveHost ?? "",
-            port: Number(effectivePort),
-            protocol: provider?.id ?? "",
-          }, controller.signal, setAgentTestState)
-        : await testHealthCheck({
-            ...testInput,
-            ...(props.check ? { checkId: props.check.id } : {}),
-            ...(external ? { credentialMapping: credentials.selection } : {}),
-          }, controller.signal);
+        ? await testAgent(
+            assignedAgent,
+            {
+              host: effectiveHost ?? "",
+              port: Number(effectivePort),
+              protocol: provider?.id ?? "",
+            },
+            controller.signal,
+            setAgentTestState,
+          )
+        : await testHealthCheck(
+            {
+              ...testInput,
+              ...(props.check ? { checkId: props.check.id } : {}),
+              ...(external ? { credentialMapping: credentials.selection } : {}),
+            },
+            controller.signal,
+          );
       if (testRequest.current === controller)
         setPreview({ result, key: testKey, timeout: testInput.timeoutSeconds });
     } catch (failure) {
@@ -407,7 +461,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   }
   function executionErrors() {
     const next: Record<string, string> = {};
-    if(external && (!credentials.valid||scope!=="Instance"))next.authenticationMode="Select compatible approved references for an instance check.";
+    if (external && (!credentials.valid || scope !== "Instance"))
+      next.authenticationMode =
+        "Select compatible approved references for an instance check.";
     if (
       !Number.isInteger(value.timeoutSeconds) ||
       value.timeoutSeconds < 1 ||
@@ -439,12 +495,15 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (savePending.current || testRequest.current || saved || transportDenied) return;
+    if (savePending.current || testRequest.current || saved || transportDenied)
+      return;
     const validation = (
       editing ? healthCheckEditSchema : healthCheckSchema
     ).safeParse(value);
     const next = executionErrors();
-    if(sourceChoice!==undefined)next.executionSource="Apply or cancel the execution source change before saving.";
+    if (sourceChoice !== undefined)
+      next.executionSource =
+        "Apply or cancel the execution source change before saving.";
     if (!validation.success)
       for (const issue of validation.error.issues)
         next[issue.path[0] as keyof HealthCheckValue] = issue.message;
@@ -461,53 +520,70 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       next.endpointId = "Select an endpoint belonging to this instance.";
     if (Object.keys(next).length) {
       setErrors(next);
-      setActiveTab("configuration");
+
       return;
     }
     savePending.current = true;
     setSaving(true);
     setError("");
     try {
-      const check = editing || pendingCheck.current
-        ? await updateHealthCheck({
-            id: props.check?.id ?? pendingCheck.current!.id,
-            enabled: value.enabled,
-            intervalSeconds: value.intervalSeconds,
-            timeoutSeconds: value.timeoutSeconds,
-            failuresBeforeUnhealthy: value.failuresBeforeUnhealthy,
-            successesBeforeHealthy: value.successesBeforeHealthy,
-            description: value.description,
-            ...(changedOptions
-              ? { metadata: configuration(), replaceConfiguration: true }
-              : {}),
-          })
-        : scope !== "Instance" && selectedService
-          ? await saveHealthPolicy(selectedService.name, {
-              instanceId: value.instanceId,
-              environmentId:
-                scope === "Environment"
-                  ? (deployment?.environmentId ?? "")
-                  : "",
-              endpointName: selectedEndpoint?.name ?? "",
-              type: value.type,
-              name: value.name.trim(),
+      const check =
+        editing || pendingCheck.current
+          ? await updateHealthCheck({
+              id: props.check?.id ?? pendingCheck.current!.id,
               enabled: value.enabled,
-              description: value.description,
               intervalSeconds: value.intervalSeconds,
               timeoutSeconds: value.timeoutSeconds,
               failuresBeforeUnhealthy: value.failuresBeforeUnhealthy,
               successesBeforeHealthy: value.successesBeforeHealthy,
-              metadata: configuration(),
+              description: value.description,
+              ...(changedOptions
+                ? { metadata: configuration(), replaceConfiguration: true }
+                : {}),
             })
-          : await createHealthCheck({
-              ...value,
-              name: value.name.trim(),
-              metadata: configuration(),
-            });
-      pendingCheck.current=check;
-      if(external || props.check?.metadata?.authenticationMode==="ExternalSecretProvider"&&authenticationMode==="None"){
-        try{await credentials.persist(check.id,authenticationMode,props.check?.metadata?.authenticationMode==="ExternalSecretProvider")}
-        catch(e){throw new Error("Check settings were saved. Credential configuration still needs review. "+(e instanceof Error?e.message:""))}
+          : scope !== "Instance" && selectedService
+            ? await saveHealthPolicy(selectedService.name, {
+                instanceId: value.instanceId,
+                environmentId:
+                  scope === "Environment"
+                    ? (deployment?.environmentId ?? "")
+                    : "",
+                endpointName: selectedEndpoint?.name ?? "",
+                type: value.type,
+                name: value.name.trim(),
+                enabled: value.enabled,
+                description: value.description,
+                intervalSeconds: value.intervalSeconds,
+                timeoutSeconds: value.timeoutSeconds,
+                failuresBeforeUnhealthy: value.failuresBeforeUnhealthy,
+                successesBeforeHealthy: value.successesBeforeHealthy,
+                metadata: configuration(),
+              })
+            : await createHealthCheck({
+                ...value,
+                name: value.name.trim(),
+                metadata: configuration(),
+              });
+      pendingCheck.current = check;
+      if (
+        external ||
+        (props.check?.metadata?.authenticationMode ===
+          "ExternalSecretProvider" &&
+          authenticationMode === "None")
+      ) {
+        try {
+          await credentials.persist(
+            check.id,
+            authenticationMode,
+            props.check?.metadata?.authenticationMode ===
+              "ExternalSecretProvider",
+          );
+        } catch (e) {
+          throw new Error(
+            "Check settings were saved. Credential configuration still needs review. " +
+              (e instanceof Error ? e.message : ""),
+          );
+        }
       }
       setSaved(true);
       try {
@@ -519,7 +595,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         );
       }
     } catch (e) {
-      setActiveTab("configuration");
       let message =
         e instanceof Error ? e.message : "Could not save health monitoring.";
       if (e instanceof APIError && e.code === "already_exists") {
@@ -538,7 +613,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         Cancel
       </DialogCancel>
       <Button
-        disabled={busy || !value.instanceId || transportDenied || needsReplacement}
+        disabled={
+          busy || !value.instanceId || transportDenied || needsReplacement
+        }
         loading={testing}
         onClick={() => void test()}
       >
@@ -640,6 +717,90 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         )}
       </section>
 
+      <section className="health-form-section" aria-label="Verification">
+        <h3>Verification</h3>
+        {compatibleObjectives.length > 0 && (
+          <>
+            <FormField
+              label="Verification objective"
+              error={errors.verificationObjective}
+            >
+              <Select
+                value={verificationObjective}
+                disabled={busy}
+                onChange={(event) =>
+                  setConfiguration("verificationObjective", event.target.value)
+                }
+              >
+                {allowLegacy && <option value="">Legacy behavior</option>}
+                {compatibleObjectives.map((objective) => (
+                  <option key={objective} value={objective}>
+                    {objective === "OperationalHealth" && authSupported
+                      ? "Authenticated / application verification"
+                      : objectiveLabels[objective]}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
+            {verificationObjective && (
+              <p className="health-form-description">
+                {objectiveDescriptions[verificationObjective]}
+              </p>
+            )}
+            <p className="health-form-description">
+              Alauda verifies service availability without storing service
+              credentials.
+            </p>
+            {verificationObjective === "OperationalHealth" &&
+              authenticationMode === "None" && (
+                <p className="health-form-description">
+                  Services requiring authentication may report an unknown
+                  operational health status. Applications can report
+                  authenticated health using their own credentials.
+                </p>
+              )}
+          </>
+        )}
+      </section>
+      {authSupported &&
+        verificationObjective === "OperationalHealth" &&
+        usesHttp && (
+          <FormField label="Authenticated operation">
+            <Select
+              value={options.credentialOperation || "HttpsBearer"}
+              disabled={busy}
+              onChange={(e) =>
+                setConfiguration("credentialOperation", e.target.value)
+              }
+            >
+              <option value="HttpsBearer">HTTPS GET · Bearer token</option>
+              <option value="HttpsBasic">
+                HTTPS GET · Basic authentication
+              </option>
+              <option value="HttpsApiKey">HTTPS GET · X-API-Key</option>
+            </Select>
+          </FormField>
+        )}
+      {authSupported && (
+        <>
+          <CredentialFields
+            mode={authenticationMode}
+            change={(s) => setConfiguration("authenticationMode", s)}
+            binding={credentials}
+            context={{
+              service: selectedService?.displayName,
+              environment: props.environments?.find(
+                (e) => e.id === (deployment?.environmentId || environment),
+              )?.name,
+            }}
+            operational={verificationObjective === "OperationalHealth"}
+            disabled={busy || !canAuthenticate}
+          />
+          {errors.authenticationMode && (
+            <p role="alert">{errors.authenticationMode}</p>
+          )}
+        </>
+      )}
       <section className="health-form-section" aria-label="Connection">
         <h3>Connection</h3>
         <FormField
@@ -675,37 +836,76 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </FormField>
         )}
         <FormField label="Execution source" error={errors.executionSource}>
-          {editing && sources.data && (sources.data.agents.length > 0 || needsReplacement) ? (
+          {editing &&
+          sources.data &&
+          (sources.data.agents.length > 0 || needsReplacement) ? (
             <>
               <Select
                 value={sourceChoice ?? assignedAgent?.id ?? ""}
                 disabled={busy || !sources.data.canAssign}
-                onChange={event => {
+                onChange={(event) => {
                   const selected = event.target.value;
-                  setSourceChoice(selected === (assignedAgent?.id ?? "") ? undefined : selected);
+                  setSourceChoice(
+                    selected === (assignedAgent?.id ?? "")
+                      ? undefined
+                      : selected,
+                  );
                 }}
               >
-                <option value="" disabled={needsReplacement}>{needsReplacement ? "Assign a replacement agent" : "Alauda Core"}</option>
-                {sources.data.agents.filter(a => !assignedAgent || a.id === assignedAgent.id).map(a =>
-                  <option key={a.id} value={a.id}>{a.name} / {a.readiness}</option>
-                )}
+                <option value="" disabled={needsReplacement}>
+                  {needsReplacement
+                    ? "Assign a replacement agent"
+                    : "Alauda Core"}
+                </option>
+                {sources.data.agents
+                  .filter((a) => !assignedAgent || a.id === assignedAgent.id)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} / {a.readiness}
+                    </option>
+                  ))}
               </Select>
-              {needsReplacement && <small role="status">The assigned agent was deleted. Execution stays unavailable until a replacement agent is assigned.</small>}
+              {needsReplacement && (
+                <small role="status">
+                  The assigned agent was deleted. Execution stays unavailable
+                  until a replacement agent is assigned.
+                </small>
+              )}
               {sourceChoice !== undefined && (
-                <Button type="button" disabled={busy || currentForm !== initialForm.current} onClick={applyExecutionSource}>
+                <Button
+                  type="button"
+                  disabled={busy || currentForm !== initialForm.current}
+                  onClick={applyExecutionSource}
+                >
                   Apply execution source
                 </Button>
               )}
             </>
-          ) : <Input value={sources.loading ? "Loading execution source" : sources.error ? "See saved assignment in Agents" : "Alauda Core"} readOnly />}
+          ) : (
+            <Input
+              value={
+                sources.loading
+                  ? "Loading execution source"
+                  : sources.error
+                    ? "See saved assignment in Agents"
+                    : "Alauda Core"
+              }
+              readOnly
+            />
+          )}
         </FormField>
-        {!tlsChoices && provider?.fields.some(({key}) => key === "tls") &&
+        {!tlsChoices && provider?.fields.some(({ key }) => key === "tls") && (
           <FormField label="Transport security">
-            <Select value={options.tls ?? "true"} disabled={busy} onChange={(event) => setConfiguration("tls", event.target.value)}>
+            <Select
+              value={options.tls ?? "true"}
+              disabled={busy}
+              onChange={(event) => setConfiguration("tls", event.target.value)}
+            >
               <option value="true">Verified TLS</option>
               <option value="false">Cleartext</option>
             </Select>
-          </FormField>}
+          </FormField>
+        )}
         {effectiveTarget && (
           <p className="health-form-description">
             Target:{" "}
@@ -778,56 +978,79 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </FormField>
         )}
       </section>
-      {transportApplies && (tlsChoices || !provider.fields.some(({ key }) => key === "tls")) && (
-        <section className="health-form-section health-transport-section" aria-label="Transport security">
-          <h3><ShieldCheck size={16} aria-hidden="true" /> Transport security</h3>
-          {tlsChoices ? (
-            <FormField label="TLS mode" error={transportError}>
-              <Select value={selectedMode} disabled={busy} onChange={(event) => setConfiguration("tlsMode", event.target.value)}>
-                {legacyPostgres && <option value="">Legacy PostgreSQL behavior</option>}
-                {tlsChoices.map((mode) => (
-                  <option key={mode} value={mode} disabled={!modePermitted(mode)}>
-                    {tlsLabels[mode]}{modePermitted(mode) ? "" : " (restricted)"}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-          ) : <p>{tlsLabels[actualMode]}</p>}
-          {(actualMode === "verify-ca" || actualMode === "verify-full") && (
-            <div className="health-transport-trust">
-              <span>Certificate authority</span>
-              <p className="health-form-description">The executor uses system trust or its deployment-configured CA.</p>
-              {actualMode === "verify-full" && effectiveHost &&
-                <p className="health-form-description">Server identity: {effectiveHost}</p>}
-            </div>
-          )}
-          <p className="health-form-description">
-            {actualMode === "disable" && <TriangleAlert size={16} aria-hidden="true" />}
-            {tlsDescriptions[actualMode]}
-          </p>
-          {authenticated && actualMode === "disable" && !transportDenied && (
-            <p className="health-form-description">Credentials may be exposed on this connection. An exact deployment grant and approved references are required.</p>
-          )}
-          <p className="health-form-description">Effective policy: {minimumTLSMode === "disable" ? "TLS optional" : tlsLabels[minimumTLSMode] + " minimum"}</p>
-          {!tlsChoices && transportError && <p role="alert">{transportError}</p>}
-        </section>
-      )}
-      <section className="health-form-section" aria-label="Verification"><h3>Verification</h3>
-        {compatibleObjectives.length > 0 && <>
-          <FormField label="Verification objective" error={errors.verificationObjective}>
-            <Select value={verificationObjective} disabled={busy}
-              onChange={(event) => setConfiguration("verificationObjective",event.target.value)}>
-              {allowLegacy && <option value="">Legacy behavior</option>}
-              {compatibleObjectives.map(objective => <option key={objective} value={objective}>{objectiveLabels[objective]}</option>)}
-            </Select>
-          </FormField>
-          {verificationObjective && <p className="health-form-description">{objectiveDescriptions[verificationObjective]}</p>}
-          <p className="health-form-description">Alauda verifies service availability without storing service credentials.</p>
-          {verificationObjective === "OperationalHealth" && authenticationMode==="None" &&
-            <p className="health-form-description">Services requiring authentication may report an unknown operational health status. Applications can report authenticated health using their own credentials.</p>}
-        </>}
-      </section>
-      {authSupported&&<><CredentialFields mode={authenticationMode} change={s=>setConfiguration("authenticationMode",s)} binding={credentials} operational={verificationObjective==="OperationalHealth"} disabled={busy||!canAuthenticate}/>{errors.authenticationMode&&<p role="alert">{errors.authenticationMode}</p>}</>}
+      {transportApplies &&
+        (tlsChoices || !provider.fields.some(({ key }) => key === "tls")) && (
+          <section
+            className="health-form-section health-transport-section"
+            aria-label="Transport security"
+          >
+            <h3>
+              <ShieldCheck size={16} aria-hidden="true" /> Transport security
+            </h3>
+            {tlsChoices ? (
+              <FormField label="TLS mode" error={transportError}>
+                <Select
+                  value={selectedMode}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setConfiguration("tlsMode", event.target.value)
+                  }
+                >
+                  {legacyPostgres && (
+                    <option value="">Legacy PostgreSQL behavior</option>
+                  )}
+                  {tlsChoices.map((mode) => (
+                    <option
+                      key={mode}
+                      value={mode}
+                      disabled={!modePermitted(mode)}
+                    >
+                      {tlsLabels[mode]}
+                      {modePermitted(mode) ? "" : " (restricted)"}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            ) : (
+              <p>{tlsLabels[actualMode]}</p>
+            )}
+            {(actualMode === "verify-ca" || actualMode === "verify-full") && (
+              <div className="health-transport-trust">
+                <span>Certificate authority</span>
+                <p className="health-form-description">
+                  The executor uses system trust or its deployment-configured
+                  CA.
+                </p>
+                {actualMode === "verify-full" && effectiveHost && (
+                  <p className="health-form-description">
+                    Server identity: {effectiveHost}
+                  </p>
+                )}
+              </div>
+            )}
+            <p className="health-form-description">
+              {actualMode === "disable" && (
+                <TriangleAlert size={16} aria-hidden="true" />
+              )}
+              {tlsDescriptions[actualMode]}
+            </p>
+            {authenticated && actualMode === "disable" && !transportDenied && (
+              <p className="health-form-description">
+                Credentials may be exposed on this connection. An exact
+                deployment grant and approved references are required.
+              </p>
+            )}
+            <p className="health-form-description">
+              Effective policy:{" "}
+              {minimumTLSMode === "disable"
+                ? "TLS optional"
+                : tlsLabels[minimumTLSMode] + " minimum"}
+            </p>
+            {!tlsChoices && transportError && (
+              <p role="alert">{transportError}</p>
+            )}
+          </section>
+        )}
       <section className="health-form-section" aria-label="Execution settings">
         <h3>Execution settings</h3>
         {(
@@ -873,7 +1096,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           </>
         )}
         {provider?.fields
-          .filter(({ key }) => !["path", "expectedStatus", "tls", "tlsMode"].includes(key))
+          .filter(
+            ({ key }) =>
+              !["path", "expectedStatus", "tls", "tlsMode"].includes(key),
+          )
           .map((field) => (
             <FormField
               key={field.key}
@@ -910,13 +1136,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               )}
             </FormField>
           ))}
-        <FormField label="Enabled">
-          <Switch
-            disabled={busy}
-            checked={value.enabled}
-            onCheckedChange={(enabled) => change({ enabled })}
-          />
-        </FormField>
         <FormField label="Impact" error={errors.impact}>
           <Select
             value={options.impact ?? "critical"}
@@ -928,8 +1147,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             <option value="informational">Informational</option>
           </Select>
         </FormField>
-        <HealthStatusVisibility checkId={props.check?.id} name={value.name}
-          locked={busy || currentForm !== initialForm.current || credentials.dirty} />
+        <HealthStatusVisibility
+          checkId={props.check?.id}
+          name={value.name}
+          locked={
+            busy || currentForm !== initialForm.current || credentials.dirty
+          }
+        />
         <details className="health-form-wide">
           <summary>Advanced settings</summary>
           <div className="health-advanced-fields">
@@ -1001,48 +1225,65 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   );
   return (
     <form className="health-check-editor" onSubmit={submit} noValidate>
-      {props.inDialog && compact ? (
-        <Tabs
-          className="health-editor-tabs"
-          value={activeTab}
-          onValueChange={setActiveTab}
-        >
-          <TabsList aria-label="Health check editor">
-            <TabsTrigger value="configuration">Configuration</TabsTrigger>
-            <TabsTrigger value="diagnostics">
-              Test diagnostics
-              {testing
-                ? " · Running"
-                : stale
-                  ? " · Stale"
-                  : testError
-                    ? " · Error"
-                    : preview
-                      ? ` · ${preview.result.diagnostics?.executionStatus ?? preview.result.status}`
-                      : ""}
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="configuration">
-            <ScrollArea className="health-form-scroll">
-              {configurationPanel}
-            </ScrollArea>
-          </TabsContent>
-          <TabsContent value="diagnostics">
-            <ScrollArea className="health-diagnostic-scroll">
-              {diagnostics}
-            </ScrollArea>
-          </TabsContent>
-        </Tabs>
-      ) : (
-        <ScrollArea className="health-editor-body">
-          <div className="health-editor-panels">
-            {configurationPanel}
-            <div className="health-diagnostic-scroll" data-idle={!preview && !testing}>{diagnostics}</div>
+      {props.inDialog && (
+        <DialogHeader className="entity-dialog-header">
+          <div className="entity-title">
+            <span className="entity-icon">
+              <ShieldCheck size={22} />
+            </span>
+            <div>
+              <DialogTitle>
+                {editing ? "Edit health check" : "Create health check"}
+              </DialogTitle>
+              <DialogDescription>
+                {selectedService?.displayName || selectedInstance?.name}{" "}
+                {value.name && " / " + value.name}
+              </DialogDescription>
+            </div>
           </div>
-        </ScrollArea>
+          <div className="entity-status">
+            <small>Check status</small>
+            <label>
+              <span data-enabled={value.enabled}>
+                {value.enabled ? "Enabled" : "Disabled"}
+              </span>
+              <Switch
+                aria-label="Enabled"
+                disabled={busy}
+                checked={value.enabled}
+                onCheckedChange={(enabled) => change({ enabled })}
+              />
+            </label>
+          </div>
+        </DialogHeader>
       )}
-      {!error && !testError && Object.keys(errors).length > 0 && <DialogFeedback title="Check the highlighted health check fields" focusInvalid />}
-      {!error && testError && <DialogFeedback title="Health check test failed" message={testError} />}
+      {!props.inDialog && (
+        <div className="entity-dialog-header">
+          <h2>{editing ? "Edit health check" : "Create health check"}</h2>
+          <FormField label="Enabled">
+            <Switch
+              checked={value.enabled}
+              disabled={busy}
+              onCheckedChange={(enabled) => change({ enabled })}
+            />
+          </FormField>
+        </div>
+      )}
+      <ScrollArea className="health-editor-body">
+        <div className="health-editor-panels">
+          {configurationPanel}
+          <div className="health-diagnostics">{diagnostics}</div>
+        </div>
+      </ScrollArea>
+      {!error && !testError && Object.keys(errors).length > 0 && (
+        <DialogFeedback
+          title="Check the highlighted health check fields"
+          focusInvalid
+        />
+      )}
+      {!error && testError && (
+        <DialogFeedback title="Health check test failed" message={testError} />
+      )}
       {error ? (
         <DialogFeedback
           message={error}

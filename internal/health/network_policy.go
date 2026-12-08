@@ -624,12 +624,15 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 		warnings = append(warnings, "The deployment port allowlist remains a mandatory limit.")
 	}
 	if e.runtimeManaged(s) {
-		warnings = append(warnings, "Managed network membership establishes eligibility only. Public hostname eligibility requires its separate enabled setting and an exact matching Allow rule.")
+		warnings = append(warnings, "Managed network eligibility and mandatory security protections apply.")
+		if s.Authorization.AllowPublicHostnames && candidate.Action == "Allow" && candidate.Enabled && candidate.DestinationType == "Hostname" && !strings.Contains(candidate.Destination, "*") && (candidate.ExpiresAt == nil || candidate.ExpiresAt.After(time.Now())) && candidate.Protocol != All && candidate.Source != All {
+			warnings = append(warnings, "This rule may authorize dynamically resolved public addresses. Mandatory protections and explicit denials remain enforced.")
+		}
 		if e.networkDeployment.CeilingEnabled {
-			warnings = append(warnings, "The external deployment ceiling remains mandatory.")
+			warnings = append(warnings, "External deployment restrictions remain enforced.")
 		}
 	} else if len(e.prefixes) > 0 {
-		warnings = append(warnings, "The deployment network allowlist remains a mandatory limit.")
+		warnings = append(warnings, "External deployment restrictions remain enforced.")
 	}
 	if protectedHost(candidate.Destination) {
 		warnings = append(warnings, "A protected system restriction denies this hostname.")

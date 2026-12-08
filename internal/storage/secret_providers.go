@@ -135,12 +135,18 @@ func (d *Database) SecretProvider(ctx context.Context, id string) (secrets.Provi
 func (d *Database) SecretEntry(ctx context.Context, id string) (secrets.Entry, error) {
 	var e secrets.Entry
 	var p, r string
-	err := d.QueryRow(ctx, "SELECT p.document,r.document FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id WHERE r.id=?", id).Scan(&p, &r)
+	var group sql.NullString
+	var active sql.NullInt64
+	err := d.QueryRow(ctx, "SELECT p.document,r.document,r.group_id,g.enabled FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id LEFT JOIN secret_groups g ON g.id=r.group_id WHERE r.id=?", id).Scan(&p, &r, &group, &active)
 	if err == nil {
 		err = decodeProvider(p, &e.Provider)
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(r), &e.Reference)
+	}
+	e.Reference.GroupID = group.String
+	if active.Valid && active.Int64 == 0 {
+		e.Reference.Enabled = false
 	}
 	e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
 	return e, err
@@ -170,29 +176,31 @@ func secretEnabled(v bool) int {
 	return 0
 }
 func (d *Database) CandidateSecretEntries(ctx context.Context, environment, service string) ([]secrets.Entry, error) {
-	rows, err := d.Query(ctx, "SELECT p.document,r.document FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id WHERE r.environment_id=? AND r.service_id=? AND r.enabled=? AND p.enabled=? ORDER BY r.name,r.id", environment, service, secretEnabled(true), secretEnabled(true))
+	rows, err := d.Query(ctx, "SELECT id FROM secret_references WHERE (environment_id=? AND service_id=?) OR group_id IS NOT NULL ORDER BY name,id", environment, service)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var entries []secrets.Entry
+	ids := []string{}
 	for rows.Next() {
-		var e secrets.Entry
-		var p, r string
-		if err = rows.Scan(&p, &r); err != nil {
-			return nil, err
-		}
-		if err = decodeProvider(p, &e.Provider); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal([]byte(r), &e.Reference); err != nil {
-			return nil, err
-		}
-		e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
-		entries = append(entries, e)
+		var id string
+		rows.Scan(&id)
+		ids = append(ids, id)
 	}
-	return entries, rows.Err()
+	rows.Close()
+	out := []secrets.Entry{}
+	for _, id := range ids {
+		e, err := d.SecretEntry(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		_, mapped := e.Provider.Mapping(environment)
+		if e.Reference.Enabled && e.Provider.Enabled && mapped && (e.Reference.Reusable || e.Reference.Destination.Environment == environment && e.Reference.Destination.Service == service) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
+
 func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, search, environment, status, provider string) ([]string, error) {
 	q := "SELECT id FROM secret_providers WHERE 1=1"
 	if refs {
@@ -370,7 +378,7 @@ func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor 
 	switch {
 	case remove:
 		action = "delete"
-		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?)", p.ID, prior, p.ID)
+		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?) AND NOT EXISTS (SELECT 1 FROM secret_groups WHERE provider_id=?)", p.ID, prior, p.ID, p.ID)
 	case create:
 		if seal == nil {
 			action = "create"
@@ -396,6 +404,12 @@ func validateProviderReferences(ctx context.Context, tx *Tx, p secrets.Provider)
 		}
 		if err != nil {
 			return err
+		}
+		if ref.Reusable {
+			if !secrets.ValidLocation(ref.Path, ref.Key) || !(p.Path == "/" || p.Path == ref.Path || strings.HasPrefix(ref.Path, p.Path+"/")) {
+				return ErrAdminConflict
+			}
+			continue
 		}
 		if !ref.Valid(p) {
 			return fmt.Errorf("%w: a secret reference uses this project, environment mapping or path. Review dependent references before changing the provider", ErrAdminConflict)
@@ -580,10 +594,14 @@ func (d *Database) SecretEvent(ctx context.Context, e secrets.Event) error {
 	}
 	defer tx.Rollback()
 	status := "success"
-	if e.Outcome != "Passed" && e.Outcome != "Attempted" && e.Outcome != "ProviderAuthenticationNotVerified" {
+	if e.Outcome != "Passed" && e.Outcome != "Attempted" && e.Outcome != "ProviderAuthenticationNotVerified" && e.Outcome != "Retrieved" {
 		status = "denied"
 	}
-	if err = adminAudit(ctx, tx, AdminActor{Name: e.Actor, CorrelationID: e.ExecutionID}, e.Action, "secret_access", e.Reference, "Authenticated monitoring.", status, nil, e); err != nil {
+	description := "Authenticated monitoring."
+	if e.Action == "secret.group.verify" {
+		description = "Secret reference retrieval verification."
+	}
+	if err = adminAudit(ctx, tx, AdminActor{Name: e.Actor, CorrelationID: e.ExecutionID}, e.Action, "secret_access", e.Reference, description, status, nil, e); err != nil {
 		return err
 	}
 	return tx.Commit()

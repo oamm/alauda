@@ -1,5 +1,16 @@
 # Alauda changelog
 
+## [0.13.0](docs/releases/v0.13.0.md) (2026-12-08)
+
+- Add runtime-configurable, private-source HTTP registry API compatibility alongside HTTPS, with atomic persistence, immediate per-request revocation, explicit route isolation and auditable administration.
+- Introduce reusable Secret groups and masked retrieval verification, with explicit destination-bound credential mappings for supported authenticated Core health checks.
+- Add status-page composition, representative check selection, custom presentation groups, ordering and explicit internal/public publication controls.
+- Correct runtime-managed network authorization so legacy bootstrap CIDRs do not act as an unintended second deployment ceiling.
+- Refine related administration layouts, persistent errors, responsive behavior and light/dark presentation.
+
+Back up the database, Core data and certificate/custody material before upgrading. Migration 044 preserves existing reference identities and consumption restrictions. Existing HTTPS ports and Agent configuration remain unchanged. HTTP compatibility is disabled by default; operators must explicitly provision its separate listener and authorize private clients.
+
+
 ## [0.12.0](docs/releases/v0.12.0.md) (2026-12-07)
 
 - Add opt-in runtime management of eligible networks and explicitly authorized public hostnames, preserving legacy deployment restrictions until an operator transitions.

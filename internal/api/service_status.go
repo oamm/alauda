@@ -27,6 +27,7 @@ type statusSummary struct {
 }
 
 type statusOverview struct {
+	EmptyReason string        `json:"emptyReason,omitempty"`
 	Title       string        `json:"title"`
 	Description string        `json:"description,omitempty"`
 	Days        int           `json:"days"`
@@ -131,6 +132,11 @@ func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
 		}
 		value := values[0]
 		switch key {
+		case "layout":
+			if value != "all" && value != "configured" {
+				return filter, false
+			}
+			filter.AllMonitored = value == "all"
 		case "days":
 			days, err := strconv.Atoi(value)
 			if err != nil || !storage.IsStatusRange(days) {
@@ -182,7 +188,7 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 			return
 		}
 		now := time.Now().UTC()
-		rows, limited, err := db.ServiceStatus(ctx, storage.StatusFilter{Public: true, Days: settings.Days, GroupPublic: settings.GroupByCategory}, now)
+		rows, limited, err := db.ComposedStatus(ctx, settings, storage.StatusFilter{Public: true, Days: settings.Days, GroupPublic: settings.GroupByCategory}, now)
 		if err != nil {
 			failure(w)
 			return
@@ -234,14 +240,39 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
-		rows, limited, err := db.ServiceStatus(ctx, filter, now)
+		settings, err := db.PublicStatusSettings(ctx)
+		if err != nil {
+			failure(w)
+			return
+		}
+		var rows []storage.InternalStatusItem
+		var limited bool
+		if filter.AllMonitored || len(settings.Groups) == 0 && r.URL.Query().Get("layout") != "configured" {
+			filter.AllMonitored = true
+			rows, limited, err = db.ServiceStatus(ctx, filter, now)
+		} else {
+			rows, limited, err = db.ComposedStatus(ctx, settings, filter, now)
+		}
 		if err != nil {
 			failure(w)
 			return
 		}
 		summary, overall := evaluateStatus(rows, limited)
+		emptyReason := ""
+		if len(rows) == 0 {
+			switch {
+			case r.URL.Query().Get("layout") == "configured" && len(settings.Groups) == 0:
+				emptyReason = "NoConfiguredComponents"
+			case filter.Search != "" || filter.Category != "" || filter.Environment != "":
+				emptyReason = "NoMatchingComponents"
+			case filter.AllMonitored:
+				emptyReason = "NoMonitoredServices"
+			default:
+				emptyReason = "NoMatchingComponents"
+			}
+		}
 		writeJSON(w, 200, internalStatusDTO{statusOverview: statusOverview{
-			Title: "Service Status", Days: filter.Days, Summary: summary, Overall: overall,
+			EmptyReason: emptyReason, Title: "Service Status", Days: filter.Days, Summary: summary, Overall: overall,
 			UpdatedAt: now.Truncate(time.Second), Limited: limited}, Items: rows})
 	})
 	admin := func(w http.ResponseWriter, r *http.Request) bool {
@@ -253,6 +284,48 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		}
 		return true
 	}
+	secureMux.HandleFunc("GET "+statusSettingsPath+"/catalog", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(w, r) {
+			return
+		}
+		items, err := db.StatusCatalog(r.Context())
+		if !adminError(w, err) {
+			writeJSON(w, 200, map[string]any{"items": items})
+		}
+	})
+	secureMux.HandleFunc("POST "+statusSettingsPath+"/preview", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Settings storage.PublicStatusSettings `json:"settings"`
+			Public   bool                         `json:"public"`
+		}
+		if !admin(w, r) || !adminCollectionDecode(w, r, &input) {
+			return
+		}
+		if !storage.IsStatusRange(input.Settings.Days) {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
+		if adminError(w, db.ValidateStatusComposition(r.Context(), input.Settings)) {
+			return
+		}
+		now := time.Now().UTC()
+		rows, limited, err := db.ComposedStatus(r.Context(), input.Settings, storage.StatusFilter{Public: input.Public, Days: input.Settings.Days}, now)
+		if adminError(w, err) {
+			return
+		}
+		overview := statusOverview{Title: input.Settings.Title, Description: input.Settings.Description, Days: input.Settings.Days, UpdatedAt: now, Limited: limited}
+		overview.Summary, overview.Overall = evaluateStatus(rows, limited)
+		w.Header().Set("Cache-Control", "no-store")
+		if input.Public {
+			out := publicStatusDTO{statusOverview: overview, Items: []publicStatusItem{}}
+			for _, row := range rows {
+				out.Items = append(out.Items, publicStatusProjection(row.StatusItem))
+			}
+			writeJSON(w, 200, out)
+		} else {
+			writeJSON(w, 200, internalStatusDTO{statusOverview: overview, Items: rows})
+		}
+	})
 	secureMux.HandleFunc("GET "+statusSettingsPath+"/preview", func(w http.ResponseWriter, r *http.Request) {
 		if admin(w, r) {
 			projection(w, r, true)
@@ -269,7 +342,7 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 	})
 	secureMux.HandleFunc("PUT "+statusSettingsPath, func(w http.ResponseWriter, r *http.Request) {
 		var settings storage.PublicStatusSettings
-		if !admin(w, r) || !adminDecode(w, r, &settings) {
+		if !admin(w, r) || !adminCollectionDecode(w, r, &settings) {
 			return
 		}
 		settings, err := db.SetPublicStatusSettings(r.Context(), adminActor(r), settings)

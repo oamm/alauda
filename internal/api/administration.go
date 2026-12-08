@@ -170,6 +170,12 @@ func adminDecode(w http.ResponseWriter, r *http.Request, out any) bool {
 	return decodePublic(w, r, out)
 }
 
+// Complete revisioned collections need a larger, still bounded request budget.
+func adminCollectionDecode(w http.ResponseWriter, r *http.Request, out any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
+	return decodePublic(w, r, out)
+}
+
 func networkStatus(rule health.NetworkRule, now time.Time) string {
 	if !rule.Enabled {
 		return "Disabled"

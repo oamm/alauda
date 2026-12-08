@@ -2,6 +2,8 @@
 param(
     [string]$Address = "127.0.0.1",
     [int]$Port = 9700,
+    [ValidateRange(0, 65535)]
+    [int]$HttpPort = 9701,
     [string]$StoragePath,
     [Alias("Database")]
     [string]$DatabaseProvider = $(if ($env:ALAUDA_STORAGE_PROVIDER) { $env:ALAUDA_STORAGE_PROVIDER } else { "sqlite" }),
@@ -288,6 +290,7 @@ if ($ResetDevPassword -and $bootstrapCredentialAlreadyExists) {
 $launchEnvironment = $transportEnvironment + @{
     REGISTRY_ADDRESS = $bindHost
     REGISTRY_PORT = "$Port"
+    REGISTRY_HTTP_PORT = "$HttpPort"
     REGISTRY_STORAGE_PATH = $StoragePath
     REGISTRY_DEV_MODE = "true"
     REGISTRY_AUTH_ENABLED = "true"

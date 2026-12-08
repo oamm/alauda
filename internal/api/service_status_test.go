@@ -76,6 +76,11 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings.GroupByCategory = true
+	settings.Environments = []storage.StatusPublishedEnvironment{{ID: f.environmentID}}
+	settings.Groups = []storage.StatusPresentationGroup{{ID: "fixture-group", Name: "Approved group", Components: []storage.StatusComponent{
+		{ID: "public-component", ServiceID: f.serviceID, EnvironmentID: f.environmentID, Name: "Public component", CheckIDs: []string{publicID}, Visibility: "public"},
+	}}}
+
 	code(f.request("PUT", statusSettingsPath, payload(settings)), 200)
 	w := f.request("GET", statusSettingsPath+"/preview", "")
 	code(w, 200)
@@ -111,9 +116,9 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 			t.Fatalf("unexpected public data: %s", forbidden)
 		}
 	}
-	w = f.request("GET", internalStatusPath+"?days=30&environmentId="+f.environmentID, "")
+	w = f.request("GET", internalStatusPath+"?layout=all&days=30&environmentId="+f.environmentID, "")
 	code(w, 200)
-	if !strings.Contains(w.Body.String(), internalID) || strings.Contains(w.Body.String(), hiddenID) {
+	if !strings.Contains(w.Body.String(), internalID) || !strings.Contains(w.Body.String(), hiddenID) {
 		t.Fatal("incorrect internal projection")
 	}
 	code(f.request("GET", internalStatusPath+"?days=3650", ""), 400)

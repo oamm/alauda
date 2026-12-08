@@ -230,3 +230,7 @@
     cursor: pointer;
   }
 }
+
+.public-status-frame{width:min(100%,1100px);padding-inline:24px}
+.public-service-status .service-status-history>button{height:26px;min-height:26px}
+@media(max-width:600px){.public-status-frame{padding-inline:16px}}

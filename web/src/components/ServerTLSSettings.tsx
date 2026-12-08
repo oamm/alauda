@@ -40,6 +40,7 @@ import {
   Textarea,
 } from "./ui";
 import "./server-tls-settings.css";
+import { HTTPAPISettings } from "./HTTPAPISettings";
 
 const url = "/api/v1/settings/tls";
 
@@ -326,7 +327,8 @@ export function ServerTLSSettings() {
           </div>
         ))}
       </dl>
-      <div className="tls-settings-columns">
+      <HTTPAPISettings key={revision} />
+ <div className="tls-settings-columns">
         <Card className="tls-settings-panel">
           <h2 ref={configuration} tabIndex={-1}>
             Transport configuration

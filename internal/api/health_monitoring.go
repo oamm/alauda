@@ -146,6 +146,16 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			b.CheckID = t.Check.Id
 			b.Configuration = health.CredentialFingerprint(t)
 			b.Revision = "preview"
+			entry, entryErr := db.SecretEntry(r.Context(), b.CredentialID)
+			if entryErr == nil && entry.Reference.Reusable {
+				principal, _ := auth.PrincipalFromContext(r.Context())
+				if principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation || len(principal.EnvironmentIDs) > 0 || !auth.HasScope(principal.Scopes, auth.ScopeAdmin) {
+					adminError(w, storage.ErrAdminPermission)
+					return
+				}
+				b.GroupID = entry.Reference.GroupID
+				b.Destination, _ = executor.CredentialDestinationForGroup(t)
+			}
 			t.DraftBinding = b
 		}
 		if !canRunCheck(r.Context(), t.Check) {

@@ -147,6 +147,13 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	}
 	if p.ID == "redis" || p.ID == "postgres" || p.ID == "https" || p.ID == "http" {
 		allowed["authenticationMode"] = Field{Options: []string{"None", "ExternalSecretProvider"}}
+		operations := []string{"HttpsBearer", "HttpsBasic", "HttpsApiKey"}
+		if p.ID == "redis" {
+			operations = []string{"RedisPing"}
+		} else if p.ID == "postgres" {
+			operations = []string{"PostgresSelectOne"}
+		}
+		allowed["credentialOperation"] = Field{Options: operations}
 	}
 	for _, f := range p.Fields {
 		allowed[f.Key] = f
@@ -228,7 +235,7 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 // Stored legacy checks can contain fields from other providers and internal
 // inheritance metadata. Validate the settings used by the current provider.
 func effectiveConfiguration(p provider, data map[string]string) map[string]string {
-	keys := []string{ObjectiveKey, "impact", "latencyWarningMs", "jitterSeconds", "policyVersion", "authenticationMode"}
+	keys := []string{ObjectiveKey, "impact", "latencyWarningMs", "jitterSeconds", "policyVersion", "authenticationMode", "credentialOperation"}
 	if p.ID != "dns" {
 		keys = append(keys, "portOverride")
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -22,13 +23,23 @@ type StatusVisibility struct {
 	NeedsReview    bool   `json:"needsReview,omitempty"`
 }
 
+type StatusCheckApproval struct {
+	ID            string `json:"id"`
+	Revision      int64  `json:"revision"`
+	CheckRevision string `json:"checkRevision"`
+	DisplayName   string `json:"displayName"`
+}
 type PublicStatusSettings struct {
-	Enabled         bool   `json:"enabled"`
-	Title           string `json:"title"`
-	Description     string `json:"description"`
-	Days            int    `json:"days"`
-	GroupByCategory bool   `json:"groupByCategory"`
-	Revision        int64  `json:"revision"`
+	CheckApprovals  []StatusCheckApproval        `json:"checkApprovals,omitempty"`
+	MigrationNotice string                       `json:"migrationNotice,omitempty"`
+	Groups          []StatusPresentationGroup    `json:"groups"`
+	Environments    []StatusPublishedEnvironment `json:"publishedEnvironments"`
+	Enabled         bool                         `json:"enabled"`
+	Title           string                       `json:"title"`
+	Description     string                       `json:"description"`
+	Days            int                          `json:"days"`
+	GroupByCategory bool                         `json:"groupByCategory"`
+	Revision        int64                        `json:"revision"`
 }
 
 const publicStatusSetting = "public-service-status"
@@ -58,6 +69,26 @@ func (d *Database) StatusVisibility(ctx context.Context, id string) (StatusVisib
 }
 
 func (d *Database) SetStatusVisibility(ctx context.Context, actor AdminActor, id string, value StatusVisibility) (StatusVisibility, error) {
+	tx, err := d.BeginTx(ctx)
+	if err != nil {
+		return value, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE application_settings SET revision=revision WHERE setting_key=?", publicStatusSetting); err != nil {
+		return value, err
+	}
+	value, err = writeStatusVisibility(ctx, tx, actor, id, value)
+	if err != nil {
+		return value, err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE application_settings SET revision=revision+1 WHERE setting_key=?", publicStatusSetting); err != nil {
+		return value, err
+	}
+	return value, tx.Commit()
+}
+
+// Shared by direct check approval and atomic composition publication.
+func writeStatusVisibility(ctx context.Context, tx *Tx, actor AdminActor, id string, value StatusVisibility) (StatusVisibility, error) {
 	value.DisplayName = strings.TrimSpace(value.DisplayName)
 	value.Description = strings.TrimSpace(value.Description)
 	value.PublicCategory = strings.TrimSpace(value.PublicCategory)
@@ -66,11 +97,6 @@ func (d *Database) SetStatusVisibility(ctx context.Context, actor AdminActor, id
 		!statusText(value.DisplayName, 100) || !statusText(value.Description, 240) || !statusText(value.PublicCategory, 80) {
 		return value, ErrAdminInvalid
 	}
-	tx, err := d.BeginTx(ctx)
-	if err != nil {
-		return value, err
-	}
-	defer tx.Rollback()
 	before, err := readStatusVisibility(ctx, tx.QueryRowContext, id)
 	if err != nil {
 		return value, err
@@ -101,7 +127,7 @@ func (d *Database) SetStatusVisibility(ctx context.Context, actor AdminActor, id
 		"Status visibility changed", "success", before, value); err != nil {
 		return value, err
 	}
-	return value, tx.Commit()
+	return value, nil
 }
 
 func readPublicStatusSettings(ctx context.Context, db statusRowReader) (PublicStatusSettings, error) {
@@ -113,11 +139,37 @@ func readPublicStatusSettings(ctx context.Context, db statusRowReader) (PublicSt
 	}
 	err := json.Unmarshal([]byte(raw), &settings)
 	settings.Revision = revision
+	settings.CheckApprovals = nil
 	return settings, err
 }
 
 func (d *Database) PublicStatusSettings(ctx context.Context) (PublicStatusSettings, error) {
-	return readPublicStatusSettings(ctx, d.QueryRow)
+	for attempt := 0; attempt < 3; attempt++ {
+		settings, err := readPublicStatusSettings(ctx, d.QueryRow)
+		if err != nil || settings.Groups != nil {
+			return settings, err
+		}
+		if err = d.importLegacyStatusComposition(ctx, &settings); err != nil {
+			return settings, err
+		}
+		document, err := json.Marshal(settings)
+		if err != nil {
+			return settings, err
+		}
+		result, err := d.Exec(ctx, "UPDATE application_settings SET document=?,revision=revision+1 WHERE setting_key=? AND revision=?", string(document), publicStatusSetting, settings.Revision)
+		if err != nil {
+			return settings, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return settings, err
+		}
+		if n == 1 {
+			settings.Revision++
+			return settings, nil
+		}
+	}
+	return PublicStatusSettings{}, ErrAdminConflict
 }
 
 func (d *Database) SetPublicStatusSettings(ctx context.Context, actor AdminActor, settings PublicStatusSettings) (PublicStatusSettings, error) {
@@ -126,11 +178,29 @@ func (d *Database) SetPublicStatusSettings(ctx context.Context, actor AdminActor
 	if settings.Title == "" || !statusText(settings.Title, 100) || !statusText(settings.Description, 240) || !IsStatusRange(settings.Days) {
 		return settings, ErrAdminInvalid
 	}
+	// Disabling public access must remain possible after a check approval is revoked.
+	// This exception cannot add or alter any composition or publication approval.
+	disablingUnchanged := false
+	if !settings.Enabled && len(settings.CheckApprovals) == 0 {
+		current, e := d.PublicStatusSettings(ctx)
+		if e != nil {
+			return settings, e
+		}
+		disablingUnchanged = reflect.DeepEqual(current.Groups, settings.Groups) && reflect.DeepEqual(current.Environments, settings.Environments)
+	}
+	if !disablingUnchanged {
+		if err := d.ValidateStatusComposition(ctx, settings); err != nil {
+			return settings, err
+		}
+	}
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return settings, err
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE application_settings SET revision=revision WHERE setting_key=?", publicStatusSetting); err != nil {
+		return settings, err
+	}
 	before, err := readPublicStatusSettings(ctx, tx.QueryRowContext)
 	if err != nil {
 		return settings, err
@@ -138,6 +208,25 @@ func (d *Database) SetPublicStatusSettings(ctx context.Context, actor AdminActor
 	if before.Revision != settings.Revision {
 		return settings, ErrAdminConflict
 	}
+	if settings.Groups == nil {
+		settings.Groups = before.Groups
+		settings.Environments = before.Environments
+	}
+	for _, approval := range settings.CheckApprovals {
+		current, e := readStatusVisibility(ctx, tx.QueryRowContext, approval.ID)
+		if e != nil {
+			return settings, e
+		}
+		if current.Revision != approval.Revision || current.CheckRevision != approval.CheckRevision {
+			return settings, ErrAdminConflict
+		}
+		current.Visibility = "public"
+		current.DisplayName = approval.DisplayName
+		if _, e = writeStatusVisibility(ctx, tx, actor, approval.ID, current); e != nil {
+			return settings, e
+		}
+	}
+	settings.CheckApprovals = nil
 	document, err := json.Marshal(settings)
 	if err != nil {
 		return settings, err

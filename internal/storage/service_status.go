@@ -17,12 +17,14 @@ const (
 )
 
 type StatusFilter struct {
-	Public      bool
-	Days        int
-	GroupPublic bool
-	Environment string
-	Category    string
-	Search      string
+	AllMonitored bool
+	CheckIDs     []string
+	Public       bool
+	Days         int
+	GroupPublic  bool
+	Environment  string
+	Category     string
+	Search       string
 }
 
 // StatusDay contains counts of conclusive and inconclusive evidence, never raw
@@ -49,6 +51,7 @@ type StatusItem struct {
 
 type InternalStatusItem struct {
 	StatusItem
+	ComponentID   string `json:"componentId,omitempty"`
 	CheckID       string `json:"checkId"`
 	ServiceID     string `json:"serviceId"`
 	EnvironmentID string `json:"environmentId"`
@@ -73,6 +76,9 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	name := "COALESCE(NULLIF(hc.status_name,''),hc.name)"
 	category := "COALESCE(c.name,'')"
 	scope := "hc.status_visibility IN ('internal','public')"
+	if filter.AllMonitored && !filter.Public {
+		scope = "1=1"
+	}
 	cutoff := "1=1"
 	if filter.Public {
 		name = "hc.status_name"
@@ -116,6 +122,15 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 			search := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filter.Search)
 			selected += " AND LOWER(" + name + ") LIKE LOWER(?) ESCAPE '!'"
 			args = append(args, "%"+search+"%")
+		}
+	}
+	if len(filter.CheckIDs) > 0 {
+		if len(filter.CheckIDs) > 250 {
+			return nil, false, ErrAdminInvalid
+		}
+		selected += " AND hc.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(filter.CheckIDs)), ",") + ")"
+		for _, id := range filter.CheckIDs {
+			args = append(args, id)
 		}
 	}
 	selected += " ORDER BY category, name, hc.id LIMIT ?"

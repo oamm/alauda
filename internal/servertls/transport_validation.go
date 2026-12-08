@@ -126,7 +126,7 @@ func (m *Manager) inspectSettings(r *TransportValidation, p TransportSettings, o
 		p.PublicBaseURL = parsed.PublicBaseURL()
 	}
 	if p.Mode == External {
-		proxies, err := parseTrustedProxies(p.TrustedProxies)
+		proxies, err := ParseTrustedProxies(p.TrustedProxies)
 		detail := strconv.Itoa(len(p.TrustedProxies)) + " entries"
 		explanation := "External termination requires one to 64 specific reverse proxy addresses or networks."
 		if err != nil && len(p.TrustedProxies) > 0 && len(p.TrustedProxies) <= 64 {

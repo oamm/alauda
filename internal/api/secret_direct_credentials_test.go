@@ -198,8 +198,8 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 		RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
 		return executor
 	}
-	if restart().SupportsCredentials() {
-		t.Fatal("production Core enabled authenticated health execution")
+	if !restart().SupportsCredentials() {
+		t.Fatal("production Core did not advertise explicitly bound group execution")
 	}
 	request := func(method, path, token string, value, out any, want int) {
 		t.Helper()

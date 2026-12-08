@@ -759,11 +759,11 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                     ]
                   : []),
                 {
-                  label: "View references",
+                  label: "View groups",
                   onSelect: () => {
                     navigateAdministration(
                       "settings",
-                      "secret-references",
+                      "secret-groups",
                       new URLSearchParams({ provider: item.id }).toString(),
                     );
                   },
@@ -1158,7 +1158,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                       ·{" "}
                       <a
                         href={
-                          "/settings/secret-references?provider=" +
+                          "/settings/secret-groups?provider=" +
                           encodeURIComponent(removal.id)
                         }
                         target="_blank"

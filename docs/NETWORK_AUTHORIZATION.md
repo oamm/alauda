@@ -174,3 +174,27 @@ Production provider registration and authentication testing remain separate from
 individual secret resolution. This network consolidation does not enable the
 development-only production secret-consumption gate or create an Infisical
 permission, credential or secret-management feature.
+
+
+## Verify an explicit production transition
+
+Installing a runtime-capable version alone intentionally preserves legacy mode.
+Before diagnosing a hostname rule, read the effective management mode, public
+hostname setting, external ceiling and revision from the existing configuration
+endpoint using a global administrator credential. A deployment-managed
+`DeploymentNetworkDenied` is an actual legacy boundary rejection.
+
+The one-time declaration above must include the explicit disabled ceiling when
+retaining legacy bootstrap CIDRs. Restart Core once to load that declaration,
+then save public hostname authorization with the complete imported network list,
+the current revision and expansion confirmation. Subsequent runtime saves do
+not require a restart. Verify the imported network identifiers and enabled
+state, original hostname rule identifier, Default deny, and the next revision.
+Restart again when validating persistence; bootstrap must not overwrite the
+saved configuration or recreate removed entries.
+
+Validate transport separately from provider credentials. A credential-free GET
+through the protected provider client can establish DNS, policy, TCP and TLS
+success, but cannot establish Infisical authentication, project permissions or
+remote environment access. Preserve historical blocked records when comparing
+new attempts with pre-migration failures.

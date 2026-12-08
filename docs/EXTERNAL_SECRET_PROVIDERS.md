@@ -2,6 +2,9 @@
 
 Core admite tres fuentes complementarias de evidencia. Los checks existentes siguen usando su configuración credentialless. Un check de instancia con objetivo `OperationalHealth` puede utilizar referencias externas aprobadas. Los reportes de aplicaciones mantienen su identidad, caducidad y observaciones independientes.
 
+## Grupos reutilizables y consumo autorizado
+El flujo recomendado es **Secret providers → Secret groups → Health check**. El grupo contiene alias y ubicaciones; el binding del check autoriza el consumidor, entorno, operación, destino y TLS exactos. La prueba de secretos es independiente del consumidor y devuelve únicamente una máscara generada por el servidor. Los perfiles y referencias heredados mantienen sus límites existentes; los pasos de desarrollo siguientes describen esa compatibilidad. Consulte [modelo, migración y garantías](SECRET_GROUPS_STATUS_COMPOSITION.md).
+
 ## Configurar Infisical desde Settings
 
 Alauda inicia con SQLite o PostgreSQL sin configurar Infisical. Abra **Settings → Secret providers → Add provider** y mantenga **Configure credentials**. El alta o reemplazo no requiere un perfil, variables de Infisical, cambios a YAML ni reiniciar Core. La regla de red y el alcance se aplican en caliente.
@@ -23,7 +26,7 @@ El límite de carpeta anterior sigue vigente aunque el formulario ya no lo edite
 
 ### 1. Requisitos de seguridad
 
-La resolución requiere un Core aislado para pruebas con `server.devMode: true`, `auth.enabled: true` y `secretProviders.enableDevelopmentResolution: true`. Es el mismo requisito para un contenedor y para cualquier otro despliegue. Core en producción puede guardar y verificar la autenticación de una conexión registrada desde Settings. La lectura de secretos y el uso de esas credenciales en checks permanecen deshabilitados en producción.
+La resolución requiere un Core aislado para pruebas con `server.devMode: true`, `auth.enabled: true` y `secretProviders.enableDevelopmentResolution: true`. Es el mismo requisito para un contenedor y para cualquier otro despliegue. Core en producción puede guardar y verificar la autenticación de una conexión registrada desde Settings. Las referencias antiguas conservan su restricción de desarrollo. Los grupos reutilizables con proveedores administrados por la aplicación permiten verificación y checks autenticados en Core con TLS nativo, custodia válida y un binding autorizado explícitamente por un administrador global.
 
 - Cree una Machine Identity dedicada a la monitorización. **Universal Auth** usa el Client ID y el Client Secret. **Token Auth** usa un access token emitido para esa identidad. Conceda lectura de los secretos concretos en el proyecto, entorno y rutas necesarios. [Universal Auth de Infisical](https://infisical.com/docs/documentation/platform/identities/universal-auth) · [Token Auth de Infisical](https://infisical.com/docs/documentation/platform/identities/token-auth)
 - Configure el origen HTTPS exacto de Infisical Cloud o de su instalación self-hosted, con el puerto si corresponde. Use un origen sin credenciales, ruta, query ni barra final. Core valida la identidad y la cadena del certificado y rechaza redirecciones. Para una CA privada de Infisical, incorpórela al almacén de confianza del proceso Core. `health.tlsRootCAFile` configura los checks del servicio monitorizado.

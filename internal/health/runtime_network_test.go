@@ -103,7 +103,7 @@ func TestRuntimeNetworkAuthorizationLayers(t *testing.T) {
 			if tc.ceiling && !tc.emptyCeiling {
 				d.CeilingNetworks = []string{"192.168.0.109/32"}
 			}
-			e := NewPolicyExecutor(TargetPolicy{NetworkSecurity: d, Provider: &runtimePolicyFixture{snapshot: s}})
+			e := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.109/32"}, NetworkSecurity: d, Provider: &runtimePolicyFixture{snapshot: s}})
 			trace := newPolicyTrace()
 			got := e.evaluateConnection(scope, netip.MustParseAddr(tc.ip), s, time.Now(), trace)
 			got.Trace = trace
@@ -177,5 +177,30 @@ func TestInvalidExternalDeclarationAndCanonicalFence(t *testing.T) {
 	b := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: true, CeilingNetworks: []string{"192.168.0.0/24"}}})
 	if a.DeploymentFingerprint() != b.DeploymentFingerprint() {
 		t.Fatal("semantically identical ceilings have different deployment fences")
+	}
+}
+
+func TestPreviewUsesEffectiveRuntimeBoundary(t *testing.T) {
+	rule := NetworkRule{ID: "infisical", Name: "Infisical", Action: "Allow", DestinationType: "Hostname", Destination: "us.infisical.com", Ports: "443", Protocol: "secret-provider-https", EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true}
+	for _, enabled := range []bool{false, true} {
+		a := &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{}, AllowPublicHostnames: enabled}
+		snapshot := PolicySnapshot{Version: "8", DefaultAction: "Deny", Authorization: a, Rules: []NetworkRule{rule}}
+		e := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.109/32"}, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingDeclared: true}, Provider: &runtimePolicyFixture{snapshot: snapshot}})
+		warnings, err := e.PreviewNetworkRule(context.Background(), rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, w := range warnings {
+			if w == "External deployment restrictions remain enforced." {
+				t.Fatal("legacy bootstrap misreported as ceiling")
+			}
+			if w == "This rule may authorize dynamically resolved public addresses. Mandatory protections and explicit denials remain enforced." {
+				found = true
+			}
+		}
+		if found != enabled {
+			t.Fatalf("hostname preview mismatch: %v", warnings)
+		}
 	}
 }

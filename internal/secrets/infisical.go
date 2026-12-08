@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -267,7 +268,21 @@ func (i *Infisical) Resolve(ctx context.Context, e Entry, profile Profile) (valu
 	if err := e.Authorize(profile, e.Reference.Destination); err != nil {
 		return nil, err
 	}
-	r := e.Reference
+	return i.Retrieve(ctx, e.Provider, e.Reference, profile, e.Reference.Destination.Environment)
+}
+
+// Retrieve performs an administrator-authorized location verification. Callers
+// must authorize the verification operation; this does not authorize consumption.
+func (i *Infisical) Retrieve(ctx context.Context, p Provider, r Reference, profile Profile, environment string) ([]byte, error) {
+	if !p.Enabled || !r.Enabled {
+		return nil, Code("SecretReferenceDisabled")
+	}
+	if !p.Valid(profile) || r.ProviderID != p.ID || !ValidLocation(r.Path, r.Key) || !profile.AllowsPath(r.Path) || !(p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/")) {
+		return nil, Code("SecretAccessDenied")
+	}
+	e := Entry{Provider: p, Reference: r}
+	e.Reference.Destination.Environment = environment
+	r = e.Reference
 	remote, mapped := e.Provider.Mapping(r.Destination.Environment)
 	if !mapped {
 		return nil, Code("SecretBindingDenied")

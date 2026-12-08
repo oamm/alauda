@@ -179,7 +179,7 @@ it("requires a public name and saves publication independently of check executio
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("previews the saved page and preserves settings when disabling public access", async () => {
+it("previews unsaved composition through the authenticated sanitized endpoint and saves atomically", async () => {
   const configured = {
     enabled: true,
     title: snapshot.title,
@@ -187,93 +187,58 @@ it("previews the saved page and preserves settings when disabling public access"
     days: 7,
     groupByCategory: true,
     revision: 3,
+    groups: [],
+    publishedEnvironments: [],
   };
   authenticatedRead.mockImplementation(async (path, request) => {
-    if (path.endsWith("/preview")) return snapshot;
+    if (path.endsWith("/catalog")) return { items: [] };
+    if (path.endsWith("/preview")) return { ...snapshot, title: "Draft title" };
     if (request?.method === "PUT")
       return { ...JSON.parse(String(request.body)), revision: 4 };
     return configured;
   });
-  const copy = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copy } });
   render(
     <StatusAdministration.Provider value={true}>
       <PublicStatusSettings />
     </StatusAdministration.Provider>,
   );
-
-  const access = await screen.findByRole("region", { name: "Public access" });
-  const publicURL = new URL("/status", window.location.origin).href;
-  expect(
-    within(access).getByRole("textbox", { name: "Public status URL" }),
-  ).toHaveValue(publicURL);
-  expect(
-    within(access).getByRole("link", { name: "Open public page" }),
-  ).toHaveAttribute("href", publicURL);
-  fireEvent.click(within(access).getByRole("button", { name: "Copy link" }));
-  await screen.findByText("Public status link copied.");
-  expect(copy).toHaveBeenCalledWith(publicURL);
-
-  const appearance = screen.getByRole("region", { name: "Page appearance" });
-  const title = within(appearance).getByRole("textbox", {
+  const title = await screen.findByRole("textbox", {
     name: "Public page title",
   });
-  const description = within(appearance).getByRole("textbox", {
-    name: "Public page description",
-  });
-  expect(description.tagName).toBe("TEXTAREA");
-  expect(
-    screen.getByRole("region", { name: "History & organization" }),
-  ).toBeVisible();
   expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   fireEvent.change(title, { target: { value: "Draft title" } });
-  fireEvent.click(screen.getByRole("button", { name: "Preview saved page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Public preview" }));
   const dialog = await screen.findByRole("dialog", {
-    name: "Public status preview",
+    name: "Public preview · Draft",
   });
   expect(
-    await within(dialog).findByRole("heading", { name: snapshot.title }),
+    await within(dialog).findByRole("heading", { name: "Draft title" }),
   ).toBeVisible();
-  expect(
-    within(dialog).queryByRole("heading", { name: "Draft title" }),
-  ).not.toBeInTheDocument();
+  expect(authenticatedRead).toHaveBeenCalledWith(
+    "/api/v1/settings/service-status/preview",
+    expect.objectContaining({
+      method: "POST",
+      body: expect.stringContaining('"title":"Draft title"'),
+    }),
+  );
+  expect(publicRead).not.toHaveBeenCalled();
   expect(
     authenticatedRead.mock.calls.some(([, init]) => init?.method === "PUT"),
   ).toBe(false);
-  expect(publicRead).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
   fireEvent.click(
-    within(dialog).getByRole("button", { name: "Close" }),
+    screen.getByRole("switch", { name: "Enable public status page" }),
   );
-  expect(title).toHaveValue("Draft title");
-  fireEvent.change(title, { target: { value: snapshot.title } });
-  fireEvent.change(description, {
-    target: { value: "First line\nSecond line" },
-  });
-  fireEvent.click(
-    within(access).getByRole("switch", { name: "Enable public status page" }),
-  );
-  expect(
-    within(access).getByRole("link", { name: "Open public page" }),
-  ).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await screen.findByText("Public status settings saved.");
+  await screen.findByText("Status page configuration saved.");
   const update = authenticatedRead.mock.calls.find(
     ([, init]) => init?.method === "PUT",
   );
-  expect(JSON.parse(String(update?.[1]?.body))).toEqual({
+  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({
     ...configured,
     enabled: false,
-    description: "First line Second line",
+    title: "Draft title",
   });
-  expect(
-    within(access).queryByRole("link", { name: "Open public page" }),
-  ).not.toBeInTheDocument();
-  fireEvent.click(
-    within(access).getByRole("button", { name: "Preview public page" }),
-  );
-  expect(
-    await screen.findByRole("heading", { name: snapshot.title }),
-  ).toBeVisible();
 });
 
 it("does not request publication settings without administrative access", () => {

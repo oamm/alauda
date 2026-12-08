@@ -11,7 +11,7 @@ import {
   Database,
   HardDrive,
   KeyRound,
-  Link2,
+  FolderLock,
   Users,
   KeySquare,
   Fingerprint,
@@ -50,7 +50,7 @@ const groups: Record<AdminArea, SectionGroup[]> = {
       name: "Integrations",
       items: [
         { id: "secret-providers", title: "Secret providers", icon: KeyRound },
-        { id: "secret-references", title: "Secret references", icon: Link2 },
+        { id: "secret-groups", title: "Secret groups", icon: FolderLock },
       ],
     },
     {
@@ -97,13 +97,14 @@ const legacy: Record<AdminArea, Record<string, string>> = {
   settings: {
     secrets: "secret-providers",
     providers: "secret-providers",
-    references: "secret-references",
+    references: "secret-groups",
     profiles: "secret-providers",
     "authentication-profiles": "secret-providers",
     "secret-providers/authentication-profiles": "secret-providers",
     "secret-providers/profiles": "secret-providers",
     "secret-providers/providers": "secret-providers",
-    "secret-providers/references": "secret-references",
+    "secret-providers/references": "secret-groups",
+    "secret-references": "secret-groups",
   },
   security: {
     overview: "users",

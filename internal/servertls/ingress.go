@@ -43,11 +43,12 @@ func NewIngress(mode, baseURL string, trustedProxies []string) (Ingress, error) 
 		return ingress, errors.New("external TLS requires an HTTPS public endpoint")
 	}
 	var err error
-	ingress.proxies, err = parseTrustedProxies(trustedProxies)
+	ingress.proxies, err = ParseTrustedProxies(trustedProxies)
 	return ingress, err
 }
 
-func parseTrustedProxies(trustedProxies []string) ([]netip.Prefix, error) {
+// ParseTrustedProxies validates the operator-owned proxy boundary shared by ingress listeners.
+func ParseTrustedProxies(trustedProxies []string) ([]netip.Prefix, error) {
 	var proxies []netip.Prefix
 	if len(trustedProxies) == 0 || len(trustedProxies) > 64 {
 		return nil, errors.New("external TLS requires 1 to 64 server.trustedProxies addresses or CIDRs")

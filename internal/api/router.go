@@ -29,19 +29,19 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 
 // RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
 func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
-	registerRoutes(mux, db, cfg, tracker, nil, nil, executors...)
+	registerRoutes(mux, db, cfg, tracker, nil, nil, nil, executors...)
 }
 
 // RegisterServerRoutes installs API routes with the listener's certificate manager.
-func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor, settings ...*storage.OperationalSettings) {
+func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor, access *HTTPAPIListener, settings ...*storage.OperationalSettings) {
 	var operational *storage.OperationalSettings
 	if len(settings) > 0 {
 		operational = settings[0]
 	}
-	registerRoutes(mux, db, cfg, tracker, manager, operational, executor)
+	registerRoutes(mux, db, cfg, tracker, manager, operational, access, executor)
 }
 
-func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, operational *storage.OperationalSettings, executors ...*health.Executor) {
+func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, operational *storage.OperationalSettings, access *HTTPAPIListener, executors ...*health.Executor) {
 	insights := config.DefaultDiscoveryInsights()
 	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
 		insights = cfg.DiscoveryInsights
@@ -94,6 +94,9 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	var applicationVerifier *secrets.Infisical
 	if protection.runtime && custody != nil {
 		applicationVerifier = secrets.NewInfisical(secrets.Profile{Direct: true, Runtime: true}, executor.ProviderClient).UseCustody(custody)
+		// Reusable group consumption requires an explicitly authorized binding.
+		// Legacy references retain their existing deployment gate.
+		credentials.GroupAdapter = applicationVerifier
 		if resolution {
 			credentials.ApplicationAdapter = applicationVerifier
 		}
@@ -132,6 +135,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	}
 	if manager != nil {
 		registerServerTLS(apiMux, manager, cfg.Server.TLSOrigins, auditRepo, cookieName)
+		registerHTTPAPI(apiMux, db, manager, access, cfg.Server)
 	}
 	registerServiceStatus(mux, apiMux, db)
 

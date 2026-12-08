@@ -1,0 +1,17 @@
+$kind: http-request
+name: Read effective HTTP API compatibility policy
+method: GET
+url: '{{baseUrl}}/api/v1/settings/tls/http-api'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Administrator sees committed HTTP policy and infrastructure capability", () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+        const body = pm.response.json();
+        pm.expect(body.revision).to.be.above(0);
+        pm.expect(body.allowedHttpNetworks).to.be.an("array");
+        pm.expect(body.listener.available).to.be.a("boolean");
+        pm.expect(body.source).to.equal("Application settings");
+      });

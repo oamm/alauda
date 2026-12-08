@@ -13,7 +13,9 @@ import (
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/httpaccess"
 	"github.com/company/service-registry/internal/problem"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -296,6 +298,48 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["InternalServiceStatus"] = internalSchema
 	schemas["PublicStatusSettings"] = dtoSchema(reflect.TypeOf(storage.PublicStatusSettings{}))
 	schemas["StatusVisibility"] = dtoSchema(reflect.TypeOf(storage.StatusVisibility{}))
+	schemas["StatusCatalog"] = objectSchema(schemaMap{"items": arraySchema(dtoSchema(reflect.TypeOf(storage.StatusCatalogItem{})))}, "items")
+	schemas["StatusDraft"] = objectSchema(schemaMap{"settings": schemaRef("PublicStatusSettings"), "public": schemaMap{"type": "boolean"}}, "settings", "public")
+	httpSchema := dtoSchema(reflect.TypeOf(httpAPIView{}))
+	httpProps := httpSchema["properties"].(schemaMap)
+	for k, v := range dtoSchema(reflect.TypeOf(httpaccess.Policy{}))["properties"].(schemaMap) {
+		httpProps[k] = v
+	}
+	httpSchema["required"] = append(httpSchema["required"].([]string), "revision", "allowHttp", "allowedHttpNetworks")
+	schemas["HTTPAPIPolicy"] = httpSchema
+	schemas["HTTPAPINetworkValidation"] = objectSchema(schemaMap{"allowedHttpNetworks": arraySchema(stringSchema())}, "allowedHttpNetworks")
+	add(httpAPIPath+"/validate", "post", "Validate and canonicalize source networks without applying changes", "admin", "HTTPAPINetworkValidation", "200", "HTTPAPINetworkInput", false, false)
+	schemas["HTTPAPIPolicyChange"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer", "minimum": 1}, "allowHttp": schemaMap{"type": "boolean"}, "allowedHttpNetworks": arraySchema(stringSchema()), "confirmed": schemaMap{"type": "boolean"}}, "revision", "allowHttp", "allowedHttpNetworks")
+	schemas["HTTPAPINetworkInput"] = maps.Clone(schemas["HTTPAPIPolicyChange"].(schemaMap))
+	schemas["HTTPAPINetworkInput"].(schemaMap)["required"] = []string{"allowedHttpNetworks"}
+	add(httpAPIPath, "get", "Read effective inbound HTTP source policy and local listener capability", "admin", "HTTPAPIPolicy", "200", "", false, false)
+	add(httpAPIPath, "put", "Atomically replace inbound HTTP source policy at its current revision", "admin", "HTTPAPIPolicy", "200", "HTTPAPIPolicyChange", false, false)
+	schemas["SecretGroup"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
+	schemas["SecretGroupInput"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
+	schemas["SecretGroupInput"].(schemaMap)["required"] = []string{"name", "providerId", "enabled", "references"}
+	referenceInput := dtoSchema(reflect.TypeOf(secrets.Reference{}))
+	referenceInput["required"] = []string{"alias", "secretPath", "secretName", "enabled"}
+	schemas["SecretGroupInput"].(schemaMap)["properties"].(schemaMap)["references"] = arraySchema(referenceInput)
+	schemas["SecretGroupUpdate"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
+	schemas["SecretGroupUpdate"].(schemaMap)["required"] = []string{"name", "providerId", "enabled", "references", "revision"}
+	schemas["SecretGroupUpdate"].(schemaMap)["properties"].(schemaMap)["references"] = arraySchema(referenceInput)
+	schemas["SecretGroupDelete"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
+	schemas["SecretGroupDelete"].(schemaMap)["required"] = []string{"revision"}
+	schemas["SecretGroups"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("SecretGroup"))}, "items")
+	schemas["SecretGroupTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "referenceIds": arraySchema(stringSchema()), "showSuffix": schemaMap{"type": "boolean"}, "group": schemaRef("SecretGroupInput")}, "environmentId")
+	schemas["SecretGroupDraftTest"] = maps.Clone(schemas["SecretGroupTest"].(schemaMap))
+	schemas["SecretGroupDraftTest"].(schemaMap)["required"] = []string{"environmentId", "group"}
+	schemas["SecretRetrievalResults"] = objectSchema(schemaMap{"items": arraySchema(objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema(), "status": stringSchema(), "preview": stringSchema()}, "id", "alias", "status"))}, "items")
+	add(secretGroupsPath, "get", "List reusable secret groups (global human administrator)", "admin", "SecretGroups", "200", "", false, false)
+	add(secretGroupsPath, "post", "Create a collection of reference definitions", "admin", "SecretGroup", "200", "SecretGroupInput", false, false)
+	add(secretGroupsPath+"/{id}", "put", "Atomically update the complete group at its revision", "admin", "SecretGroup", "200", "SecretGroupUpdate", false, false)
+	add(secretGroupsPath+"/{id}", "delete", "Remove an unused secret group", "admin", "SecretGroup", "200", "SecretGroupDelete", false, false)
+	add(secretGroupsPath+"/{id}/test", "post", "Retrieve references without disclosing full values or authorizing consumption", "admin", "SecretRetrievalResults", "200", "SecretGroupTest", false, false)
+	add(secretGroupsPath+"/test", "post", "Test unsaved reference locations without persisting definitions", "admin", "SecretRetrievalResults", "200", "SecretGroupDraftTest", false, false)
+	add(statusSettingsPath+"/catalog", "get", "List authorized monitored checks for composition", "admin", "StatusCatalog", "200", "", false, false)
+	add(statusSettingsPath+"/preview", "post", "Preview an authenticated unsaved composition; public projection is sanitized", "admin", "PublicServiceStatus", "200", "StatusDraft", false, false)
+	paths[statusSettingsPath+"/preview"].(schemaMap)["post"].(schemaMap)["responses"] = schemaMap{"200": schemaMap{"description": "Draft public or internal projection, according to public input.", "content": schemaMap{"application/json": schemaMap{"schema": schemaMap{"oneOf": []any{schemaRef("PublicServiceStatus"), schemaRef("InternalServiceStatus")}}}}}}
+
 	add(publicStatusPath, "get", "Read the explicitly published Service Status", "", "PublicServiceStatus", "200", "", false, false)
 	publicStatusOp := paths[publicStatusPath].(schemaMap)["get"].(schemaMap)
 	publicStatusOp["security"] = []any{}
@@ -304,6 +348,7 @@ func buildPublicOpenAPI() schemaMap {
 	add(internalStatusPath, "get", "Read Service Status within the authenticated scope", "health.read", "InternalServiceStatus", "200", "", false, false)
 	paths[internalStatusPath].(schemaMap)["get"].(schemaMap)["parameters"] = []any{
 		queryParameter("days", false, schemaMap{"type": "integer", "enum": []int{7, 30, 90}}),
+		queryParameter("layout", false, schemaMap{"type": "string", "enum": []string{"configured", "all"}}),
 		queryParameter("environmentId", false, stringSchema()), queryParameter("categoryId", false, stringSchema()),
 		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 160}),
 	}

@@ -10,13 +10,24 @@ type Selection = {
 };
 type Binding = Selection & { revision: string };
 type Choice = {
+  providerEnvironment?: string;
+  groupId?: string;
+  groupName?: string;
   id: string;
   revision: string;
   role: string;
   name: string;
   operation: string;
   provider: string;
-  destination: { database?: string };
+  destination: {
+    database?: string;
+    environmentId?: string;
+    host?: string;
+    port?: number;
+    operation?: string;
+    executionSource?: string;
+    protocol?: string;
+  };
 };
 type BindingState = {
   binding: Binding;
@@ -74,14 +85,23 @@ export function useCheckCredentials(
     return () => abort.abort();
   }, [query]);
   const choices = result?.query === query ? result.items : [];
+  const [groupOverride, setGroupOverride] = useState<string>();
+  const groupId =
+    groupOverride ??
+    choices.find(
+      (c) => c.role === "credential" && c.id === selection.credentialId,
+    )?.groupId ??
+    "";
   const current = choices.find(
     (c) =>
+      c.role === "credential" &&
       c.id === selection.credentialId &&
       c.revision === selection.credentialRevision,
   );
   const users = choices.filter(
     (c) =>
       c.role === "username" &&
+      (c.groupId || "") === (current?.groupId || "") &&
       c.operation === current?.operation &&
       c.destination.database === current.destination.database,
   );
@@ -97,9 +117,11 @@ export function useCheckCredentials(
       selection.usernameId),
   );
   const set = (role: "credential" | "username", id: string) => {
-    const c = choices.find((c) => c.id === id);
+    const c = choices.find((c) => c.id === id && c.role === role);
     setOverride({
-      ...selection,
+      ...(role === "credential"
+        ? { ...selection, usernameId: "", usernameRevision: "" }
+        : selection),
       [role + "Id"]: id,
       [role + "Revision"]: c?.revision ?? "",
     });
@@ -128,6 +150,11 @@ export function useCheckCredentials(
   }
   return {
     selection,
+    groupId,
+    selectGroup: (id: string) => {
+      setGroupOverride(id);
+      setOverride({ ...empty });
+    },
     dirty:
       !!override &&
       (Object.keys(empty) as (keyof Selection)[]).some(
@@ -150,14 +177,25 @@ export function CredentialFields({
   change,
   operational,
   disabled,
+  context,
 }: {
   binding: ReturnType<typeof useCheckCredentials>;
   mode: string;
   change: (s: string) => void;
   operational: boolean;
   disabled: boolean;
+  context?: { service?: string; environment?: string };
 }) {
-  const available = binding.choices.filter((c) => c.role === "credential");
+  const available = binding.choices.filter(
+    (c) => c.role === "credential" && (c.groupId || "") === binding.groupId,
+  );
+  const groups = [
+    ...new Map(
+      binding.choices
+        .filter((c) => c.role === "credential" && c.groupId)
+        .map((c) => [c.groupId!, c.groupName!]),
+    ).entries(),
+  ];
   return (
     <section className="health-form-section" aria-label="Authentication">
       <h3>Authentication</h3>
@@ -169,13 +207,35 @@ export function CredentialFields({
         >
           <option value="None">None</option>
           <option value="ExternalSecretProvider" disabled={!operational}>
-            External secret provider
+            Secret group
           </option>
         </Select>
       </FormField>
       {mode === "ExternalSecretProvider" && operational ? (
         <>
-          <FormField label="Credential reference">
+          <FormField label="Secret group">
+            <Select
+              disabled={disabled || binding.loading}
+              value={binding.groupId}
+              onChange={(e) => binding.selectGroup(e.target.value)}
+            >
+              <option value="">Select group or legacy approval</option>
+              {groups.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+          <FormField
+            label={
+              binding.current?.operation === "HttpsBearer"
+                ? "Bearer token"
+                : binding.current?.operation === "HttpsApiKey"
+                  ? "API key"
+                  : "Password / credential"
+            }
+          >
             <Select
               disabled={disabled || binding.loading}
               value={
@@ -185,7 +245,7 @@ export function CredentialFields({
               }
               onChange={(e) => binding.set("credential", e.target.value)}
             >
-              <option value="">Select an approved reference</option>
+              <option value="">Select a reference</option>
               {binding.selection.credentialId && !binding.current && (
                 <option value="stale" disabled>
                   Review previous selection
@@ -223,14 +283,69 @@ export function CredentialFields({
               (binding.loading
                 ? "Checking approved references…"
                 : !available.length
-                  ? "No approved references match this service, environment, destination and operation. Review Secret Providers in Settings."
+                  ? "No eligible references match this environment, destination and operation. Check group state, provider mappings and verified TLS."
                   : binding.stale
                     ? "The previous approval changed. Review the references and save again."
                     : (binding.current
                         ? binding.current.provider + " · Alauda Core. "
                         : "") +
-                      "Credentials are resolved only during execution.")}
+                      "Credentials are resolved only during execution; saving authorizes only this exact operation.")}
           </p>
+          {binding.groupId && !binding.selection.credentialId && (
+            <p className="health-form-description" role="status">
+              Select references for this group. Changing groups clears the
+              previous credential mappings.
+            </p>
+          )}
+          {binding.current && (
+            <div className="health-form-wide credential-consumption">
+              <h3>Credential consumption</h3>
+              <p>
+                {context?.environment ??
+                  binding.current.destination.environmentId}{" "}
+                →{" "}
+                {binding.current.providerEnvironment ??
+                  "Mapped provider environment"}
+              </p>
+              <dl>
+                <div>
+                  <dt>Service</dt>
+                  <dd>{context?.service ?? "Registered service"}</dd>
+                </div>
+                <div>
+                  <dt>Environment</dt>
+                  <dd>
+                    {context?.environment ??
+                      binding.current.destination.environmentId}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Destination</dt>
+                  <dd>
+                    {binding.current.destination.host}:
+                    {binding.current.destination.port}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Operation</dt>
+                  <dd>{binding.current.operation}</dd>
+                </div>
+                <div>
+                  <dt>Executor</dt>
+                  <dd>Alauda Core</dd>
+                </div>
+                <div>
+                  <dt>Transport</dt>
+                  <dd>Verified TLS required</dd>
+                </div>
+              </dl>
+              <p>
+                Credentials may only be used for this authorized operation.
+                Target, environment or secret location changes require
+                reauthorization.
+              </p>
+            </div>
+          )}
           {binding.current && !binding.valid && (
             <p className="health-form-description">
               Review the username mapping for this operation.

@@ -1,0 +1,16 @@
+$kind: http-request
+name: Reject unsupported draft history without publication
+method: POST
+url: '{{baseUrl}}/api/v1/settings/service-status/preview'
+body:
+  type: json
+  content: |
+    {"public":true,"settings":{"days":999,"groups":[],"publishedEnvironments":[]}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Draft validation fails without publishing", () => {
+        pm.response.to.have.status(400);
+        pm.expect(pm.response.json()).not.to.have.property("items");
+      });

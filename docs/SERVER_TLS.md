@@ -211,3 +211,12 @@ A fresh Core handshake proves that its listener served the expected fingerprint 
 For a hostname mismatch, first check the URL clients actually call and verify its SAN. Add the correct DNS name or IP through deployment configuration and restart Core to reissue the managed leaf. For an untrusted authority, compare the exported public certificate fingerprint with the deployment record and provision the correct trust anchor. For an expired managed leaf with automatic renewal disabled, enable renewal and restart if its CA is still valid. Replace an expired CA through the trust migration procedure.
 
 For an SSL protocol error, check which process or container owns the port and whether its startup log says `protocol=http` or `protocol=https`. Sending TLS to an HTTP listener fails before certificate validation. If deploying in Docker, inspect the running container's Core version and published port on the selected Docker host. A rebuilt image does not replace an existing container until the deployment recreates it.
+
+## Restricted HTTP alongside HTTPS
+
+TLS & Certificates includes Internal API compatibility for explicitly authorized
+private registry API sources. HTTPS, certificate validation and Agent channels
+remain independent. The deployment owns the separate listener port; the application
+persists the operational policy and applies it per request without restart.
+See [HTTP API compatibility](HTTP_API_COMPATIBILITY.md) for exact keys, routes,
+source/proxy rules, migration and deployment requirements.

@@ -25,7 +25,7 @@ func TestServerTLSAdministration(t *testing.T) {
 	}
 	defer manager.Close()
 	mux := http.NewServeMux()
-	RegisterServerRoutes(mux, f.db, &config.Config{Auth: config.AuthConfig{Enabled: true}}, nil, manager, nil)
+	RegisterServerRoutes(mux, f.db, &config.Config{Auth: config.AuthConfig{Enabled: true}}, nil, manager, nil, nil)
 	call := func(method, path, token, body string, native bool, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
