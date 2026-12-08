@@ -114,3 +114,52 @@ paths, mapped IPs, invalid prefixes, empty policy, failed persistence, concurren
 updates and real pooled HTTP/HTTPS requests. Residual risks are plaintext bearer
 disclosure, compromised approved hosts/proxies, NAT source collapse and deployment
 port exposure; prefer verified HTTPS and independent infrastructure isolation.
+
+## Secret choice listing and execution authority
+
+Reusable reference choices expose identifiers and aliases to existing unrestricted
+human administrators in the resolved target environment. Listing does not retrieve
+values or establish transport approval. Mapped provider and enabled group/reference
+checks still apply. Binding, manual preview and scheduled execution continue to
+validate the exact destination, operation, execution source, revision and transport
+policy independently; a listed reference cannot authorize unverified TLS or Agent
+credential delivery. Negative execution tests must continue to reject these cases.
+Discovery reads registry metadata and health observations without resolving secrets.
+A missing check remains Unknown, eligible under usable/all but excluded by healthy.
+Production SDK/version and request evidence is required to attribute an incident;
+local compatibility fixtures cannot establish what a deployed binary sent.
+
+## Environment deletion and reassignment
+
+Only an unrestricted human administrator can execute the reviewed lifecycle.
+The existing environment identity is soft-deleted; services are never cascaded.
+A dependency revision and exact source name confirmation are checked inside the
+same transaction as registry reassignment, source deletion and correlated audit.
+SQLite obtains its existing immediate write transaction; PostgreSQL takes short
+metadata table locks to cover foreign-key and JSON-scoped dependency phantoms.
+No network operation is part of that transaction.
+
+Active credential bindings, source-scoped provider mappings/references, network rules,
+Agent grants/assignments, reporter bindings, active incidents, health/alert policy,
+identity assignments and status publication require explicit resolution through
+their owning administration flows. No Allow, credential context, Agent grant or
+application permission is copied. Destination deployment collisions, including
+retained unique rows, fail closed. Deployment writer assignments in immutable
+Core configuration also block the API operation.
+
+Historical results retain their source through server-written observation metadata;
+read authorization and history projections use that identity. Current health ignores
+source observations after a move. Queued persisted checks carry an internal revision
+which claiming and result recording revalidate; active leases block transfer.
+Disabled source credential/policy definitions remain retained without transfer or destination authority.
+Pending, leased and cancelled Agent jobs fence transfer until their existing deadline; cancellation is not proof that delivered work stopped.
+Internal revision data is excluded from credential definition fingerprints to preserve
+existing approvals. Already admitted bounded draft previews can finish without
+persisting a result. Remote SDK discovery caches keep their existing expiry window;
+Core cannot invalidate caches held by independently running consumers.
+
+Negative and integration tests cover authorization, explicit security blockers,
+destination conflicts, stale review/execution, concurrent deletion, transaction/audit
+rollback and history isolation. SQLite and an isolated PostgreSQL cluster exercise
+reassignment. Operators still own deployment configuration and external executor
+limits; removing an environment never provisions or moves infrastructure.

@@ -35,10 +35,16 @@ export function healthOverviewRows(data: {
     const actual = state?.currentState
       ?.replace("HEALTH_STATE_", "")
       .toLowerCase();
-    const status =
-      actual === "healthy" || actual === "unhealthy" || actual === "degraded" || actual === "disabled"
-        ? actual
-        : "unknown";
+    const status = !instance.enabled
+      ? "disabled"
+      : !enabledChecks.length
+        ? "unknown"
+        : actual === "healthy" ||
+            actual === "unhealthy" ||
+            actual === "degraded" ||
+            actual === "disabled"
+          ? actual
+          : "unknown";
     const reason = !instance.enabled
       ? "Instance disabled"
       : !checks.length

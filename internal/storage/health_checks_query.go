@@ -143,7 +143,7 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		JOIN environments e ON e.id = d.environment_id AND e.deleted_at IS NULL
 		LEFT JOIN endpoints ep ON ep.id = hc.endpoint_id AND ep.deleted_at IS NULL
 		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
-			WHERE latest.health_check_id = hc.id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
+			WHERE latest.health_check_id = hc.id AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 		WHERE hc.deleted_at IS NULL`
 	args := make([]any, 0, 8)
 	if q.Search != "" {

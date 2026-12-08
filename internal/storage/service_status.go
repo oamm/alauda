@@ -152,7 +152,7 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 		WHEN %s='Degraded' THEN 'Degraded'
 		WHEN %s='Unhealthy' THEN 'Unavailable'
 		ELSE 'Unknown' END`, outcome, operational, operational, operational)
-	retained := `hr.health_check_id=eligible.id AND julianday(hr.timestamp)>=julianday(?)
+	retained := `COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),eligible.environment_id)=eligible.environment_id AND hr.health_check_id=eligible.id AND julianday(hr.timestamp)>=julianday(?)
 		AND julianday(hr.timestamp)<=julianday(?) AND %s`
 	retained = fmt.Sprintf(retained, cutoff)
 

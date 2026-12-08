@@ -1900,4 +1900,41 @@ describe("App", () => {
 
     expect(results.violations).toEqual([]);
   });
+  it("clears a deleted environment from the global selector", async()=>{
+    const original=vi.mocked(fetch).getMockImplementation()!;
+    const payload=mockResponse("/api/v1/environments?pageSize=100") as {environments:{id:string;name:string;key:string;enabled:boolean}[]};
+    const source=payload.environments[0];let deleted=false;
+    const review={sourceId:source.id,destinationId:"",name:source.name,key:source.key,enabled:true,services:0,instances:0,revision:"review",dependencies:[],blocked:false};
+    vi.mocked(fetch).mockImplementation(async(input,init)=>{
+      const url=input.toString();
+      if(url.includes(`/environments/${source.id}/deletion`)) return Response.json(review);
+      if(url.includes(`/environments/${source.id}/delete`)){deleted=true;return Response.json(review)}
+      if(deleted&&url.startsWith("/api/v1/environments?"))return Response.json({environments:payload.environments.filter(e=>e.id!==source.id)});
+      return original(input,init);
+    });
+    window.history.replaceState({},"","/environments");render(<App/>);
+    const selector=await screen.findByRole("combobox",{name:"Environment selector"});
+    fireEvent.change(selector,{target:{value:source.id}});
+    const trigger=await screen.findByRole("button",{name:`Actions for ${source.name}`});fireEvent.keyDown(trigger,{key:"Enter"});
+    fireEvent.click(await screen.findByRole("menuitem",{name:"Delete environment"}));
+    fireEvent.change(await screen.findByLabelText(`Type ${source.name} to confirm`),{target:{value:source.name}});
+    await waitFor(()=>expect(screen.getByRole("button",{name:"Delete environment"})).toBeEnabled());fireEvent.click(screen.getByRole("button",{name:"Delete environment"}));
+    await waitFor(()=>expect(screen.queryByRole("dialog")).toBeNull());
+    expect(selector).toHaveValue("");expect(selector.querySelector(`option[value="${source.id}"]`)).toBeNull();
+  });
+
+  it("resets a selection removed by another administrator on registry refresh",async()=>{
+    const original=vi.mocked(fetch).getMockImplementation()!;const payload=mockResponse("/api/v1/environments?pageSize=100") as {environments:{id:string;name:string}[]};const source=payload.environments[0];let deleted=false;
+    vi.mocked(fetch).mockImplementation(async(input,init)=>deleted&&input.toString().startsWith("/api/v1/environments?")?Response.json({environments:payload.environments.filter(e=>e.id!==source.id)}):original(input,init));
+    window.history.replaceState({},"","/environments");render(<App/>);const selector=await screen.findByRole("combobox",{name:"Environment selector"});fireEvent.change(selector,{target:{value:source.id}});await waitFor(()=>expect(selector).toHaveValue(source.id));
+    deleted=true;await act(async()=>{catalogEvent?.(new MessageEvent("registry-event",{data:JSON.stringify({id:"removed",type:"environment.deleted"})}));});
+    await waitFor(()=>expect(selector).toHaveValue(""));expect(selector.querySelector(`option[value="${source.id}"]`)).toBeNull();
+  });
+
+  it("hides environment deletion for an environment-restricted administrator",async()=>{
+    const original=vi.mocked(fetch).getMockImplementation()!;const payload=mockResponse("/api/v1/environments?pageSize=100") as {environments:{id:string;name:string}[]};const source=payload.environments[0];
+    vi.mocked(fetch).mockImplementation(async(input,init)=>input.toString().includes("/api/v1/auth/me")?Response.json({...mockResponse(input.toString()) as object,environmentIds:[source.id]}):original(input,init));
+    window.history.replaceState({},"","/environments");render(<App/>);const trigger=await screen.findByRole("button",{name:`Actions for ${source.name}`});fireEvent.keyDown(trigger,{key:"Enter"});await screen.findByRole("menuitem",{name:"Edit environment"});expect(screen.queryByRole("menuitem",{name:"Delete environment"})).toBeNull();
+  });
+
 });

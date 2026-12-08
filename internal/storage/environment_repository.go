@@ -129,12 +129,7 @@ func (r *EnvironmentRepository) Update(ctx context.Context, req *registryv1.Upda
 }
 
 func (r *EnvironmentRepository) Delete(ctx context.Context, id string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE environments
-		SET deleted_at = ?, updated_at = ?
-		WHERE id = ? AND deleted_at IS NULL
-	`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), id)
-	return err
+	return r.deleteEmpty(ctx, id)
 }
 
 type scanner interface {

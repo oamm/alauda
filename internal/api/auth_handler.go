@@ -201,7 +201,7 @@ func (h authHandler) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Identity operation could not be completed.", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "scopes": principal.Scopes, "mustChangePassword": user.MustChangePassword})
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "scopes": principal.Scopes, "environmentIds": principal.EnvironmentIDs, "mustChangePassword": user.MustChangePassword})
 }
 
 func (h authHandler) users(w http.ResponseWriter, r *http.Request) {

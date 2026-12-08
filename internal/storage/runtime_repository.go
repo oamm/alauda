@@ -377,6 +377,11 @@ func validateRuntimeRegistration(req *registryv1.RegisterRuntimeRequest) error {
 }
 
 func (r *RuntimeRepository) resolveDeployment(ctx context.Context, tx transaction, serviceID, environmentID string) (*registryv1.ServiceDeployment, error) {
+	var live string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM environments WHERE id=? AND deleted_at IS NULL AND enabled=TRUE", environmentID).Scan(&live); err != nil {
+		return nil, err
+	}
+
 	row := tx.QueryRowContext(ctx, `
 		SELECT id, service_id, environment_id, health_enabled, alerts_enabled, alert_cooldown_minutes,
 		       tags, metadata, created_at, updated_at

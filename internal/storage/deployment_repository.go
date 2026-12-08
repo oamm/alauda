@@ -38,8 +38,8 @@ func (r *DeploymentRepository) Create(ctx context.Context, req *registryv1.Creat
 			id, service_id, environment_id, health_enabled, alerts_enabled, alert_cooldown_minutes,
 			tags, metadata, created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, req.GetServiceId(), req.GetEnvironmentId(), req.GetHealthEnabled(), req.GetAlertsEnabled(), req.GetAlertCooldownMinutes(), string(tagsJSON), string(metadataJSON), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM environments WHERE id=? AND deleted_at IS NULL)
+	`, id, req.GetServiceId(), req.GetEnvironmentId(), req.GetHealthEnabled(), req.GetAlertsEnabled(), req.GetAlertCooldownMinutes(), string(tagsJSON), string(metadataJSON), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), req.GetEnvironmentId())
 	if err != nil {
 		return nil, err
 	}

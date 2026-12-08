@@ -50,3 +50,35 @@ request instead of a mutable admission cache. This trades one bounded database
 read per eligible request for immediate fail-closed revocation across pooled
 connections and shared-database Core instances. HTTP source restrictions cannot
 provide confidentiality or cryptographic identity.
+
+## ADR - Reviewed environment lifecycle
+
+Environment deletion is a human administrator operation on the existing registry.
+It uses the retained environment row and existing deployment associations, not a
+cascade or a resource migration service. The revisioned review and exact source
+name are mandatory on execution. Empty environments need no destination; active
+deployments move intact only to an enabled, non-conflicting destination. A retained
+destination deployment still owns its existing uniqueness constraint and is not
+merged or resurrected implicitly.
+
+Active environment-specific credentials, provider mappings, policy, status publication,
+identity assignments and Agent state block reassignment until their owning
+administration flows resolve them. Even a valid destination secret mapping does
+not authorize retargeting an existing binding. Configure and authorize a new
+binding explicitly after transfer. Registry metadata movement never provisions
+infrastructure, copies Allow rules or grants destination access.
+
+Disabled source credential and policy metadata stays retained without becoming destination authority. Cancelled Agent jobs must pass their existing execution deadline before transfer.
+
+A single transaction validates the reviewed resources, preserves historical
+observation identity in existing metadata, moves deployment associations, resets
+only current health projections, soft-deletes the environment and audits counts.
+Source/destination health history stays separated without a schema migration.
+Internal check revision guards fence queued claims and late result writes without
+changing existing credential fingerprints. Source observation metadata is assigned
+by the server and cannot be supplied by the health client as authority.
+
+The former identifier-only DeleteEnvironment RPC cannot express confirmation or
+a reviewed dependency revision and now returns failed_precondition. The existing
+CLI uses the reviewed REST lifecycle with --preview, --destination-id, --revision
+and --confirm-name. Ordinary registry/discovery SDK routes are unchanged.

@@ -512,6 +512,7 @@ type LoginResponse = {
 };
 
 type CurrentSessionResponse = {
+  environmentIds?: string[];
   user?: UserAccount;
   scopes?: string[];
   mustChangePassword?: boolean;
@@ -1877,4 +1878,16 @@ export async function revokeSession(id: string): Promise<void> {
   if (!response.ok) {
     throw await responseError(response, "Revoke session failed");
   }
+}
+
+export type EnvironmentDeletionReview = {
+ sourceId:string;destinationId:string;name:string;key:string;enabled:boolean;
+ services:number;instances:number;revision:string;blocked:boolean;
+ dependencies:{kind:string;id:string;name:string;classification:string;reason:string;count?:number}[];
+};
+export function reviewEnvironmentDeletion(id:string,destinationId:string,signal:AbortSignal) {
+ return restRequest<EnvironmentDeletionReview>(`/api/v1/environments/${encodeURIComponent(id)}/deletion?destinationId=${encodeURIComponent(destinationId)}`,{signal});
+}
+export function deleteEnvironmentReviewed(id:string,input:{destinationId:string;confirmation:string;revision:string}) {
+ return restRequest<EnvironmentDeletionReview>(`/api/v1/environments/${encodeURIComponent(id)}/delete`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
 }

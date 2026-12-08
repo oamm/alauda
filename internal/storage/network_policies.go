@@ -35,8 +35,12 @@ func adminAudit(ctx context.Context, tx *Tx, actor AdminActor, action, resource,
 		actor.CorrelationID = uuid.NewString()
 	}
 	metadata, _ := json.Marshal(map[string]string{"correlationId": actor.CorrelationID})
-	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,timestamp,actor,actor_id,action,resource_type,resource_id,changes,change_description,status,metadata)
- VALUES(?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), time.Now().UTC().Format(time.RFC3339Nano), actor.Name, nullIfEmptyAudit(actor.ID), action, resource, id, string(changes), reason, status, string(metadata))
+	var environmentID any
+	if resource == "environment" {
+		environmentID = id
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,timestamp,actor,actor_id,action,resource_type,resource_id,changes,change_description,status,metadata,environment_id)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), time.Now().UTC().Format(time.RFC3339Nano), actor.Name, nullIfEmptyAudit(actor.ID), action, resource, id, string(changes), reason, status, string(metadata), environmentID)
 	return err
 }
 

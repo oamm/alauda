@@ -112,3 +112,60 @@ it("maps stable references within one group and clears incompatible mappings aft
   act(() => result.current.set("credential", "other"));
   expect(result.current.users).toHaveLength(0);
 });
+
+it("keeps an eligible group and credential across protocols and drops a hidden username", async () => {
+  read.mockImplementation(async (_, init) => {
+    const type = JSON.parse(String(init?.body)).type;
+    const credential = {
+      ...choice,
+      groupId: "g",
+      groupName: "Shared",
+      operation: type === "https" ? "HttpsBearer" : "RedisPing",
+    };
+    return {
+      items:
+        type === "https"
+          ? [credential]
+          : [credential, { ...credential, id: "user", role: "username" }],
+    };
+  });
+  const { result, rerender } = renderHook(
+    ({ type }) => useCheckCredentials("", { type }, true, false),
+    { initialProps: { type: "redis" } },
+  );
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  act(() => result.current.selectGroup("g"));
+  act(() => result.current.set("credential", "key"));
+  act(() => result.current.set("username", "user"));
+  rerender({ type: "https" });
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  await waitFor(() => expect(result.current.selection.usernameId).toBe(""));
+  expect(result.current.groupId).toBe("g");
+  expect(result.current.selection.credentialId).toBe("key");
+  expect(result.current.valid).toBe(true);
+});
+
+it("exposes a choice API failure independently of an empty result", async () => {
+  read.mockRejectedValue(new Error("Environment mapping request failed"));
+  const { result } = renderHook(() => useCheckCredentials("", {}, true, false));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.error).toContain("Environment mapping request failed");
+  expect(result.current.valid).toBe(false);
+});
+
+it.each([
+  [0, 0, "No secret groups configured"],
+  [1, 0, "No enabled group references"],
+  [1, 2, "No eligible enabled references"],
+])(
+  "explains empty eligibility for %s groups and %s references",
+  async (groupCount, enabledReferenceCount, message) => {
+    read.mockResolvedValue({ items: [], groupCount, enabledReferenceCount });
+    const { result } = renderHook(() =>
+      useCheckCredentials("", {}, true, false),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.emptyMessage).toContain(message);
+    expect(result.current.error).toBeUndefined();
+  },
+);

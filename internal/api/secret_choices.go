@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/health"
@@ -38,7 +39,12 @@ func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
 		typ = health.ParseProviderType(strings.ToLower(in.Type))
 	}
 	if err := health.ValidateConfiguration(typ, in.Metadata); err != nil {
-		adminError(w, storage.ErrAdminInvalid)
+		fields := map[string][]string{}
+		var field *health.ConfigurationError
+		if errors.As(err, &field) {
+			fields[field.Field] = []string{field.Message}
+		}
+		publicError(w, 400, "validation_failed", err.Error(), fields)
 		return
 	}
 	target, svc, err := storage.NewHealthRepository(a.db).PreviewHealthTarget(r.Context(), in.InstanceID, in.EndpointID)
@@ -50,9 +56,31 @@ func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
 	t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: svc, EnvironmentID: target.EnvironmentID, Source: in.ExecutionSource}
 	items, err := a.matchingChoices(r, t)
 	if !adminError(w, err) {
-		writeJSON(w, 200, map[string]any{"items": items})
+		response := map[string]any{"items": items}
+		if canListSecretGroups(r.Context()) {
+			groups, err := a.db.SecretGroups(r.Context())
+			if adminError(w, err) {
+				return
+			}
+			enabled := 0
+			for _, group := range groups {
+				for _, ref := range group.References {
+					if group.Enabled && ref.Enabled {
+						enabled++
+					}
+				}
+			}
+			response["groupCount"] = len(groups)
+			response["enabledReferenceCount"] = enabled
+		}
+		writeJSON(w, 200, response)
 	}
 }
+func canListSecretGroups(ctx context.Context) bool {
+	p, _ := auth.PrincipalFromContext(ctx)
+	return p.UserID != "" && p.ApplicationKeyID == "" && p.Role != auth.RoleAutomation && len(p.EnvironmentIDs) == 0 && auth.HasScope(p.Scopes, auth.ScopeAdmin)
+}
+
 func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]referenceChoice, error) {
 	entries, err := a.db.CandidateSecretEntries(r.Context(), t.EnvironmentID, t.ServiceID)
 	if err != nil {
@@ -61,11 +89,10 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 	items := []referenceChoice{}
 	for _, entry := range entries {
 		if entry.Reference.Reusable {
-			principal, _ := auth.PrincipalFromContext(r.Context())
-			if principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation || len(principal.EnvironmentIDs) > 0 || !auth.HasScope(principal.Scopes, auth.ScopeAdmin) {
+			if !canListSecretGroups(r.Context()) {
 				continue
 			}
-			dest, e := a.runtime.ConsumptionDestination(t)
+			dest, e := a.runtime.CredentialChoiceDestination(t)
 			if e != nil {
 				continue
 			}
@@ -77,6 +104,9 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 			g, e := a.db.SecretGroup(r.Context(), entry.Reference.GroupID)
 			if e != nil {
 				return nil, e
+			}
+			if !g.Enabled {
+				continue
 			}
 			remote, _ := entry.Provider.Mapping(dest.Environment)
 			for _, role := range []string{"credential", "username"} {

@@ -264,6 +264,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     effectiveHost,
     supportsPort ? effectivePort : undefined,
   );
+  // configuration() reads this while testInput is initialized below.
+  const authSupported = ["http", "https", "postgres", "redis"].includes(
+    provider?.id ?? "",
+  );
   const testInput = {
     instanceId: value.instanceId,
     endpointId: value.endpointId,
@@ -290,9 +294,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       ? "Unencrypted authenticated connections are restricted by the deployment security policy."
       : "The selected transport mode is restricted by the deployment security policy."
     : errors.tlsMode;
-  const authSupported = ["http", "https", "postgres", "redis"].includes(
-    provider?.id ?? "",
-  );
   const external =
     authenticationMode === "ExternalSecretProvider" &&
     verificationObjective === "OperationalHealth";
@@ -345,7 +346,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       "latencyWarningMs",
       "jitterSeconds",
       ...(supportsPort ? ["portOverride"] : []),
-      "credentialOperation",
+      ...(options.authenticationMode === "ExternalSecretProvider" &&
+      authSupported
+        ? ["credentialOperation"]
+        : []),
     ]) {
       const fieldValue =
         key === "path"
@@ -355,6 +359,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             : options[key];
       if (fieldValue) data[key] = fieldValue;
     }
+    if (tlsChoices && data.tlsMode) delete data.tls;
     if (tlsChoices && !editing && !data.tls && !data.tlsMode)
       data.tlsMode = selectedMode;
     if (
@@ -656,7 +661,24 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                   .filter((field) => field.default)
                   .map((field) => [field.key, field.default!]) ?? [],
               );
-              setOptions(defaults);
+              setOptions({
+                ...defaults,
+                ...(authSupported &&
+                ["http", "https", "redis", "postgres"].includes(
+                  template?.id ?? "",
+                )
+                  ? {
+                      authenticationMode,
+                      verificationObjective:
+                        options.verificationObjective || "OperationalHealth",
+                    }
+                  : {}),
+                ...(usesHttp &&
+                ["http", "https"].includes(template?.id ?? "") &&
+                options.credentialOperation
+                  ? { credentialOperation: options.credentialOperation }
+                  : {}),
+              });
               change({
                 type,
                 path: defaults.path ?? "",
@@ -1275,6 +1297,12 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           <div className="health-diagnostics">{diagnostics}</div>
         </div>
       </ScrollArea>
+      {credentials.error && !error && (
+        <DialogFeedback
+          title="Secret groups could not be loaded"
+          message={credentials.error}
+        />
+      )}
       {!error && !testError && Object.keys(errors).length > 0 && (
         <DialogFeedback
           title="Check the highlighted health check fields"

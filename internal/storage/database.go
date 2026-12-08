@@ -445,6 +445,7 @@ func dialectQuery(query, provider string) string {
 	query = strings.ReplaceAll(query, "metadata = json_set(metadata, '$.resolution_reason', ?)", "metadata = jsonb_set(metadata::jsonb, '{resolution_reason}', to_jsonb(?::text))::text")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*1\b`).ReplaceAllString(query, "$1 = TRUE")
 	query = regexp.MustCompile(`\b(enabled|health_enabled|alerts_enabled|success|primary_endpoint|must_change_password)\s*=\s*0\b`).ReplaceAllString(query, "$1 = FALSE")
+	query = regexp.MustCompile(`json_extract\(([a-zA-Z_][a-zA-Z0-9_.]*),\s*'\$\.registryEnvironmentId'\)`).ReplaceAllString(query, "($1::jsonb ->> 'registryEnvironmentId')")
 	var out strings.Builder
 	quoted := byte(0)
 	n := 0

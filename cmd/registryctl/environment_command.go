@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -135,23 +138,30 @@ func newEnvironmentUpdateCommand() *cobra.Command {
 }
 
 func newEnvironmentDeleteCommand() *cobra.Command {
-	c := &cobra.Command{
-		Use:     "delete <environment-id>",
-		Aliases: []string{"remove"},
-		Short:   "Delete environment",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := newContext()
-			defer cancel()
-
-			client := registryv1connect.NewEnvironmentServiceClient(newHTTPClient(), cliConfig.ServerURL)
-			resp, err := client.DeleteEnvironment(ctx, connect.NewRequest(&registryv1.DeleteEnvironmentRequest{Id: args[0]}))
-			if err != nil {
+	var destination, confirmation, revision string
+	var preview bool
+	c := &cobra.Command{Use: "delete <environment-id>", Aliases: []string{"remove"}, Short: "Review, reassign and delete an environment", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		path := "/api/v1/environments/" + url.PathEscape(args[0])
+		var result map[string]any
+		if preview {
+			if err := doJSON(http.MethodGet, path+"/deletion?destinationId="+url.QueryEscape(destination), nil, &result); err != nil {
 				return err
 			}
-			printProto(resp.Msg)
-			return nil
-		},
-	}
+		} else {
+			if confirmation == "" || revision == "" {
+				return fmt.Errorf("use --preview to review dependencies, then provide --confirm-name and --revision; choose --destination-id when reassignment is required")
+			}
+			body := mustJSON(map[string]string{"destinationId": destination, "confirmation": confirmation, "revision": revision})
+			if err := doJSON(http.MethodPost, path+"/delete", strings.NewReader(body), &result); err != nil {
+				return err
+			}
+		}
+		printAny(result)
+		return nil
+	}}
+	c.Flags().StringVar(&destination, "destination-id", "", "Eligible destination environment for registry reassignment")
+	c.Flags().StringVar(&confirmation, "confirm-name", "", "Exact source environment name")
+	c.Flags().StringVar(&revision, "revision", "", "Revision returned by the dependency review")
+	c.Flags().BoolVar(&preview, "preview", false, "Review dependencies without changing the registry")
 	return c
 }
