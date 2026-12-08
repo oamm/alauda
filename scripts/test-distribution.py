@@ -240,7 +240,9 @@ agents:
             cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=5)
             instances = cli("services", "instances", "SmokeRedis", "--environment", "destination")
             assert instances["instances"][0]["id"] == registration["instance"]["id"], "Instance identity changed"
-            docker("restart", "--time", "15", core)
+            docker("stop", "--time", "15", core)
+            assert docker("inspect", "-f", "{{.State.ExitCode}}", core) == "0", "Core did not shut down gracefully"
+            docker("start", core)
             wait_for(lambda: ready(core), "Alauda restart")
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             if transport == "https":
