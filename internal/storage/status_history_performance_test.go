@@ -45,6 +45,16 @@ func TestPostgresServiceStatusHistoryWithinRequestDeadline(t *testing.T) {
 	if _, err := db.Exec(ctx, `ANALYZE health_results`); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise PostgreSQL's expensive compilation path even when fixture statistics
+	// keep the estimated query cost below the default JIT thresholds.
+	db.db.SetMaxOpenConns(1)
+	for _, setting := range []string{
+		"SET jit = on", "SET jit_above_cost = 0", "SET jit_inline_above_cost = 0", "SET jit_optimize_above_cost = 0",
+	} {
+		if _, err := db.Exec(ctx, setting); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, window := range []struct {
 		key     string
 		buckets int
@@ -68,5 +78,9 @@ func TestPostgresServiceStatusHistoryWithinRequestDeadline(t *testing.T) {
 				}
 			}
 		})
+	}
+	var jit string
+	if err := db.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || jit != "on" {
+		t.Fatalf("history query changed the pooled session's JIT setting: %q, %v", jit, err)
 	}
 }
