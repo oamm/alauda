@@ -30,6 +30,18 @@ Record the current port bindings, networks, environment settings, mounts, and re
 
 Check readiness with `docker exec alauda registry probe`. Export the public `ca.crt` from `/data/tls` and verify the advertised HTTPS endpoint from a client that trusts that CA. Recreating the Core with the same TLS volume preserves its identity.
 
+### Automate a standalone PostgreSQL upgrade
+
+Use `scripts/update-production.py` for a standalone Core with managed HTTPS, PostgreSQL, a named `/data` volume, and read-only configuration files on Docker's default bridge. Run it on the Linux Docker host or supply an existing SSH target. Use an installed PostgreSQL image matching the database major version and a root-owned GPG passphrase file with mode `0600`.
+
+```sh
+python scripts/update-production.py v0.17.0 --ssh-target root@registry.example \
+  --origin https://registry.example:9700 --postgres-image postgres:17-alpine \
+  --backup-directory /root/alauda-upgrades --backup-key /root/.config/alauda/backup-key
+```
+
+The updater reads the digest from the published stable release, checks its version and revision on the Docker host, and creates encrypted database, data volume, and configuration backups. It restores and starts the candidate on an isolated network before taking production offline for the cutover. It checks the existing HTTPS identity and anonymous access boundary, and retains the previous container. Use `--rehearse-only` to stop after the restore rehearsal. Upgrades that change the database schema require the release-specific migration procedure.
+
 ## Enable Agent enrollment
 
 On the existing Core container, add `REGISTRY_AGENTS_ENABLED=true` and set `REGISTRY_AGENTS_CORE_URL` to the actual HTTPS origin reachable by the Linux Agents. Include that name or IP in the server certificate and distribute the public server CA to the Agent hosts. Deployments issuing managed Agent client certificates also configure `agents.certificates.managed: true` and supply the independently provisioned `ALAUDA_AGENT_CA_KEY` through their deployment secret mechanism. Initialize the Agent CA from **Settings → Agent identity** on a trusted HTTPS connection. [Agent identity and certificate custody](AGENT_IDENTITY.md#deploy-core)

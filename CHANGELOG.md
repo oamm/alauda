@@ -1,5 +1,13 @@
 # Alauda changelog
 
+## [0.17.0](docs/releases/v0.17.0.md) (2026-12-09)
+
+- Add the service technology catalog and fixed Core operations for NATS, SMTP, Kafka, RabbitMQ, ClickHouse, Elasticsearch, OpenSearch, and MinIO.
+- Add controlled DNS destination validation to the Network Policy Evaluator. Separate static policy matches, resolved-address authorization, and connectivity evidence.
+- Stage explicit public status component and representative-check approvals together through the existing configuration save.
+- Fix wheel scrolling in modal dropdowns and consolidate grouped, searchable, and multiple-selection controls.
+- Add a standalone production updater with encrypted backups, isolated PostgreSQL restore rehearsal, and verified HTTPS readiness checks.
+
 ## [0.16.3](docs/releases/v0.16.3.md) (2026-12-08)
 
 - Fix the Markdown formatting in the CLI and storage guides that blocked publication of 0.16.2.
