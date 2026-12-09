@@ -340,15 +340,31 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	}
 	applicable := `COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),eligible.environment_id)=eligible.environment_id AND ` +
 		statusMeasurementSQL("eligible.measurement_started_at") + " AND " + statusPublicationSQL("eligible.published_at") + " AND " + completedEvidenceSQL
+	historyJoin := ""
+	historyStatus, historyOutcome, historyCadence, historyApplicable := availabilityEvidenceSQL, monitoringOutcomeSQL, cadenceEvidenceSQL, applicable
+	if d.provider == "postgres" {
+		// Decode each result's diagnostic fields together before classifying the evidence.
+		// The PostgreSQL translation of json_extract otherwise reparses metadata for every field access.
+		historyJoin = ` CROSS JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(hr.metadata::jsonb)='object' THEN hr.metadata::jsonb END)
+			AS evidence("registryEnvironmentId" text,"checkOutcome" text,"reasonCode" text,"operationalHealth" text,"monitorIntervalSeconds" text)`
+		fields := strings.NewReplacer(
+			"json_extract(hr.metadata,'$.registryEnvironmentId')", `evidence."registryEnvironmentId"`,
+			outcomeMetadataSQL, `evidence."checkOutcome"`,
+			outcomeReasonSQL, `evidence."reasonCode"`,
+			"json_extract(hr.metadata,'$.operationalHealth')", `evidence."operationalHealth"`,
+			"json_extract(hr.metadata,'$.monitorIntervalSeconds')", `evidence."monitorIntervalSeconds"`,
+		)
+		historyStatus, historyOutcome, historyCadence, historyApplicable = fields.Replace(historyStatus), fields.Replace(historyOutcome), fields.Replace(historyCadence), fields.Replace(historyApplicable)
+	}
 	// Fence the current-evidence lookups before expanding checks into timeline buckets.
 	// Otherwise PostgreSQL can inline the correlated subqueries into the bucket join.
-	query := fmt.Sprintf(`WITH eligible AS (%s), bounds(bucket,starts,ends) AS (VALUES %s), instant(now_key,now_time) AS (VALUES (CAST(? AS TEXT),julianday(?))), normalized AS (
+	query := fmt.Sprintf(`WITH eligible AS (%s), bounds(bucket,starts,ends) AS (VALUES %s), instant(now_key) AS (VALUES (CAST(? AS TEXT))), normalized AS (
 	 SELECT eligible.id,hr.id AS result_id, %s AS observed_key,
 	 %s AS observed_second, %s + CAST(substr(%s,21,9) AS DOUBLE PRECISION)/1000000000 AS observed,
 	 %s AS status, %s AS outcome,
 	 %s AS cadence
-	 FROM eligible JOIN health_results hr ON hr.health_check_id=eligible.id
-	 WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=(SELECT now_time FROM instant)
+	 FROM eligible JOIN health_results hr ON hr.health_check_id=eligible.id%s
+	 WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?)
 	 AND %s < (SELECT now_key FROM instant) AND %s >= ? AND %s
 	), sequenced AS (
 	 SELECT normalized.*, LEAD(observed) OVER (PARTITION BY id ORDER BY observed_key,result_id) AS following
@@ -385,11 +401,11 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
  WHERE span>0 GROUP BY id,b
 	), current_ids AS MATERIALIZED (
 	 SELECT eligible.id,
-	 (SELECT hr.timestamp FROM health_results hr WHERE hr.health_check_id=eligible.id AND julianday(hr.timestamp)<=(SELECT now_time FROM instant)
+	 (SELECT hr.timestamp FROM health_results hr WHERE hr.health_check_id=eligible.id AND julianday(hr.timestamp)<=julianday(?)
 	 AND %s < (SELECT now_key FROM instant) AND %s
 	 ORDER BY julianday(hr.timestamp) DESC, %s DESC,hr.id DESC LIMIT 1) AS last_completed,
 	 (SELECT hr.id FROM health_results hr WHERE hr.health_check_id=eligible.id AND julianday(hr.timestamp)>=julianday(?)
-	 AND julianday(hr.timestamp)<=(SELECT now_time FROM instant)
+	 AND julianday(hr.timestamp)<=julianday(?)
 	 AND %s < (SELECT now_key FROM instant) AND %s AND (%s)<>'Unknown'
 	 ORDER BY julianday(hr.timestamp) DESC, %s DESC,hr.id DESC LIMIT 1) AS current_result
 	 FROM eligible
@@ -409,7 +425,7 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	 LEFT JOIN duration d ON d.id=eligible.id AND d.bucket=bounds.bucket
 	 JOIN current ON current.id=eligible.id
 	 ORDER BY eligible.category,eligible.name,eligible.id,bounds.bucket`, selected, strings.Join(bounds, ","), instant, epoch, epoch, instant,
-		availabilityEvidenceSQL, monitoringOutcomeSQL, cadenceEvidenceSQL, instant, instant, applicable, int64(r.size/time.Second),
+		historyStatus, historyOutcome, historyCadence, historyJoin, instant, instant, historyApplicable, int64(r.size/time.Second),
 		instant, applicable, instant, instant, applicable, availabilityEvidenceSQL, instant, availabilityEvidenceSQL,
 		start.Unix()/int64(r.size/time.Second))
 	loadStart := historyStart.Add(-maxEvidenceCadence)
@@ -419,7 +435,9 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	// The maximum persisted interval is an int32. The per-check freshness
 	// comparison below remains authoritative, even for infrequent monitors.
 	currentStart := now.Add(-time.Duration(1<<31)*time.Second - 5*time.Minute - filter.Tolerance)
-	rows, err := d.Query(ctx, query, append(args, evidenceTimeKey(now), now.Format(time.RFC3339Nano), loadStart.Format(time.RFC3339Nano), evidenceTimeKey(loadStart), evidenceTimeKey(historyStart), currentStart.Format(time.RFC3339Nano))...)
+	nowTime := now.Format(time.RFC3339Nano)
+	rows, err := d.Query(ctx, query, append(args, evidenceTimeKey(now), loadStart.Format(time.RFC3339Nano), nowTime, evidenceTimeKey(loadStart),
+		evidenceTimeKey(historyStart), nowTime, currentStart.Format(time.RFC3339Nano), nowTime)...)
 	if err != nil {
 		return nil, false, err
 	}
