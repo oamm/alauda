@@ -226,6 +226,7 @@ Use `alauda health checks run` for an existing authorized saved check; static
 policy matching does not establish TCP, TLS or authentication success.
 
 The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.
+
 ### Standalone Health Checks
 
 Use the existing `health checks` commands with a direct target. The following examples assume an authenticated client and a site-approved monitoring destination.

@@ -92,6 +92,7 @@ PostgreSQL is recommended for production clusters, multiple server replicas, HA,
 For PostgreSQL, use database-native backups and test restores. For SQLite, prefer the online backup API. If copying files directly, stop or quiesce the server and account for the database, WAL, and shared-memory files together. Keep SQLite data on a local filesystem with reliable locking; do not share the database file across hosts.
 
 Some SQL remains provider-specific inside `internal/storage`: PostgreSQL placeholder syntax, JSON extraction/update, boolean literals, timestamps, and conflict handling are adapted there. SQLite remains a single-writer database, so a higher write rate may increase request latency even with WAL enabled.
+
 ### Independent Health Check migration
 
 Migration `048_independent_health_checks.sql` makes the Registry association optional and adds direct target and measurement-boundary fields to `health_checks`. Direct targets reference an Environment. Existing checks keep their IDs, Registry associations, credential envelopes, and provider bindings. Health Results and incidents keep their historical IDs and references. SQLite rebuilds the affected tables transactionally and checks foreign keys before committing. PostgreSQL alters the existing tables in place. Concurrent startup attempts recheck the migration ledger after taking the migration lock.
