@@ -70,7 +70,7 @@ func TestSecurityCLIAPIConformance(t *testing.T) {
 				t.Fatal(err)
 			}
 			enabled := v.Ceiling != nil
-			cfg := &appconfig.Config{Health: appconfig.HealthConfig{AllowedDNSNames: v.DNSNames}, Auth: appconfig.AuthConfig{Enabled: true}, NetworkSecurity: appconfig.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &appconfig.NetworkCeilingConfig{Enabled: &enabled, AllowedNetworks: v.Ceiling}}}
+			cfg := &appconfig.Config{Health: appconfig.HealthConfig{AllowedDNSNames: v.DNSNames}, Auth: appconfig.AuthConfig{Enabled: true}, NetworkSecurity: appconfig.NetworkSecurityConfig{ManagementMode: health.PolicyOnly, DeploymentCeiling: &appconfig.NetworkCeilingConfig{Enabled: &enabled, AllowedNetworks: v.Ceiling}}}
 			mux := http.NewServeMux()
 			api.RegisterRoutesWithConfig(mux, db, cfg)
 			server := httptest.NewServer(mux)
@@ -93,20 +93,8 @@ func TestSecurityCLIAPIConformance(t *testing.T) {
 					t.Fatalf("%s %s: %v", method, path, err)
 				}
 			}
-			var conf struct {
-				Version string `json:"policyVersion"`
-			}
-			call("GET", "/configuration", nil, &conf)
-			for i := range v.Authorization.Networks {
-				v.Authorization.Networks[i].ID = ""
-			}
-			call("PUT", "/allowed-networks", map[string]any{"policyVersion": conf.Version, "networks": v.Authorization.Networks, "allowPublicHostnames": v.Authorization.AllowPublicHostnames, "confirmed": true}, nil)
 			for _, rule := range v.Rules {
 				call("POST", "", rule, nil)
-			}
-			if v.DefaultAction != "" {
-				call("GET", "/configuration", nil, &conf)
-				call("PUT", "/configuration", map[string]any{"policyVersion": conf.Version, "defaultAction": v.DefaultAction, "confirmed": true}, nil)
 			}
 			var direct health.NetworkDecision
 			call("POST", "/evaluate", v.Context, &direct)
@@ -133,5 +121,107 @@ func TestSecurityCLIAPIConformance(t *testing.T) {
 				t.Fatal("CLI bypassed authentication", err)
 			}
 		})
+	}
+}
+
+func TestSecurityCLIRuleLifecycleWithoutJustification(t *testing.T) {
+	previous := cliConfig
+	defer func() { cliConfig = previous }()
+	db, err := storage.NewDatabase(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.GetDB().SetMaxOpenConns(1)
+	if err = storage.RunMigrations(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	user, err := auth.NewRepository(db).CreateUser(t.Context(), auth.CreateUserInput{Username: "admin", Password: "fixture-only-password", Role: auth.RoleAdministrator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := auth.NewRepository(db).CreateToken(t.Context(), auth.CreateTokenInput{UserID: user.ID, Name: "fixture", Scopes: []auth.Scope{auth.ScopeAdmin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ALAUDA_TOKEN", key.Secret)
+	mux := http.NewServeMux()
+	api.RegisterRoutesWithConfig(mux, db, &appconfig.Config{Auth: appconfig.AuthConfig{Enabled: true}})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	file := filepath.Join(t.TempDir(), "rule.json")
+	rule := health.NetworkRule{Name: "Reviewed CLI rule", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}
+	run := func(operation string, input any, id string) string {
+		t.Helper()
+		data, _ := json.Marshal(input)
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"security", "network-policies", operation}
+		if id != "" {
+			args = append(args, id)
+		}
+		if operation != "show" {
+			args = append(args, "--file", file)
+		}
+		args = append(args, "--server", server.URL, "--config", "", "--output", "json")
+		cliConfig = defaultCLIConfig()
+		output, err := captureCLI(t, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(output, key.Secret) {
+			t.Fatal("credential in output")
+		}
+		return output
+	}
+	if err = json.Unmarshal([]byte(run("create", rule, "")), &rule); err != nil {
+		t.Fatal(err)
+	}
+	var shown health.NetworkRule
+	if err = json.Unmarshal([]byte(run("show", nil, rule.ID)), &shown); err != nil || shown.ID != rule.ID {
+		t.Fatal("show mismatch", err)
+	}
+	scope := health.ConnectionScope{DiagnosticTarget: health.DiagnosticTarget{Host: rule.Destination, Port: 6379, Protocol: "redis"}, EnvironmentID: rule.EnvironmentID, ServiceID: rule.ServiceID, Source: "Core"}
+	evaluate := func(reason string) {
+		t.Helper()
+		var decision health.NetworkDecision
+		if err := json.Unmarshal([]byte(run("evaluate", scope, "")), &decision); err != nil || decision.ReasonCode != reason || decision.Connectivity != "NotTested" {
+			t.Fatalf("CLI evaluation: %+v %v", decision, err)
+		}
+	}
+	evaluate("ResolutionRequired")
+	rule.Enabled = false
+	if err = json.Unmarshal([]byte(run("update", rule, rule.ID)), &rule); err != nil || rule.Enabled {
+		t.Fatal("disable failed", err)
+	}
+	evaluate("NoMatchingAllowRule")
+	rule.Enabled = true
+	if err = json.Unmarshal([]byte(run("update", rule, rule.ID)), &rule); err != nil || !rule.Enabled {
+		t.Fatal("enable failed", err)
+	}
+	evaluate("ResolutionRequired")
+	run("delete", map[string]any{"version": rule.Version}, rule.ID)
+	evaluate("NoMatchingAllowRule")
+	var count int
+	if err = db.QueryRow(t.Context(), "SELECT COUNT(*) FROM audit_logs WHERE resource_id=? AND actor=?", rule.ID, "admin").Scan(&count); err != nil || count != 4 {
+		t.Fatal("missing lifecycle audits", count, err)
+	}
+	_, err = db.NetworkPolicy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"configuration", "list", "blocked"} {
+		cliConfig = defaultCLIConfig()
+		output, err := captureCLI(t, "security", "network-policies", op, "--server", server.URL, "--config", "", "--output", "json")
+		if err != nil || !json.Valid([]byte(output)) || strings.Contains(output, key.Secret) {
+			t.Fatal(op, err)
+		}
+	}
+	t.Setenv("ALAUDA_TOKEN", "invalid-fixture-token")
+	cliConfig = defaultCLIConfig()
+	_, err = captureCLI(t, "security", "network-policies", "create", "--file", file, "--server", server.URL, "--config", "")
+	if exitCode(err) != 3 {
+		t.Fatal("unauthenticated mutation admitted", err)
 	}
 }

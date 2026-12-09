@@ -39,13 +39,9 @@ health:
   defaultSuccessThreshold: 2
   # Optional: seeds the persistent policy once when migrating a previous installation.
   # resultRetentionHours: 24
-  # Legacy installations may retain allowedNetworks and allowedNetworksAsBoundary.
-  # Do not remove a legacy boundary without the explicit migration below.
-  allowedDnsNames: []  # Exact names for standalone DNS checks.
-  # Legacy deployment-managed mode (optional):
-  # allowedNetworksAsBoundary: false
-  # allowedNetworks: []
-  allowedPorts: []
+  # Configure outbound service destinations and ports in Administration > Network.
+  # Existing operator boundaries and upgrades are described in docs/NETWORK_AUTHORIZATION.md.
+  allowedDnsNames: []  # Exact questions for standalone DNS checks. Service hostname resolution uses Network policies.
   # Existing checks keep their transport by default. A stricter floor applies
   # to Core protocol and certificate probes, independently of socket policy.
   minimumTLSMode: disable
@@ -139,13 +135,3 @@ secretProviders:
   #       allowedProjects: ["<infisical-project-id>"]
   #       allowedProviderEnvironments: ["dev"]
   #       allowedSecretPaths: ["/monitoring"]
-
-
-# New installations: runtime eligibility starts empty, with Default deny and
-# public hostname authorization disabled. Existing installations must follow
-# docs/NETWORK_AUTHORIZATION.md before changing management mode.
-networkSecurity:
-  managementMode: runtime-managed
-  deploymentCeiling:
-    enabled: false
-    allowedNetworks: []

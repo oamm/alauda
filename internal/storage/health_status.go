@@ -68,7 +68,7 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	query := `SELECT d.service_id, si.id, si.enabled, d.health_enabled,
 	 hc.id, hc.interval_seconds, hc.type, hc.endpoint_id,
 	 ep.enabled, ep.deleted_at, ep.port, si.port,
-	 hr.success, hr.timestamp, hr.metadata, hc.metadata, evaluation.status
+	 CASE WHEN hr.error_type='policy_denied' THEN NULL ELSE hr.success END, hr.timestamp, hr.metadata, hc.metadata, evaluation.status
 	 FROM service_instances si
 	 JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
 	 JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL

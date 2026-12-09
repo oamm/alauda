@@ -48,7 +48,7 @@ func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}, Health: config.HealthConfig{AllowedNetworks: []string{agentFixtureIP + "/32"}, AllowedPorts: []int{port}}}
 	if len(runtimeMode) > 0 && runtimeMode[0] {
 		disabled := false
-		cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabled}}
+		cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.PolicyOnly, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabled}}
 	}
 	cfg.Agents.Enabled = true
 	cfg.Agents.CoreURL = s.URL

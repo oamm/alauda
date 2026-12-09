@@ -156,7 +156,7 @@ func TestHTTPEvidenceDistinguishesAccessAndOperationalFailures(t *testing.T) {
 func TestEvidenceMaintainsPolicyAndNetworkBoundaries(t *testing.T) {
 	for _, objective := range []string{NetworkObjective, SecureObjective, ProtocolObjective, OperationalObjective} {
 		t.Run(objective, func(t *testing.T) {
-			e := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{}})
+			e := fixturePolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{}})
 			e.dialContext = func(context.Context, string, string) (net.Conn, error) {
 				t.Fatal("denied check dialed")
 				return nil, nil
@@ -237,5 +237,22 @@ func TestTLSHandshakeFailureDoesNotRunTheApplicationProtocol(t *testing.T) {
 
 // NewExecutor supports controlled in-process fixtures. Server wiring uses NewPolicyExecutor.
 func NewExecutor(_ *http.Client) *Executor {
-	return NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.0/8", "::1/128"}})
+	return fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.0/8", "::1/128"}})
+}
+
+// Protocol fixtures opt in to the exact test networks. Production constructors
+// never turn a configured network boundary into a monitoring grant.
+func fixturePolicyExecutor(policy TargetPolicy) *Executor {
+	if !policy.BoundaryOnly && len(policy.Networks) != 0 {
+		var rules []NetworkRule
+		for _, prefix := range policy.Networks {
+			rules = append(rules, NetworkRule{ID: prefix, Name: "Protocol fixture", Action: "Allow", DestinationType: "CIDR", Destination: prefix, Ports: All, Protocol: All, EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true})
+		}
+		if policy.Provider == nil {
+			policy.Provider = localSnapshot{PolicySnapshot{Version: "fixture", Rules: rules}}
+		} else if p, ok := policy.Provider.(*testPolicyProvider); ok && len(p.rules) == 0 {
+			p.rules = rules
+		}
+	}
+	return NewPolicyExecutor(policy)
 }

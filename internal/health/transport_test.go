@@ -37,7 +37,7 @@ func TestMonitoringTLSModesVerifyOnlyWhatTheyPromise(t *testing.T) {
 		}
 	})
 	_, port, _ := net.SplitHostPort(addr)
-	executor := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
+	executor := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
 	executor.resolver = &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	for _, tc := range []struct {
 		mode string
@@ -94,7 +94,7 @@ func TestPostgresCredentiallessTransportDoesNotFallBack(t *testing.T) {
 }
 
 func TestMonitoringTransportDeniedBeforeDial(t *testing.T) {
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MinimumTLSMode: TLSVerifyFull})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MinimumTLSMode: TLSVerifyFull})
 	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
 		t.Fatal("policy-denied check reached the dialer")
 		return nil, nil
@@ -133,7 +133,7 @@ func TestExpiredCertificateStopsProtocolChecks(t *testing.T) {
 			t.Error("protocol request followed an expired certificate")
 		}
 	})
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
 	d := executeEvidence(t, e, addr, "redis", ProtocolObjective, map[string]string{TLSModeKey: TLSVerifyCA})
 	if d.ReasonCode != "CertificateExpired" || d.Evidence.Outcome != "Failed" ||
 		d.Stages[stageProtocol].Status != "NotExecuted" || d.Evidence.Reachability != "Reachable" {
@@ -190,7 +190,7 @@ func TestLiveMonitoringTransports(t *testing.T) {
 			if addr == "" {
 				t.Skip("isolated listener not configured")
 			}
-			e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
+			e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
 			d := executeEvidence(t, e, addr, tc.provider, ProtocolObjective, map[string]string{TLSModeKey: tc.mode})
 			if d.Evidence.Outcome != "Passed" || d.Evidence.Protocol != "Detected" || d.Evidence.TLSMode != tc.mode {
 				t.Fatalf("expected protocol evidence: %+v, %s", d.Evidence, d.Message)

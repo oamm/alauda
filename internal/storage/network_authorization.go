@@ -3,152 +3,150 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 )
 
-// Called while holding the existing network revision write lock. Bootstrap and
-// mode transition share the transaction with the deployment fingerprint.
+// Runs under the policy revision lock. Legacy eligibility never reaches the executor.
 func syncNetworkAuthorization(ctx context.Context, tx *Tx, b health.NetworkBootstrap) (bool, error) {
-	var raw string
-	if err := tx.QueryRowContext(ctx, "SELECT authorization_document FROM network_policy_revision WHERE id=1").Scan(&raw); err != nil {
+	snapshot, err := readNetworkPolicy(ctx, tx.QueryContext)
+	if err != nil {
 		return false, err
 	}
-	a := health.NetworkAuthorization{ManagementMode: b.Deployment.ManagementMode, Networks: []health.ManagedNetwork{}}
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return false, err
+	after := health.NetworkAuthorization{ManagementMode: health.PolicyOnly, Networks: []health.ManagedNetwork{}, OperatorPortsRecorded: b.OperatorPorts, OperatorCeilingRecorded: b.Deployment.CeilingEnabled, HostnameScopesMigrated: true}
+	before := snapshot.Authorization
+	previous := snapshot.DeploymentFingerprint
+	if snapshot.DefaultAction != "Deny" {
+		return false, fmt.Errorf("%w Restore Default deny on the previous release before upgrading. Replace any intended fallback grants with explicit policies.", ErrAdminProtected)
+	}
+	if before != nil {
+		if before.OperatorPortsRecorded && !b.OperatorPorts && !b.Deployment.PortsDeclared {
+			return false, fmt.Errorf("%w Explicitly declare health.allowedPorts: [] to retire the operator port boundary.", ErrAdminProtected)
 		}
+		if before.OperatorCeilingRecorded && before.ManagementMode != health.DeploymentManaged && !b.Deployment.CeilingEnabled && !b.Deployment.CeilingDeclared {
+			return false, fmt.Errorf("%w Explicitly declare networkSecurity.deploymentCeiling.enabled: false to retire the operator boundary.", ErrAdminProtected)
+		}
+		after.LegacyImported = before.LegacyImported
 	}
-	before := a
-	if raw != "" && a.ManagementMode != b.Deployment.ManagementMode && b.Deployment.AutomaticMode {
-		return false, fmt.Errorf("%w An explicit networkSecurity.managementMode transition is required.", ErrAdminProtected)
-	}
-	if a.OperatorCeilingRecorded && b.Deployment.ManagementMode == health.RuntimeManaged && !b.Deployment.CeilingEnabled && !b.Deployment.CeilingDeclared {
-		return false, fmt.Errorf("%w Explicitly declare networkSecurity.deploymentCeiling.enabled:false to remove a previously recorded operator boundary.", ErrAdminProtected)
-	}
-	a.OperatorCeilingRecorded = b.Deployment.CeilingEnabled || b.Deployment.ManagementMode == health.DeploymentManaged
-	a.ManagementMode = b.Deployment.ManagementMode
-	if a.ManagementMode != health.DeploymentManaged && a.ManagementMode != health.RuntimeManaged {
-		return false, ErrAdminInvalid
-	}
-	if a.ManagementMode == health.RuntimeManaged && !a.LegacyImported {
-		a.LegacyImported = true
-		seen := map[string]bool{}
-		for _, network := range b.LegacyNetworks {
-			if seen[network] {
-				continue
+	changes := map[string]string{}
+	preservePublicOnly := previous != ""
+	switch {
+	case before != nil && before.ManagementMode == health.PolicyOnly:
+		if len(before.Networks) != 0 || before.AllowPublicHostnames {
+			return false, health.ErrNetworkPolicyUnavailable
+		}
+	case before != nil && before.ManagementMode == health.RuntimeManaged:
+		if previous != b.PreviousRuntimeFingerprint {
+			return false, fmt.Errorf("%w Restore the previously enforced networks, ports and DNS settings before consolidating legacy eligibility.", ErrAdminProtected)
+		}
+		var conflict string
+		changes, conflict = snapshot.ConsolidatedDestinations()
+		if conflict != "" {
+			return false, fmt.Errorf("%w %s Review on the previous release before retrying the upgrade.", ErrAdminProtected, conflict)
+		}
+		after.LegacyImported = true
+	case previous != "" && (before == nil || before.ManagementMode == health.DeploymentManaged):
+		expected := b.PreviousDeploymentFingerprint
+		if before == nil {
+			expected = b.PreModeFingerprint
+		}
+		if previous != expected {
+			return false, fmt.Errorf("%w Restore the previously enforced networks, ports and DNS settings before importing deployment grants.", ErrAdminProtected)
+		}
+		// The old engine intersected the legacy prefix list with any explicit ceiling.
+		// Keep that intersection as an independent boundary throughout migration.
+		for _, raw := range b.Deployment.CeilingNetworks {
+			candidate, _ := netip.ParsePrefix(raw)
+			covered := false
+			for _, old := range b.LegacyNetworks {
+				prefix, _ := netip.ParsePrefix(old)
+				covered = covered || prefix.Bits() <= candidate.Bits() && prefix.Contains(candidate.Addr())
 			}
-			seen[network] = true
-			now := time.Now().UTC()
-			a.Networks = append(a.Networks, health.ManagedNetwork{ID: uuid.NewString(), Network: network, Description: "Imported legacy deployment network", Enabled: true, CreatedAt: now, UpdatedAt: now, CreatedBy: "system", UpdatedBy: "system"})
-			if b.LegacyInherited {
+			if !covered {
+				return false, fmt.Errorf("%w The old deployment limits intersect. Align the operator ceiling with the old effective prefixes before upgrading.", ErrAdminProtected)
+			}
+		}
+		if len(b.LegacyNetworks) > 0 && !b.Deployment.CeilingEnabled {
+			return false, fmt.Errorf("%w Retain the previous network boundary during import. Retire it explicitly after a successful upgrade.", ErrAdminProtected)
+		}
+		if len(b.LegacyNetworks) == 0 {
+			for _, rule := range snapshot.Rules {
+				if rule.Action == "Allow" && rule.Enabled && (rule.ExpiresAt == nil || rule.ExpiresAt.After(time.Now())) {
+					return false, fmt.Errorf("%w Rule %s was blocked by an empty legacy deployment. Review and disable it on the previous release before upgrading.", ErrAdminProtected, rule.Name)
+				}
+			}
+		}
+		if b.LegacyInherited && !after.LegacyImported {
+			for _, network := range b.Deployment.CeilingNetworks {
+				prefix, _ := netip.ParsePrefix(network)
+				if prefix.Bits() == 0 {
+					return false, fmt.Errorf("%w Review inherited unrestricted prefix %s on the previous release before upgrading.", ErrAdminProtected, network)
+				}
 				id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("alauda:legacy-network:"+network)).String()
-				rule := health.NetworkRule{ID: id, Name: "Imported deployment grant: " + network, Description: "Preserves a legacy inherited Core grant. Managed networks alone establish eligibility only.", Justification: "Explicit operator transition to runtime-managed networking.", Action: "Allow", DestinationType: "CIDR", Destination: network, Ports: health.All, Protocol: health.All, EnvironmentID: health.All, ServiceID: health.All, Source: "Core", Enabled: true, Origin: "Custom", Version: 1, CreatedAt: now, UpdatedAt: now, CreatedBy: "system", UpdatedBy: "system"}
-				encoded, err := json.Marshal(rule)
+				now := time.Now().UTC()
+				rule := health.NetworkRule{ID: id, Name: "Imported deployment grant: " + network, Action: "Allow", DestinationType: "CIDR", Destination: network, Ports: health.All, Protocol: health.All, EnvironmentID: health.All, ServiceID: health.All, Source: "Core", Enabled: true, Origin: "Custom", Version: 1, CreatedAt: now, UpdatedAt: now, CreatedBy: "system", UpdatedBy: "system"}
+				raw, err := json.Marshal(rule)
 				if err != nil {
 					return false, err
 				}
-				if _, err = tx.ExecContext(ctx, "INSERT INTO network_policy_rules(id,version,document) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, 1, string(encoded)); err != nil {
+				if _, err = tx.ExecContext(ctx, "INSERT INTO network_policy_rules(id,version,document) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, 1, string(raw)); err != nil {
+					return false, err
+				}
+				if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "migration.import", "network_policy", id, "Materialized a legacy Core grant within the retained operator boundary.", "success", nil, rule); err != nil {
 					return false, err
 				}
 			}
 		}
+		preservePublicOnly = false
+		after.LegacyImported = true
+	case before != nil:
+		return false, health.ErrNetworkPolicyUnavailable
 	}
-	if err := health.NormalizeManagedNetworks(a.Networks); err != nil {
-		return false, err
+
+	for _, rule := range snapshot.Rules {
+		old := rule
+		if dst, ok := changes[rule.ID]; ok {
+			rule.Destination = dst
+		}
+		if preservePublicOnly && (before == nil || !before.HostnameScopesMigrated) && rule.Action == "Allow" && rule.DestinationType == "Hostname" {
+			rule.LegacyPublicOnly = true
+		}
+		if rule == old {
+			continue
+		}
+		rule.Version++
+		rule.UpdatedAt, rule.UpdatedBy = time.Now().UTC(), "system"
+		raw, err := json.Marshal(rule)
+		if err != nil {
+			return false, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE network_policy_rules SET version=?,document=? WHERE id=?", rule.Version, string(raw), rule.ID); err != nil {
+			return false, err
+		}
+		if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "migration.scope", "network_policy", rule.ID, "Preserved the effective legacy destination scope.", "success", old, rule); err != nil {
+			return false, err
+		}
 	}
-	next, err := json.Marshal(a)
+	raw, err := json.Marshal(after)
 	if err != nil {
 		return false, err
 	}
-	if raw == string(next) {
-		return false, nil
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET authorization_document=? WHERE id=1", string(next)); err != nil {
+	var current string
+	if err = tx.QueryRowContext(ctx, "SELECT authorization_document FROM network_policy_revision WHERE id=1").Scan(&current); err != nil {
 		return false, err
 	}
-	if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "authorization.initialize", "network_policy", "allowed-networks", "Initialize or explicitly transition network management mode.", "success", before, a); err != nil {
+	if current == string(raw) {
+		return false, nil
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET authorization_document=? WHERE id=1", string(raw)); err != nil {
+		return false, err
+	}
+	if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "authorization.initialize", "network_policy", "configuration", "Initialized consolidated network authorization.", "success", before, after); err != nil {
 		return false, err
 	}
 	return true, nil
-}
-
-func (d *Database) SaveNetworkAuthorization(ctx context.Context, actor AdminActor, version int64, fingerprint string, networks []health.ManagedNetwork, public, confirmed bool) error {
-	if version < 1 || fingerprint == "" {
-		return ErrAdminInvalid
-	}
-	if err := health.NormalizeManagedNetworks(networks); err != nil {
-		return fmt.Errorf("%w %s", ErrAdminInvalid, err)
-	}
-	tx, err := d.BeginTx(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, "UPDATE network_policy_revision SET version=version WHERE id=1 AND version=? AND deployment_fingerprint=?", version, fingerprint)
-	if err != nil {
-		return err
-	}
-	if n, e := res.RowsAffected(); e != nil || n != 1 {
-		return errors.Join(ErrAdminConflict, e)
-	}
-	var raw string
-	if err = tx.QueryRowContext(ctx, "SELECT authorization_document FROM network_policy_revision WHERE id=1").Scan(&raw); err != nil {
-		return err
-	}
-	var before health.NetworkAuthorization
-	if raw == "" || json.Unmarshal([]byte(raw), &before) != nil {
-		return health.ErrNetworkPolicyUnavailable
-	}
-	if before.ManagementMode != health.RuntimeManaged {
-		return ErrAdminProtected
-	}
-	previous := map[string]health.ManagedNetwork{}
-	for _, n := range before.Networks {
-		previous[n.ID] = n
-	}
-	now := time.Now().UTC()
-	for i := range networks {
-		n := &networks[i]
-		if n.ID == "" {
-			n.ID = uuid.NewString()
-			n.CreatedAt = now
-			n.CreatedBy = actor.Name
-		} else {
-			old, exists := previous[n.ID]
-			if !exists {
-				return fmt.Errorf("%w Unknown managed network identifier.", ErrAdminInvalid)
-			}
-			n.CreatedAt, n.CreatedBy = old.CreatedAt, old.CreatedBy
-			if n.Network == old.Network && n.Description == old.Description && n.Enabled == old.Enabled {
-				n.UpdatedAt, n.UpdatedBy = old.UpdatedAt, old.UpdatedBy
-				continue
-			}
-		}
-		n.UpdatedAt, n.UpdatedBy = now, actor.Name
-	}
-	after := before
-	after.Networks, after.AllowPublicHostnames = networks, public
-	if health.AuthorizationExpands(before, after) && !confirmed {
-		return fmt.Errorf("%w Confirm the expansion of destination eligibility.", ErrAdminInvalid)
-	}
-	next, err := json.Marshal(after)
-	if err != nil {
-		return err
-	}
-	if string(next) == raw {
-		return tx.Commit()
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET authorization_document=?,version=version+1 WHERE id=1", string(next)); err != nil {
-		return err
-	}
-	if err = adminAudit(ctx, tx, actor, "authorization.update", "network_policy", "allowed-networks", "Managed destination eligibility changed.", "success", before, after); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

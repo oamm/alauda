@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/company/service-registry/internal/testutil/authenticated"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,6 +156,11 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	}
 	checkID := checks[0].GetId()
 	runCommand(t, newHealthCheckListCommand(), "--instance-id", instanceID, "--include-disabled")
+	input := fmt.Sprintf(`{"name":"CLI fixture","action":"Allow","destinationType":"IP","destination":"%s","ports":"%s","protocol":"http","environmentId":"%s","serviceId":"%s","executionSource":"Core","enabled":true}`, dependencyHost, dependencyPort, envID, serviceID)
+	var policy any
+	if err := doJSON(http.MethodPost, "/api/v1/security/network-policies", strings.NewReader(input), &policy); err != nil {
+		t.Fatal(err)
+	}
 	runCommand(t, newHealthCheckRunCommand(), checkID)
 
 	incidents, _, err := storage.NewIncidentRepository(db).List(ctx, envID, serviceID, deploymentID, instanceID, registryv1.IncidentState_INCIDENT_STATE_OPEN, 10, "")

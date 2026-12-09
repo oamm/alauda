@@ -18,11 +18,8 @@ const (
 	traceDeployment
 	traceDeny
 	traceAllow
-	traceInherited
 	traceDefault
 	traceLocal
-	traceManaged
-	tracePublic
 	traceDNS
 )
 
@@ -33,11 +30,8 @@ func newPolicyTrace() policyTrace {
 		{Layer: "Deployment network boundary", Status: "Not reached", Origin: "Deployment"},
 		{Layer: "Explicit Deny rules", Status: "Not reached", Origin: "Network policies"},
 		{Layer: "Explicit Allow rules", Status: "Not reached", Origin: "Network policies"},
-		{Layer: "Inherited deployment grants", Status: "Not reached", Origin: "Deployment"},
 		{Layer: "Default network policy", Status: "Not reached", Origin: "Application"},
 		{Layer: "Installed executor restrictions", Status: "Not reached", Origin: "Executor deployment"},
-		{Layer: "Managed network eligibility", Status: "Not reached", Origin: "Application"},
-		{Layer: "Explicit public hostname eligibility", Status: "Not reached", Origin: "Application"},
 		{Layer: "Runtime DNS evidence", Status: "Not reached", Origin: "System"},
 	}
 }
@@ -55,53 +49,38 @@ type NetworkBoundary struct {
 	Origin            string   `json:"origin"`
 	Key               string   `json:"key"`
 	Networks          []string `json:"networks"`
-	BoundaryOnly      bool     `json:"boundaryOnly"`
 	Source            string   `json:"executionSource"`
 }
 
 func (e *Executor) NetworkBoundary() NetworkBoundary {
 	b := NetworkBoundary{Status: "Enforced", Origin: "Core deployment configuration", Key: "health.allowedNetworks",
-		CeilingConfigured: true, Networks: []string{}, BoundaryOnly: e.boundaryOnly, Source: "Core and Agent preflight"}
-	if e.networkDeployment != nil && e.networkDeployment.ManagementMode == RuntimeManaged {
-		for port := range e.ports {
-			b.AllowedPorts = append(b.AllowedPorts, port)
-		}
-		slices.Sort(b.AllowedPorts)
-		b.CeilingConfigured = e.networkDeployment.CeilingEnabled
-		b.Key = "networkSecurity.deploymentCeiling"
-		b.BoundaryOnly = true
-		if !e.networkDeployment.CeilingEnabled {
-			b.Status = "Not configured"
-			if len(b.AllowedPorts) > 0 {
-				b.Status = "Port restrictions only"
-			}
-		} else {
-			for _, p := range e.ceilingPrefixes {
-				b.Networks = append(b.Networks, p.String())
-			}
-			if len(b.Networks) == 0 {
-				b.Status = "Explicitly empty ceiling"
-			}
-		}
-		if e.invalidPolicy {
-			b.Status = "Invalid configuration"
-		}
-		return b
-	}
+		CeilingConfigured: true, Networks: []string{}, Source: "Core and Agent preflight"}
 	for port := range e.ports {
 		b.AllowedPorts = append(b.AllowedPorts, port)
 	}
 	slices.Sort(b.AllowedPorts)
-	for _, prefix := range e.prefixes {
-		b.Networks = append(b.Networks, prefix.String())
+	if e.networkDeployment != nil {
+		b.CeilingConfigured = e.networkDeployment.CeilingEnabled
+		b.Key = "networkSecurity.deploymentCeiling"
+		for _, prefix := range e.ceilingPrefixes {
+			b.Networks = append(b.Networks, prefix.String())
+		}
+	} else {
+		b.CeilingConfigured = len(e.prefixes) > 0
+		b.Key = "installed executor boundary"
+		for _, prefix := range e.prefixes {
+			b.Networks = append(b.Networks, prefix.String())
+		}
 	}
-	slices.Sort(b.Networks)
-	b.Networks = slices.Compact(b.Networks)
 	switch {
 	case e.invalidPolicy:
 		b.Status = "Invalid configuration"
-	case len(b.Networks) == 0:
-		b.Status = "No networks authorized"
+	case b.CeilingConfigured && len(b.Networks) == 0:
+		b.Status = "Explicitly empty ceiling"
+	case !b.CeilingConfigured && len(b.AllowedPorts) > 0:
+		b.Status = "Port restrictions only"
+	case !b.CeilingConfigured:
+		b.Status = "Not configured"
 	}
 	return b
 }
@@ -133,9 +112,6 @@ func networkResolution(d NetworkDecision) string {
 				return "Review candidate " + rule.RuleName + ": " + a.Attribute + " expects " + a.Expected + "; requested " + a.Requested + ". " + d.Message
 			}
 		}
-	}
-	if d.ReasonCode == "ManagedNetworkDenied" || d.ReasonCode == "PublicHostnameAuthorizationDisabled" {
-		return d.Message + " An exact public hostname grant requires explicit protocol and execution source, and public hostname eligibility enabled."
 	}
 	if d.Decision == "Denied" {
 		return d.Message + " Review the exact purpose, destination, port, protocol, service, environment and execution source."

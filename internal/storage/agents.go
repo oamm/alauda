@@ -369,6 +369,7 @@ type AgentCheck struct {
 	Definition        health.LocalDefinition
 	Timeout, Interval int
 	Central           string
+	grantExpiresAt    time.Time
 }
 
 func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, agentID, check string) (out AgentCheck, err error) {
@@ -390,6 +391,9 @@ func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, agentID, 
 		return out, ErrAgentPolicy
 	}
 	out.Central = decision.Version
+	if decision.GrantExpiresAt != nil {
+		out.grantExpiresAt = *decision.GrantExpiresAt
+	}
 	return out, nil
 }
 func definitionForAgent(t HealthCheckTarget, env, check string) (out AgentCheck, err error) {
@@ -431,10 +435,18 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 		return e
 	}
 	var rev string
-	if e = tx.QueryRowContext(ctx, "SELECT CAST(version AS TEXT) FROM network_policy_revision WHERE id=1").Scan(&rev); e != nil {
+	query := "SELECT CAST(version AS TEXT) FROM network_policy_revision WHERE id=1"
+	if tx.provider == "postgres" {
+		query += " FOR SHARE"
+	}
+	if e = tx.QueryRowContext(ctx, query).Scan(&rev); e != nil {
 		return e
 	}
+	if !c.grantExpiresAt.IsZero() && !time.Now().Before(c.grantExpiresAt) {
+		return ErrAgentPolicy
+	}
 	fresh.Central = rev
+	fresh.grantExpiresAt = c.grantExpiresAt
 	if fresh != c {
 		return ErrAdminConflict
 	}
@@ -492,6 +504,9 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 		return nil, e
 	}
 	deadline := now.Add(time.Duration(min(30, timeout, c.Timeout)) * time.Second)
+	if !c.grantExpiresAt.IsZero() && c.grantExpiresAt.Before(deadline) {
+		deadline = c.grantExpiresAt
+	}
 	j := agentwire.Job{Agent: a.ID, Environment: def.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
 	var pending string
 	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agent_jobs SET state='Leased',issued=?,deadline=? WHERE agent_id=? AND state='Pending' AND check_id=? AND config_rev=? AND policy_rev=? AND central_rev=? RETURNING id", now.UnixMilli(), deadline.Add(5*time.Second).UnixMilli(), a.ID, def.ID, rev, a.Policy, c.Central).Scan(&pending)

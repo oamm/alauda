@@ -20,27 +20,28 @@ const All = "*"
 var ErrNetworkPolicyUnavailable = errors.New("Current outbound policies are unavailable.")
 
 type NetworkRule struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Description     string     `json:"description,omitempty"`
-	Justification   string     `json:"justification"`
-	Action          string     `json:"action"`
-	DestinationType string     `json:"destinationType"`
-	Destination     string     `json:"destination"`
-	Ports           string     `json:"ports"`
-	Protocol        string     `json:"protocol"`
-	EnvironmentID   string     `json:"environmentId"`
-	ServiceID       string     `json:"serviceId"`
-	Source          string     `json:"executionSource"`
-	Enabled         bool       `json:"enabled"`
-	SystemManaged   bool       `json:"isSystemManaged"`
-	Origin          string     `json:"origin"`
-	ExpiresAt       *time.Time `json:"expiresAtUtc,omitempty"`
-	CreatedAt       time.Time  `json:"createdAtUtc"`
-	CreatedBy       string     `json:"createdBy"`
-	UpdatedAt       time.Time  `json:"updatedAtUtc"`
-	UpdatedBy       string     `json:"updatedBy"`
-	Version         int64      `json:"version"`
+	LegacyPublicOnly bool       `json:"legacyPublicOnly,omitempty"`
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description,omitempty"`
+	Justification    string     `json:"justification"`
+	Action           string     `json:"action"`
+	DestinationType  string     `json:"destinationType"`
+	Destination      string     `json:"destination"`
+	Ports            string     `json:"ports"`
+	Protocol         string     `json:"protocol"`
+	EnvironmentID    string     `json:"environmentId"`
+	ServiceID        string     `json:"serviceId"`
+	Source           string     `json:"executionSource"`
+	Enabled          bool       `json:"enabled"`
+	SystemManaged    bool       `json:"isSystemManaged"`
+	Origin           string     `json:"origin"`
+	ExpiresAt        *time.Time `json:"expiresAtUtc,omitempty"`
+	CreatedAt        time.Time  `json:"createdAtUtc"`
+	CreatedBy        string     `json:"createdBy"`
+	UpdatedAt        time.Time  `json:"updatedAtUtc"`
+	UpdatedBy        string     `json:"updatedBy"`
+	Version          int64      `json:"version"`
 }
 
 type ConnectionScope struct {
@@ -68,6 +69,8 @@ type RuleAttribute struct {
 }
 
 type NetworkDecision struct {
+	hostnameGrant     bool
+	GrantExpiresAt    *time.Time       `json:"-"`
 	Resolution        string           `json:"recommendedResolution,omitempty"`
 	ResolvedAddress   string           `json:"resolvedAddress,omitempty"`
 	StaticMatch       string           `json:"staticPolicyMatch,omitempty"`
@@ -145,8 +148,8 @@ func NormalizeNetworkRule(rule *NetworkRule) error {
 	rule.Name = strings.TrimSpace(rule.Name)
 	rule.Justification = strings.TrimSpace(rule.Justification)
 	rule.Description = strings.TrimSpace(rule.Description)
-	if rule.Name == "" || len(rule.Name) > 120 || rule.Justification == "" || len(rule.Justification) > 1000 || len(rule.Description) > 1000 {
-		return errors.New("A name and justification within the allowed lengths are required.")
+	if rule.Name == "" || len(rule.Name) > 120 || len(rule.Justification) > 1000 || len(rule.Description) > 1000 {
+		return errors.New("A name is required; name, optional justification and description must be within the allowed lengths.")
 	}
 	if rule.Action != "Allow" && rule.Action != "Deny" {
 		return errors.New("Select Allow or Deny.")
@@ -242,9 +245,7 @@ func (r NetworkRule) matchScope(c ConnectionScope, now time.Time) ruleScopeMatch
 	return m
 }
 func (r NetworkRule) scopeMatches(c ConnectionScope, now time.Time) bool {
-	m := r.scopeAttributes(c, now)
-	m.port = true
-	return m.matches() && r.portMatches(c)
+	return r.matchScope(c, now).matches()
 }
 
 func (r NetworkRule) matches(host string, ip netip.Addr) bool {
@@ -297,8 +298,7 @@ func (e *Executor) ExplainPolicy(ctx context.Context, c ConnectionScope) (Networ
 				trace[i].Message = "An earlier stage determined the decision or requires additional evidence."
 			}
 		}
-		// Present the actual security evaluation order, retaining every stage.
-		for _, index := range []int{traceSource, traceProtected, traceDeployment, traceDeny, traceManaged, tracePublic, traceAllow, traceInherited, traceDefault, traceDNS, traceLocal} {
+		for _, index := range []int{traceSource, traceProtected, traceDeployment, traceDeny, traceAllow, traceDefault, traceDNS, traceLocal} {
 			result.Trace = append(result.Trace, trace[index])
 		}
 	}
@@ -363,9 +363,6 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 			add("Execution source", rule.Source, c.Source, match.source)
 			add("Rule status", "Enabled", strconv.FormatBool(rule.Enabled), rule.Enabled)
 			add("Expiration", "Unexpired", "Current time", rule.ExpiresAt == nil || rule.ExpiresAt.After(now))
-			if rule.Action == "Allow" && rule.DestinationType == "Hostname" {
-				add("Public hostname grant", "Explicit protocol and execution source", rule.Protocol+" / "+rule.Source, exactHostnameGrant(c, rule, now))
-			}
 			if diagnostic.Matched {
 				result.StaticMatch = "Matched"
 			}
@@ -399,6 +396,9 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 
 func (e *Executor) snapshot(ctx context.Context) (PolicySnapshot, error) {
 	if e.provider == nil {
+		if e.networkDeployment != nil {
+			return PolicySnapshot{}, ErrNetworkPolicyUnavailable
+		}
 		return PolicySnapshot{Version: "deployment"}, nil
 	}
 	s, err := e.provider.NetworkPolicy(ctx)
@@ -417,7 +417,6 @@ func (e *Executor) evaluate(c ConnectionScope, ip netip.Addr, s PolicySnapshot, 
 
 func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s PolicySnapshot, now time.Time, trace policyTrace) NetworkDecision {
 	ip = ip.Unmap()
-	runtimeManaged := e.runtimeManaged(s)
 	d := NetworkDecision{Destination: c.DiagnosticTarget, EnvironmentID: c.EnvironmentID, ServiceID: c.ServiceID, Source: c.Source, Connectivity: "NotTested"}
 	d.Phase = "Static"
 	if ip.IsValid() {
@@ -460,7 +459,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 			return result("Denied", "DeploymentDnsDenied", "Deployment", "health.allowedDnsNames", "The DNS question is outside the deployment allowlist.")
 		}
 		trace.set(traceDeployment, "Passed", "The exact DNS question is authorized by health.allowedDnsNames; this grants no application socket.", "")
-		for _, stage := range []int{traceManaged, tracePublic, traceAllow, traceInherited, traceDefault} {
+		for _, stage := range []int{traceAllow, traceDefault} {
 			trace.set(stage, "Not applicable", "DNS questions use the existing deployment name grant and confer no destination socket eligibility.", "")
 		}
 		for _, rule := range s.Rules {
@@ -475,18 +474,11 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		trace.set(traceDNS, "Indeterminate", "Lookup is runtime-only. No DNS evidence is obtained by offline evaluation.", "")
 		return result("Allowed", "ResolverOnly", "System", "", "Only the Core resolver is used.")
 	}
-	if runtimeManaged && trace != nil {
-		trace[traceDeployment].Layer = "External deployment restrictions"
-	}
 	if e.networkDeployment != nil && e.networkDeployment.CeilingEnabled {
 		if len(e.ceilingPrefixes) == 0 || ip.IsValid() && !slices.ContainsFunc(e.ceilingPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {
 			trace.set(traceDeployment, "Denied", "The address is outside the explicit external deployment ceiling.", "")
 			return result("Denied", "ExternalDeploymentDenied", "Deployment", "networkSecurity.deploymentCeiling.allowedNetworks", "The external deployment ceiling denies this destination. Only the deployment operator can change it.")
 		}
-	}
-	if !runtimeManaged && len(e.prefixes) == 0 {
-		trace.set(traceDeployment, "Denied", "No deployment networks authorize outbound connections.", "")
-		return result("Denied", "DeploymentNetworkDenied", "Deployment", "health.allowedNetworks", "The deployment has not authorized outbound destination networks.")
 	}
 	if len(e.ports) > 0 && !e.ports[int(c.Port)] {
 		trace.set(traceDeployment, "Denied", "The port is outside health.allowedPorts.", "Deployment port restriction")
@@ -494,28 +486,27 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		out.MatchedRuleID, out.MatchedRuleName = "deployment:ports", "Deployment port restriction"
 		return out
 	}
-	if !runtimeManaged && ip.IsValid() && len(e.prefixes) > 0 && !e.inAllowedRange(ip) {
-		trace.set(traceDeployment, "Denied", "The address is outside health.allowedNetworks.", "")
-		reason := "DeploymentNetworkDenied"
-		if e.provider == nil {
-			reason = "NoMatchingAllowRule"
-		}
-		return result("Denied", reason, "Deployment", "health.allowedNetworks", "The address is outside the deployment allowlist.")
+	if e.networkDeployment == nil && ip.IsValid() && len(e.prefixes) > 0 && !e.inAllowedRange(ip) {
+		trace.set(traceDeployment, "Denied", "The address is outside the installed network boundary.", "")
+		return result("Denied", "ExternalDeploymentDenied", "Deployment", "installed executor boundary", "The installed network boundary denies this address.")
 	}
-	if runtimeManaged && (e.networkDeployment == nil || !e.networkDeployment.CeilingEnabled) {
-		trace.set(traceDeployment, "Not applicable", "No external network ceiling is configured. Mandatory protections and destination eligibility still apply.", "")
+	if (e.networkDeployment == nil || !e.networkDeployment.CeilingEnabled) && (e.networkDeployment != nil || len(e.prefixes) == 0) && len(e.ports) == 0 {
+		trace.set(traceDeployment, "Not applicable", "No independent socket boundary is configured.", "")
 	} else if ip.IsValid() {
-		trace.set(traceDeployment, "Passed", "The address and port meet the deployment limits.", "")
+		trace.set(traceDeployment, "Passed", "The address and port meet the operator limits.", "")
 	} else {
-		trace.set(traceDeployment, "Indeterminate", "The port meets the deployment limits. Resolved addresses still need authorization.", "")
+		trace.set(traceDeployment, "Indeterminate", "Resolved addresses still need validation against the operator limits.", "")
 	}
 	decisionFromRule := func(rule NetworkRule, decision, reason string) NetworkDecision {
 		out := result(decision, reason, rule.Origin, "network policies", fmt.Sprintf("%s by an explicit network policy.", decision))
 		out.MatchedRuleID, out.MatchedRuleName = rule.ID, rule.Name
+		if decision == "Allowed" {
+			out.GrantExpiresAt = rule.ExpiresAt
+			out.hostnameGrant = rule.DestinationType == "Hostname"
+		}
 		return out
 	}
 	candidate := false
-	var hostnameGrant *NetworkRule
 	var hostnameCandidate *NetworkRule
 	for _, rule := range s.Rules {
 		if !rule.scopeMatches(c, now) {
@@ -531,10 +522,6 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 				r := rule
 				hostnameCandidate = &r
 			}
-			if exactHostnameGrant(c, rule, now) {
-				r := rule
-				hostnameGrant = &r
-			}
 		}
 	}
 	if ip.IsValid() {
@@ -549,52 +536,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		trace.set(traceAllow, "Denied", "No active Secret provider HTTPS Allow rule matches the exact origin, Core and effective environment.", "")
 		return result("Denied", "NoMatchingAllowRule", "Default", "network policies", "An active Secret provider HTTPS Allow rule must match the exact host, port, Core and either this environment or Global scope. Service scope does not apply.")
 	}
-	if runtimeManaged {
-		if !ip.IsValid() {
-			eligibleNetworks := slices.ContainsFunc(s.Authorization.Networks, func(n ManagedNetwork) bool { return n.Enabled })
-			trace.set(traceManaged, "Indeterminate", "Resolved addresses must belong to an enabled managed network unless an exact public hostname grant applies.", "")
-			if hostnameCandidate != nil {
-				d.CandidateRuleID, d.CandidateRuleName = hostnameCandidate.ID, hostnameCandidate.Name
-			}
-			if s.Authorization.AllowPublicHostnames && hostnameGrant != nil {
-				trace.set(tracePublic, "Candidate", "An exact matching hostname Allow exists. Public address classification and any external ceiling still require runtime DNS evidence.", hostnameGrant.Name)
-			} else if !s.Authorization.AllowPublicHostnames {
-				trace.set(tracePublic, "Not applicable", "Explicit public hostname eligibility is disabled.", "")
-			} else {
-				trace.set(tracePublic, "Not applicable", "No active exact hostname Allow matches this purpose, protocol, port, environment and source.", "")
-			}
-			if !eligibleNetworks && (!s.Authorization.AllowPublicHostnames || hostnameGrant == nil) {
-				reason, setting, message := "ManagedNetworkDenied", "networkAuthorization.networks", "No managed networks can make this destination eligible. Review Manage networks."
-				if hostnameGrant != nil && !s.Authorization.AllowPublicHostnames {
-					reason, setting, message = "PublicHostnameAuthorizationDisabled", "networkAuthorization.allowPublicHostnames", "Public hostname authorization is disabled and no managed networks are enabled. Review Manage networks."
-				}
-				return result("Denied", reason, "Application", setting, message)
-			}
-		} else {
-			networkEligible := s.Authorization.Contains(ip)
-			publicEligible := s.Authorization.AllowPublicHostnames && hostnameGrant != nil && publicHostnameAddress(ip)
-			if networkEligible {
-				trace.set(traceManaged, "Passed", "An enabled managed network covers the address. Separate connection authorization is still required.", "")
-				trace.set(tracePublic, "Not applicable", "Network membership provides eligibility; no public-hostname exception is needed.", "")
-			} else if publicEligible {
-				trace.set(traceManaged, "Not applicable", "No managed network covers the address.", "")
-				trace.set(tracePublic, "Passed", "A public address and an active exact hostname Allow provide eligibility.", hostnameGrant.Name)
-			} else {
-				trace.set(traceManaged, "Denied", "No enabled managed network covers the resolved address.", "")
-				reason, setting, message := "ManagedNetworkDenied", "networkAuthorization.networks", "No managed network covers the destination, and no applicable public-hostname eligibility applies. Review Manage networks."
-				if hostnameGrant != nil && publicHostnameAddress(ip) && !s.Authorization.AllowPublicHostnames {
-					reason, setting, message = "PublicHostnameAuthorizationDisabled", "networkAuthorization.allowPublicHostnames", "Explicit public hostname authorization is disabled. Review Manage networks."
-				}
-				trace.set(tracePublic, "Denied", "The public-hostname eligibility requirements are not satisfied.", "")
-				return result("Denied", reason, "Application", setting, message)
-			}
-		}
-	} else {
-		trace.set(traceManaged, "Not applicable", "Deployment-managed mode retains the legacy network boundary.", "")
-		trace.set(tracePublic, "Not applicable", "Public hostname eligibility requires an explicit transition to runtime-managed mode.", "")
-	}
-	defaultAllow := s.DefaultAction == "Allow" && c.Source == "Core" && c.Protocol != "secret-provider-https"
-	if !ip.IsValid() && (candidate || !runtimeManaged && !e.boundaryOnly && len(e.prefixes) > 0 || defaultAllow) {
+	if !ip.IsValid() && candidate {
 		trace.set(traceDNS, "Indeterminate", "Runtime DNS evidence is required. Every returned address must pass all authorization layers before dialing.", "")
 		if hostnameCandidate != nil {
 			d.CandidateRuleID, d.CandidateRuleName = hostnameCandidate.ID, hostnameCandidate.Name
@@ -602,6 +544,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		}
 		return result("Indeterminate", "ResolutionRequired", "System", "", "Runtime DNS validation of every returned address is required; connectivity has not been tested.")
 	}
+	var privateHostnameGrant *NetworkRule
 	for _, rule := range s.Rules {
 		if rule.Action != "Allow" || !rule.scopeMatches(c, now) || !rule.matches(c.Host, ip) {
 			continue
@@ -610,34 +553,28 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 			continue
 		}
 
-		if !runtimeManaged && rule.DestinationType == "Hostname" && (ip.IsPrivate() || carrierRange.Contains(ip) || !ip.IsGlobalUnicast()) && !e.inAllowedRange(ip) {
+		if rule.DestinationType == "Hostname" && !publicHostnameAddress(ip) &&
+			(rule.LegacyPublicOnly || e.networkDeployment != nil && (!ip.IsPrivate() || c.Protocol == "secret-provider-https")) {
+			continue
+		}
+		if e.networkDeployment != nil && rule.DestinationType == "Hostname" && ip.IsPrivate() {
+			// Explicit numeric grants take precedence when assessing a mixed
+			// answer set, independently of rule order.
+			privateHostnameGrant = &rule
 			continue
 		}
 		trace.set(traceAllow, "Passed", "An active Allow rule matches the connection.", rule.Name)
 		return decisionFromRule(rule, "Allowed", "DestinationAllowed")
 	}
+	if privateHostnameGrant != nil {
+		trace.set(traceAllow, "Passed", "An active hostname Allow matches the private address.", privateHostnameGrant.Name)
+		return decisionFromRule(*privateHostnameGrant, "Allowed", "DestinationAllowed")
+	}
+	if ip.IsValid() && hostnameCandidate != nil {
+		trace.set(traceAllow, "Denied", "A matching hostname rule does not cover the resolved address.", hostnameCandidate.Name)
+		return result("Denied", "ResolvedAddressDenied", "Application", "network policies", "A DNS answer is outside the address scope authorized for this hostname.")
+	}
 	trace.set(traceAllow, "Not applicable", "No active Allow rule matches.", "")
-	if !runtimeManaged && c.Source != "Agent" && ip.IsValid() && e.inAllowedRange(ip) && !e.boundaryOnly {
-		out := result("Allowed", "DestinationAllowed", "Deployment", "health.allowedNetworks", "The address matches an explicit deployment authorization.")
-		for _, prefix := range e.prefixes {
-			if prefix.Contains(ip) {
-				out.MatchedRuleID = "deployment:" + prefix.String()
-				out.MatchedRuleName = prefix.String()
-				trace.set(traceInherited, "Passed", "The deployment prefix is also an inherited Core authorization.", prefix.String())
-				break
-			}
-		}
-		return out
-	}
-	trace.set(traceInherited, "Not applicable", "No inherited deployment authorization applies.", "")
-	if defaultAllow && ip.IsValid() {
-		trace.set(traceDefault, "Passed", "Default allow authorizes this Core destination within the mandatory limits.", "")
-		return result("Allowed", "DefaultAllow", "Default", "default network policy", "The destination is within mandatory limits and no explicit Deny rule matches.")
-	}
-	if c.Source == "Agent" || c.Protocol == "secret-provider-https" {
-		trace.set(traceDefault, "Not applicable", "This source or protocol retains its existing authorization requirements.", "")
-		return result("Denied", "NoMatchingAllowRule", "Default", "network policies", "This connection requires an applicable network authorization.")
-	}
 	trace.set(traceDefault, "Denied", "Default deny requires an applicable Allow rule.", "")
 	return result("Denied", "NoMatchingAllowRule", "Default", "default network policy", "No active policy allows this destination.")
 }
@@ -645,6 +582,14 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 func (e *Executor) DeploymentFingerprint() string { return e.deploymentFingerprint }
 
 func (e *Executor) fingerprint() string {
+	mode := ""
+	if e.networkDeployment != nil {
+		mode = e.networkDeployment.ManagementMode
+	}
+	return e.fingerprintForMode(mode)
+}
+
+func (e *Executor) fingerprintForMode(mode string) string {
 	prefixes := make([]string, 0, len(e.prefixes))
 	for _, p := range e.prefixes {
 		prefixes = append(prefixes, p.String())
@@ -662,14 +607,14 @@ func (e *Executor) fingerprint() string {
 	slices.Sort(names)
 	// The last element preserves the deployed mandatory-ceiling fingerprint format.
 	values := []any{names, slices.Compact(prefixes), ports, e.invalidPolicy, e.boundaryOnly, true}
-	if e.networkDeployment != nil {
+	if e.networkDeployment != nil && mode != "" {
 		ceiling := []string{}
 		for _, p := range e.ceilingPrefixes {
 			ceiling = append(ceiling, p.String())
 		}
 		slices.Sort(ceiling)
 		ceiling = slices.Compact(ceiling)
-		if e.networkDeployment.ManagementMode == RuntimeManaged {
+		if mode != DeploymentManaged {
 			loopback := []string{}
 			for _, p := range e.prefixes {
 				if p.Addr().IsLoopback() {
@@ -679,7 +624,13 @@ func (e *Executor) fingerprint() string {
 			values[1] = loopback
 			values[4] = true
 		}
-		values = append(values, e.networkDeployment.ManagementMode, e.networkDeployment.CeilingEnabled, ceiling)
+		enabled := e.networkDeployment.CeilingEnabled
+		if mode == DeploymentManaged && !e.networkDeployment.CeilingDeclared {
+			// The old deployment used the legacy prefixes directly. The runtime
+			// configuration derives a ceiling from them when none is declared.
+			enabled, ceiling = false, []string{}
+		}
+		values = append(values, mode, enabled, ceiling)
 	}
 	raw, _ := json.Marshal(values)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -687,21 +638,6 @@ func (e *Executor) fingerprint() string {
 
 func (e *Executor) BuiltinNetworkRules() []NetworkRule {
 	rules := []NetworkRule{{ID: "system:protected", Name: "Protected destinations", Action: "Deny", Destination: "Protected addresses and metadata", Ports: All, Protocol: All, EnvironmentID: All, ServiceID: All, Source: All, Enabled: true, SystemManaged: true, Origin: "System"}}
-	seen := map[string]bool{}
-	for _, p := range e.prefixes {
-		if e.networkDeployment != nil && e.networkDeployment.ManagementMode == RuntimeManaged {
-			break
-		}
-		if seen[p.String()] {
-			continue
-		}
-		seen[p.String()] = true
-		name, description := p.String(), "Explicit deployment CIDR authorization."
-		if e.boundaryOnly {
-			name, description = "Boundary: "+name, "Mandatory deployment boundary. A separate custom Allow rule is required."
-		}
-		rules = append(rules, NetworkRule{ID: "deployment:" + p.String(), Name: name, Description: description, Action: "Allow", DestinationType: "CIDR", Destination: p.String(), Ports: All, Protocol: All, EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true, SystemManaged: true, Origin: "Deployment"})
-	}
 	if len(e.ports) > 0 {
 		ports := make([]int, 0, len(e.ports))
 		for p := range e.ports {
@@ -723,11 +659,10 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 		return nil, err
 	}
 	warnings := []string{}
-	if candidate.Action == "Allow" && !e.runtimeManaged(s) && len(e.prefixes) == 0 {
-		warnings = append(warnings, "The deployment has not authorized any destination networks. This rule cannot permit a connection.")
-	}
-	if candidate.EnvironmentID == All || candidate.ServiceID == All || candidate.Source == All {
-		warnings = append(warnings, "The rule applies across the selected all-environments, all-services or all-sources scope.")
+	for _, scope := range []struct{ value, label string }{{candidate.EnvironmentID, "environments"}, {candidate.Source, "execution sources"}, {candidate.Protocol, "protocols"}, {candidate.Ports, "ports"}} {
+		if scope.value == All && candidate.Action == "Allow" {
+			warnings = append(warnings, "This rule covers all "+scope.label+".")
+		}
 	}
 	ports, _ := parsePorts(candidate.Ports)
 	for _, p := range ports {
@@ -735,20 +670,6 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 			warnings = append(warnings, "The rule includes an extensive port range.")
 			break
 		}
-	}
-	if len(e.ports) > 0 {
-		warnings = append(warnings, "The deployment port allowlist remains a mandatory limit.")
-	}
-	if e.runtimeManaged(s) {
-		warnings = append(warnings, "Managed network eligibility and mandatory security protections apply.")
-		if s.Authorization.AllowPublicHostnames && candidate.Action == "Allow" && candidate.Enabled && candidate.DestinationType == "Hostname" && !strings.Contains(candidate.Destination, "*") && (candidate.ExpiresAt == nil || candidate.ExpiresAt.After(time.Now())) && candidate.Protocol != All && candidate.Source != All {
-			warnings = append(warnings, "This rule may authorize dynamically resolved public addresses. Mandatory protections and explicit denials remain enforced.")
-		}
-		if e.networkDeployment.CeilingEnabled {
-			warnings = append(warnings, "External deployment restrictions remain enforced.")
-		}
-	} else if len(e.prefixes) > 0 {
-		warnings = append(warnings, "External deployment restrictions remain enforced.")
 	}
 	if protectedHost(candidate.Destination) {
 		warnings = append(warnings, "A protected system restriction denies this hostname.")
@@ -807,20 +728,38 @@ func networkDestinationsOverlap(a, b NetworkRule) bool {
 // evaluateAddresses validates the complete evidence set against one atomic snapshot.
 // Callers retain their own DNS, capacity, credential and TLS boundaries.
 func (e *Executor) evaluateAddresses(c ConnectionScope, ips []netip.Addr, s PolicySnapshot, now time.Time) NetworkDecision {
-	var decision NetworkDecision
-	for _, ip := range ips {
+	var selected NetworkDecision
+	var privateHostname *NetworkDecision
+	hasPublic := false
+	for i, ip := range ips {
 		if !ip.IsValid() {
+			selected = NetworkDecision{}
 			break
 		}
-		decision = e.evaluate(c, ip.Unmap(), s, now)
+		decision := e.evaluate(c, ip.Unmap(), s, now)
 		if decision.Decision != "Allowed" {
 			return decision
 		}
+		hasPublic = hasPublic || publicHostnameAddress(ip)
+		if decision.hostnameGrant && ip.Unmap().IsPrivate() {
+			privateHostname = &decision
+		}
+		if i == 0 {
+			selected = decision
+		}
 	}
-	if len(ips) == 0 || decision.Decision == "" || slices.ContainsFunc(ips, func(ip netip.Addr) bool { return !ip.IsValid() }) {
+	if selected.Decision == "" {
 		return NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Phase: "Runtime", Decision: "Denied", ReasonCode: "ResolutionRequired", Origin: "System", Version: s.Version}, Destination: c.DiagnosticTarget, EnvironmentID: c.EnvironmentID, ServiceID: c.ServiceID, Source: c.Source, Connectivity: "NotTested", Message: "A nonempty set of valid resolved addresses is required."}
 	}
-	return decision
+	if e.networkDeployment != nil && hasPublic && privateHostname != nil {
+		rejected := *privateHostname
+		rejected.Decision, rejected.ReasonCode = "Denied", "MixedAddressScope"
+		rejected.Origin, rejected.Setting = "System", "DNS address validation"
+		rejected.MatchedRuleID, rejected.MatchedRuleName = "", ""
+		rejected.Message = "The hostname returned both public and private addresses. Runtime authorization requires a consistent address scope."
+		return rejected
+	}
+	return selected
 }
 
 // HealthConnectionScope derives policy attributes from an installed or registered

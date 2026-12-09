@@ -109,7 +109,7 @@ docker pull oamm/alauda:0.13.0
 python3 scripts/test-distribution.py --image local/alauda:candidate --previous-image oamm/alauda:0.13.0
 ```
 
-The script invokes `alauda --help`, `auth me`, `environments create`, `services create/register/resolve/instances`, `health checks create/run`, `health results list`, and the existing reviewed `environment delete` workflow. Inspect per-command `--help` for flags. Select a subset with `--database sqlite|postgres` and `--transport http|https`; both default to both. Bootstrap/password rotation and explicit check metadata/Network Policy configuration use the existing API because the CLI lacks those configuration fields. The script asserts invalid-authentication and usage exit codes, strict environment keys, explicit healthy-only behavior, default denial and Deny precedence, identity preservation and persisted discovery after restart.
+The script invokes `alauda --help`, `auth me`, `environments create`, `services create/register/resolve/instances`, `health checks create/run`, `health results list`, and the existing reviewed `environment delete` workflow. Inspect per-command `--help` for flags. Select a subset with `--database sqlite|postgres` and `--transport http|https`; both default to both. Bootstrap/password rotation and explicit check metadata use the existing API. Network rule creation, inspection, enable/disable, deletion, blocked diagnostics and policy evaluation use the shipped CLI. Fresh fixtures require no deployment network settings. The script asserts invalid-authentication and usage exit codes, strict environment keys, explicit healthy-only behavior, default denial and Deny precedence, identity preservation and persisted discovery after restart.
 
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 
@@ -140,3 +140,35 @@ diagnostic returns exit zero even when its structured decision is Denied; normal
 HTTP authentication/authorization/error exit codes still apply. Configuration,
 revision, candidate mismatches, blocking setting, phase and recommended resolution
 are server output. Runtime updates retain the existing API/UI CAS and audit flow.
+
+## Runtime network policy administration
+
+All operations use the authenticated server API and existing capabilities. No
+local policy engine or database mutation is used by the CLI. Inspect syntax with
+`alauda security network-policies --help`.
+
+```sh
+alauda security network-policies configuration
+alauda security network-policies list
+alauda security network-policies show RULE_ID
+alauda security network-policies create --file reviewed-rule.json
+alauda security network-policies update RULE_ID --file reviewed-rule.json
+alauda security network-policies delete RULE_ID --file reviewed-delete.json
+alauda security network-policies blocked --page-size 25
+alauda security network-policies evaluate --file connection.json
+```
+
+Create accepts the existing API rule fields. Update requires the complete rule
+and its current `version`; use `enabled: false` or `enabled: true` to disable or
+enable it. Delete accepts `{"version": CURRENT_VERSION}`. Justification is optional
+for all three. Files must be regular JSON files within 16 KiB. Settings updates
+use the documented API body, current `policyVersion` and explicit `confirmed`
+when expanding authorization. Configuration reports migration markers,
+restrictions and active revision. Stale mutations return conflict. Evaluation
+returns the complete static diagnostics without DNS or a connection attempt.
+Use `alauda security network-policies blocked` to inspect the recorded environment, check, reason and rule revision of denied Core attempts. A blocked observation has unknown operational health. Select the saved check in the Network evaluator to run the same server-authorized Core check and inspect its execution evidence. Agent-local results are available in the assigned Agent's journal.
+
+Use `alauda health checks run` for an existing authorized saved check; static
+policy matching does not establish TCP, TLS or authentication success.
+
+The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.

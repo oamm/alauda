@@ -47,11 +47,13 @@ const actions: Record<string, string> = {
 
 const policyReasons: Record<string, string> = {
   NoMatchingAllowRule: "No active outbound policy allows this destination.",
-  DeploymentNetworkDenied: "The deployment network allowlist excludes this address.",
+  DeploymentNetworkDenied: "A historical deployment restriction denied this address.",
   PolicyUnavailable: "The current network policy could not be obtained.",
   ExplicitDenyRule:
     "An explicit policy denies this destination.",
   AddressRangeDenied: "A built-in restriction denies this address range.",
+  ConnectedPeerMismatch: "The connected peer differed from the authorized endpoint. Alauda closed the connection.",
+  ResolvedAddressDenied: "A DNS answer fell outside the address space authorized by the matching rule.",
   PortNotAllowed: "The port is outside the configured port allowlist.",
   PolicyConfigurationError:
     "The outbound policy could not be applied. Review the Core configuration.",
@@ -205,6 +207,7 @@ export function HealthDiagnosticDetails({
           <dt>Diagnostic code</dt>
           <dd>{diagnostic.reasonCode}</dd>
         </div>
+        {diagnostic.policy?.connectedPeerVerification && <div><dt>Connected peer verification</dt><dd>{diagnostic.policy.connectedPeerVerification}</dd></div>}
         {diagnostic.message && (
           <div>
             <dt>Message</dt>
@@ -453,7 +456,7 @@ function HealthPolicyActions({diagnostic}: {diagnostic:HealthDiagnostic}){
     </dl>
     {canEvaluate && catalog && <>
       <div className="admin-actions flex-wrap">
-        <Button asChild size="sm" variant="link"><a target="_blank" rel="noopener noreferrer" href={"/security?tab=network&destination="+encodeURIComponent(connection.host)}>Review network policies</a></Button>
+        <Button asChild size="sm" variant="link"><a target="_blank" rel="noopener noreferrer" href={"/network/network-policies?destination="+encodeURIComponent(connection.host)}>Review network policies</a></Button>
         {policy?.reasonCode==="NoMatchingAllowRule" && policy.policyOrigin!=="Deployment" && !evaluation && <Button size="sm" onClick={()=>setShow("rule")}>Create authorization rule</Button>}
         <Button size="sm" onClick={()=>setShow("evaluate")}>Evaluate policy</Button>
       </div>

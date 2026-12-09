@@ -13,13 +13,14 @@ import (
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/auth"
+	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
 func TestMonitoringPreviewAndInheritance(t *testing.T) {
 	t.Parallel()
-	f := newPublicFixture(t)
+	f := newPublicFixtureWithHealth(t, config.HealthConfig{AllowedNetworks: []string{"127.0.0.1/32"}})
 	ctx := context.Background()
 	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodHead || r.URL.Path != "/ready" {
@@ -28,6 +29,7 @@ func TestMonitoringPreviewAndInheritance(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer monitor.Close()
+	allowFixtureConnection(t, f, "http", strings.TrimPrefix(monitor.URL, "http://127.0.0.1:"))
 	registration := fmt.Sprintf(`{"environment":"stg","instance":{"name":"auth-01","address":"127.0.0.1"},"endpoints":[{"name":"ready","kind":"http","port":%s,"path":"/ready"}]}`, monitor.URL[len("http://127.0.0.1:"):])
 	first := requireRegistration(t, f.request("POST", registerRoute, registration))
 	assertStatus := func(expected int, method, path, body string) *httptest.ResponseRecorder {
@@ -95,7 +97,7 @@ func TestBlockedPostgresPreviewAndHistory(t *testing.T) {
 		Status      string            `json:"status"`
 		Diagnostics health.Diagnostic `json:"diagnostics"`
 	}
-	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil || preview.Code != http.StatusOK || response.Status != "Unknown" || response.Diagnostics.ExecutionStatus != "Blocked" || response.Diagnostics.Target.Port != 5432 || response.Diagnostics.Policy == nil || response.Diagnostics.Policy.Setting != "health.allowedNetworks" || response.Diagnostics.NetworkLatencyMS != nil {
+	if err := json.Unmarshal(preview.Body.Bytes(), &response); err != nil || preview.Code != http.StatusOK || response.Status != "Unknown" || response.Diagnostics.ExecutionStatus != "Blocked" || response.Diagnostics.Target.Port != 5432 || response.Diagnostics.Policy == nil || response.Diagnostics.Policy.ReasonCode != "NoMatchingAllowRule" || response.Diagnostics.NetworkLatencyMS != nil {
 		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
 	}
 	ctx := context.Background()

@@ -551,8 +551,8 @@ describe("App", () => {
     expect(screen.getByText("Checkout service created")).toBeInTheDocument();
   });
 
-  it("loads the Viewer workspace without administrative requests", async () => {
-    window.history.replaceState({}, "", "/security");
+  it.each(["/security", "/network/network-policies", "/security/policy-evaluator"])("guards the Viewer deep link %s without administrative requests", async route => {
+    window.history.replaceState({}, "", route);
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) =>
       input.toString().includes("/api/v1/auth/me")
@@ -586,6 +586,20 @@ describe("App", () => {
           ),
         ),
     ).toBe(false);
+  });
+
+  it("moves a historical network link into the Network administration workspace", async () => {
+    window.history.replaceState({}, "", "/security?tab=evaluator");
+    render(<App />);
+    expect(await screen.findByRole("region", {name:"Policy evaluator"})).toBeVisible();
+    expect(window.location.pathname).toBe("/network/policy-evaluator");
+    const breadcrumb = screen.getByRole("navigation", {name:"Breadcrumb"});
+    expect(within(breadcrumb).getByText("Network")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name:"Security"}));
+    expect(await screen.findByRole("navigation", {name:"Security sections"})).toBeVisible();
+    expect(screen.queryByRole("link", {name:"Network policies"})).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"Network"}));
+    expect(await screen.findByRole("region", {name:"Network policies"})).toBeVisible();
   });
 
   it("defaults Application Keys to discovery-only granular permissions", async () => {

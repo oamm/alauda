@@ -115,7 +115,7 @@ The server validates the storage provider, positive health scheduler values, tok
 
 ## Health Monitoring
 
-Health Checks use Default deny unless an administrator explicitly selects Default allow for eligible Core checks. `health.allowedNetworks` defines the deployment ceiling in either mode. An empty ceiling blocks outbound service connections. Standalone DNS probes require an exact name in `health.allowedDnsNames`. Use `health.allowedNetworksAsBoundary: true` to use CIDRs solely as the ceiling. `health.allowedPorts` can restrict destination ports. Existing `health.resultRetentionHours` values seed the persisted retention policy. See [Network security and data retention](ADMINISTRATION.md).
+Fresh installations authorize health service sockets through **Administration / Network / Network policies**, with Default deny. Legacy management modes and explicit operator ceilings require a reviewed transition. Standalone DNS questions retain their exact-name resolver restriction. Existing `health.resultRetentionHours` values seed the persisted retention policy. See [network migration and restrictions](NETWORK_AUTHORIZATION.md) and [retention](ADMINISTRATION.md).
 
 ## Optional Infisical integration
 

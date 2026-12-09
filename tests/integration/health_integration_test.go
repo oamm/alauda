@@ -11,6 +11,8 @@ import (
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
+	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/storage"
 )
 
 func TestHealthLifecycleOverConnect(t *testing.T) {
@@ -207,6 +209,10 @@ func TestRunHealthCheckOverConnect(t *testing.T) {
 		t.Fatalf("create health check: %v", err)
 	}
 
+	_, err = db.SaveNetworkRule(ctx, storage.AdminActor{Name: "fixture"}, "", health.NetworkRule{Name: "Probe fixture", Action: "Allow", DestinationType: "IP", Destination: probeHost, Ports: strconv.Itoa(int(probePort)), Protocol: "http", EnvironmentID: envResp.Msg.GetEnvironment().GetId(), ServiceID: svcResp.Msg.GetService().GetId(), Source: "Core", Enabled: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runResp, err := healthClient.RunHealthCheck(ctx, connect.NewRequest(&registryv1.RunHealthCheckRequest{
 		Id: createResp.Msg.GetHealthCheck().GetId(),
 	}))

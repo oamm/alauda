@@ -1,36 +1,10 @@
-# Network security and data retention
+# Network administration and data retention
 
 ## Outbound policy
 
-Core uses the same evaluator for scheduled checks, saved checks run manually, incident verification and the Health Check editor test. Policy applies to outbound Health connections. DNS record checks use Core’s configured resolver. The registry’s database, authentication, alert delivery and control plane connections have their own configuration. Agents require explicit Core authorization and their independently installed executor policy. Application-key reporters continue to report observations.
+Open **Administration / Network**. Network policies contains the rule table and Evaluate policy action. Blocked destinations shows denied attempts. Policy evaluator under Diagnostics explains the current revision. Users, sessions, credentials, application keys and audit records are under Security.
 
-The evaluator applies these rules in order.
-
-1. Protected system destination and address checks.
-2. Deployment restrictions from `health.allowedNetworks` and `health.allowedPorts`.
-3. Matching enabled, unexpired Deny rules.
-4. Matching enabled, unexpired Allow rules, including explicit deployment CIDRs.
-5. The application default for eligible Core Health Check connections.
-
-Rules require one complete match across destination, port, provider, environment, service and source. The backend derives the provider from the operation executing the check. Custom rules take effect on Core without restart. Every execution reads a coherent database snapshot and reads again after waiting for a connection slot. Core fails closed if it cannot read that snapshot or its local deployment fingerprint differs from the active deployment fingerprint.
-
-**Default deny** applies to upgraded and new databases. With boundary-only deployment configuration, unmatched Core destinations are denied. **Default allow** permits an unmatched Core health connection only after the protected destination, deployment network and port, and matching Deny checks permit it. DNS checks still require exact names from `health.allowedDnsNames`. Agent and standalone executor checks and secret-provider HTTPS keep their existing authorization requirements. Change the fallback in **Security → Network policies → Effective security configuration**. The change requires an unscoped administrator, the current policy version, and explicit confirmation when switching to Default allow. Saving records the actor, time, old mode, new mode and scope in the audit log. Upgrade every Core replica before enabling Default allow so they all apply the same fallback.
-
-Open **Evaluate policy** from the page header, a rule, a blocked destination, or an authorized health diagnostic. The evaluator reads the current policy snapshot without DNS or a connection. Its trace shows the stages reached by the same engine Core uses at runtime. A preliminary hostname evaluation can return `Indeterminate`. A real check resolves DNS, authorizes every returned address, then dials a pinned numeric address. Core preserves hostname-based TLS verification. HTTP redirects remain disabled. Loopback requires an explicit deployment CIDR. An Agent evaluation covers Core-side authorization. The assigned agent and its installed executor apply their own checks when a job runs.
-
-### Transition from `health.allowedNetworks`
-
-Alauda reads this setting from the YAML selected by `REGISTRY_CONFIG` or `--config`. A nonempty list is an upper bound for all addresses and provides inherited CIDR authorizations under the existing default deployment configuration. Set `health.allowedNetworksAsBoundary: true` to use the CIDRs solely as the ceiling. In Default deny, create scoped Allow rules for required destinations before switching to boundary-only mode. **View configuration** shows the effective normalized CIDRs and the read-only deployment source. Core deduplicates equivalent CIDRs, synchronizes the configuration revision and records deployment changes in Audit log. Port restrictions remain mandatory.
-
-An empty deployment ceiling blocks outbound service connections in both modes. Add the authorized CIDRs to the deployment before enabling managed rules. Standalone DNS checks require an exact name in `health.allowedDnsNames`. Coordinate deployment configuration changes across all Core instances during rollout.
-
-### Authorize PostgreSQL at 192.168.0.109
-
-1. Open the PostgreSQL check in the **development** environment for **Postgres**, then select **Test check**. Inspect the outbound policy reason and origin.
-2. If the origin is **Deployment**, prepare scoped replacements for the required legacy authorizations. In the mounted configuration, enable `allowedNetworksAsBoundary`, include `192.168.0.109/32` in the deployment boundary and include port `5432` if the deployment restricts ports. Coordinate the reload across Core instances. The CIDR then sets the maximum scope while the managed rule grants the connection.
-3. For **NoMatchingAllowRule** on the managed policy, select **Create authorization rule**. The form opens with the target prefilled. Confirm IP `192.168.0.109`, port `5432`, **PostgreSQL**, **development**, **Postgres**, **Core** and **Allow**. Enter a justification and save.
-4. Read the refreshed effective decision. A protected restriction, a deployment ceiling or an explicit Deny can still prevent the connection.
-5. Run **Test check** again. The evaluator reports authorization. The Health Check reports actual network reachability and the PostgreSQL protocol response.
+A fresh installation uses Default deny. Configure one scoped destination and port in Network policies, evaluate the saved check, then run the existing connection test. Changing an application rule takes effect on subsequent checks. The read-only deployment and migration diagnostic appears when an older installation or operator boundary requires attention. See [network authorization and migration](NETWORK_AUTHORIZATION.md).
 
 Blocked destinations groups recorded policy denials by normalized host, port, protocol, service, environment, execution source and reason. The details dialog lists individual occurrences and retains their original policy revisions and rule IDs. **Review** opens a separate evaluation of the current policy. Automated checks, saved runs and incident verification contribute when they record a result. Migration `039_network_policy_default.sql` adds the fallback to the existing policy revision row and leaves historical results and rules intact.
 
@@ -79,7 +53,7 @@ All paths use the `/api/v1` prefix. Global administrative resources require an u
 | GET `/security/network-policies` | `security.policies.read` | Filter by search, environmentId, source, action, status and origin. `summary=true` includes 24-hour blocked attempts when available. |
 | POST `/security/network-policies` | `security.policies.create` | Create a normalized custom rule, HTTP 201. |
 | GET `/security/network-policies/{id}` | `security.policies.read` | Read rule details, including immutable rules. |
-| PUT, DELETE `/security/network-policies/{id}` | `security.policies.update`, `security.policies.delete` | Require the current version and justification. |
+| PUT, DELETE `/security/network-policies/{id}` | `security.policies.update`, `security.policies.delete` | Require the current version; justification is optional. |
 | GET `/security/network-policies/configuration` | `security.policies.read` | Effective fallback, deployment boundary metadata, protected status and policy version. |
 | PUT `/security/network-policies/configuration` | `admin` | Accepts `defaultAction` (`Deny` or `Allow`), `policyVersion` and `confirmed`. Confirmation is required for the transition to `Allow`. |
 | POST `/security/network-policies/preview` | `security.policies.evaluate` | Validate a draft and return overlap, scope and deployment warnings. |
@@ -95,7 +69,7 @@ All paths use the `/api/v1` prefix. Global administrative resources require an u
 | PUT `/settings/maintenance/schedule` | `maintenance.configure` | Update scheduler with current version and reason. Activating requires explicit confirmation. |
 | POST `/settings/maintenance/cleanup` | `maintenance.execute` and `retention.execute` | Queue one or more enabled datasets after a preview and confirmation, HTTP 202. |
 
-Rule fields are `name`, `description`, `justification`, `action` (Allow or Deny), `destinationType` (IP, CIDR or Hostname), `destination`, `ports` (comma-separated ports and ranges), `protocol`, `environmentId`, `serviceId`, `executionSource`, `enabled` and optional `expiresAtUtc`. The explicit wildcard `*` is allowed for all environments, services, ports, protocols or sources. Hostnames must be exact. A destination-wide CIDR such as `0.0.0.0/0` is rejected for new Allow rules. Detail responses identify origin, version and author timestamps. The delete body needs only `version` and `justification`.
+Rule fields are `name`, `description`, `justification`, `action` (Allow or Deny), `destinationType` (IP, CIDR or Hostname), `destination`, `ports` (comma-separated ports and ranges), `protocol`, `environmentId`, `serviceId`, `executionSource`, `enabled` and optional `expiresAtUtc`. The explicit wildcard `*` is allowed for all environments, services, ports, protocols or sources. Hostnames must be exact. A destination-wide CIDR such as `0.0.0.0/0` is rejected for new Allow rules. Detail responses identify origin, version and author timestamps. Justification may be omitted or empty on create, update and delete. The delete body needs only `version`. Actor, operation, UTC timestamp, rule and changes are still audited transactionally.
 
 Retention changes use `retentionHours` (0 for indefinite), `cleanupEnabled`, `version`, `reason` and `confirmed`. Preview uses these fields and `datasetKey`. Manual cleanup submits `datasets`, an array of `datasetKey`, `version` and `previewReceipt`, plus `scheduleVersion`, `reason` and `confirmed`.
 

@@ -24,7 +24,7 @@ import {
 import { ContextualActionsContext, FormField, Select } from "./ui";
 import "./administration-layout.css";
 
-export type AdminArea = "settings" | "security";
+export type AdminArea = "settings" | "security" | "network";
 type SectionGroup = {
   name: string;
   items: { id: string; title: string; icon: LucideIcon }[];
@@ -60,6 +60,20 @@ const groups: Record<AdminArea, SectionGroup[]> = {
       ],
     },
   ],
+  network: [
+    {
+      name: "Network management",
+      items: [
+        { id: "network-policies", title: "Network policies", icon: Shield },
+        {
+          id: "blocked-destinations",
+          title: "Blocked destinations",
+          icon: ShieldOff,
+        },
+      ],
+    },
+    { name: "Diagnostics", items: [{ id: "policy-evaluator", title: "Policy evaluator", icon: Globe }] },
+  ],
   security: [
     {
       name: "Access management",
@@ -73,17 +87,6 @@ const groups: Record<AdminArea, SectionGroup[]> = {
         },
         { id: "sessions", title: "Sessions", icon: Monitor },
         { id: "credential-management", title: "Credential management", icon: KeyRound },
-      ],
-    },
-    {
-      name: "Network security",
-      items: [
-        { id: "network-policies", title: "Network policies", icon: Shield },
-        {
-          id: "blocked-destinations",
-          title: "Blocked destinations",
-          icon: ShieldOff,
-        },
       ],
     },
     {
@@ -106,14 +109,11 @@ const legacy: Record<AdminArea, Record<string, string>> = {
     "secret-providers/references": "secret-groups",
     "secret-references": "secret-groups",
   },
+  network: { network: "network-policies", evaluator: "policy-evaluator", blocked: "blocked-destinations" },
   security: {
     overview: "users",
     tokens: "api-tokens",
     keys: "application-keys",
-    network: "network-policies",
-    evaluator: "network-policies",
-    "policy-evaluator": "network-policies",
-    blocked: "blocked-destinations",
     audit: "audit-log",
   },
 };
@@ -121,14 +121,13 @@ const legacy: Record<AdminArea, Record<string, string>> = {
 export function administrationRoute(area: AdminArea, location: string) {
   const [path, search] = location.split("?", 2);
   const query = new URLSearchParams(search);
-  const prefix = `/${area}`;
+  const prefix = area === "network" && /^\/security(?:[/?]|$)/.test(location) ? "/security" : `/${area}`;
   const suffix = path.startsWith(prefix + "/")
     ? path.slice(prefix.length + 1).replace(/\/$/, "")
     : "";
   const requested =
     !suffix || suffix === "overview" ? (query.get("tab") ?? suffix) : suffix;
-  if (area === "security" && ["evaluator", "policy-evaluator"].includes(requested))
-    query.set("evaluate", "1");
+  if (area === "security" && ["network", "network-policies", "blocked", "blocked-destinations", "evaluator", "policy-evaluator"].includes(requested)) area = "network";
   if (
     area === "settings" &&
     /(?:^|\/)(?:authentication-)?profiles$/.test(requested)
@@ -147,7 +146,8 @@ export function administrationRoute(area: AdminArea, location: string) {
   query.delete("tab");
   return {
     ...leaf,
-    path: `${prefix}/${leaf.id}${query.size ? "?" + query.toString() : ""}`,
+    area,
+    path: `/${area}/${leaf.id}${query.size ? "?" + query.toString() : ""}`,
   };
 }
 
@@ -204,10 +204,10 @@ export function AdministrationLayout({
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const previous = useRef(leaf.id);
-  const label = area === "settings" ? "Settings" : "Security";
+  const label = area === "settings" ? "Settings" : area === "network" ? "Network" : "Security";
   useEffect(() => {
     if (
-      (location === `/${area}` ||
+      ((area === "network" && /^\/security(?:[/?]|$)/.test(location)) || location === `/${area}` ||
         location.startsWith(`/${area}?`) ||
         location.startsWith(`/${area}/`)) &&
       location !== leaf.path

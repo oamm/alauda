@@ -18,6 +18,7 @@ import (
 	"github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -108,7 +109,7 @@ func TestPublicKeyManagementAndBootstrap(t *testing.T) {
 }
 
 func TestPublicHealthExecutionAndRetainedLifecycle(t *testing.T) {
-	f := newPublicFixture(t)
+	f := newPublicFixtureWithHealth(t, config.HealthConfig{AllowedNetworks: []string{"127.0.0.1/32"}})
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
 	defer target.Close()
 	u, err := url.Parse(target.URL)
@@ -121,6 +122,7 @@ func TestPublicHealthExecutionAndRetainedLifecycle(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"environment":"stg","instance":{"name":"probe","address":"%s"},"endpoints":[{"name":"default","kind":"http","port":%d}]}`, u.Hostname(), port)
 	out := requireRegistration(t, f.request("POST", registerRoute, body))
+	allowFixtureConnection(t, f, "http", u.Port())
 	path := registerRoute + "/probe/health-checks"
 	w := f.request("POST", path+"?environment=stg", `{"name":"alive","endpoint":"default","type":"http","successesBeforeHealthy":1}`)
 	if w.Code != 201 {
@@ -324,6 +326,10 @@ func TestPublicDiscoveryEndpointEligibilityAndFallback(t *testing.T) {
 
 func newPublicFixture(t *testing.T) *publicFixture {
 	t.Helper()
+	return newPublicFixtureWithHealth(t, config.HealthConfig{})
+}
+func newPublicFixtureWithHealth(t *testing.T, initial config.HealthConfig) *publicFixture {
+	t.Helper()
 	ctx := context.Background()
 	db, err := storage.NewDatabase(ctx, fixtureDatabasePath(t))
 	if err != nil {
@@ -352,7 +358,7 @@ func newPublicFixture(t *testing.T) *publicFixture {
 	}
 	mux := http.NewServeMux()
 	RegisterRoutesWithConfig(mux, db, &config.Config{Auth: config.AuthConfig{Enabled: true, TokenTTL: time.Hour},
-		Health: config.HealthConfig{AllowedNetworks: []string{"127.0.0.0/8", "::1/128"}}})
+		Health: initial})
 	return &publicFixture{db: db, mux: mux, token: key.Secret, serviceID: service.Id, environmentID: env.Id}
 }
 func (f *publicFixture) request(method, path, body string) *httptest.ResponseRecorder {
@@ -498,5 +504,22 @@ func TestPublicProblemDetailsAndUntruncatedRequest(t *testing.T) {
 	w = f.request("GET", "/api/v1/services", "")
 	if w.Code != 500 || strings.Contains(strings.ToLower(w.Body.String()), "sql") || strings.Contains(w.Body.String(), "no such table") {
 		t.Fatalf("storage fault=%d %s", w.Code, w.Body.String())
+	}
+}
+
+func allowFixtureConnection(t *testing.T, f *publicFixture, protocol, port string) {
+	t.Helper()
+	environment, service := f.environmentID, f.serviceID
+	if protocol == "secret-provider-https" {
+		environment, service = health.All, health.All
+	}
+	rule := health.NetworkRule{Name: "Fixture " + protocol, Action: "Allow", DestinationType: "IP", Destination: "127.0.0.1", Protocol: protocol, Ports: port, EnvironmentID: environment, ServiceID: service, Source: "Core", Enabled: true}
+	raw, err := json.Marshal(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.request("POST", networkAPI, string(raw))
+	if w.Code != 201 {
+		t.Fatalf("fixture policy: %d %s", w.Code, w.Body.String())
 	}
 }

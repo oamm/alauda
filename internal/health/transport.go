@@ -182,12 +182,8 @@ func (e *Executor) ExplainHealthPolicy(ctx context.Context, t Target) (NetworkDe
 		}
 		denied.Version, denied.Phase = snapshot.Version, "Static"
 		denied.Destination, denied.EnvironmentID, denied.ServiceID, denied.Source = scope.DiagnosticTarget, scope.EnvironmentID, scope.ServiceID, scope.Source
-		denied.Connectivity, denied.StaticMatch = "NotTested", "Not reached"
+		denied.Connectivity, denied.StaticMatch, denied.Authorization = "NotTested", "Not reached", "Denied"
 		denied.Trace = []PolicyStage{{Layer: "Transport security requirements", Status: "Denied", Origin: "Deployment", Message: denied.Message}}
-		for _, stage := range newPolicyTrace() {
-			stage.Message = "The deployment transport restriction stops evaluation before network authorization."
-			denied.Trace = append(denied.Trace, stage)
-		}
 		denied.Resolution = networkResolution(*denied)
 		return *denied, nil
 	}

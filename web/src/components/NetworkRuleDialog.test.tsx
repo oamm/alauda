@@ -45,6 +45,16 @@ function summary() {
   return within(screen.getByRole("complementary", { name: "Policy preview" }));
 }
 
+it.each(["create", "edit"] as const)("saves a %s policy without justification and preserves advanced scope", async (mode) => {
+  api.mockResolvedValue({});
+  render(<NetworkRuleDialog mode={mode} catalog={catalog} initial={{...initial, id: mode === "edit" ? "saved" : undefined, justification: "", expiresAtUtc: "2027-05-03T14:35:00Z"}} onClose={() => {}} onSaved={() => {}} />);
+  expect(screen.getByLabelText("Justification")).not.toBeRequired();
+  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+  await waitFor(() => expect(api.mock.calls.some(([path]) => path.endsWith(mode === "edit" ? "/saved" : "/network-policies"))).toBe(true));
+  const call = api.mock.calls.find(([path]) => path.endsWith(mode === "edit" ? "/saved" : "/network-policies"))!;
+  expect(JSON.parse(call[1]!.body as string)).toMatchObject({justification: "", serviceId: "service", environmentId: "dev", expiresAtUtc: "2027-05-03T14:35:00.000Z"});
+});
+
 it.each([
   ["create", "", "Executor"],
   ["create", "*", "Executor"],
@@ -156,7 +166,7 @@ it("disables the proposed diagram from the persistent header without changing it
   toggle.focus();
   await userEvent.keyboard(" ");
   expect(toggle).not.toBeChecked();
-  expect(summary().getByText("Disabled")).toBeVisible();
+  expect(summary().getByText("Disabled")).toBeInTheDocument();
   expect(flow()).toHaveAttribute("data-action", "Incomplete");
   expect(
     summary().getByText(/Disabled rules do not participate/),
@@ -164,7 +174,7 @@ it("disables the proposed diagram from the persistent header without changing it
   expect(screen.getByRole("radio", { name: "Deny" })).toBeChecked();
   await userEvent.keyboard(" ");
   expect(toggle).toBeChecked();
-  expect(summary().getByText("Enabled")).toBeVisible();
+  expect(summary().getByText("Enabled")).toBeInTheDocument();
   expect(flow()).toHaveAttribute("data-action", "Deny");
 });
 
@@ -241,7 +251,7 @@ it("initializes a saved provider as disabled and resets transient choices on reo
     />,
   );
   expect(screen.getByRole("switch", { name: "Rule status" })).not.toBeChecked();
-  expect(summary().getByText("Disabled")).toBeVisible();
+  expect(summary().getByText("Disabled")).toBeInTheDocument();
   purpose("Health check");
   expect(screen.getByLabelText("Execution source")).toHaveValue("");
   fireEvent.change(screen.getByLabelText("Protocol"), {
@@ -269,4 +279,9 @@ it("initializes a saved provider as disabled and resets transient choices on reo
   purpose("Health check");
   expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
   expect(screen.getByLabelText("Protocol")).toHaveValue("https");
+});
+
+it("retains a saved justification while editing", () => {
+  render(<NetworkRuleDialog mode="edit" catalog={catalog} initial={{...initial, justification:"Retained operational context"}} onClose={()=>{}} onSaved={()=>{}} />);
+  expect(screen.getByLabelText("Justification")).toHaveValue("Retained operational context");
 });

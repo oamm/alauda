@@ -50,17 +50,17 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	}
 	url, err := address.FormatValue(scheme, x.Address, x.Port, path)
 	if err != nil {
-		fail(result, "invalid_target", "PolicyDenied", "The HTTP path or target is not permitted.", "Unknown")
+		fail(result, "invalid_target", "InvalidConfiguration", "The HTTP path or target is not permitted.", "Unknown")
 		return
 	}
 	method := setting(settings, "httpMethod", http.MethodGet)
 	if method != http.MethodGet && method != http.MethodHead {
-		fail(result, "invalid_request", "PolicyDenied", "Only GET or HEAD is permitted.", "Unknown")
+		fail(result, "invalid_request", "InvalidConfiguration", "Only GET or HEAD is permitted.", "Unknown")
 		return
 	}
 	req, err := http.NewRequestWithContext(x.traceTLS(ctx), method, url, nil)
 	if err != nil {
-		fail(result, "invalid_request", "PolicyDenied", "The HTTP request is invalid.", "Unknown")
+		fail(result, "invalid_request", "InvalidConfiguration", "The HTTP request is invalid.", "Unknown")
 		return
 	}
 	resp, err := x.client(false).Do(req)
@@ -95,7 +95,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	}
 	if marker := settings["expectedBody"]; marker != "" {
 		if !shortMarker.MatchString(marker) || method != http.MethodGet {
-			fail(result, "invalid_request", "PolicyDenied", "The HTTP response marker is invalid.", "Unknown")
+			fail(result, "invalid_request", "InvalidConfiguration", "The HTTP response marker is invalid.", "Unknown")
 			return
 		}
 		const maxBody = 64 << 10
@@ -153,7 +153,7 @@ func probeGRPC(ctx context.Context, x execution, result *v1.HealthResult) {
 	host := net.JoinHostPort(x.Address, strconv.Itoa(int(x.Port)))
 	service := x.Check.Metadata["serviceName"]
 	if service != "" && !grpcName.MatchString(service) {
-		fail(result, "invalid_target", "PolicyDenied", "The health service name is invalid.", "Unknown")
+		fail(result, "invalid_target", "InvalidConfiguration", "The health service name is invalid.", "Unknown")
 		return
 	}
 	// The wire fields of HealthCheckRequest.service and HealthCheckResponse.status
@@ -374,7 +374,7 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 	typ := setting(x.Check.Metadata, "recordType", "A")
 	expected := strings.TrimSuffix(x.Check.Metadata["expectedValue"], ".")
 	if address.ValidateHost(name) != nil || net.ParseIP(name) != nil {
-		fail(result, "invalid_target", "PolicyDenied", "A valid DNS record name is required.", "Unknown")
+		fail(result, "invalid_target", "InvalidConfiguration", "A valid DNS record name is required.", "Unknown")
 		return
 	}
 	var values []string

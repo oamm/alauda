@@ -13,7 +13,7 @@ func TestNormalizeNetworkAdministrationInputs(t *testing.T) {
 		change func(*NetworkRule)
 	}{
 		{"empty name", func(r *NetworkRule) { r.Name = " " }},
-		{"missing justification", func(r *NetworkRule) { r.Justification = "" }},
+		{"oversized justification", func(r *NetworkRule) { r.Justification = strings.Repeat("x", 1001) }},
 		{"unrecognized action", func(r *NetworkRule) { r.Action = "Pass" }},
 		{"agent unsupported", func(r *NetworkRule) { r.Source = "Agent" }},
 		{"implicit environment", func(r *NetworkRule) { r.EnvironmentID = "" }},

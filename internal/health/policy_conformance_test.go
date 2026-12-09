@@ -42,7 +42,7 @@ func TestSharedPolicyConformance(t *testing.T) {
 			}
 			snap := PolicySnapshot{Version: "conformance-1", DefaultAction: v.DefaultAction, Rules: v.Rules, Authorization: &v.Authorization}
 			provider := &runtimePolicyFixture{snapshot: snap}
-			deployment := &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: v.Ceiling != nil, CeilingNetworks: v.Ceiling}
+			deployment := &NetworkDeployment{ManagementMode: PolicyOnly, CeilingEnabled: v.Ceiling != nil, CeilingNetworks: v.Ceiling}
 			e := NewPolicyExecutor(TargetPolicy{Provider: provider, NetworkSecurity: deployment, DNSNames: v.DNSNames})
 			dns := &staticResolver{}
 			e.resolver = dns

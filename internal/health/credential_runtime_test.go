@@ -41,7 +41,7 @@ func TestProviderRejectsUntrustedTLSAndMixedResolution(t *testing.T) {
 	var requests, dials atomic.Int32
 	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
 	defer endpoint.Close()
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}})
 	profile := secrets.Profile{ID: "probe", Type: "Infisical", Method: "UniversalAuth", Endpoint: endpoint.URL, ClientIDEnv: "ALAUDA_INFISICAL_PROBE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_PROBE_SECRET"}
 	t.Setenv(profile.ClientIDEnv, "test-only")
 	t.Setenv(profile.ClientSecretEnv, "fixture-bootstrap")
@@ -73,7 +73,7 @@ func TestProviderDoesNotFollowRedirects(t *testing.T) {
 	defer fixture.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(fixture.Certificate())
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}, TrustedRoots: roots})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}, TrustedRoots: roots})
 	profile := secrets.Profile{ID: "probe", Type: "Infisical", Method: "UniversalAuth",
 		Endpoint: fixture.URL, ClientIDEnv: "ALAUDA_INFISICAL_REDIRECT_ID", ClientSecretEnv: "ALAUDA_INFISICAL_REDIRECT_SECRET"}
 	t.Setenv(profile.ClientIDEnv, "client-canary")
@@ -160,7 +160,7 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 	host, port, _ := net.SplitHostPort(addr)
 	n, _ := strconv.Atoi(port)
 	policy := &testPolicyProvider{}
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: policy})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: policy})
 	e.tlsRoots = x509.NewCertPool()
 	e.tlsRoots.AddCert(inf.Certificate())
 	p := secrets.Profile{ID: "profile", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_TEST_ID", ClientSecretEnv: "ALAUDA_INFISICAL_TEST_SECRET"}

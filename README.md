@@ -65,7 +65,7 @@ Enable Agents on Core with `REGISTRY_AGENTS_ENABLED=true` and `REGISTRY_AGENTS_C
 
 Alauda is licensed under the [Apache License, Version 2.0](LICENSE).
 
-Runtime allowed networks and explicit public hostname authorization are administered on the existing Network policies page. Legacy restrictions remain deployment-managed until an operator explicitly migrates them. See [network authorization and migration](docs/NETWORK_AUTHORIZATION.md).
+Configure outbound health destinations in **Administration / Network / Network policies**. Existing independent deployment restrictions remain effective until operator migration. See [network authorization and migration](docs/NETWORK_AUTHORIZATION.md).
 
 ## Build version 0.15.0 from source
 

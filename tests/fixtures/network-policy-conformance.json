@@ -25,18 +25,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "protocol mismatch",
@@ -64,18 +63,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "port mismatch",
@@ -103,18 +101,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "service mismatch",
@@ -142,18 +139,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "environment mismatch",
@@ -181,18 +177,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "disabled",
@@ -220,18 +215,17 @@
         "enabled": false
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "expired",
@@ -260,21 +254,20 @@
         "expiresAtUtc": "2000-01-01T00:00:00Z"
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
-    "reason": "ManagedNetworkDenied",
+    "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
-    "name": "legacy Core wildcard",
+    "name": "explicit wildcard protocol grant",
     "context": {
       "host": "redis.example.test",
       "port": 6379,
@@ -299,57 +292,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
-    "static": "Denied",
-    "reason": "ManagedNetworkDenied",
-    "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
-  },
-  {
-    "name": "public switch disabled",
-    "context": {
-      "host": "redis.example.test",
-      "port": 6379,
-      "protocol": "redis",
-      "environmentId": "{{environment}}",
-      "serviceId": "{{service}}",
-      "executionSource": "Core"
-    },
-    "rules": [
-      {
-        "id": "fixture-rule",
-        "name": "Fixture Allow",
-        "justification": "Isolated conformance fixture",
-        "action": "Allow",
-        "destinationType": "Hostname",
-        "destination": "redis.example.test",
-        "ports": "6379",
-        "protocol": "redis",
-        "environmentId": "*",
-        "serviceId": "{{service}}",
-        "executionSource": "Core",
-        "enabled": true
-      }
-    ],
+    "static": "Indeterminate",
+    "reason": "ResolutionRequired",
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed",
     "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": false
+      "managementMode": "policy-only"
     },
-    "addresses": [
-      "44.213.29.96"
-    ],
-    "static": "Denied",
-    "reason": "PublicHostnameAuthorizationDisabled",
-    "runtime": "Denied",
-    "runtimeReason": "PublicHostnameAuthorizationDisabled"
+    "defaultAction": "Deny"
   },
   {
     "name": "Deny precedence",
@@ -391,18 +344,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Denied",
     "reason": "ExplicitDenyRule",
     "runtime": "Denied",
-    "runtimeReason": "ExplicitDenyRule"
+    "runtimeReason": "ExplicitDenyRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "mixed protected DNS",
@@ -430,11 +382,6 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96",
       "169.254.169.254"
@@ -442,7 +389,11 @@
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Denied",
-    "runtimeReason": "ExplicitDenyRule"
+    "runtimeReason": "ExplicitDenyRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "deployment ceiling",
@@ -470,11 +421,6 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
@@ -484,10 +430,14 @@
     "runtimeReason": "ExternalDeploymentDenied",
     "ceiling": [
       "192.168.0.0/24"
-    ]
+    ],
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
-    "name": "private DNS without eligibility",
+    "name": "private hostname",
     "context": {
       "host": "redis.example.test",
       "port": 6379,
@@ -512,18 +462,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
-    "runtime": "Denied",
-    "runtimeReason": "ManagedNetworkDenied"
+    "runtime": "Allowed",
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "IP Allow",
@@ -551,24 +500,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
     "static": "Allowed",
     "reason": "DestinationAllowed",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "CIDR Allow",
@@ -596,24 +538,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
     "static": "Allowed",
     "reason": "DestinationAllowed",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "Agent IP Allow",
@@ -641,24 +576,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
     "static": "Allowed",
     "reason": "DestinationAllowed",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "TLS IP Allow",
@@ -686,55 +614,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
     "static": "Allowed",
     "reason": "DestinationAllowed",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
-  },
-  {
-    "name": "Default Allow",
-    "context": {
-      "host": "192.168.0.109",
-      "port": 6379,
-      "protocol": "tcp",
-      "environmentId": "{{environment}}",
-      "serviceId": "{{service}}",
-      "executionSource": "Core"
-    },
-    "rules": [],
+    "runtimeReason": "DestinationAllowed",
     "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
+      "managementMode": "policy-only"
     },
-    "addresses": [
-      "192.168.0.109"
-    ],
-    "static": "Allowed",
-    "reason": "DefaultAllow",
-    "runtime": "Allowed",
-    "runtimeReason": "DefaultAllow",
-    "defaultAction": "Allow"
+    "defaultAction": "Deny"
   },
   {
     "name": "Default Deny",
@@ -747,17 +637,6 @@
       "executionSource": "Core"
     },
     "rules": [],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "192.168.0.109"
     ],
@@ -765,6 +644,9 @@
     "reason": "NoMatchingAllowRule",
     "runtime": "Denied",
     "runtimeReason": "NoMatchingAllowRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
     "defaultAction": "Deny"
   },
   {
@@ -793,24 +675,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [
-        {
-          "id": "private",
-          "network": "192.168.0.0/24",
-          "enabled": true
-        }
-      ],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "169.254.169.254"
     ],
     "static": "Denied",
     "reason": "ExplicitDenyRule",
     "runtime": "Denied",
-    "runtimeReason": "ExplicitDenyRule"
+    "runtimeReason": "ExplicitDenyRule",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public http hostname",
@@ -838,18 +713,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public https hostname",
@@ -877,18 +751,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public postgres hostname",
@@ -916,18 +789,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public mysql hostname",
@@ -955,18 +827,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public grpc hostname",
@@ -994,18 +865,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public tcp hostname",
@@ -1033,18 +903,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "public tls hostname",
@@ -1072,18 +941,17 @@
         "enabled": true
       }
     ],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [
       "44.213.29.96"
     ],
     "static": "Indeterminate",
     "reason": "ResolutionRequired",
     "runtime": "Allowed",
-    "runtimeReason": "DestinationAllowed"
+    "runtimeReason": "DestinationAllowed",
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "authorized DNS question",
@@ -1096,11 +964,6 @@
       "executionSource": "Core"
     },
     "rules": [],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [],
     "static": "Allowed",
     "reason": "ResolverOnly",
@@ -1108,7 +971,11 @@
     "runtimeReason": "ResolverOnly",
     "dnsNames": [
       "question.example.test"
-    ]
+    ],
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   },
   {
     "name": "protected DNS question",
@@ -1121,11 +988,6 @@
       "executionSource": "Core"
     },
     "rules": [],
-    "authorization": {
-      "managementMode": "runtime-managed",
-      "networks": [],
-      "allowPublicHostnames": true
-    },
     "addresses": [],
     "static": "Denied",
     "reason": "ExplicitDenyRule",
@@ -1133,6 +995,10 @@
     "runtimeReason": "ExplicitDenyRule",
     "dnsNames": [
       "metadata.google.internal"
-    ]
+    ],
+    "authorization": {
+      "managementMode": "policy-only"
+    },
+    "defaultAction": "Deny"
   }
 ]

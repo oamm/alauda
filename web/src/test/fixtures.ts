@@ -1,4 +1,11 @@
 export function mockResponse(path: string, init?: RequestInit) {
+  if (path.endsWith("/api/v1/security/network-policies/configuration")) return {
+    managementMode: "policy-only", defaultAction: "Deny", policyVersion: "3", canConfigure: false,
+    protectedDestinations: "Enforced", migratedLegacy: false,
+    deploymentBoundary: {status: "Not configured", key: "networkSecurity.deploymentCeiling", networks: [], ceilingConfigured:false, allowedPorts: [], boundaryOnly:true, executionSource:"Core and Agent preflight"},
+  };
+  if (path.startsWith("/api/v1/security/network-policies?")) return {items: [], nextPageToken:"", allowRules:0, denyRules:1, blockedAttempts:0, policyVersion:"3"};
+
   if (path.includes("/api/v1/health/service-overview")) return { checks: { unknown: 1 } };
   if (path.includes("/api/v1/health/results"))
     return { results: [], nextPageToken: "" };

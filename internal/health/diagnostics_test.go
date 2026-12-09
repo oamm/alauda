@@ -22,11 +22,11 @@ func TestDiagnosticPolicyStopsBeforeSocket(t *testing.T) {
 		{"mapped addresses normalized", "::ffff:169.254.169.254", "ExplicitDenyRule", "NotApplicable", TargetPolicy{}, nil},
 		{"port denied before DNS", "db.example", "PortNotAllowed", "NotExecuted", TargetPolicy{Networks: []string{"127.0.0.1/32"}, Ports: []int{443}}, nil},
 		{"metadata name denied before DNS", "metadata.google.internal", "ExplicitDenyRule", "NotExecuted", TargetPolicy{}, nil},
-		{"all answers must pass", "db.example", "NoMatchingAllowRule", "Passed", TargetPolicy{Networks: []string{"127.0.0.1/32"}}, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.0.109")}},
+		{"all answers must pass", "db.example", "ExternalDeploymentDenied", "Passed", TargetPolicy{Networks: []string{"127.0.0.1/32"}}, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.0.109")}},
 		{"invalid policy fails closed", "db.example", "PolicyConfigurationError", "NotExecuted", TargetPolicy{Networks: []string{"invalid"}}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			e := NewPolicyExecutor(test.policy)
+			e := fixturePolicyExecutor(test.policy)
 			resolver := &staticResolver{addresses: test.answers}
 			e.resolver = resolver
 			e.dialContext = func(context.Context, string, string) (net.Conn, error) {

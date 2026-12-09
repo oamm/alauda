@@ -53,12 +53,12 @@ func (d *Database) blockedProjection() string {
 	}
 	text := func(group, key string) string { return "COALESCE(" + field(group, key) + ",'')" }
 	return `SELECT RTRIM(LOWER(` + text("target", "host") + `), '.') AS host, COALESCE(CAST(` + field("target", "port") + ` AS INTEGER),0) AS port,
- LOWER(` + text("target", "protocol") + `) AS protocol, d.service_id, s.name AS service, d.environment_id, e.name AS environment,
+ LOWER(` + text("target", "protocol") + `) AS protocol, d.service_id, s.name AS service, e.id AS environment_id, e.name AS environment,
  hr.instance_id,COALESCE(NULLIF(` + field("executionSource", "type") + `,''),'Core') AS source, ` + text("policy", "reasonCode") + ` AS reason,` +
 		text("policy", "policyOrigin") + ` AS origin,` + text("policy", "policyVersion") + ` AS policy_version,` + text("policy", "matchedRuleId") +
 		` AS rule_id,hr.health_check_id,hr.timestamp AS observed,hr.id AS result_id
  FROM health_results hr JOIN service_instances i ON i.id=hr.instance_id JOIN service_deployments d ON d.id=i.deployment_id
- JOIN services s ON s.id=d.service_id JOIN environments e ON e.id=d.environment_id
+ JOIN services s ON s.id=d.service_id JOIN environments e ON e.id=COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)
  WHERE hr.error_type='policy_denied' AND julianday(hr.timestamp)>=julianday(?)`
 }
 

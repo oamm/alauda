@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"io"
@@ -27,112 +26,10 @@ func (p *runtimePolicyFixture) NetworkPolicy(context.Context) (PolicySnapshot, e
 	return p.snapshot, p.err
 }
 
-func TestRuntimeNetworkAuthorizationLayers(t *testing.T) {
-	base := NetworkRule{ID: "infisical", Name: "Infisical", Action: "Allow", DestinationType: "Hostname", Destination: "us.infisical.com", Ports: "443", Protocol: "secret-provider-https", EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true}
-	for _, tc := range []struct {
-		name, ip, reason                                                                                                       string
-		public, network, disabledNetwork, deny, ceiling, emptyCeiling, defaultAllow, noRule, health, missingState, badSnapshot bool
-		modify                                                                                                                 func(*NetworkRule)
-	}{
-		{name: "original restriction before opt in", ip: "100.61.160.33", reason: "PublicHostnameAuthorizationDisabled"},
-		{name: "exact public hostname", ip: "100.61.160.33", public: true, reason: "DestinationAllowed"},
-		{name: "second public address", ip: "44.213.29.96", public: true, reason: "DestinationAllowed"},
-		{name: "private without network", ip: "192.168.0.109", public: true, reason: "ManagedNetworkDenied"},
-		{name: "private explicitly eligible", ip: "192.168.0.109", network: true, reason: "DestinationAllowed"},
-		{name: "disabled managed network", ip: "192.168.0.109", network: true, disabledNetwork: true, reason: "ManagedNetworkDenied"},
-		{name: "protected metadata", ip: "169.254.169.254", public: true, reason: "ExplicitDenyRule"},
-		{name: "mapped metadata", ip: "::ffff:169.254.169.254", public: true, reason: "ExplicitDenyRule"},
-		{name: "protected IPv6", ip: "fd00:ec2::254", public: true, reason: "ExplicitDenyRule"},
-		{name: "loopback", ip: "127.0.0.1", public: true, reason: "AddressRangeDenied"},
-		{name: "CGNAT", ip: "100.64.0.0", public: true, reason: "ManagedNetworkDenied"},
-		{name: "outside CGNAT lower", ip: "100.63.255.255", public: true, reason: "DestinationAllowed"},
-		{name: "inside CGNAT upper", ip: "100.127.255.255", public: true, reason: "ManagedNetworkDenied"},
-		{name: "outside CGNAT upper", ip: "100.128.0.0", public: true, reason: "DestinationAllowed"},
-		{name: "documentation address", ip: "192.0.2.1", public: true, reason: "ManagedNetworkDenied"},
-		{name: "private IPv6", ip: "fd00::1", public: true, reason: "ManagedNetworkDenied"},
-		{name: "public IPv6", ip: "2606:4700:4700::1111", public: true, reason: "DestinationAllowed"},
-		{name: "Deny precedes public eligibility", ip: "100.61.160.33", public: true, deny: true, reason: "ExplicitDenyRule"},
-		{name: "Deny precedes managed eligibility", ip: "192.168.0.109", network: true, deny: true, reason: "ExplicitDenyRule"},
-		{name: "external ceiling", ip: "100.61.160.33", public: true, ceiling: true, reason: "ExternalDeploymentDenied"},
-		{name: "explicitly empty ceiling", ip: "100.61.160.33", public: true, ceiling: true, emptyCeiling: true, reason: "ExternalDeploymentDenied"},
-		{name: "no matching public Allow", ip: "100.61.160.33", public: true, noRule: true, reason: "NoMatchingAllowRule"},
-		{name: "Default allow outside eligibility", ip: "100.61.160.33", health: true, defaultAllow: true, noRule: true, reason: "ManagedNetworkDenied"},
-		{name: "Default allow inside eligibility", ip: "192.168.0.109", health: true, network: true, defaultAllow: true, noRule: true, reason: "DefaultAllow"},
-		{name: "network membership is not permission", ip: "192.168.0.109", health: true, network: true, noRule: true, reason: "NoMatchingAllowRule"},
-		{name: "empty list is not permission", ip: "192.168.0.109", health: true, defaultAllow: true, noRule: true, reason: "ManagedNetworkDenied"},
-		{name: "incorrect purpose", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.Protocol = "https" }, reason: "NoMatchingAllowRule"},
-		{name: "incorrect port", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.Ports = "8443" }, reason: "NoMatchingAllowRule"},
-		{name: "incorrect environment", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.EnvironmentID = "production" }, reason: "NoMatchingAllowRule"},
-		{name: "service scope", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.ServiceID = "unrelated" }, reason: "NoMatchingAllowRule"},
-		{name: "source mismatch", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.Source = "Agent" }, reason: "NoMatchingAllowRule"},
-		{name: "disabled rule", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.Enabled = false }, reason: "NoMatchingAllowRule"},
-		{name: "expired rule", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { past := time.Now().Add(-time.Hour); r.ExpiresAt = &past }, reason: "NoMatchingAllowRule"},
-		{name: "wildcard hostname", ip: "100.61.160.33", public: true, modify: func(r *NetworkRule) { r.Destination = "*.infisical.com" }, reason: "NoMatchingAllowRule"},
-		{name: "wildcard protocol is not public eligibility", ip: "100.61.160.33", public: true, health: true, modify: func(r *NetworkRule) { r.Protocol = All }, reason: "ManagedNetworkDenied"},
-		{name: "wildcard source is not public eligibility", ip: "100.61.160.33", public: true, health: true, modify: func(r *NetworkRule) { r.Source = All }, reason: "ManagedNetworkDenied"},
-		{name: "missing persisted configuration", ip: "100.61.160.33", public: true, missingState: true, reason: "PolicyConfigurationError"},
-		{name: "invalid persisted configuration", ip: "100.61.160.33", public: true, badSnapshot: true, reason: "PolicyConfigurationError"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rule := base
-			scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: base.Destination, Port: 443, Protocol: base.Protocol}, EnvironmentID: "dev", Source: "Core"}
-			if tc.health {
-				rule.Protocol = "https"
-				scope.Protocol = "https"
-				scope.ServiceID = "service"
-			}
-			if tc.modify != nil {
-				tc.modify(&rule)
-			}
-			a := &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{}, AllowPublicHostnames: tc.public}
-			if tc.network {
-				a.Networks = []ManagedNetwork{{ID: "private", Network: "192.168.0.109/32", Enabled: !tc.disabledNetwork}}
-			}
-			if tc.badSnapshot {
-				a.Networks = append(a.Networks, ManagedNetwork{Network: "bad", Enabled: true})
-			}
-			if tc.missingState {
-				a = nil
-			}
-			s := PolicySnapshot{Version: "8", DefaultAction: "Deny", Authorization: a, Rules: []NetworkRule{rule}}
-			if tc.noRule {
-				s.Rules = nil
-			}
-			if tc.defaultAllow {
-				s.DefaultAction = "Allow"
-			}
-			if tc.deny {
-				deny := base
-				deny.Action = "Deny"
-				deny.ID = "explicit-deny"
-				deny.Protocol = "https"
-				s.Rules = append(s.Rules, deny)
-			}
-			d := &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: tc.ceiling}
-			if tc.ceiling && !tc.emptyCeiling {
-				d.CeilingNetworks = []string{"192.168.0.109/32"}
-			}
-			e := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.109/32"}, NetworkSecurity: d, Provider: &runtimePolicyFixture{snapshot: s}})
-			trace := newPolicyTrace()
-			got := e.evaluateConnection(scope, netip.MustParseAddr(tc.ip), s, time.Now(), trace)
-			got.Trace = trace
-			want := "Denied"
-			if tc.reason == "DestinationAllowed" || tc.reason == "DefaultAllow" {
-				want = "Allowed"
-			}
-			if got.ReasonCode != tc.reason || got.Decision != want {
-				t.Fatalf("got %+v, want %s/%s", got, want, tc.reason)
-			}
-			raw, _ := json.Marshal(got)
-			t.Log(string(raw))
-		})
-	}
-}
-
 func TestRuntimeStaticCandidatesAndUnavailablePolicy(t *testing.T) {
 	rule := NetworkRule{ID: "candidate", Name: "Infisical", Action: "Allow", DestinationType: "Hostname", Destination: "us.infisical.com", Ports: "443", Protocol: "secret-provider-https", EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true}
-	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{}, AllowPublicHostnames: true}, Rules: []NetworkRule{rule}}}
-	e := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}, Provider: p})
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", DefaultAction: "Deny", Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}, Rules: []NetworkRule{rule}}}
+	e := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}, Provider: p})
 	e.resolver = &connectivityResolver{err: errors.New("static evaluation must not resolve")}
 	c := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: rule.Destination, Port: 443, Protocol: rule.Protocol}, EnvironmentID: All, Source: "Core"}
 	d, err := e.ExplainPolicy(t.Context(), c)
@@ -152,8 +49,8 @@ func TestRuntimeStaticCandidatesAndUnavailablePolicy(t *testing.T) {
 
 func TestRuntimeAgentEligibilityKeepsIndependentLocalLimits(t *testing.T) {
 	rule := NetworkRule{ID: "agent-grant", Name: "Agent TCP", Action: "Allow", DestinationType: "IP", Destination: "192.168.0.109", Ports: "443", Protocol: "tcp", EnvironmentID: "dev", ServiceID: All, Source: "Agent", Enabled: true}
-	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", DefaultAction: "Deny", Rules: []NetworkRule{rule}, Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{{ID: "private", Network: "192.168.0.109/32", Enabled: true}}}}}
-	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}})
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", DefaultAction: "Deny", Rules: []NetworkRule{rule}, Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}}}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
 	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: rule.Destination, Port: 443, Protocol: "tcp"}, EnvironmentID: "dev", ServiceID: "service", Source: "Agent"}
 	d, err := e.ExplainPolicy(t.Context(), scope)
 	if err != nil || d.Decision != "Allowed" || policyStageByLayer(d.Trace, newPolicyTrace()[traceLocal].Layer).Status != "Indeterminate" {
@@ -164,10 +61,10 @@ func TestRuntimeAgentEligibilityKeepsIndependentLocalLimits(t *testing.T) {
 	if err != nil || d.Decision != "Denied" {
 		t.Fatal("Core eligibility broadened independent local limits", d, err)
 	}
-	p.snapshot.Authorization.Networks[0].Enabled = false
+	p.snapshot.Rules[0].Enabled = false
 	p.snapshot.Version = "9"
 	d, err = e.ExplainPolicy(t.Context(), scope)
-	if err != nil || d.ReasonCode != "ManagedNetworkDenied" || d.Version != "9" {
+	if err != nil || d.ReasonCode != "NoMatchingAllowRule" || d.Version != "9" {
 		t.Fatal("Agent preflight retained revoked central eligibility", d, err)
 	}
 	p.err = errors.New("controlled unavailable revision")
@@ -177,113 +74,37 @@ func TestRuntimeAgentEligibilityKeepsIndependentLocalLimits(t *testing.T) {
 }
 
 func TestInvalidExternalDeclarationAndCanonicalFence(t *testing.T) {
-	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{{Network: "192.168.0.0/24", Enabled: true}}}}}
-	bad := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: false, CeilingNetworks: []string{"192.168.0.0/24"}}})
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "8", DefaultAction: "Deny", Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}}}
+	bad := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly, CeilingEnabled: false, CeilingNetworks: []string{"192.168.0.0/24"}}})
 	if _, err := bad.CurrentNetworkPolicy(t.Context()); !errors.Is(err, ErrNetworkPolicyUnavailable) {
 		t.Fatal("contradictory ceiling became unrestricted", err)
 	}
-	a := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: true, CeilingNetworks: []string{"192.168.0.109/24", "192.168.0.0/24"}}})
-	b := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: true, CeilingNetworks: []string{"192.168.0.0/24"}}})
+	a := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly, CeilingEnabled: true, CeilingNetworks: []string{"192.168.0.109/24", "192.168.0.0/24"}}})
+	b := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly, CeilingEnabled: true, CeilingNetworks: []string{"192.168.0.0/24"}}})
 	if a.DeploymentFingerprint() != b.DeploymentFingerprint() {
 		t.Fatal("semantically identical ceilings have different deployment fences")
 	}
 }
 
-func TestPreviewUsesEffectiveRuntimeBoundary(t *testing.T) {
-	rule := NetworkRule{ID: "infisical", Name: "Infisical", Action: "Allow", DestinationType: "Hostname", Destination: "us.infisical.com", Ports: "443", Protocol: "secret-provider-https", EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true}
-	for _, enabled := range []bool{false, true} {
-		a := &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{}, AllowPublicHostnames: enabled}
-		snapshot := PolicySnapshot{Version: "8", DefaultAction: "Deny", Authorization: a, Rules: []NetworkRule{rule}}
-		e := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.109/32"}, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingDeclared: true}, Provider: &runtimePolicyFixture{snapshot: snapshot}})
-		warnings, err := e.PreviewNetworkRule(context.Background(), rule)
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		for _, w := range warnings {
-			if w == "External deployment restrictions remain enforced." {
-				t.Fatal("legacy bootstrap misreported as ceiling")
-			}
-			if w == "This rule may authorize dynamically resolved public addresses. Mandatory protections and explicit denials remain enforced." {
-				found = true
-			}
-		}
-		if found != enabled {
-			t.Fatalf("hostname preview mismatch: %v", warnings)
-		}
+func TestScopedPublicHostnamePreviewIsNeutral(t *testing.T) {
+	rule := NetworkRule{Name: "Dev Redis", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: "dev", ServiceID: All, Source: "Core", Enabled: true}
+	provider := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}}}
+	e := NewPolicyExecutor(TargetPolicy{Provider: provider, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
+	warnings, err := e.PreviewNetworkRule(t.Context(), rule)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("scoped rule produced warnings: %v %v", warnings, err)
+	}
+	rule.EnvironmentID = All
+	warnings, err = e.PreviewNetworkRule(t.Context(), rule)
+	if err != nil || len(warnings) != 1 || warnings[0] != "This rule covers all environments." {
+		t.Fatalf("scope warnings: %v %v", warnings, err)
 	}
 }
 
-func TestRedisHostnameDiagnosticsAndRuntimeEligibility(t *testing.T) {
-	rule := NetworkRule{ID: "redis", Name: "redis", Origin: "Custom", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: All, ServiceID: "redis-service", Source: "Core", Enabled: true}
-	for _, tc := range []struct {
-		name, attribute string
-		change          func(*NetworkRule)
-		protocol        string
-		matched         bool
-	}{
-		{name: "exact Redis", protocol: "redis", matched: true},
-		{name: "HTTPS mismatch", protocol: "https", attribute: "Protocol"},
-		{name: "port", protocol: "redis", attribute: "Port", change: func(r *NetworkRule) { r.Ports = "6380" }},
-		{name: "service", protocol: "redis", attribute: "Service", change: func(r *NetworkRule) { r.ServiceID = "other" }},
-		{name: "environment", protocol: "redis", attribute: "Environment", change: func(r *NetworkRule) { r.EnvironmentID = "other" }},
-		{name: "source", protocol: "redis", attribute: "Execution source", change: func(r *NetworkRule) { r.Source = "Agent" }},
-		{name: "disabled", protocol: "redis", attribute: "Rule status", change: func(r *NetworkRule) { r.Enabled = false }},
-		{name: "expired", protocol: "redis", attribute: "Expiration", change: func(r *NetworkRule) { past := time.Now().Add(-time.Hour); r.ExpiresAt = &past }},
-		{name: "legacy Core wildcard", protocol: "redis", attribute: "Public hostname grant", matched: true, change: func(r *NetworkRule) { r.Source = All }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := rule
-			if tc.change != nil {
-				tc.change(&r)
-			}
-			p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Rules: []NetworkRule{r}, Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, AllowPublicHostnames: true}}}
-			e := NewPolicyExecutor(TargetPolicy{NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}, Provider: p})
-			resolver := &connectivityResolver{}
-			e.resolver = resolver
-			e.dialContext = func(context.Context, string, string) (net.Conn, error) {
-				t.Fatal("offline evaluation dialed")
-				return nil, nil
-			}
-			c := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: strings.ToUpper(rule.Destination) + ".", Port: 6379, Protocol: tc.protocol}, ServiceID: rule.ServiceID, EnvironmentID: "prod", Source: "Core"}
-			d, err := e.ExplainPolicy(t.Context(), c)
-			if err != nil || resolver.calls != 0 || len(d.RuleDiagnostics) != 1 || d.RuleDiagnostics[0].Matched != tc.matched || d.Connectivity != "NotTested" {
-				t.Fatalf("diagnostic: %+v %v", d, err)
-			}
-			if tc.attribute != "" {
-				found := false
-				for _, a := range d.RuleDiagnostics[0].Attributes {
-					if a.Attribute == tc.attribute && a.Status == "Mismatch" {
-						found = true
-					}
-				}
-				if !found {
-					t.Fatalf("missing mismatch: %+v", d)
-				}
-			}
-			c.Host = rule.Destination
-			runtime := e.evaluate(c, netip.MustParseAddr("44.213.29.96"), p.snapshot, time.Now())
-			if tc.name == "exact Redis" {
-				if d.StaticMatch != "Matched" || d.Authorization != "Pending runtime validation" || runtime.Decision != "Allowed" {
-					t.Fatalf("exact hostname: %+v runtime %+v", d, runtime)
-				}
-			} else if runtime.Decision == "Allowed" {
-				t.Fatal("mismatch broadened authorization", runtime)
-			}
-			p.snapshot.Version = "2"
-			p.snapshot.Rules = nil
-			next, err := e.ExplainPolicy(t.Context(), c)
-			if err != nil || next.Version != "2" || next.StaticMatch != "Not matched" {
-				t.Fatal("stale policy", next, err)
-			}
-		})
-	}
-}
-
-func TestPublicRedisTLSUsesRedisPolicy(t *testing.T) {
+func TestRedisTLSHostnameUsesRedisPolicyForPublicAndPrivatePeers(t *testing.T) {
 	seed := httptest.NewTLSServer(http.NotFoundHandler())
 	template := *seed.Certificate()
-	template.DNSNames = []string{"redis.example.test"}
+	template.DNSNames = []string{"creative-sunfish-19514.upstash.io"}
 	key := seed.TLS.Certificates[0].PrivateKey
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, template.PublicKey, key)
 	seed.Close()
@@ -300,22 +121,146 @@ func TestPublicRedisTLSUsesRedisPolicy(t *testing.T) {
 			io.WriteString(c, "+PONG\r\n")
 		}
 	})
-	rule := NetworkRule{ID: "redis", Name: "Redis", Action: "Allow", DestinationType: "Hostname", Destination: "redis.example.test", Ports: "6379", Protocol: "redis", EnvironmentID: All, ServiceID: "redis", Source: "Core", Enabled: true}
-	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Rules: []NetworkRule{rule}, Authorization: &NetworkAuthorization{ManagementMode: RuntimeManaged, AllowPublicHostnames: true}}}
-	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: RuntimeManaged}, TrustedRoots: roots})
-	e.resolver = &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("44.213.29.96")}}
+	rule := NetworkRule{ID: "redis", Name: "Redis", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: "dev", ServiceID: "redis", Source: "Core", Enabled: true}
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "1", DefaultAction: "Deny", Rules: []NetworkRule{rule}, Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}}}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}, TrustedRoots: roots})
+	peer := netip.MustParseAddr("44.213.29.96")
+	resolver := &staticResolver{}
+	e.resolver = resolver
 	e.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if address != "44.213.29.96:6379" {
+		if address != netip.AddrPortFrom(peer, 6379).String() {
 			t.Fatal("unvalidated dial", address)
 		}
 		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener)
 		if err != nil {
 			return nil, err
 		}
-		return connectivityPeer{c, &net.TCPAddr{IP: net.ParseIP("44.213.29.96"), Port: 6379}}, nil
+		return connectivityPeer{c, &net.TCPAddr{IP: net.IP(peer.AsSlice()), Port: 6379}}, nil
 	}
-	result := e.Execute(t.Context(), Target{Address: rule.Destination, Port: 6379, EnvironmentID: "prod", ServiceID: "redis", Check: &v1.HealthCheck{Id: "redis", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"tls": "true"}}})
-	if !result.Success {
-		t.Fatalf("Redis TLS failed: %s (%s)", result.ErrorMessage, result.ErrorType)
+	for _, raw := range []string{"44.213.29.96", "192.168.0.109", "fd00::12"} {
+		peer = netip.MustParseAddr(raw)
+		resolver.addresses = []netip.Addr{peer}
+		result := e.Execute(t.Context(), Target{Address: rule.Destination, Port: 6379, EnvironmentID: "dev", ServiceID: "redis", Check: &v1.HealthCheck{Id: "redis", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"tls": "true"}}})
+		if !result.Success {
+			t.Fatalf("Redis TLS failed for %s: %s (%s)", raw, result.ErrorMessage, result.ErrorType)
+		}
+	}
+}
+
+func TestPolicyOnlyRedisAdmission(t *testing.T) {
+	r := NetworkRule{ID: "redis", Name: "Redis", Action: "Allow", DestinationType: "Hostname", Destination: "creative-sunfish-19514.upstash.io", Ports: "6379", Protocol: "redis", EnvironmentID: "dev", ServiceID: "redis", Source: "Core", Enabled: true}
+	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: r.Destination, Port: 6379, Protocol: "redis"}, EnvironmentID: "dev", ServiceID: "redis", Source: "Core"}
+	p := &runtimePolicyFixture{snapshot: PolicySnapshot{Version: "2", DefaultAction: "Deny", Authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}, Rules: []NetworkRule{r}}}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
+	d, err := e.ExplainPolicy(t.Context(), scope)
+	if err != nil || d.CandidateRuleID != r.ID || d.Decision != "Indeterminate" || d.Connectivity != "NotTested" {
+		t.Fatal("static evidence", d, err)
+	}
+	for _, stage := range d.Trace {
+		if strings.Contains(stage.Layer, "eligibility") || strings.Contains(stage.Layer, "Inherited") {
+			t.Fatal("obsolete trace stage", stage)
+		}
+	}
+	check := func(c ConnectionScope, address, reason string) {
+		t.Helper()
+		d := e.evaluate(c, netip.MustParseAddr(address), p.snapshot, time.Now())
+		if d.ReasonCode != reason {
+			t.Fatalf("%s: got %+v, want %s", address, d, reason)
+		}
+	}
+	check(scope, "44.213.29.96", "DestinationAllowed")
+	check(scope, "10.1.2.3", "DestinationAllowed")
+	if d := e.evaluateAddresses(scope, []netip.Addr{netip.MustParseAddr("44.213.29.96"), netip.MustParseAddr("10.1.2.3")}, p.snapshot, time.Now()); d.Decision != "Denied" || d.ReasonCode != "MixedAddressScope" {
+		t.Fatal("mixed DNS answers admitted", d)
+	}
+	check(scope, "::ffff:169.254.169.254", "ExplicitDenyRule")
+	for _, change := range []func(*ConnectionScope){func(c *ConnectionScope) { c.Host = "different.example" }, func(c *ConnectionScope) { c.Port++ }, func(c *ConnectionScope) { c.Protocol = "tcp" }, func(c *ConnectionScope) { c.Source = "Agent" }, func(c *ConnectionScope) { c.EnvironmentID = "prod" }, func(c *ConnectionScope) { c.ServiceID = "other" }} {
+		other := scope
+		change(&other)
+		check(other, "44.213.29.96", "NoMatchingAllowRule")
+	}
+	cidr := r
+	cidr.ID = "private-address"
+	cidr.DestinationType = "CIDR"
+	cidr.Destination = "10.1.2.0/24"
+	p.snapshot.Rules = append(p.snapshot.Rules, cidr)
+	check(scope, "::ffff:10.1.2.3", "DestinationAllowed")
+	mixed := []netip.Addr{netip.MustParseAddr("44.213.29.96"), netip.MustParseAddr("10.1.2.3")}
+	for _, rules := range [][]NetworkRule{{r, cidr}, {cidr, r}} {
+		p.snapshot.Rules = rules
+		if d := e.evaluateAddresses(scope, mixed, p.snapshot, time.Now()); d.Decision != "Allowed" {
+			t.Fatal("an explicit address grant must work independent of order", d)
+		}
+	}
+	cidr.Action = "Deny"
+	p.snapshot.Rules = append(p.snapshot.Rules, cidr)
+	check(scope, "10.1.2.3", "ExplicitDenyRule")
+	p.snapshot.Authorization.AllowPublicHostnames = true
+	if _, err = e.ExplainPolicy(t.Context(), scope); !errors.Is(err, ErrNetworkPolicyUnavailable) {
+		t.Fatal("accepted incompatible snapshot", err)
+	}
+}
+
+func TestPolicyOnlyPhysicalDialEvidence(t *testing.T) {
+	allow := testRule()
+	allow.Protocol, allow.Ports = "tcp", "5432"
+	deny := allow
+	deny.ID, deny.Action, deny.DestinationType, deny.Destination = "denied-peer", "Deny", "IP", "192.168.0.50"
+	first := netip.MustParseAddr("192.168.0.51")
+	denied := netip.MustParseAddr("::ffff:192.168.0.50")
+	p := &testPolicyProvider{authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}, mode: "Deny"}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
+	dns := &staticResolver{addresses: []netip.Addr{first, denied}}
+	e.resolver = dns
+	target := Target{Address: "db.example", EnvironmentID: "dev", ServiceID: "postgres", Port: 5432, Check: &v1.HealthCheck{Type: ParseProviderType("tcp")}}
+	dials := 0
+	peer := net.TCPAddrFromAddrPort(netip.AddrPortFrom(first, 5432))
+	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		dials++
+		client, server := net.Pipe()
+		server.Close()
+		return connectivityPeer{client, peer}, nil
+	}
+	for _, rules := range [][]NetworkRule{{allow, deny}, {deny, allow}} {
+		p.rules = rules
+		result := e.Execute(t.Context(), target)
+		if d := ResultDiagnostic(result); d.Policy.MatchedRuleID != deny.ID || dials != 0 || d.Evidence.Outcome != "Blocked" {
+			t.Fatal("mixed answers were not denied before dialing", d)
+		}
+	}
+	second := deny
+	second.ID, second.Action = "second", "Allow"
+	allow.DestinationType, allow.Destination = "IP", first.String()
+	p.rules = []NetworkRule{allow, second}
+	result := e.Execute(t.Context(), target)
+	if d := ResultDiagnostic(result); !result.Success || dials != 1 || d.Policy.MatchedRuleID != allow.ID || d.Policy.PeerVerification != "Passed" {
+		t.Fatal("incorrect admission evidence for the selected peer", d)
+	}
+	peer = net.TCPAddrFromAddrPort(netip.AddrPortFrom(first, 5433))
+	result = e.Execute(t.Context(), target)
+	if d := ResultDiagnostic(result); result.ErrorType != "policy_denied" || d.Policy.ReasonCode != "ConnectedPeerMismatch" || d.Policy.PeerVerification != "Failed" || d.Evidence.Outcome != "Blocked" {
+		t.Fatal("peer mismatch did not produce a blocked observation", d)
+	}
+}
+
+func TestGrantExpiresDuringFinalSnapshotRead(t *testing.T) {
+	rule := testRule()
+	p := &testPolicyProvider{authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}, mode: "Deny"}
+	p.onRead = func(call int) []NetworkRule {
+		if call == 2 {
+			// Expire after admission began, before this read returns.
+			now := time.Now()
+			rule.ExpiresAt = &now
+		}
+		return []NetworkRule{rule}
+	}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
+	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("expired grant reached dial")
+		return nil, nil
+	}
+	result := e.Execute(t.Context(), Target{Address: "192.168.0.51", Port: 5432, ServiceID: "postgres", EnvironmentID: "dev", Check: &v1.HealthCheck{Type: ParseProviderType("postgres")}})
+	if d := ResultDiagnostic(result); p.calls != 2 || d.Policy.ReasonCode != "NoMatchingAllowRule" || result.ErrorType != "policy_denied" {
+		t.Fatal("expiry lost during snapshot read", d)
 	}
 }

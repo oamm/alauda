@@ -136,14 +136,7 @@ Run the two Trivy commands for `local/alauda:core` as well. CI validates both ca
 Follow [Network authorization and migration](NETWORK_AUTHORIZATION.md) before
 switching an existing installation. Upgrade all replicas, preserve the database
 and configuration backup, explicitly select management mode, and explicitly
-retain or release the operator ceiling. Default deny and public-hostname
-eligibility disabled remain the bootstrap defaults. Validate managed membership
-and granular permission independently, then exercise the protected transport.
-Runtime eligibility and the public-hostname switch use the existing policy
-revision and atomic audit. A restrictive update governs new admissions;
-already-admitted bounded operations can finish. Agent-local limits stay local.
-Do not modify production automatically or treat successful DNS/static evaluation
-as proof of TCP, TLS, authentication or secret access.
+retain operator ceilings during consolidation. Review the startup migration requirements and check the reported revision after upgrading. Verify the rule revisions, effective CIDR intersections, Default deny, denied attempts and protected transport afterward. Check a subsequent restart for grant replay. Already admitted bounded jobs may complete. Agent-local limits remain independently enforced.
 
 ## Secret groups and status composition rollout
 Follow [Secret groups and status composition](SECRET_GROUPS_STATUS_COMPOSITION.md) for additive migration and rollback. Back up the database and custody key and upgrade all replicas before using composition publication. Independently verify mapped retrieval, exact consumer binding, verified TLS, scheduled execution and revocation in an isolated environment. Public approval requires explicit environments, component visibility and current per-check approval. A downgrade must not leave the public endpoint serving old per-check semantics against new composition-only restrictions.
@@ -223,7 +216,8 @@ identity, expiry and local request tests retain their independent limits.
 
 Use the existing production Docker target and `scripts/test-distribution.py` for
 shipped CLI validation on SQLite/PostgreSQL and HTTP/verified HTTPS. The Security
-CLI is read-only and delegates to existing endpoints. Run the UI fixture with
+CLI delegates reads, reviewed rule mutations and revisioned settings updates to
+the existing authenticated endpoints. See [CLI administration](CLI.md#runtime-network-policy-administration). Run the UI fixture with
 `node scripts/test-network-policy-ui.mjs` and an installed Playwright package
 selected with `PLAYWRIGHT_PACKAGE_ROOT`; it writes fixture screenshots, cleans
 its temporary entrypoints and stops its server. Preserve the live deployment's

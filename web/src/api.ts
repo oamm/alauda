@@ -1273,7 +1273,7 @@ export type HealthDiagnostic = {
   executionSource: { type: string; name: string; agentId?: string };
   environmentId?: string;
   serviceId?: string;
-  policy?: { decision: string; reasonCode: string; setting?: string; policyOrigin?: string; policyVersion?: string; matchedRuleId?: string; matchedRuleName?: string };
+  policy?: { decision: string; reasonCode: string; setting?: string; policyOrigin?: string; policyVersion?: string; matchedRuleId?: string; matchedRuleName?: string; connectedPeerVerification?: "Passed" | "Failed" };
   stages: { name: string; status: string; reasonCode?: string; durationMs?: number }[];
   recommendedActionCode?: string;
   executionId: string;

@@ -12,7 +12,7 @@ scripts:
         pm.expect(["Allow", "Deny"]).to.include(reply.defaultAction);
         pm.expect(reply.policyVersion).to.be.a("string");
         pm.expect(reply.protectedDestinations).to.equal("Enforced");
-        pm.expect(["health.allowedNetworks", "networkSecurity.deploymentCeiling"]).to.include(reply.deploymentBoundary.key);
+        pm.expect(["networkSecurity.deploymentCeiling"]).to.include(reply.deploymentBoundary.key);
         pm.expect(reply.deploymentBoundary.networks).to.be.an("array");
         pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
       });

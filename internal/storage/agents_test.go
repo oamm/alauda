@@ -171,6 +171,11 @@ func agentLeaseContract(t *testing.T, d *Database) {
 		t.Fatal("stale assignment accepted")
 	}
 	jobs := make(chan *agentwire.Job, 2)
+	c.grantExpiresAt = time.Now().Add(-time.Second)
+	if job, err := d.LeaseAgent(ctx, a, key, c); !errors.Is(err, ErrAgentPolicy) || job != nil {
+		t.Fatal("issued expired authorization", err)
+	}
+	c.grantExpiresAt = time.Now().Add(4 * time.Second)
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
@@ -189,6 +194,10 @@ func agentLeaseContract(t *testing.T, d *Database) {
 		t.Fatalf("lease winners: %d", len(jobs))
 	}
 	job := <-jobs
+	if !job.Request.Deadline.Equal(c.grantExpiresAt) {
+		t.Fatal("agent lease outlasted the central grant")
+	}
+	c.grantExpiresAt = time.Time{}
 	report := agentwire.Report{ID: job.Request.ID, Outcome: "Passed", Reachability: "Reachable", Level: "TLS", Code: "Verified", Capabilities: []string{"TCP", "TLS"}, TLS: "Passed", Operational: "Unknown", Protocol: "Unknown"}
 	if e = d.CompleteAgent(ctx, other, otherKey, c, report); e == nil {
 		t.Fatal("cross-agent result accepted")

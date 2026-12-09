@@ -126,7 +126,7 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 	return HealthChecksQueryResult{Items: items, Total: total, Page: q.Page, PageSize: q.PageSize}, nil
 }
 
-const healthResultStatusSQL = `COALESCE(NULLIF(LOWER(json_extract(hr.metadata, '$.status')), ''), CASE WHEN hr.success = 1 THEN 'healthy' WHEN hr.success = 0 THEN 'unhealthy' ELSE 'unknown' END)`
+const healthResultStatusSQL = `CASE WHEN hr.error_type='policy_denied' THEN 'unknown' ELSE COALESCE(NULLIF(LOWER(json_extract(hr.metadata, '$.status')), ''), CASE WHEN hr.success = 1 THEN 'healthy' WHEN hr.success = 0 THEN 'unhealthy' ELSE 'unknown' END) END`
 
 func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 	query := `SELECT hc.id, hc.name, hc.enabled, hc.type, hc.interval_seconds, hc.timeout_seconds,

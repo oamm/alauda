@@ -35,6 +35,7 @@ const networkConfiguration = {
   protectedDestinations: "Enforced",
   deploymentBoundary: {
     status: "Enforced",
+    ceilingConfigured: true,
     origin: "Core deployment configuration",
     key: "health.allowedNetworks",
     networks: ["192.0.2.0/24"],
@@ -205,7 +206,7 @@ it("invalidates an evaluated decision when the destination changes", async () =>
     />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
-  expect(await screen.findByText("Not tested")).toBeVisible();
+  expect((await screen.findAllByText("Not tested"))[0]).toBeVisible();
   fireEvent.click(screen.getByText("Technical details"));
   expect(screen.getByText("NoMatchingAllowRule")).toBeVisible();
   fireEvent.change(screen.getByRole("textbox", { name: "Destination" }), {
@@ -215,60 +216,26 @@ it("invalidates an evaluated decision when the destination changes", async () =>
   expect(api).toHaveBeenCalledTimes(1);
 });
 
-it("opens the integrated evaluator from a legacy URL and redirects to Network policies", async () => {
+it("preserves evaluator deep links and highlights the Network diagnostics page", async () => {
   window.history.replaceState({}, "", "/security/policy-evaluator");
-  api.mockImplementation(async (path) =>
-    path.endsWith("/configuration")
-      ? networkConfiguration
-      : { items: [], nextPageToken: "" },
-  );
+  api.mockResolvedValue({ items: [], nextPageToken: "" });
   render(<SecurityAdministration catalog={catalog} />);
-  const dialog = await screen.findByRole("dialog", {
-    name: "Evaluate network policy",
-  });
-  expect(window.location.pathname).toBe("/security/network-policies");
-  expect(
-    screen.queryByRole("link", { name: "Policy evaluator" }),
-  ).not.toBeInTheDocument();
-  fireEvent.click(
-    within(dialog).getByRole("button", { name: "Close" }),
-  );
-  expect(window.location.search).toBe("");
+  expect(await screen.findByRole("heading", { level: 1, name: "Policy evaluator" })).toBeVisible();
+  expect(window.location.pathname).toBe("/network/policy-evaluator");
+  expect(screen.getByRole("link", {name:"Policy evaluator"})).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("link", {name:"Users"})).toBeNull();
 });
 
-it("requires explicit confirmation to save Default allow", async () => {
-  window.history.replaceState({}, "", "/security/network-policies");
-  let state = networkConfiguration;
-  api.mockImplementation(async (path, options) => {
-    if (!path.endsWith("/configuration"))
-      return { items: [], nextPageToken: "" };
-    if (options?.method === "PUT") {
-      expect(JSON.parse(String(options.body))).toEqual({
-        defaultAction: "Allow",
-        policyVersion: "4",
-        confirmed: true,
-      });
-      state = { ...state, defaultAction: "Allow", policyVersion: "5" };
-    }
-    return state;
-  });
+it("shows rules and diagnostics without extra authorization settings", async () => {
+  window.history.replaceState({}, "", "/network/network-policies");
+  api.mockImplementation(async path => path.endsWith("/configuration") ? {...networkConfiguration, deploymentBoundary:{...networkConfiguration.deploymentBoundary, ceilingConfigured:false, networks:[]}} : {items:[], nextPageToken:""});
   render(<SecurityAdministration catalog={catalog} />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Configure" }),
-  );
-  const dialog = within(
-    screen.getByRole("dialog", { name: "Configure default network policy" }),
-  );
-  fireEvent.click(dialog.getByRole("radio", { name: /Default allow/ }));
-  expect(dialog.getByText("More permissive authorization")).toBeVisible();
-  const save = dialog.getByRole("button", { name: "Save configuration" });
-  expect(save).toBeDisabled();
-  fireEvent.click(dialog.getByRole("checkbox"));
-  fireEvent.click(save);
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  expect(await screen.findAllByText("Default allow")).toHaveLength(2);
+  expect(await screen.findByRole("heading", {name:"Network rules"})).toBeVisible();
+  expect(screen.getByRole("button", {name:"Create rule"})).toBeVisible();
+  expect(screen.queryByRole("button", {name:/Configure|Manage networks/})).toBeNull();
+  expect(screen.queryByText("Independent operator restrictions")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"Evaluate policy"}));
+  expect(await screen.findByRole("dialog", {name:"Evaluate network policy"})).toBeVisible();
 });
 
 it("reviews a historical block using only connection fields and recommends the deployment boundary", async () => {
@@ -285,7 +252,7 @@ it("reviews a historical block using only connection fields and recommends the d
     ...input,
     service: "Postgres",
     environment: "Development",
-    reason: "DeploymentNetworkDenied",
+    reason: "ExternalDeploymentDenied",
     attempts: 3,
     policyVersion: "1",
     lastSeenUtc: "2026-12-06T22:00:00Z",
@@ -297,7 +264,7 @@ it("reviews a historical block using only connection fields and recommends the d
       return {
         destination: { host: input.host },
         decision: "Denied",
-        reasonCode: "DeploymentNetworkDenied",
+        reasonCode: "ExternalDeploymentDenied",
         policyOrigin: "Deployment",
         setting: "health.allowedNetworks",
         executionSource: "Core",
@@ -331,6 +298,7 @@ it("reviews a historical block using only connection fields and recommends the d
   );
   expect(dialog.getByLabelText("Destination")).toHaveValue(input.host);
   fireEvent.click(dialog.getByRole("button", { name: "Evaluate policy" }));
+  fireEvent.click(await dialog.findByText("Technical details"));
   expect(await dialog.findByText("Not reached")).toBeVisible();
   expect(
     dialog.queryByRole("button", { name: "Create Allow rule" }),
@@ -340,7 +308,7 @@ it("reviews a historical block using only connection fields and recommends the d
   );
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(
-    screen.getByRole("dialog", { name: "Deployment network boundary" }),
+    screen.getByRole("dialog", { name: "Independent operator restrictions" }),
   ).toBeVisible();
 });
 
@@ -469,7 +437,7 @@ it("keeps General and public status settings on separate history-backed routes",
 });
 
 it("evaluates a Secret Provider purpose without asking for a registered service", async () => {
-  api.mockResolvedValue({decision:"Denied", reasonCode:"DeploymentNetworkDenied", policyOrigin:"Deployment",
+  api.mockResolvedValue({decision:"Denied", reasonCode:"ExternalDeploymentDenied", policyOrigin:"Deployment",
     setting:"health.allowedNetworks", destination:{host:"us.infisical.com",port:443,protocol:"secret-provider-https"},
     message:"The deployment has not authorized outbound destination networks.", executionSource:"Core"});
   render(<PolicyEvaluator catalog={catalog} />);
@@ -486,7 +454,7 @@ it("evaluates a Secret Provider purpose without asking for a registered service"
   expect(screen.getAllByText("health.allowedNetworks").length).toBeGreaterThan(0);
 });
 
-it("keeps native rule validation beside the footer and removes errors for hidden scope fields", async () => {
+it("keeps rule validation inline and global errors in scrolling document flow", async () => {
   api.mockRejectedValue(new Error("The policy revision changed."));
   render(<NetworkRuleDialog mode="create" catalog={catalog} onClose={() => {}} onSaved={() => {}}
     initial={{name:"Provider", action:"Allow", destinationType:"Hostname", destination:"us.infisical.com", ports:"443",
@@ -499,8 +467,8 @@ it("keeps native rule validation beside the footer and removes errors for hidden
   expect(modal.getByLabelText("Execution source")).toHaveAttribute("readonly");
   fireEvent.change(modal.getByLabelText("Justification"),{target:{value:"Authorize the fixture integration"}});
   fireEvent.invalid(modal.getByLabelText("Environment"));
-  expect(await within(slot).findByText("Complete the required configuration")).toBeVisible();
-  expect(slot).toHaveTextContent("Environment");
+  expect(modal.getByLabelText("Environment").closest("label")?.querySelector("[role=alert]")).not.toBeNull();
+  expect(slot).toBeEmptyDOMElement();
   expect(modal.getByLabelText("Environment")).toHaveAttribute("aria-invalid","true");
   expect(slot.closest(".alauda-dialog-scroll")).toBeNull();
   expect(slot.nextElementSibling).toHaveClass("alauda-dialog-footer");
@@ -508,7 +476,8 @@ it("keeps native rule validation beside the footer and removes errors for hidden
   await waitFor(()=>expect(slot).toBeEmptyDOMElement());
   expect(modal.queryByLabelText("Environment")).not.toBeInTheDocument();
   fireEvent.submit(dialog.querySelector("form")!);
-  expect(await within(slot).findByText("The policy revision changed.")).toBeVisible();
+  expect(await modal.findByText("The policy revision changed.")).toBeVisible();
+  expect(modal.getByText("The policy revision changed.").closest(".alauda-dialog-scroll")).not.toBeNull();
   expect(modal.getByLabelText("Justification")).toHaveValue("Authorize the fixture integration");
   expect(modal.getByRole("button",{name:"Create rule"})).toHaveAttribute("data-variant","primary");
 });

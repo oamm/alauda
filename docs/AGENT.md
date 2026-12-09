@@ -134,7 +134,7 @@ The dialog's copy-ready command uses `--token '<ENROLLMENT_TOKEN>'`. Inline argu
 
 Machine API commands use `POST /agent/v1/` with a fixed suffix, `Alauda-Protocol: 1` and a bearer specific to the operation. The invitation authorizes `enroll` once. The identity authorizes `auth/token` and the read-only `auth/status`. Two-minute access tokens authorize `heartbeat`, `jobs/poll`, `jobs/complete` and `leave`. Access requests supply a strictly increasing `Alauda-Sequence`. A renewal invalidates the previous access token. The database stores SHA-256 verifiers of random 256-bit secrets. Protect the individual machine credential on disk. A party holding it can exchange it until revocation.
 
-Core timestamps heartbeats and reports the agent offline after 60 seconds. The worker normally polls every five seconds and sends a heartbeat every fifteen, with jitter. Control requests time out after ten seconds. Errors back off up to a minute plus jitter. No other source takes over. At dispatch and completion, Core checks the assigned agent, enabled state, active check and deployment, environment, configuration and policy. The actual job carries a local definition ID and digests; no hostname, command, script or payload comes from the job. A job's execution budget is the lesser of the check and local budgets, at most 30 seconds. Core allows five additional seconds to report. A local replay ledger is persisted before launch. Accepting the same report twice is idempotent. A new scheduled run may repeat a network observation after a lost report. There is no exactly-once network guarantee.
+Core timestamps heartbeats and reports the agent offline after 60 seconds. The worker normally polls every five seconds and sends a heartbeat every fifteen, with jitter. Control requests time out after ten seconds. Errors back off up to a minute plus jitter. No other source takes over. At dispatch and completion, Core checks the assigned agent, enabled state, active check and deployment, environment, configuration and policy. The actual job carries a local definition ID and digests; no hostname, command, script or payload comes from the job. A job's execution budget is the lesser of the check and local budgets, at most 30 seconds. An expiring central Allow shortens the deadline further. Core verifies the current central revision in the lease transaction, and the executor rejects an expired deadline. Core allows five additional seconds to report. A local replay ledger is persisted before launch. Accepting the same report twice is idempotent. A new scheduled run may repeat a network observation after a lost report. There is no exactly-once network guarantee.
 
 Human administration is under `/api/v1/settings/agents`. The existing RBAC scopes cover `agents.read`, `agents.enroll`, `agents.manage`, `agents.revoke` and `agents.assign`. Agent audit also requires `security.audit.read`. Environment-filtered human credentials are checked server-side. Application keys and agent credentials cannot administer agents.
 
@@ -174,13 +174,9 @@ The product tag workflow owns the release. It requires a protected, annotated `v
 Production activation additionally requires accepted CI results, verified release artifacts, verified ingress and independent egress controls, a trusted OS account and review of the local definition. Container and operational backup restoration gates remain tracked separately in the production runbook.
 
 
-## Central runtime network eligibility
+## Central outbound policy
 
-Core may use runtime-managed eligible networks and its revisioned network
-policies for Agent preflight. A central managed range does not grant an Agent
-task: an applicable Agent TCP/TLS Allow, current environment membership and
-lease/policy revision are still required. A central public-hostname switch
-does not enable Agent hostname execution. The installed local executor policy,
+Agent preflight requires a matching revisioned Agent TCP/TLS Allow, an approved literal IP, current environment membership and a current lease/policy revision. Legacy installations also retain their configured network boundaries. The installed local executor policy,
 networks and capability restrictions remain operator-owned and cannot be
 expanded through Core. Stale or unavailable central authorization blocks new
 dispatch; an already-admitted operation remains bounded by its lease and timeout.

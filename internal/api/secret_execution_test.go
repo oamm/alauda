@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -181,9 +182,13 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(inf.Certificate())
-	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
+	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, NetworkSecurity: &health.NetworkDeployment{ManagementMode: health.PolicyOnly}, TrustedRoots: roots})
 	f.mux = http.NewServeMux()
 	RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
+	if !runtimeRegistration {
+		allowFixtureConnection(t, f, "secret-provider-https", strings.TrimPrefix(inf.URL, "https://127.0.0.1:"))
+	}
+	allowFixtureConnection(t, f, "redis", strconv.Itoa(port))
 	req := func(method, path string, input any, code int, out any) {
 		t.Helper()
 		var body string

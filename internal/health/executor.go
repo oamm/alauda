@@ -85,10 +85,11 @@ type execution struct {
 	tlsMode  string
 	tlsRoots *x509.CertPool
 	Target
-	ip          netip.Addr
-	diag        *diagnosticRun
-	ctx         context.Context
-	dialContext func(context.Context, string, string) (net.Conn, error)
+	ip            netip.Addr
+	diag          *diagnosticRun
+	ctx           context.Context
+	authorizeDial func(context.Context) NetworkDecision
+	dialContext   func(context.Context, string, string) (net.Conn, error)
 }
 
 var carrierRange = netip.MustParsePrefix("100.64.0.0/10")
@@ -152,7 +153,7 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 		if !d.CeilingEnabled && len(d.CeilingNetworks) > 0 {
 			e.invalidPolicy = true
 		}
-		if d.ManagementMode != RuntimeManaged && d.ManagementMode != DeploymentManaged {
+		if d.ManagementMode != PolicyOnly {
 			e.invalidPolicy = true
 		}
 		for _, raw := range d.CeilingNetworks {
@@ -374,6 +375,15 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		}
 		defer slot()
 		started := time.Now()
+		snapshot, err = e.snapshot(ctx)
+		if err != nil {
+			return deny(stageDestination, unavailable, started)
+		}
+		decision = e.evaluate(scope, netip.Addr{}, snapshot, time.Now())
+		if decision.Decision != "Allowed" {
+			return deny(stageDestination, decision, started)
+		}
+		d.Policy = &decision.DiagnosticPolicy
 		p.run(ctx, execution{Target: target, resolver: e.resolver}, result)
 		d.recordDNS(started, result)
 		return result
@@ -409,17 +419,17 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	}
 	defer slot()
 	started := time.Now()
-	// The concurrency queue may outlive a revocation. Re-read before dialing.
-	snapshot, err = e.snapshot(ctx)
-	if err != nil {
-		return deny(stageDestination, unavailable, started)
-	}
 	if len(candidates) == 0 {
 		candidates = []netip.Addr{ip}
 	}
-	decision = e.evaluateAddresses(scope, candidates, snapshot, started)
-	if decision.Decision != "Allowed" {
-		return deny(stageDestination, decision, started)
+	// Bind every physical dial, including an HTTP transport redial, to a fresh
+	// decision over the complete answer set. Queues and credential reads can wait.
+	authorizeDial := func(ctx context.Context) NetworkDecision {
+		current, err := e.snapshot(ctx)
+		if err != nil {
+			return unavailable
+		}
+		return e.evaluateAddresses(scope, candidates, current, time.Now())
 	}
 	d.Policy = &decision.DiagnosticPolicy
 	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && (e.credentials == nil || check.Id == "") {
@@ -453,7 +463,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			if roots == nil {
 				roots = e.tlsRoots
 			}
-			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}
+			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, authorizeDial: authorizeDial, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}
 			secrets.Metrics.Checks.Add(1)
 			e.authenticated(ctx, x, original, scope, candidates, binding, result)
 			if d.protocolDetected {
@@ -493,7 +503,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	if roots == nil {
 		roots = e.tlsRoots
 	}
-	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}, result)
+	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, authorizeDial: authorizeDial, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}, result)
 	d.protocolResult(p, result, started)
 	return result
 }
@@ -503,10 +513,40 @@ func (x execution) dial(ctx context.Context) (net.Conn, error) {
 		return nil, ctx.Err()
 	}
 	started := time.Now()
+	if x.authorizeDial != nil {
+		decision := x.authorizeDial(ctx)
+		x.diag.mu.Lock()
+		if x.diag.finished {
+			x.diag.mu.Unlock()
+			return nil, context.Canceled
+		}
+		x.diag.Policy = &decision.DiagnosticPolicy
+		if decision.Decision != "Allowed" {
+			x.diag.stage(stageDestination, "Denied", decision.ReasonCode, started)
+			x.diag.mu.Unlock()
+			return nil, errors.New(decision.Message)
+		}
+		x.diag.mu.Unlock()
+	}
 	if !x.diag.beginTCP(started) {
 		return nil, context.Canceled
 	}
 	conn, err := address.DialPinned(ctx, x.dialContext, net.JoinHostPort(x.ip.String(), strconv.Itoa(int(x.Port))))
+	if err == nil || errors.Is(err, address.ErrPeerMismatch) {
+		x.diag.mu.Lock()
+		if !x.diag.finished && x.diag.Policy != nil {
+			if err == nil {
+				x.diag.Policy.PeerVerification = "Passed"
+			} else {
+				x.diag.Policy.PeerVerification = "Failed"
+				x.diag.Policy.Decision, x.diag.Policy.ReasonCode = "Denied", "ConnectedPeerMismatch"
+				x.diag.Policy.Origin, x.diag.Policy.Setting = "System", "connected peer verification"
+				x.diag.Policy.MatchedRuleID, x.diag.Policy.MatchedRuleName = "", ""
+				x.diag.stage(stageAddress, "Denied", x.diag.Policy.ReasonCode, started)
+			}
+		}
+		x.diag.mu.Unlock()
+	}
 	x.diag.attemptedTCP(started, err)
 	if err != nil {
 		return nil, err

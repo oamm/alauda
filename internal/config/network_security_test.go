@@ -23,12 +23,12 @@ func TestNetworkSecurityConfiguration(t *testing.T) {
 		ceiling          bool
 		invalid          bool
 	}{
-		{name: "new installation", yaml: "{}", mode: health.RuntimeManaged},
-		{name: "legacy", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]", mode: health.DeploymentManaged},
-		{name: "explicit empty legacy", yaml: "health:\n  allowedNetworks: []", mode: health.DeploymentManaged},
-		{name: "legacy retained ceiling", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]\nnetworkSecurity:\n  managementMode: runtime-managed", mode: health.RuntimeManaged, ceiling: true},
-		{name: "operator removes legacy ceiling", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]\nnetworkSecurity:\n  managementMode: runtime-managed\n  deploymentCeiling:\n    enabled: false\n    allowedNetworks: []", mode: health.RuntimeManaged},
-		{name: "explicit empty ceiling", yaml: "networkSecurity:\n  managementMode: runtime-managed\n  deploymentCeiling:\n    enabled: true\n    allowedNetworks: []", mode: health.RuntimeManaged, ceiling: true},
+		{name: "new installation", yaml: "{}", mode: health.PolicyOnly},
+		{name: "legacy", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]", mode: health.PolicyOnly, ceiling: true},
+		{name: "explicit empty legacy", yaml: "health:\n  allowedNetworks: []", mode: health.PolicyOnly, ceiling: true},
+		{name: "legacy retained ceiling", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]\nnetworkSecurity:\n  managementMode: policy-only", mode: health.PolicyOnly, ceiling: true},
+		{name: "operator removes legacy ceiling", yaml: "health:\n  allowedNetworks: [192.168.0.109/32]\nnetworkSecurity:\n  managementMode: policy-only\n  deploymentCeiling:\n    enabled: false\n    allowedNetworks: []", mode: health.PolicyOnly},
+		{name: "explicit empty ceiling", yaml: "networkSecurity:\n  managementMode: policy-only\n  deploymentCeiling:\n    enabled: true\n    allowedNetworks: []", mode: health.PolicyOnly, ceiling: true},
 		{name: "invalid mode", yaml: "networkSecurity:\n  managementMode: typo", invalid: true},
 		{name: "invalid CIDR", yaml: "networkSecurity:\n  deploymentCeiling:\n    enabled: true\n    allowedNetworks: [invalid]", invalid: true},
 		{name: "ambiguous ceiling", yaml: "networkSecurity:\n  deploymentCeiling:\n    allowedNetworks: []", invalid: true},
@@ -69,7 +69,7 @@ func TestNetworkSecurityConfiguration(t *testing.T) {
 	})
 	t.Run("environment overrides", func(t *testing.T) {
 		t.Setenv("REGISTRY_CONFIG", emptyNetworkConfigFixture(t))
-		t.Setenv("REGISTRY_NETWORK_MANAGEMENT_MODE", health.RuntimeManaged)
+		t.Setenv("REGISTRY_NETWORK_MANAGEMENT_MODE", health.PolicyOnly)
 		t.Setenv("REGISTRY_NETWORK_CEILING_ENABLED", "true")
 		t.Setenv("REGISTRY_NETWORK_CEILING_NETWORKS", "192.168.0.109/32,2001:db8::/64")
 		c, err := Load()

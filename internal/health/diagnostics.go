@@ -52,14 +52,15 @@ type DiagnosticSource struct {
 }
 
 type DiagnosticPolicy struct {
-	Phase           string `json:"evaluationPhase,omitempty"`
-	Origin          string `json:"policyOrigin,omitempty"`
-	Version         string `json:"policyVersion,omitempty"`
-	MatchedRuleID   string `json:"matchedRuleId,omitempty"`
-	MatchedRuleName string `json:"matchedRuleName,omitempty"`
-	Decision        string `json:"decision"`
-	ReasonCode      string `json:"reasonCode"`
-	Setting         string `json:"setting,omitempty"`
+	PeerVerification string `json:"connectedPeerVerification,omitempty"`
+	Phase            string `json:"evaluationPhase,omitempty"`
+	Origin           string `json:"policyOrigin,omitempty"`
+	Version          string `json:"policyVersion,omitempty"`
+	MatchedRuleID    string `json:"matchedRuleId,omitempty"`
+	MatchedRuleName  string `json:"matchedRuleName,omitempty"`
+	Decision         string `json:"decision"`
+	ReasonCode       string `json:"reasonCode"`
+	Setting          string `json:"setting,omitempty"`
 }
 
 type DiagnosticStage struct {
@@ -220,6 +221,11 @@ func failureStage(reason string) string {
 
 func (d *diagnosticRun) finish(result *v1.HealthResult) {
 	d.finished = true
+	// Transport libraries can wrap a rejected dial in a generic network error.
+	// Keep the authoritative denial in the persisted observation.
+	if d.Policy != nil && d.Policy.Decision == "Denied" && result.ErrorType != "policy_denied" {
+		fail(result, "policy_denied", "PolicyDenied", "The current outbound policy denied the connection.", "Unknown")
+	}
 	d.DurationMS, d.Message = result.LatencyMs, result.ErrorMessage
 	d.HealthStatus, d.ReasonCode = result.Metadata["status"], result.Metadata["reasonCode"]
 	if d.Stages[stageTCP].Status == "Running" {
@@ -228,7 +234,7 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 			d.NetworkReachability = "ConnectionFailed"
 		}
 	}
-	if reason := d.Stages[stageProtocol].ReasonCode; reason != "" {
+	if reason := d.Stages[stageProtocol].ReasonCode; reason != "" && result.ErrorType != "policy_denied" {
 		d.ReasonCode = reason
 	}
 	switch {

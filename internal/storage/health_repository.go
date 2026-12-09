@@ -555,9 +555,12 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 	result.HealthCheckId = check.GetId()
 	result.InstanceId = check.GetInstanceId()
 
-	metadataJSON, err := json.Marshal(result.GetMetadata())
-	if err != nil {
-		return nil, err
+	if result.ErrorType == "policy_denied" {
+		if result.Metadata == nil {
+			result.Metadata = map[string]string{}
+		}
+		result.Success = false
+		result.Metadata["status"], result.Metadata["operationalHealth"], result.Metadata["checkOutcome"] = "Unknown", "Unknown", "Blocked"
 	}
 
 	tx, err := r.db.BeginTx(ctx)
@@ -582,7 +585,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 		metadata[k] = v
 	}
 	metadata["registryEnvironmentId"] = environmentID
-	metadataJSON, err = json.Marshal(metadata)
+	metadataJSON, err := json.Marshal(metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -673,6 +676,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 		notificationTime time.Time
 	}
 	notifications := make([]alertNotification, 0)
+	verifiedRecovery := result.Success && (result.Metadata["operationalHealth"] == "Healthy" || result.Metadata["operationalHealth"] == "" && result.Metadata["status"] != "Unknown")
 	if next.GetCurrentState() != previousState && result.GetMetadata()["status"] != "Unknown" {
 		switch next.GetCurrentState() {
 		case registryv1.HealthState_HEALTH_STATE_UNHEALTHY, registryv1.HealthState_HEALTH_STATE_DEGRADED:
@@ -684,7 +688,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 				notifications = append(notifications, alertNotification{incidentID: incidentID, notificationType: "unhealthy", notificationTime: timestamp})
 			}
 		case registryv1.HealthState_HEALTH_STATE_HEALTHY:
-			if incidentID == "" && (previousState == registryv1.HealthState_HEALTH_STATE_UNHEALTHY || previousState == registryv1.HealthState_HEALTH_STATE_DEGRADED) {
+			if incidentID == "" && verifiedRecovery {
 				incidentIDs, err := resolveOpenIncidentsForInstanceTx(ctx, tx, next.GetInstanceId(), "health check recovered", result.GetId(), timestamp)
 				if err != nil {
 					return nil, err
@@ -695,7 +699,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 			}
 		}
 	}
-	if incidentID != "" && next.GetCurrentState() == registryv1.HealthState_HEALTH_STATE_HEALTHY && (result.Metadata["operationalHealth"] == "" || result.Metadata["operationalHealth"] == "Healthy") {
+	if incidentID != "" && next.GetCurrentState() == registryv1.HealthState_HEALTH_STATE_HEALTHY && verifiedRecovery {
 		resolved, err := resolveIncidentTx(ctx, tx, incidentID, "health check recovery verified", "VerifiedRecovery", result.GetId(), "operator", "Incident resolved after recovery verification", timestamp)
 		if err != nil {
 			return nil, err
