@@ -26,7 +26,8 @@ import "./components/ui/status-indicator.css";
 import { AppShell } from "./components/AppShell";
 import { SecurityAdministration, PolicyAccess } from "./components/NetworkSecurity";
 import { Agents } from "./components/Agents";
-import { InternalServiceStatus, PublicServiceStatus, publicStatusPagePath } from "./components/ServiceStatus";
+import { PublicServiceStatus, publicStatusPagePath } from "./components/ServiceStatus";
+import { ServiceStatusWorkspace } from "./components/ServiceStatusWorkspace";
 import { ServerTLSActivationProvider } from "./components/ServerTLSActivation";
 import { StatusAdministration } from "./components/StatusPublication";
 import { SettingsWorkspace } from "./components/SettingsWorkspace";
@@ -325,6 +326,7 @@ function AuthenticatedApp({
     title: string;
     description: string;
     run: () => Promise<void>;
+    confirmLabel?: string;
   }>();
   const [confirming, setConfirming] = useState(false);
   const [confirmationError, setConfirmationError] = useState("");
@@ -876,7 +878,7 @@ function AuthenticatedApp({
   }, []);
 
   useEffect(() => {
-    if ((activeView === "security" || activeView === "network" || activeView === "settings") &&
+    if ((activeView === "security" || activeView === "network" || activeView === "settings" || activeView === "service-status") &&
       parseApplicationPath(window.location.pathname).view === activeView) return;
     const nextPath =
       activeView === "health" && healthRoute !== "overview"
@@ -1054,6 +1056,21 @@ function AuthenticatedApp({
     setConfirmation({ title, description, run });
   }
 
+  function reviewHealthDependencies(title: string, filter: Record<string, string>) {
+    setConfirmationError("");
+    setConfirmation({
+      title,
+      description: "Edit the associated checks to change their targets, or delete the checks. Then retry Registry deletion.",
+      confirmLabel: "Review health checks",
+      run: async () => {
+        setActiveView("health");
+        setHealthRoute("checks");
+        setServiceDetailOpen(false);
+        window.history.pushState({}, "", `/health/checks?${new URLSearchParams(filter)}`);
+      },
+    });
+  }
+
   async function confirmDeletion() {
     if (!confirmation || confirming) return;
     setConfirmationError("");
@@ -1123,9 +1140,16 @@ function AuthenticatedApp({
   }
 
   function handleDeleteService(service: Service) {
+    const instanceIDs = new Set(instances.filter((instance) =>
+      deployments.some((deployment) => deployment.id === instance.deploymentId && deployment.serviceId === service.id)
+    ).map((instance) => instance.id));
+    if (healthChecks.some((check) => instanceIDs.has(check.instanceId))) {
+      reviewHealthDependencies("Health checks use this service", { serviceId: service.id });
+      return;
+    }
     requestDeletion(
       `Delete ${service.displayName || service.name}?`,
-      "This permanently removes the service from the registry.",
+      "This removes the service from the registry.",
       async () => {
         await deleteService(service.id);
         setEditingServiceId("");
@@ -1268,9 +1292,13 @@ function AuthenticatedApp({
     const relatedChecks = healthChecks.filter(
       (check) => check.instanceId === instance.id,
     ).length;
+    if (relatedChecks) {
+      reviewHealthDependencies("Health checks use this instance", { instanceId: instance.id });
+      return;
+    }
     requestDeletion(
       `Delete instance ${instance.name}?`,
-      `This removes ${pluralize(relatedEndpoints, "endpoint")} and ${pluralize(relatedChecks, "health check")}.`,
+      `This removes the instance and ${pluralize(relatedEndpoints, "endpoint")} from the registry.`,
       async () => {
         await deleteInstance(instance.id);
         notify.success("Instance deleted", instance.name);
@@ -1359,9 +1387,13 @@ function AuthenticatedApp({
     const relatedChecks = healthChecks.filter(
       (check) => check.endpointId === endpoint.id,
     ).length;
+    if (relatedChecks) {
+      reviewHealthDependencies("Health checks use this endpoint", { endpointId: endpoint.id });
+      return;
+    }
     requestDeletion(
       `Delete endpoint ${endpoint.name}?`,
-      `This also removes or detaches ${pluralize(relatedChecks, "health check")}.`,
+      "This removes the endpoint from the registry.",
       async () => {
         await deleteEndpoint(endpoint.id);
         notify.success("Endpoint deleted", endpoint.name);
@@ -2236,7 +2268,9 @@ function AuthenticatedApp({
         ) : activeView === "security" || activeView === "network" ? (
           <SecurityAdministration area={activeView} catalog={{environments,services}} />
         ) : activeView === "agents" ? (<Agents environments={environments} environmentScope={selectedEnvironmentId} refreshRevision={agentRefreshRevision} />) : activeView === "service-status" ? (
-          <InternalServiceStatus environment={selectedEnvironmentId} categories={categoryCatalogue?.categories ?? []}
+          <ServiceStatusWorkspace admin={canAdmin} environment={selectedEnvironmentId} categories={categoryCatalogue?.categories ?? []}
+            theme={{dark:darkMode,toggle:() => {localStorage.setItem("alauda.theme",darkMode ? "light" : "dark"); setDarkMode(!darkMode);}}}
+            onService={(service,environment) => void navigateServiceHealth(service,environment)}
             onHistory={(service, check, environment) => navigateHealthResults(service, check, undefined, environment)} />
         ) : activeView === "settings" ? (
           <SettingsWorkspace />
@@ -2363,7 +2397,9 @@ function parseApplicationPath(pathname: string): {
       }
     });
   const requested = parts[0] as ActiveView | undefined;
-  const view = requested === "security" ? administrationRoute("security", pathname + window.location.search).area : requested;
+  const oldStatusSettings = requested === "settings" && (parts[1] === "public-status" ||
+    (!parts[1] && new URLSearchParams(window.location.search).get("tab") === "public-status"));
+  const view = oldStatusSettings ? "service-status" : requested === "security" ? administrationRoute("security", pathname + window.location.search).area : requested;
   if (view === "services") {
     const serviceTab =
       parts[2] === "availability"

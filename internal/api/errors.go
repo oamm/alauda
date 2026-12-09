@@ -15,7 +15,7 @@ func codeForStorageError(err error) connect.Code {
 	if errors.Is(err, storage.ErrAdminPermission) {
 		return connect.CodePermissionDenied
 	}
-	if errors.Is(err, storage.ErrInvalidEndpoint) {
+	if errors.Is(err, storage.ErrInvalidEndpoint) || errors.Is(err, storage.ErrAdminInvalid) {
 		return connect.CodeInvalidArgument
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -50,6 +50,9 @@ func safeConnectError(code connect.Code, err error) *connect.Error {
 		message = "Operation is temporarily unavailable."
 	case connect.CodeFailedPrecondition:
 		message = "Resource cannot be used in its current state."
+		if errors.Is(err, storage.ErrHealthCheckDependency) {
+			message = "Delete or change the targets of associated Health Checks before removing this Registry resource."
+		}
 	}
 	return connect.NewError(code, errors.New(message))
 }

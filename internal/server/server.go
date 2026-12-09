@@ -153,7 +153,10 @@ func (s *Server) Start() error {
 	mux.Handle("/metrics", protectInfrastructure)
 
 	if s.webFS != nil {
-		mux.Handle("/", frontendHandler(s.webFS))
+		mux.Handle("/", frontendHandler(s.webFS, func(ctx context.Context) (bool, error) {
+			settings, err := s.db.PublicStatusSettings(ctx)
+			return settings.Enabled, err
+		}))
 	}
 
 	// API routes.

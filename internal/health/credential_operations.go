@@ -167,8 +167,8 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 			return secrets.Code("InvalidProtocolResponse")
 		}
 		return nil
-	case "https":
-		u := url.URL{Scheme: "https", Host: net.JoinHostPort(d.Host, fmt.Sprint(d.Port)), Path: d.Path}
+	case "http", "https":
+		u := url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, fmt.Sprint(d.Port)), Path: d.Path}
 		req, err := http.NewRequestWithContext(ctx, setting(x.Check.Metadata, "httpMethod", http.MethodGet), u.String(), nil)
 		if err != nil {
 			return secrets.Code("SecretBindingDenied")

@@ -6,7 +6,7 @@ Alauda is a lightweight, self-hosted Service Registry and Service Discovery plat
 
 [Releases](https://github.com/oamm/alauda/releases) · [Changelog](CHANGELOG.md) · [Docker Hub](https://hub.docker.com/r/oamm/alauda/tags) · [Apache-2.0](LICENSE)
 
-[Version 0.16.0 notes](docs/releases/v0.16.0.md) cover health operations, credentials, and the Network and Health Check upgrade steps. Official Core images and Linux Agent packages are published through the protected release workflow.
+[Version 0.16.1 notes](docs/releases/v0.16.1.md) cover standalone Health Checks, explicit TLS settings, Network evaluation, Service Status, and the upgrade steps. Official Core images and Linux Agent packages are published through the protected release workflow.
 
 ## Service visibility
 
@@ -17,7 +17,7 @@ Alauda is a lightweight, self-hosted Service Registry and Service Discovery plat
 Screenshots use isolated demo data.
 
 - **Registry and discovery** The catalog tracks services, environments, instances, and protocol-aware endpoints. Discovery insights show lookup activity and observed dependencies. [Discovery and consumer attribution](docs/SERVICE_DISCOVERY.md)
-- **Health and availability** Core runs scheduled and manual checks, records protocol evidence and monitoring coverage, and supports incident and notification rules. [Health Monitoring](docs/HEALTH_MONITORING.md)
+- **Health and availability** Core runs scheduled and manual checks against registered instances and standalone destinations. Both use centralized Network authorization and the same protocol evidence, monitoring history, incidents, and notifications. [Health Monitoring](docs/HEALTH_MONITORING.md)
 - **Distributed monitoring** Linux agents initiate connections to Core and run locally authorized, credentialless TCP or TLS checks. [Agent operations](docs/AGENT.md)
 - **Service Status** Select health checks for a scoped internal view, with optional anonymous publication of explicitly approved evidence. [Status page configuration](docs/SERVICE_STATUS.md)
 
@@ -26,7 +26,7 @@ Screenshots use isolated demo data.
 Run a single Core instance with SQLite and a persistent volume. Use the versioned Core image from [GitHub Releases](https://github.com/oamm/alauda/releases).
 
 ```sh
-ALAUDA_IMAGE=oamm/alauda:0.16.0
+ALAUDA_IMAGE=oamm/alauda:0.16.1
 docker volume create alauda-data
 docker run --name alauda -d \
   -p 127.0.0.1:9700:9700 \
@@ -51,7 +51,7 @@ Keep authentication enabled and configure trusted HTTPS for remote access. Revie
 
 ### Install an Agent
 
-Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.16.0 install.sh](https://github.com/oamm/alauda/releases/download/v0.16.0/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
+Official releases provide Linux AMD64 and ARM64 packages for systemd. Download `install.sh` and verify it with Cosign before installing. The installer downloads public assets without a GitHub login. [Download v0.16.1 install.sh](https://github.com/oamm/alauda/releases/download/v0.16.1/install.sh) · [Verification and installation guide](docs/AGENT.md#install-an-official-release)
 
 After installation, open **Agents → Add agent** to copy the join command and watch for the first authenticated heartbeat. Use the hidden prompt or protected stdin when tokens must stay out of process arguments. Deleting an Agent revokes its identity and preserves check history. Reassign or detach assigned checks before deleting an Agent. [Enrollment and lifecycle](docs/AGENT.md#enroll-authorize-and-observe)
 
@@ -67,12 +67,12 @@ Alauda is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Configure outbound health destinations in **Administration / Network / Network policies**. Existing independent deployment restrictions remain effective until operator migration. See [network authorization and migration](docs/NETWORK_AUTHORIZATION.md).
 
-## Build version 0.16.0 from source
+## Build version 0.16.1 from source
 
 Build the current Core and embedded Web Console together:
 
 ```sh
-docker build --target core --build-arg BUILD_VERSION=0.16.0 --build-arg BUILD_TYPE=local -t local/alauda:0.16.0 .
+docker build --target core --build-arg BUILD_VERSION=0.16.1 --build-arg BUILD_TYPE=local -t local/alauda:0.16.1 .
 ```
 
 Local builds retain a visible local build identity. The bundled CLI uses the same server authorization as the Web Console. Use `alauda health checks --help` to configure and test monitoring, and `alauda security network-policies --help` to inspect destination authorization. [CLI](docs/CLI.md) · [Network authorization](docs/NETWORK_AUTHORIZATION.md)

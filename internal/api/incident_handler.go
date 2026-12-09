@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -76,6 +77,11 @@ func (h *incidentHandler) VerifyIncidentRecovery(ctx context.Context, req *conne
 	}
 	if !canRunCheck(ctx, target.Check) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("authenticated check execution requires credential authorization"))
+	}
+	boundary, _ := time.Parse(time.RFC3339Nano, target.Check.GetMeasurementStartedAt())
+	if target.EnvironmentID != incident.GetEnvironmentId() || target.Check.GetInstanceId() != incident.GetInstanceId() ||
+		incident.GetOpenedAt().AsTime().Before(boundary) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the originating measurement has changed; resolve this incident manually"))
 	}
 	release, claimed, err := h.healthRepo.ClaimHealthCheck(ctx, target.Check, false)
 	if err != nil {

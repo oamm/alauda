@@ -73,6 +73,15 @@ func statusCompositionContract(t *testing.T, d *Database) {
 	if rows, _, err = d.ComposedStatus(ctx, s, StatusFilter{Days: 7, Public: true}, time.Now()); err != nil || len(rows) != 1 || rows[0].Name != "Approved Redis" {
 		t.Fatal("approved component missing", err)
 	}
+	internal := false
+	s.Groups[0].Components[0].Internal = &internal
+	if rows, _, err = d.ComposedStatus(ctx, s, StatusFilter{Range: "1h"}, time.Now()); err != nil || len(rows) != 0 {
+		t.Fatal("component excluded internally is still visible", err)
+	}
+	if rows, _, err = d.ComposedStatus(ctx, s, StatusFilter{Range: "1h", Public: true}, time.Now()); err != nil || len(rows) != 1 {
+		t.Fatal("internal visibility unexpectedly scoped the public projection", err)
+	}
+	s.Groups[0].Components[0].Internal = nil
 	// Internal check data cannot be added to an already approved public aggregate.
 	s.Groups[0].Components[0].CheckIDs = append(s.Groups[0].Components[0].CheckIDs, second.Id)
 	if _, err = d.SetPublicStatusSettings(ctx, actor, s); !errors.Is(err, ErrAdminPermission) {

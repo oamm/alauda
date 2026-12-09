@@ -29,7 +29,7 @@ func (r *CredentialRuntime) directDestination(t Target) (secrets.Destination, st
 	p, _ := providerFor(t.Check.GetType())
 	config := t.Check.GetMetadata()
 	if err != nil || !d.Valid() || config["authenticationMode"] != directAuthentication ||
-		validateOperation(p, config) != nil || effectiveTLSMode(p, config) != TLSVerifyFull {
+		validateOperation(p, config) != nil {
 		return d, "", secrets.Code("SecretBindingDenied")
 	}
 	binding := secrets.Digest([]any{"alauda:health:direct:v1", t.Check.GetId(), t.Check.GetInstanceId(),
@@ -83,7 +83,7 @@ func (e *Executor) authenticateDirect(ctx context.Context, x execution, original
 	}
 	b := secrets.Binding{CheckID: original.Check.GetId(), Revision: "direct"}
 	resolve := func() (user, key []byte, err error) {
-		live := secrets.RegisteredTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId,
+		live := secrets.ExecutionTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId, Protocol: int32(original.Check.Type),
 			Service: original.ServiceID, Environment: original.EnvironmentID, Host: original.Address, Port: original.Port,
 			Path: original.Path, Stamp: CredentialFingerprint(original), Draft: original.DraftDirect != nil}
 		verify := func() error {

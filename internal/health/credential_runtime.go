@@ -19,8 +19,6 @@ import (
 )
 
 type CredentialRuntime struct {
-	cleartextGrants    []CleartextCredentialGrant
-	minimumTLSMode     string
 	Store              secrets.Store
 	Profiles           map[string]secrets.Profile
 	Adapters           map[string]secrets.Adapter
@@ -31,10 +29,6 @@ type CredentialRuntime struct {
 }
 
 func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
-	if r != nil {
-		r.cleartextGrants = e.cleartextGrants
-		r.minimumTLSMode = e.minimumTLSMode
-	}
 	e.credentials = r
 }
 func (e *Executor) SupportsCredentials() bool {
@@ -228,26 +222,15 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 	if operation := t.Check.Metadata["credentialOperation"]; operation != "" && operation != d.Operation {
 		return d, secrets.Code("SecretBindingDenied")
 	}
-	mode := effectiveTLSMode(p, t.Check.Metadata)
-	if mode != TLSVerifyFull && (mode != TLSDisabled || t.Check.Metadata[TLSModeKey] != TLSDisabled || TLSModeRank(r.minimumTLSMode) > TLSModeRank(TLSDisabled) ||
-		!slices.ContainsFunc(r.cleartextGrants, func(g CleartextCredentialGrant) bool {
-			return g.matches(t, p.ID, int32(port)) && g.ReferenceID == ref.ID && g.ReferenceRevision == ref.Revision
-		})) {
-		return d, secrets.Code("InsecureTransportDenied")
+	if d.Protocol != connectionProtocol(p, t.Check.Metadata) {
+		return d, secrets.Code("SecretBindingDenied")
 	}
 	switch p.ID {
-	case "redis":
-		if d.Protocol != "redis" {
-			return d, secrets.Code("InsecureTransportDenied")
-		}
 	case "postgres":
-		if d.Protocol != "postgres" || t.Check.Metadata["database"] != "" && t.Check.Metadata["database"] != d.Database {
+		if t.Check.Metadata["database"] != "" && t.Check.Metadata["database"] != d.Database {
 			return d, secrets.Code("SecretBindingDenied")
 		}
 	case "http", "https":
-		if effectiveTLSMode(p, t.Check.Metadata) == TLSDisabled || d.Protocol != "https" {
-			return d, secrets.Code("InsecureTransportDenied")
-		}
 		endpointPath := t.Path
 		if endpointPath == "" {
 			endpointPath = "/"
@@ -257,8 +240,6 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 				t.Check.Metadata["expectedBody"] != "" || t.Check.Metadata["jsonField"] != "") {
 			return d, secrets.Code("SecretBindingDenied")
 		}
-	default:
-		return d, secrets.Code("SecretBindingDenied")
 	}
 	return d, nil
 }
@@ -273,14 +254,14 @@ func (r *CredentialRuntime) ConsumptionDestination(t Target) (secrets.Destinatio
 }
 
 // CredentialChoiceDestination supplies listing context, never execution authority.
-// Transport policy is enforced again by ConsumptionDestination at binding and run.
+// The executor enforces the deployment transport floor at admission.
 func (r *CredentialRuntime) CredentialChoiceDestination(t Target) (secrets.Destination, error) {
 	p, ok := providerFor(t.Check.GetType())
 	if !ok || (p.ID != "redis" && p.ID != "postgres" && p.ID != "http" && p.ID != "https") || (t.Source != "" && t.Source != "Core") {
 		return secrets.Destination{}, secrets.Code("SecretBindingDenied")
 	}
 	op := t.Check.Metadata["credentialOperation"]
-	protocol := p.ID
+	protocol := connectionProtocol(p, t.Check.Metadata)
 	if op == "" {
 		switch protocol {
 		case "redis":
@@ -293,7 +274,6 @@ func (r *CredentialRuntime) CredentialChoiceDestination(t Target) (secrets.Desti
 	}
 	d := secrets.Destination{Service: t.ServiceID, Environment: t.EnvironmentID, Source: "Core", Host: strings.ToLower(t.Address), Port: settingInt(t.Check.Metadata, "portOverride", int(t.Port)), Protocol: protocol, Operation: op}
 	if protocol == "http" || protocol == "https" {
-		d.Protocol = "https"
 		d.Path = t.Path
 		if d.Path == "" {
 			d.Path = "/"
@@ -408,7 +388,7 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		}
 	}
 	verify := func() (authorizedReferences, error) {
-		live := secrets.RegisteredTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId, Service: original.ServiceID, Environment: original.EnvironmentID, Host: original.Address, Port: original.Port, Path: original.Path, Stamp: b.Configuration, Draft: original.DraftBinding != nil}
+		live := secrets.ExecutionTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId, Service: original.ServiceID, Environment: original.EnvironmentID, Host: original.Address, Port: original.Port, Path: original.Path, Stamp: b.Configuration, Draft: original.DraftBinding != nil, Protocol: int32(original.Check.Type)}
 		if err := r.Store.ValidateCredentialTarget(ctx, live); err != nil {
 			return authorizedReferences{}, err
 		}
@@ -529,7 +509,7 @@ func (x execution) runAuthenticated(ctx context.Context, d secrets.Destination, 
 	stage("SecretResolution", "Passed", "", started)
 	started = time.Now()
 	authCode := "AuthenticationSucceeded"
-	if d.Protocol == "https" {
+	if d.IsHTTP() {
 		authCode = "CredentialedRequestAccepted"
 	} else if d.Protocol == "postgres" {
 		authCode = "DatabaseSessionAccepted"

@@ -129,13 +129,27 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 }
 
 func (r *InstanceRepository) Delete(ctx context.Context, id string) error {
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
+	if err = guardHealthAssociation(ctx, tx, "instance_id", id); err != nil {
+		return err
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := r.db.Exec(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		UPDATE service_instances
 		SET deleted_at = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL
 	`, now, now, id)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanInstance(row scanner) (*registryv1.ServiceInstance, error) {

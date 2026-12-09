@@ -22,7 +22,7 @@ func TestHealthCredentialUpgrade(t *testing.T) {
 			if err := runMigrationsBefore(ctx, db, "045_health_credentials.sql"); err != nil {
 				t.Fatal(err)
 			}
-			legacy := createTestHealthCheck(t, ctx, db)
+			legacy := seedLegacyHealthCheck(t, ctx, db)
 			if _, err := db.Exec(ctx, `UPDATE health_checks SET enabled=TRUE,metadata=? WHERE id=?`,
 				`{"authenticationMode":"ExternalSecretProvider","verificationObjective":"ProtocolAvailability","impact":"warning"}`, legacy.Id); err != nil {
 				t.Fatal(err)

@@ -22,6 +22,7 @@ type StatusComponent struct {
 	Name          string   `json:"displayName"`
 	CheckIDs      []string `json:"checkIds"`
 	Visibility    string   `json:"visibility"`
+	Internal      *bool    `json:"internal,omitempty"`
 }
 type StatusCatalogItem struct {
 	ID              string `json:"id"`
@@ -36,12 +37,22 @@ type StatusCatalogItem struct {
 	AffectsOverall  bool   `json:"affectsOverallStatus"`
 }
 
+func statusComponentKey(service, environment, check string) [3]string {
+	if service != "" {
+		check = ""
+	}
+	return [3]string{service, environment, check}
+}
+
 func (d *Database) StatusCatalog(ctx context.Context) ([]StatusCatalogItem, error) {
 	return d.statusCatalog(ctx, nil)
 }
 func (d *Database) statusCatalog(ctx context.Context, selected []string) ([]StatusCatalogItem, error) {
-	q := `SELECT h.id,h.name,s.id,s.display_name,e.id,e.name,COALESCE(c.id,''),COALESCE(c.name,''),(h.status_visibility='public' AND h.status_published_revision=h.updated_at),h.status_affects_overall FROM health_checks h JOIN service_instances i ON i.id=h.instance_id AND i.deleted_at IS NULL JOIN service_deployments sd ON sd.id=i.deployment_id AND sd.deleted_at IS NULL JOIN services s ON s.id=sd.service_id AND s.deleted_at IS NULL JOIN environments e ON e.id=sd.environment_id AND e.deleted_at IS NULL LEFT JOIN service_categories c ON c.id=s.category_id WHERE h.deleted_at IS NULL`
-	q, args := appendEnvironmentAccess(ctx, q, "e.id", nil)
+	q := `SELECT h.id,h.name,scope.service_id,COALESCE(NULLIF(scope.service_name,''),h.name),scope.environment_id,scope.environment_name,
+		COALESCE(c.id,''),COALESCE(c.name,''),COALESCE(h.status_visibility='public' AND h.status_published_revision=h.updated_at,FALSE),
+		h.status_affects_overall FROM health_checks h JOIN health_check_scope scope ON scope.check_id=h.id
+		LEFT JOIN service_categories c ON c.id=scope.category_id WHERE h.deleted_at IS NULL`
+	q, args := appendEnvironmentAccess(ctx, q, "scope.environment_id", nil)
 	if len(selected) > 0 {
 		if len(selected) > 250 {
 			return nil, ErrAdminInvalid
@@ -51,7 +62,7 @@ func (d *Database) statusCatalog(ctx context.Context, selected []string) ([]Stat
 			args = append(args, id)
 		}
 	}
-	q += " ORDER BY s.display_name,h.name,h.id"
+	q += " ORDER BY scope.service_name,h.name,h.id"
 	rows, err := d.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -124,6 +135,7 @@ func (d *Database) ValidateStatusComposition(ctx context.Context, s PublicStatus
 	approved := map[string]bool{}
 	labels := map[string]bool{}
 	for _, e := range s.Environments {
+		label := strings.ToLower(strings.TrimSpace(e.Label))
 		if e.ID == "" || approved[e.ID] || !statusText(e.Label, 100) {
 			return ErrAdminInvalid
 		}
@@ -134,16 +146,16 @@ func (d *Database) ValidateStatusComposition(ctx context.Context, s PublicStatus
 		if !exists {
 			return ErrAdminInvalid
 		}
-		if len(s.Environments) > 1 && (strings.TrimSpace(e.Label) == "" || labels[strings.ToLower(e.Label)]) {
+		if len(s.Environments) > 1 && (label == "" || labels[label]) {
 			return ErrAdminInvalid
 		}
 		approved[e.ID] = true
-		labels[strings.ToLower(e.Label)] = true
+		labels[label] = true
 	}
 	groups := map[string]bool{}
 	names := map[string]bool{}
 	components := map[string]bool{}
-	identities := map[string]bool{}
+	identities := map[[3]string]bool{}
 	total := 0
 	checkTotal := 0
 	for _, g := range s.Groups {
@@ -155,7 +167,10 @@ func (d *Database) ValidateStatusComposition(ctx context.Context, s PublicStatus
 		names[strings.ToLower(name)] = true
 		for _, c := range g.Components {
 			total++
-			identity := c.ServiceID + "|" + c.EnvironmentID
+			if len(c.CheckIDs) == 0 || c.ServiceID == "" && len(c.CheckIDs) != 1 {
+				return ErrAdminInvalid
+			}
+			identity := statusComponentKey(c.ServiceID, c.EnvironmentID, c.CheckIDs[0])
 			if total > 250 || c.ID == "" || components[c.ID] || identities[identity] || strings.TrimSpace(c.Name) == "" || !statusText(c.Name, 100) || len(c.CheckIDs) == 0 || len(c.CheckIDs) > 250 || c.Visibility != "internal" && c.Visibility != "public" {
 				return ErrAdminInvalid
 			}
@@ -235,6 +250,7 @@ func (d *Database) importLegacyStatusComposition(ctx context.Context, s *PublicS
 	if len(s.Environments) > 1 {
 		s.MigrationNotice = "Review public environment labels before publishing multiple environments. Existing internal names were not published automatically."
 	}
+	s.DefaultToMonitored = len(s.Groups) == 0
 	return rows.Err()
 }
 func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f StatusFilter, now time.Time) ([]InternalStatusItem, bool, error) {
@@ -255,13 +271,11 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 	if err != nil {
 		return nil, false, err
 	}
-	visible := map[string]bool{}
-	categories := map[string]string{}
+	categories := map[[3]string]string{}
 	environmentNames := map[string]string{}
 	contributes := map[string]bool{}
 	for _, c := range catalog {
-		visible[c.ServiceID+"|"+c.EnvironmentID] = true
-		categories[c.ServiceID+"|"+c.EnvironmentID] = c.CategoryID
+		categories[statusComponentKey(c.ServiceID, c.EnvironmentID, c.ID)] = c.CategoryID
 		environmentNames[c.EnvironmentID] = c.EnvironmentName
 		contributes[c.ID] = c.AffectsOverall
 	}
@@ -285,10 +299,11 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 	out := []InternalStatusItem{}
 	for _, g := range s.Groups {
 		for _, c := range g.Components {
-			if !visible[c.ServiceID+"|"+c.EnvironmentID] {
+			if len(c.CheckIDs) == 0 {
 				continue
 			}
-			if category != "" && categories[c.ServiceID+"|"+c.EnvironmentID] != category {
+			componentCategory, visible := categories[statusComponentKey(c.ServiceID, c.EnvironmentID, c.CheckIDs[0])]
+			if !visible || category != "" && componentCategory != category {
 				continue
 			}
 			if search != "" && !strings.Contains(strings.ToLower(c.Name+" "+g.Name), search) {
@@ -298,73 +313,90 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 			if f.Public && (c.Visibility != "public" || !approved || len(s.Environments) > 1 && strings.TrimSpace(label) == "") {
 				continue
 			}
+			if !f.Public && c.Internal != nil && !*c.Internal {
+				continue
+			}
 			if f.Environment != "" && f.Environment != c.EnvironmentID {
 				continue
 			}
-			item := InternalStatusItem{ComponentID: c.ID, ServiceID: c.ServiceID, EnvironmentID: c.EnvironmentID, StatusItem: StatusItem{Name: c.Name, Category: g.Name, Status: StatusOperational, Days: make([]StatusDay, f.Days)}}
+			item := InternalStatusItem{ComponentID: c.ID, ServiceID: c.ServiceID, EnvironmentID: c.EnvironmentID, StatusItem: StatusItem{Name: c.Name, Category: g.Name, Status: StatusOperational, Days: statusTimeline(f, now)}}
 			if f.Public {
 				item.Description = label
 			} else {
 				item.Description = environmentNames[c.EnvironmentID]
 			}
 			invalid := false
-			incomplete := false
-			for i := 0; i < f.Days; i++ {
-				item.Days[i] = StatusDay{Date: now.UTC().Truncate(24*time.Hour).AddDate(0, 0, i+1-f.Days).Format(time.DateOnly), Status: StatusOperational}
-			}
 			for _, id := range c.CheckIDs {
 				item.AffectsOverall = item.AffectsOverall || contributes[id]
 				row, ok := byID[id]
 				if !ok || row.ServiceID != c.ServiceID || row.EnvironmentID != c.EnvironmentID {
-					incomplete = true
 					if !f.Public || pending[id].ID == "" {
 						invalid = true
 					}
-					item.Status = StatusUnknown
-					for i := range item.Days {
-						item.Days[i].Status = StatusUnknown
-					}
+					item.Status = worseStatus(item.Status, StatusUnknown)
 					continue
 				}
-				if f.Public {
-					v, e := d.StatusVisibility(ctx, id)
-					if e != nil || v.Visibility != "public" || v.NeedsReview {
-						invalid = true
-					}
-				}
-				item.Status = worseStatus(item.Status, row.Status)
-				for i, b := range row.Days {
-					if i >= len(item.Days) {
-						break
-					}
-					dst := &item.Days[i]
-					dst.Status = worseStatus(dst.Status, b.Status)
-					dst.Passed += b.Passed
-					dst.Degraded += b.Degraded
-					dst.Failed += b.Failed
-					dst.Unknown += b.Unknown
-				}
+				mergeStatusEvidence(&item, row)
 			}
 			if f.Public && invalid {
 				continue
 			}
-			var known, passed int
-			for _, b := range item.Days {
-				n := b.Passed + b.Degraded + b.Failed
-				if n > 0 {
-					item.CoveredDays++
-				}
-				known += n
-				passed += b.Passed + b.Degraded
-			}
-			if known > 0 && !invalid && !incomplete {
-				v := 100 * float64(passed) / float64(known)
-				item.CheckSuccessRate = &v
-			}
+			summarizeStatusHistory(&item.StatusItem)
 			out = append(out, item)
 		}
 	}
 	return out, limited, nil
+}
+
+func mergeStatusEvidence(item *InternalStatusItem, row InternalStatusItem) {
+	item.Status = worseStatus(item.Status, row.Status)
+	if item.CheckID == "" {
+		item.CheckID = row.CheckID
+	}
+	if row.LastCompletedCheck != nil && (item.LastCompletedCheck == nil || row.LastCompletedCheck.After(*item.LastCompletedCheck)) {
+		item.LastCompletedCheck = row.LastCompletedCheck
+	}
+	for i, b := range row.Days {
+		dst := &item.Days[i]
+		dst.Passed += b.Passed
+		dst.Degraded += b.Degraded
+		dst.Failed += b.Failed
+		dst.Unknown += b.Unknown
+		dst.Successful += b.Successful
+	}
+}
+
+// MonitoredStatus groups registered checks and presents each direct check independently.
+func (d *Database) MonitoredStatus(ctx context.Context, f StatusFilter, now time.Time) ([]InternalStatusItem, bool, error) {
+	f.AllMonitored = true
+	search := strings.ToLower(f.Search)
+	f.Search = ""
+	rows, limited, err := d.ServiceStatus(ctx, f, now)
+	if err != nil {
+		return nil, false, err
+	}
+	items := []InternalStatusItem{}
+	positions := map[[3]string]int{}
+	for _, row := range rows {
+		if search != "" && !strings.Contains(strings.ToLower(row.ServiceName), search) {
+			continue
+		}
+		identity := statusComponentKey(row.ServiceID, row.EnvironmentID, row.CheckID)
+		i, exists := positions[identity]
+		if !exists {
+			i = len(items)
+			positions[identity] = i
+			items = append(items, InternalStatusItem{ServiceID: row.ServiceID, EnvironmentID: row.EnvironmentID, StatusItem: StatusItem{
+				Name: row.ServiceName, Description: row.EnvironmentName, Category: row.Category, Status: StatusOperational, Days: statusTimeline(f, now),
+			}})
+		}
+		items[i].AffectsOverall = items[i].AffectsOverall || row.AffectsOverall
+		mergeStatusEvidence(&items[i], row)
+	}
+	for i := range items {
+		summarizeStatusHistory(&items[i].StatusItem)
+	}
+	return items, limited, nil
 }
 func worseStatus(a, b string) string {
 	rank := func(s string) int {

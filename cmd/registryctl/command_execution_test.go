@@ -147,7 +147,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	runCommand(t, newEndpointUpdateCommand(), endpointID, "--name", "ready", "--kind", "1", "--port", dependencyPort, "--path", "/healthz", "--enabled=true")
 
 	runCommand(t, newHealthCheckCreateCommand(), "--instance-id", instanceID, "--endpoint-id", endpointID, "--name", "ready", "--type", "http", "--interval-seconds", "10", "--timeout-seconds", "1", "--failures-before-unhealthy", "1", "--successes-before-healthy", "1")
-	checks, _, err := storage.NewHealthRepository(db).ListHealthChecks(ctx, instanceID, true, 10, "")
+	checks, _, err := storage.NewHealthRepository(db).ListHealthChecks(ctx, &registryv1.ListHealthChecksRequest{InstanceId: instanceID, IncludeDisabled: true}, 10, "")
 	if err != nil {
 		t.Fatalf("list checks: %v", err)
 	}
@@ -217,6 +217,7 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	}
 	runCommand(t, newAuditCommand(), "--actor", "admin", "--action", "update", "--resource-type", "service", "--resource-id", serviceID, "--environment-id", envID, "--page-size", "10")
 
+	runCommand(t, newPublicHealthAction("delete"), "--check-id", checkID)
 	runCommand(t, newEndpointRemoveCommand(), endpointID)
 	runCommand(t, newInstanceRemoveCommand(), instanceID)
 	runCommand(t, newDeploymentDeleteCommand(), deploymentID)

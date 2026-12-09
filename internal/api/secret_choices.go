@@ -47,13 +47,12 @@ func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 400, "validation_failed", err.Error(), fields)
 		return
 	}
-	target, svc, err := storage.NewHealthRepository(a.db).PreviewHealthTarget(r.Context(), in.InstanceID, in.EndpointID)
+	check := &v1.HealthCheck{InstanceId: in.InstanceID, EndpointId: in.EndpointID, DirectTarget: in.DirectTarget.target(), Type: typ, Metadata: in.Metadata}
+	target, err := storage.NewHealthRepository(a.db).ResolveHealthTarget(r.Context(), check, true)
 	if adminError(w, err) {
 		return
 	}
-	target.Check.Type = typ
-	target.Check.Metadata = in.Metadata
-	t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: svc, EnvironmentID: target.EnvironmentID, Source: in.ExecutionSource}
+	t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: in.ExecutionSource}
 	items, err := a.matchingChoices(r, t)
 	if !adminError(w, err) {
 		response := map[string]any{"items": items}

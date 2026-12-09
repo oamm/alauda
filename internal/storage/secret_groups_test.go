@@ -114,8 +114,8 @@ func TestSecretGroupLegacyMigration(t *testing.T) {
 			if err = runMigrationsBefore(ctx, d, "044_secret_groups.sql"); err != nil {
 				t.Fatal(err)
 			}
-			check := createTestHealthCheck(t, ctx, d)
-			target, _ := NewHealthRepository(d).GetHealthCheckTarget(ctx, check.Id)
+			check := seedLegacyHealthCheck(t, ctx, d)
+			target := legacyHealthTarget(t, ctx, d, check.Id)
 			profile := secrets.Profile{ID: "core", Type: "Infisical", Method: "TokenAuth", Endpoint: "https://example.test", AccessTokenEnv: "ALAUDA_INFISICAL_FIXTURE_TOKEN"}
 			p, err := d.SaveSecretProvider(ctx, AdminActor{Name: "fixture"}, secrets.Provider{Name: "Provider", Profile: profile.ID, Endpoint: profile.Endpoint, Environment: target.EnvironmentID, ProviderEnvironment: "dev", Project: "project", Source: "Core", Path: "/", Timeout: 2, Enabled: true}, profile, false)
 			if err != nil {

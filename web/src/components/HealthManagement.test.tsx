@@ -540,6 +540,37 @@ describe("Canonical health-check editor", () => {
     expect(screen.getByText(/server certificate and identity remain unverified/)).toBeVisible();
   });
 
+  it.each([false, true])("keeps the selected PostgreSQL transport when the credential source changes (editing %s)", async (editing) => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (input.toString().endsWith("/health/providers")) return response({
+        minimumTLSMode: "disable",
+        directAuthenticationAvailable: true,
+        externalAuthenticationAvailable: true,
+        providers: [{ id: "postgres", type: "HEALTH_CHECK_TYPE_POSTGRES", name: "PostgreSQL",
+          verificationLevel: "Protocol", defaultOperation: "postgres-connect",
+          fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }] }],
+      });
+      return response({ items: [], binding: {} });
+    });
+    render(<HealthCheckForm {...context} initialInstanceId="i1"
+      check={editing ? { ...check, type: "HEALTH_CHECK_TYPE_POSTGRES", metadata: { tlsMode: "disable" } } : undefined}
+      onSaved={vi.fn()} onCancel={vi.fn()} />);
+    if (!editing) {
+      await screen.findByRole("option", { name: "PostgreSQL" });
+      fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
+    }
+    const mode = await screen.findByLabelText("TLS mode");
+    fireEvent.change(mode, { target: { value: "disable" } });
+    for (const source of ["Direct", "ExternalSecretProvider"]) {
+      fireEvent.change(screen.getByLabelText("Credential source"), { target: { value: source } });
+      expect(mode).toHaveValue("disable");
+      expect(screen.getByText("Connection traffic and authentication data may be exposed to network interception.")).toBeVisible();
+      for (const label of ["Disabled", "Required", "Verify CA", "Verify full"]) {
+        expect(screen.getByRole("option", { name: label })).toBeEnabled();
+      }
+    }
+  });
+
   it("renders provider-specific controls and tests settings without saving a check", async () => {
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = input.toString();
@@ -662,6 +693,38 @@ describe("Canonical health-check editor", () => {
       ).violations,
     ).toEqual([]);
   });
+  it("uses the selected environment and the same direct target for testing and creating", async () => {
+    const onSaved = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = input.toString();
+      if (url.endsWith("/health/test/run")) return response(diagnosticPreview("Success", "Passed"));
+      if (url.endsWith("/CreateHealthCheck")) return response({ healthCheck: { ...JSON.parse(String(init?.body)), id: "standalone" } });
+      return response({ providers: [] });
+    });
+    render(<HealthCheckForm {...context} environmentId="env1" onSaved={onSaved} onCancel={vi.fn()} />);
+    expect(screen.getByLabelText("Target source")).toHaveValue("direct");
+    expect(screen.getByLabelText("Environment")).toHaveValue("env1");
+    expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Instance")).not.toBeInTheDocument();
+    const host = screen.getByLabelText("Hostname, IP address or URL");
+    fireEvent.change(host, { target: { value: "https://monitor.example.test:8443/ready" } });
+    fireEvent.blur(host);
+    expect(host).toHaveValue("monitor.example.test");
+    expect(screen.getByLabelText("Port")).toHaveValue(8443);
+    fireEvent.click(screen.getByRole("button", { name: "Test check" }));
+    await waitFor(() => expect(mutations()).toHaveLength(1));
+    expect(onSaved).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create health check" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Create health check" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    for (const [, init] of mutations()) {
+      const payload = JSON.parse(String(init?.body));
+      expect(payload.directTarget).toEqual({ environmentId: "env1", address: "monitor.example.test", port: 8443, path: "/ready" });
+      expect(payload.instanceId).toBeFalsy();
+      expect(payload.endpointId).toBeFalsy();
+      expect(payload.metadata.scheme).toBe("https");
+    }
+  });
   it.each([false, true])(
     "uses the same defaults and create contract in global/scoped context (%s)",
     async (scoped) => {
@@ -711,7 +774,7 @@ describe("Canonical health-check editor", () => {
     );
     expect(screen.queryByLabelText("Instance")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Check name")).toHaveAttribute("readonly");
-    expect(screen.getByLabelText("Endpoint")).toBeDisabled();
+    expect(screen.getByLabelText("Endpoint")).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Interval (seconds)"), {
       target: { value: "30" },
     });

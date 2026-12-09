@@ -199,10 +199,19 @@ export type Endpoint = {
   address?: string;
 };
 
+export type DirectHealthTarget = {
+  environmentId: string;
+  address: string;
+  port?: number;
+  path?: string;
+};
+
 export type HealthCheck = {
   id: string;
   instanceId: string;
   endpointId?: string;
+  directTarget?: DirectHealthTarget;
+  measurementStartedAt?: string;
   name: string;
   type: string;
   enabled: boolean;
@@ -215,6 +224,8 @@ export type HealthCheck = {
 };
 
 export type HealthCheckRecord = HealthCheck & {
+  targetSource?: "registered" | "direct";
+  executionSource?: "Core" | "Agent";
   latestEvidence?: HealthEvidence;
   type: string;
   serviceId: string;
@@ -705,8 +716,9 @@ export async function requestTLSActivation<T>(path: string, init: RequestInit = 
   return response.json() as Promise<T>;
 }
 
-export async function getPublicServiceStatus<T>(signal: AbortSignal): Promise<T> {
-  const response = await fetch(apiBaseUrl + "/api/v1/public/service-status", {
+export async function getPublicServiceStatus<T>(signal: AbortSignal, range?: string): Promise<T> {
+  const query = range ? "?" + new URLSearchParams({ range }) : "";
+  const response = await fetch(apiBaseUrl + "/api/v1/public/service-status" + query, {
     signal, credentials: "omit", cache: "no-store",
   });
   if (!response.ok) throw Object.assign(new Error("Service status is unavailable."), { status: response.status });
@@ -1241,7 +1253,7 @@ export type HealthProvider = {
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string;cleartextAuthenticationProtocols?:string[]}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string}>("/api/v1/health/providers", {signal});
 }
 
 export type HealthEvidence = {
@@ -1290,6 +1302,7 @@ export type HealthPreview = {
 };
 
 export function testHealthCheck(input: {
+  directTarget?: DirectHealthTarget;
   directCredentials?: {username?: string; secret: string};
   credentialMapping?: {credentialId:string;credentialRevision:string;usernameId:string;usernameRevision:string};
   instanceId: string; endpointId: string; type: string; timeoutSeconds: number; intervalSeconds?: number; metadata: Record<string, string>;
@@ -1337,6 +1350,7 @@ export async function saveHealthPolicy(service: string, input: {
 export async function createHealthCheck(input: {
   instanceId: string;
   endpointId: string;
+  directTarget?: DirectHealthTarget;
   name: string;
   type: string;
   enabled: boolean;
@@ -1360,8 +1374,20 @@ export async function createHealthCheck(input: {
   return response.healthCheck;
 }
 
+export async function getHealthCheck(id: string): Promise<HealthCheck> {
+  const response = await connectRequest<{ healthCheck?: HealthCheck }>(
+    "/registry.v1.HealthService/GetHealthCheck",
+    { id },
+  );
+  if (!response.healthCheck) throw new Error("Health check is unavailable.");
+  return response.healthCheck;
+}
+
 export async function updateHealthCheck(input: {
   id: string;
+  instanceId?: string;
+  endpointId?: string;
+  directTarget?: DirectHealthTarget;
   enabled: boolean;
   intervalSeconds: number;
   timeoutSeconds: number;

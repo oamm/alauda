@@ -113,9 +113,8 @@ type StorageConfig struct {
 
 // HealthConfig represents health check configuration
 type HealthConfig struct {
-	MinimumTLSMode            string                            `yaml:"minimumTLSMode"`
-	TLSRootCAFile             string                            `yaml:"tlsRootCAFile"`
-	CleartextCredentialGrants []health.CleartextCredentialGrant `yaml:"cleartextCredentialGrants"`
+	MinimumTLSMode            string `yaml:"minimumTLSMode"`
+	TLSRootCAFile             string `yaml:"tlsRootCAFile"`
 	monitoringRoots           *x509.CertPool
 	AllowedDNSNames           []string      `yaml:"allowedDnsNames"`
 	AllowedNetworksAsBoundary bool          `yaml:"allowedNetworksAsBoundary"`
@@ -560,11 +559,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Health.MinimumTLSMode != "" && health.TLSModeRank(c.Health.MinimumTLSMode) < 0 {
 		return errors.New("health.minimumTLSMode must be disable, require, verify-ca or verify-full")
-	}
-	for _, grant := range c.Health.CleartextCredentialGrants {
-		if !grant.Valid() {
-			return errors.New("health.cleartextCredentialGrants requires an exact Redis or PostgreSQL target and reference")
-		}
 	}
 	if c.Health.TLSRootCAFile != "" {
 		certs, err := os.ReadFile(c.Health.TLSRootCAFile)

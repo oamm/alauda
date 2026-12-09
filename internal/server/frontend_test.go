@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,7 @@ func TestFrontendDeepLinksAndAssets(t *testing.T) {
 	handler := frontendHandler(fstest.MapFS{
 		"index.html":    {Data: []byte(index)},
 		"assets/app.js": {Data: []byte("console.log('app')")},
-	})
+	}, func(context.Context) (bool, error) { return true, nil })
 	tests := []struct {
 		method string
 		url    string
@@ -32,6 +33,8 @@ func TestFrontendDeepLinksAndAssets(t *testing.T) {
 		{http.MethodGet, "/status", http.StatusOK, index},
 		{http.MethodGet, "/status/", http.StatusOK, index},
 		{http.MethodGet, "/service-status", http.StatusOK, index},
+		{http.MethodGet, "/service-status/configuration", http.StatusOK, index},
+		{http.MethodGet, "/service-status/public-preview", http.StatusOK, index},
 		{http.MethodGet, "/agents", http.StatusOK, index},
 		{http.MethodGet, "/agents/", http.StatusOK, index},
 		{http.MethodGet, "/status/check-unknown", http.StatusNotFound, ""},
@@ -81,5 +84,24 @@ func TestFrontendDeepLinksAndAssets(t *testing.T) {
 				t.Fatal("unexpected SPA fallback for a missing asset/API or unsupported method")
 			}
 		})
+	}
+}
+
+func TestPublicStatusEntryRequiresLivePublication(t *testing.T) {
+	enabled := false
+	handler := frontendHandler(fstest.MapFS{"index.html": {Data: []byte("Service Status")}},
+		func(context.Context) (bool, error) { return enabled, nil })
+	for _, state := range []struct {
+		enabled bool
+		code    int
+	}{{false, 404}, {true, 200}, {false, 404}} {
+		enabled = state.enabled
+		for _, route := range []string{"/status", "/status/"} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+			if w.Code != state.code || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s with publication %t: status %d headers %v", route, enabled, w.Code, w.Header())
+			}
+		}
 	}
 }

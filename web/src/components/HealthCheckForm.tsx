@@ -1,4 +1,3 @@
-import { HealthStatusVisibility } from "./StatusPublication";
 import { agentsURL, testAgent, type Agent } from "./Agents";
 import { useAdminData, send } from "./AdministrationUI";
 import { notify } from "./ui/sonner";
@@ -86,7 +85,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       props.check
         ? {
             ...props.check,
-            path: props.check.metadata?.path || "",
+            instanceId: props.check.instanceId || "",
+            endpointId: props.check.endpointId || "",
+            path: props.check.directTarget?.path || props.check.metadata?.path || "",
             expectedStatus: props.check.metadata?.expectedStatus || "",
           }
         : {
@@ -95,8 +96,19 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           },
     ),
   );
-  const [service, setService] = useState(props.serviceId || "");
-  const [environment, setEnvironment] = useState(props.environmentId || "");
+  const initialDeployment = props.deployments?.find(
+    (deployment) => deployment.id === props.instances.find(
+      (instance) => instance.id === (props.check?.instanceId || props.instanceId || props.initialInstanceId),
+    )?.deploymentId,
+  );
+  const [service, setService] = useState(props.serviceId || initialDeployment?.serviceId || "");
+  const [environment, setEnvironment] = useState(props.check?.directTarget?.environmentId || props.environmentId || initialDeployment?.environmentId || "");
+  const [targetSource, setTargetSource] = useState(
+    props.check?.directTarget || !props.check && !props.instanceId && !props.initialInstanceId && !props.serviceId
+      ? "direct" : "registered",
+  );
+  const [directAddress, setDirectAddress] = useState(props.check?.directTarget?.address ?? "");
+  const [directPort, setDirectPort] = useState(props.check?.directTarget?.port?.toString() ?? "");
   const [scope, setScope] = useState("Instance");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
@@ -122,7 +134,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const [removeDirect, setRemoveDirect] = useState(false);
   const [credentialEdit, setCredentialEdit] = useState(0);
   const [minimumTLSMode, setMinimumTLSMode] = useState("disable");
-  const [cleartextProtocols, setCleartextProtocols] = useState<string[]>([]);
   const [options, setOptions] = useState<Record<string, string>>(
     props.check?.metadata ?? {},
   );
@@ -133,6 +144,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     service,
     environment,
     scope,
+    targetSource,
+    directAddress,
+    directPort,
   ]);
   const initialForm = useRef(currentForm);
   useEffect(
@@ -153,11 +167,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           directAuthenticationAvailable,
           agentAdministration,
           minimumTLSMode,
-          cleartextAuthenticationProtocols,
         }) => {
           if (!controller.signal.aborted) {
             setMinimumTLSMode(minimumTLSMode ?? "disable");
-            setCleartextProtocols(cleartextAuthenticationProtocols ?? []);
           }
           if (!controller.signal.aborted)
             setAgentAdministration(Boolean(agentAdministration));
@@ -243,35 +255,55 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     (endpoint) => endpoint.id === value.endpointId,
   );
   const supportsPort = value.type !== "HEALTH_CHECK_TYPE_DNS";
-  const effectivePort =
-    options.portOverride || selectedEndpoint?.port || selectedInstance?.port;
-  const effectiveHost = supportsPort
+  const directTargeting = targetSource === "direct";
+  const defaultPort = provider?.id === "http"
+    ? options.scheme === "https" ? 443 : 80
+    : ({ https: 443, tls: 443, redis: 6379, postgres: 5432, mysql: 3306 } as Record<string, number>)[provider?.id ?? ""];
+  const effectivePort = directTargeting
+    ? directPort || defaultPort
+    : options.portOverride || selectedEndpoint?.port || selectedInstance?.port;
+  const effectiveHost = directTargeting ? directAddress.trim() : supportsPort
     ? selectedInstance?.address
     : options.recordName || selectedInstance?.address;
   const effectiveTarget = diagnosticTarget(
     effectiveHost,
     supportsPort ? effectivePort : undefined,
   );
+  const displayTarget = effectiveTarget && usesHttp
+    ? `${value.type === "HEALTH_CHECK_TYPE_HTTPS" || options.scheme === "https" ? "https" : "http"}://${effectiveTarget}${value.path || selectedEndpoint?.path || "/"}`
+    : effectiveTarget;
   // configuration() reads this while testInput is initialized below.
-  const authSupported =
-    ["https", "postgres", "redis"].includes(provider?.id ?? "") ||
-    (provider?.id === "http" &&
-      (actualMode === "verify-full" || authenticated));
+  const authSupported = ["http", "https", "postgres", "redis"].includes(
+    provider?.id ?? "",
+  );
+  const targetInput = {
+    instanceId: directTargeting ? "" : value.instanceId,
+    endpointId: directTargeting ? "" : value.endpointId,
+    directTarget: directTargeting ? {
+      environmentId: environment,
+      address: directAddress.trim(),
+      ...(supportsPort ? { port: Number(effectivePort) } : {}),
+      ...(usesHttp && value.path ? { path: value.path } : {}),
+    } : undefined,
+  };
+  const savedTarget = props.check?.directTarget;
+  const targetChanged = !!props.check && (
+    (props.check.instanceId || "") !== targetInput.instanceId ||
+    (props.check.endpointId || "") !== targetInput.endpointId ||
+    savedTarget?.environmentId !== targetInput.directTarget?.environmentId ||
+    savedTarget?.address !== targetInput.directTarget?.address ||
+    (savedTarget?.port || 0) !== (targetInput.directTarget?.port || 0) ||
+    (savedTarget?.path || "") !== (targetInput.directTarget?.path || "")
+  );
   const testInput = {
-    instanceId: value.instanceId,
-    endpointId: value.endpointId,
+    ...targetInput,
     type: value.type,
     timeoutSeconds: value.timeoutSeconds,
     intervalSeconds: value.intervalSeconds,
     metadata: configuration(),
   };
   const modePermitted = (mode: string) =>
-    tlsModes.indexOf(mode) >= tlsModes.indexOf(minimumTLSMode) &&
-    (!authenticated ||
-      mode === "verify-full" ||
-      (!direct &&
-        mode === "disable" &&
-        cleartextProtocols.includes(provider?.id ?? "")));
+    tlsModes.indexOf(mode) >= tlsModes.indexOf(minimumTLSMode);
   const transportApplies =
     !!provider &&
     provider.id !== "dns" &&
@@ -279,11 +311,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     operation !== "connect";
   const transportDenied = transportApplies && !modePermitted(actualMode);
   const transportError = transportDenied
-    ? tlsModes.indexOf(actualMode) < tlsModes.indexOf(minimumTLSMode)
-      ? "The deployment minimum prohibits this transport mode."
-      : direct
-        ? "Direct credentials require full server identity verification."
-        : "Secret Provider credentials require full verification or an exact deployment cleartext authorization."
+    ? "The deployment setting health.minimumTLSMode prohibits this transport mode."
     : errors.tlsMode;
   const external = authenticationMode === "ExternalSecretProvider";
   const directPath = "/api/v1/security/health-credentials/";
@@ -297,10 +325,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       ? { username: directUser || undefined, secret: directSecret }
       : undefined;
   const credentials = useCheckCredentials(
-    props.check?.id ?? "",
+    targetChanged ? "" : props.check?.id ?? "",
     testInput,
-    external && !!value.instanceId,
-    props.check?.metadata?.authenticationMode === "ExternalSecretProvider",
+    external && Boolean(targetInput.instanceId || targetInput.directTarget?.environmentId && targetInput.directTarget.address),
+    props.check?.metadata?.authenticationMode === "ExternalSecretProvider" && !targetChanged,
   );
   useDialogFormState({
     dirty:
@@ -321,10 +349,34 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     selectedEndpoint?.path,
   ]);
   function change(patch: Partial<HealthCheckValue>) {
+    if (patch.instanceId !== undefined || patch.endpointId !== undefined || directTargeting && patch.path !== undefined)
+      resetTargetCredentials();
     setValue((current) => ({ ...current, ...patch }));
     setErrors({});
     setError("");
     setTestError("");
+  }
+  function resetTargetCredentials() {
+    setDirectUser("");
+    setDirectSecret("");
+    setRemoveDirect(false);
+    credentials.selectGroup("");
+    setPreview(undefined);
+  }
+  function applyHTTPAddress() {
+    if (!usesHttp || !directAddress.includes("://")) return;
+    try {
+      const url = new URL(directAddress.trim());
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+        value.type === "HEALTH_CHECK_TYPE_HTTPS" && url.protocol !== "https:")
+        throw Error();
+      setDirectAddress(url.hostname.replace(/^\[|\]$/g, ""));
+      setDirectPort(url.port || (url.protocol === "https:" ? "443" : "80"));
+      if (value.type === "HEALTH_CHECK_TYPE_HTTP") setConfiguration("scheme", url.protocol.slice(0, -1));
+      change({ path: url.pathname });
+    } catch {
+      setErrors({ address: "Use an HTTP URL without credentials, query parameters or a fragment." });
+    }
   }
   function setConfiguration(key: string, val: string) {
     setOptions((current) => ({
@@ -348,6 +400,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       ...(supportsPort ? ["portOverride"] : []),
       ...(authenticated && authSupported ? ["credentialOperation"] : []),
     ]) {
+      if (directTargeting && ["path", "recordName", "portOverride"].includes(key)) continue;
       const fieldValue =
         key === "path"
           ? value.path
@@ -388,7 +441,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     }
   }
   async function test() {
-    if (testRequest.current || savePending.current || !value.instanceId) return;
+    if (testRequest.current || savePending.current) return;
     const invalid = executionErrors();
     if (Object.keys(invalid).length) {
       setErrors(invalid);
@@ -425,7 +478,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         : await testHealthCheck(
             {
               ...testInput,
-              ...(props.check ? { checkId: props.check.id } : {}),
+              ...(props.check && !targetChanged ? { checkId: props.check.id } : {}),
               ...(external ? { credentialMapping: credentials.selection } : {}),
               ...(directInput ? { directCredentials: directInput } : {}),
             },
@@ -455,11 +508,20 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   }
   function executionErrors() {
     const next: Record<string, string> = {};
-    if (direct && (scope !== "Instance" || (!editing && !directInput)))
-      next.authenticationMode = "Enter credentials for an instance check.";
+    if (direct && (scope !== "Instance" || ((!editing || targetChanged) && !directInput)))
+      next.authenticationMode = "Enter credentials for this target.";
     if (external && (!credentials.valid || scope !== "Instance"))
       next.authenticationMode =
-        "Select compatible approved references for an instance check.";
+        "Select compatible approved references for this target.";
+    if (directTargeting) {
+      if (!environment) next.environmentId = "Select an environment.";
+      if (!directAddress.trim() || directAddress.includes("://"))
+        next.address = "Enter a destination hostname, IP address, or supported HTTP URL.";
+      if (supportsPort && (!Number.isInteger(Number(effectivePort)) || Number(effectivePort) < 1 || Number(effectivePort) > 65535))
+        next.port = "Use a port from 1 to 65535.";
+    } else if (!value.instanceId) {
+      next.instanceId = "Select a registered instance.";
+    }
     if (
       !Number.isInteger(value.timeoutSeconds) ||
       value.timeoutSeconds < 1 ||
@@ -470,7 +532,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       next.intervalSeconds = "Use a positive interval.";
     const override = options.portOverride;
     if (
-      supportsPort &&
+      supportsPort && !directTargeting &&
       override &&
       (!/^[0-9]+$/.test(override) ||
         Number(override) < 1 ||
@@ -504,12 +566,12 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       for (const issue of validation.error.issues)
         next[issue.path[0] as keyof HealthCheckValue] = issue.message;
     if (
-      !editing &&
+      !directTargeting && (!editing || targetChanged) &&
       !targets.some((instance) => instance.id === value.instanceId)
     )
       next.instanceId = "Select an instance in this scope.";
     if (
-      !editing &&
+      !directTargeting && (!editing || targetChanged) &&
       value.endpointId &&
       !endpoints.some((endpoint) => endpoint.id === value.endpointId)
     )
@@ -527,13 +589,14 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         editing || pendingCheck.current
           ? await updateHealthCheck({
               id: props.check?.id ?? pendingCheck.current!.id,
+              ...(targetChanged ? targetInput : {}),
               enabled: value.enabled,
               intervalSeconds: value.intervalSeconds,
               timeoutSeconds: value.timeoutSeconds,
               failuresBeforeUnhealthy: value.failuresBeforeUnhealthy,
               successesBeforeHealthy: value.successesBeforeHealthy,
               description: value.description,
-              ...(changedOptions ||
+              ...(changedOptions || targetChanged ||
               props.check?.metadata?.reconfigurationRequired
                 ? { metadata: configuration(), replaceConfiguration: true }
                 : {}),
@@ -558,6 +621,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               })
             : await createHealthCheck({
                 ...value,
+                ...targetInput,
                 name: value.name.trim(),
                 metadata: configuration(),
               });
@@ -584,7 +648,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             check.id,
             authenticationMode,
             props.check?.metadata?.authenticationMode ===
-              "ExternalSecretProvider",
+              "ExternalSecretProvider" && !targetChanged,
           );
         } catch (e) {
           throw new Error(
@@ -606,7 +670,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       let message =
         e instanceof Error ? e.message : "Could not save health monitoring.";
       if (e instanceof APIError && e.code === "already_exists") {
-        message = "A check with this name already exists on this instance.";
+        message = directTargeting
+          ? "A check with this name already exists in this environment."
+          : "A check with this name already exists on this instance.";
       }
       if (e instanceof APIError) applyFieldErrors(e);
       setError(message);
@@ -623,7 +689,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       <Button
         disabled={
           busy ||
-          !value.instanceId ||
+          (!targetInput.instanceId && !targetInput.directTarget?.address) ||
           transportDenied ||
           needsReplacement ||
           removeDirect
@@ -745,16 +811,89 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             onChange={(e) => change({ name: e.target.value })}
           />
         </FormField>
+        {props.environments?.length && (directTargeting || !props.environmentId && !props.instanceId) ? (
+          <FormField label="Environment" error={errors.environmentId}>
+            <Select
+              value={environment}
+              disabled={busy || saved || Boolean(props.instanceId && !directTargeting)}
+              onChange={(e) => {
+                setScope("Instance");
+                setEnvironment(e.target.value);
+                change({ instanceId: "", endpointId: "" });
+              }}
+            >
+              <option value="">{directTargeting ? "Select an environment" : "All accessible environments"}</option>
+              {props.environments.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </Select>
+          </FormField>
+        ) : null}
       </section>
-      <section className="health-form-section" aria-label="Connection">
-        <h3>Connection</h3>
+      <section className="health-form-section" aria-label="Target">
+        <h3>Target</h3>
+        <FormField label="Target source" className={directTargeting ? "health-form-wide" : undefined}>
+          <Select value={targetSource} disabled={busy} onChange={(e) => {
+            resetTargetCredentials();
+            setScope("Instance");
+            setTargetSource(e.target.value);
+            if (e.target.value === "registered" && props.instanceId) {
+              setEnvironment(props.environmentId || initialDeployment?.environmentId || "");
+              change({ instanceId: props.instanceId, endpointId: props.endpointId || props.check?.endpointId || "" });
+            }
+          }}>
+            <option value="registered">Registered service</option>
+            <option value="direct">Direct endpoint</option>
+          </Select>
+        </FormField>
+        {directTargeting ? (
+          <>
+            <FormField label={usesHttp ? "Hostname, IP address or URL" : supportsPort ? "Hostname or IP address" : "DNS query name"} error={errors.address}>
+              <Input value={directAddress} disabled={busy} onBlur={applyHTTPAddress} onChange={(e) => {
+                resetTargetCredentials();
+                setDirectAddress(e.target.value);
+              }} />
+            </FormField>
+            {supportsPort && (
+              <FormField label="Port" error={errors.port}>
+                <Input type="number" min={1} max={65535} value={directPort} placeholder={defaultPort?.toString()} disabled={busy} onChange={(e) => {
+                  resetTargetCredentials();
+                  setDirectPort(e.target.value);
+                }} />
+              </FormField>
+            )}
+          </>
+        ) : (
+          <>
+            {props.services && !props.instanceId && !props.serviceId && (
+              <FormField label="Service">
+                <ServiceIdentityPicker
+                  services={props.services}
+                  value={service}
+                  disabled={busy || saved}
+                  onChange={(id) => {
+                    setScope("Instance");
+                    setService(id);
+                    change({ instanceId: "", endpointId: "" });
+                  }}
+                />
+              </FormField>
+            )}
+            {!props.instanceId && (
+              <FormField label="Instance" error={errors.instanceId}>
+                <Select value={value.instanceId} disabled={busy || saved} onChange={(e) => change({ instanceId: e.target.value, endpointId: "" })}>
+                  <option value="">Select instance</option>
+                  {targets.map((i) => <option key={i.id} value={i.id}>{i.name} · {i.address}</option>)}
+                </Select>
+              </FormField>
+            )}
         <FormField
           label="Endpoint"
           error={errors.endpointId}
           className="health-form-wide"
         >
           <Select
-            disabled={immutable || busy}
+            disabled={busy}
             value={value.endpointId}
             onChange={(e) => change({ endpointId: e.target.value })}
           >
@@ -766,7 +905,31 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             ))}
           </Select>
         </FormField>
-        {supportsPort && (
+            {!editing && !props.instanceId && selectedService && deployment && (
+              <FormField label="Apply to">
+                <Select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value)}>
+                  <option>Instance</option>
+                  <option>Environment</option>
+                  <option>Service</option>
+                </Select>
+              </FormField>
+            )}
+          </>
+        )}
+        {displayTarget && (
+          <p className="health-form-description">
+            Target <span className="font-mono break-all">{displayTarget}</span>
+          </p>
+        )}
+        {targetChanged && (
+          <p className="health-form-description" role="status">
+            Changing the target starts a new measurement period and removes saved credential bindings. Earlier results stay in history.
+          </p>
+        )}
+      </section>
+      <section className="health-form-section" aria-label="Connection">
+        <h3>Connection</h3>
+        {supportsPort && !directTargeting && (
           <FormField label="Port override" error={errors.portOverride}>
             <Input
               type="number"
@@ -839,77 +1002,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             />
           )}
         </FormField>
-        {effectiveTarget && (
-          <p className="health-form-description">
-            Target:{" "}
-            <span className="font-mono break-all">{effectiveTarget}</span>
-          </p>
-        )}
-        {!editing && props.services && !props.serviceId ? (
-          <FormField label="Service">
-            <ServiceIdentityPicker
-              services={props.services}
-              value={service}
-              disabled={busy || saved}
-              onChange={(id) => {
-                setScope("Instance");
-                setService(id);
-                change({ instanceId: "", endpointId: "" });
-              }}
-            />
-          </FormField>
-        ) : null}
-        {!editing && props.environments && !props.environmentId ? (
-          <FormField label="Environment">
-            <Select
-              value={environment}
-              disabled={busy || saved}
-              onChange={(e) => {
-                setScope("Instance");
-                setEnvironment(e.target.value);
-                change({ instanceId: "", endpointId: "" });
-              }}
-            >
-              <option value="">All environments</option>
-              {props.environments.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </Select>
-          </FormField>
-        ) : null}
-        {!props.instanceId && !editing ? (
-          <FormField label="Instance" error={errors.instanceId}>
-            <Select
-              value={value.instanceId}
-              disabled={busy || saved}
-              onChange={(e) =>
-                change({ instanceId: e.target.value, endpointId: "" })
-              }
-            >
-              <option value="">Select instance</option>
-              {targets.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name} · {i.address}
-                </option>
-              ))}
-            </Select>
-          </FormField>
-        ) : null}
-        {!editing && !props.instanceId && selectedService && deployment && (
-          <FormField label="Apply to">
-            <Select
-              value={scope}
-              disabled={busy}
-              onChange={(event) => setScope(event.target.value)}
-            >
-              <option>Instance</option>
-              <option>Environment</option>
-              <option>Service</option>
-            </Select>
-          </FormField>
-        )}
         {usesHttp && (
           <FormField label="HTTP path" error={errors.path}>
             <Input
@@ -953,11 +1045,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                       disabled={!modePermitted(mode)}
                     >
                       {tlsLabels[mode]}
-                      {tlsModes.indexOf(mode) < tlsModes.indexOf(minimumTLSMode)
-                        ? " (deployment minimum)"
-                        : !modePermitted(mode)
-                          ? " (credential restriction)"
-                          : ""}
+                      {!modePermitted(mode) ? " (deployment minimum)" : ""}
                     </option>
                   ))}
                 </Select>
@@ -968,7 +1056,9 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             {actualMode !== "verify-full" && (
               <p className="health-form-description health-transport-warning">
                 <TriangleAlert size={14} aria-hidden="true" />{" "}
-                {tlsDescriptions[actualMode]}
+                {actualMode === "disable" && authenticated
+                  ? "Connection traffic and authentication data may be exposed to network interception."
+                  : tlsDescriptions[actualMode]}
               </p>
             )}
             {actualMode === "verify-full" && tlsChoices && (
@@ -1246,7 +1336,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         {provider?.fields
           .filter(
             ({ key }) =>
-              ![
+              !(directTargeting && key === "recordName") && ![
                 "path",
                 "expectedStatus",
                 "httpMethod",
@@ -1327,13 +1417,6 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             <option value="informational">Informational</option>
           </Select>
         </FormField>
-        <HealthStatusVisibility
-          checkId={props.check?.id}
-          name={value.name}
-          locked={
-            busy || currentForm !== initialForm.current || credentials.dirty
-          }
-        />
         <details className="health-form-wide">
           <summary>Advanced settings</summary>
           <div className="health-advanced-fields">

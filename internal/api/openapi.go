@@ -304,6 +304,9 @@ func buildPublicOpenAPI() schemaMap {
 	internalSchema["properties"].(schemaMap)["items"] = arraySchema(internalItem)
 	schemas["InternalServiceStatus"] = internalSchema
 	schemas["PublicStatusSettings"] = dtoSchema(reflect.TypeOf(storage.PublicStatusSettings{}))
+	statusSettingsView := dtoSchema(reflect.TypeOf(storage.PublicStatusSettings{}))
+	statusSettingsView["properties"].(schemaMap)["publicUrl"] = schemaMap{"type": "string", "format": "uri", "readOnly": true}
+	schemas["PublicStatusConfiguration"] = statusSettingsView
 	schemas["StatusVisibility"] = dtoSchema(reflect.TypeOf(storage.StatusVisibility{}))
 	schemas["StatusCatalog"] = objectSchema(schemaMap{"items": arraySchema(dtoSchema(reflect.TypeOf(storage.StatusCatalogItem{})))}, "items")
 	schemas["StatusDraft"] = objectSchema(schemaMap{"settings": schemaRef("PublicStatusSettings"), "public": schemaMap{"type": "boolean"}}, "settings", "public")
@@ -351,17 +354,21 @@ func buildPublicOpenAPI() schemaMap {
 	publicStatusOp := paths[publicStatusPath].(schemaMap)["get"].(schemaMap)
 	publicStatusOp["security"] = []any{}
 	delete(publicStatusOp, "x-capability")
-	publicStatusOp["description"] = "Available anonymously when enabled. Uses the configured history range and accepts no query parameters. Responses are not cacheable."
+	publicStatusOp["description"] = "Available anonymously when enabled. The optional range changes only the history window. Responses are not cacheable."
+	statusRangeParameter := queryParameter("range", false, schemaMap{"type": "string", "enum": []string{"1h", "6h", "24h", "7d", "30d", "90d"}})
+	publicStatusOp["parameters"] = []any{statusRangeParameter}
 	add(internalStatusPath, "get", "Read Service Status within the authenticated scope", "health.read", "InternalServiceStatus", "200", "", false, false)
 	paths[internalStatusPath].(schemaMap)["get"].(schemaMap)["parameters"] = []any{
+		statusRangeParameter,
 		queryParameter("days", false, schemaMap{"type": "integer", "enum": []int{7, 30, 90}}),
 		queryParameter("layout", false, schemaMap{"type": "string", "enum": []string{"configured", "all"}}),
 		queryParameter("environmentId", false, stringSchema()), queryParameter("categoryId", false, stringSchema()),
 		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 160}),
 	}
-	add(statusSettingsPath, "get", "Read Public Status Page settings", "admin", "PublicStatusSettings", "200", "", false, false)
-	add(statusSettingsPath, "put", "Update Public Status Page settings with revision control", "admin", "PublicStatusSettings", "200", "PublicStatusSettings", false, false)
+	add(statusSettingsPath, "get", "Read Service Status configuration", "admin", "PublicStatusConfiguration", "200", "", false, false)
+	add(statusSettingsPath, "put", "Update Service Status configuration with revision control", "admin", "PublicStatusConfiguration", "200", "PublicStatusSettings", false, false)
 	add(statusSettingsPath+"/preview", "get", "Preview the published projection as an administrator", "admin", "PublicServiceStatus", "200", "", false, false)
+	paths[statusSettingsPath+"/preview"].(schemaMap)["get"].(schemaMap)["parameters"] = []any{statusRangeParameter}
 	add(statusSettingsPath+"/checks/{id}", "get", "Read an existing check's status visibility", "admin", "StatusVisibility", "200", "", false, false)
 	add(statusSettingsPath+"/checks/{id}", "put", "Change visibility or approve public publication at the current check revision", "admin", "StatusVisibility", "200", "StatusVisibility", false, false)
 
@@ -375,7 +382,7 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
 	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
 	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
-	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "minimumTLSMode": stringSchema(), "cleartextAuthenticationProtocols": arraySchema(stringSchema()), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "minimumTLSMode": stringSchema(), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}, "directAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
 	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
 	schemas["HealthEvidence"] = dtoSchema(reflect.TypeOf(health.Evidence{}))
 	schemas["HealthEvidence"].(schemaMap)["description"] = "Evidence obtained during execution. Check outcome evaluates the requested objective. Operational health is assessed independently. Legacy results without evidence omit this object."
@@ -413,7 +420,12 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["HealthPolicyInput"] = objectSchema(policyProps, "instanceId", "name", "type", "enabled", "intervalSeconds", "timeoutSeconds", "failuresBeforeUnhealthy", "successesBeforeHealthy")
 	schemas["HealthPolicyReceipt"] = objectSchema(schemaMap{"policy": dtoSchema(reflect.TypeOf(storage.HealthPolicy{})), "healthCheck": schemaMap{"type": "object", "description": "Materialized health check in the Connect JSON representation."}}, "policy", "healthCheck")
 	add("/api/v1/health/providers", "get", "List configured health provider definitions", "health.read", "HealthProviderCatalogue", "200", "", false, false)
-	add("/api/v1/health/test/run", "post", "Test a registered target without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
+	add("/api/v1/health/test/run", "post", "Test a registered or direct target without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
+	schemas["HealthCheckCatalog"] = dtoSchema(reflect.TypeOf(storage.HealthChecksQueryResult{}))
+	add("/api/v1/health/checks", "get", "List current registered and direct health checks", "health.read", "HealthCheckCatalog", "200", "", false, false)
+	checkCatalog := paths["/api/v1/health/checks"].(schemaMap)["get"].(schemaMap)
+	checkCatalog["parameters"] = append(checkCatalog["parameters"].([]any), queryParameter("environmentId", false, key),
+		queryParameter("targetSource", false, schemaMap{"type": "string", "enum": []string{"registered", "direct"}}))
 	add("/api/v1/security/health-credentials/{id}", "get", "Read direct health credential configuration status over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)
 	add("/api/v1/security/health-credentials/{id}", "put", "Replace direct health credentials for the current destination over native HTTPS", "admin", "HealthCredentialStatus", "200", "HealthDirectCredentialInput", false, false)
 	add("/api/v1/security/health-credentials/{id}", "delete", "Remove direct health credentials over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)

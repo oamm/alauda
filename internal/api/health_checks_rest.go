@@ -17,7 +17,7 @@ func registerHealthChecksREST(mux *http.ServeMux, repo *storage.HealthRepository
 			return
 		}
 		v := r.URL.Query()
-		q := storage.HealthChecksQuery{Search: strings.TrimSpace(v.Get("search")), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), LatestStatus: v.Get("latestStatus"), Page: 1, PageSize: 25}
+		q := storage.HealthChecksQuery{Search: strings.TrimSpace(v.Get("search")), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), LatestStatus: v.Get("latestStatus"), TargetSource: v.Get("targetSource"), Page: 1, PageSize: 25}
 		if raw := v.Get("page"); raw != "" {
 			page, err := strconv.Atoi(raw)
 			if err != nil || page < 1 {

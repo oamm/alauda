@@ -7,6 +7,14 @@ option go_package = "github.com/company/service-registry/gen/go/registry/v1;regi
 import "api/registry/v1/common.proto";
 import "google/protobuf/timestamp.proto";
 
+// A direct target belongs to a registry environment without a service or instance.
+message DirectHealthTarget {
+  string environment_id = 1;
+  string address = 2;
+  int32 port = 3;
+  string path = 4;
+}
+
 message HealthCheck {
   string id = 1;
   string instance_id = 2;
@@ -21,6 +29,8 @@ message HealthCheck {
   string description = 11;
   map<string, string> tags = 12;
   map<string, string> metadata = 13;
+  DirectHealthTarget direct_target = 14;
+  string measurement_started_at = 15;
 }
 
 message HealthResult {
@@ -43,6 +53,7 @@ message HealthStateView {
   int32 consecutive_failures = 4;
   google.protobuf.Timestamp last_transition_time = 5;
   google.protobuf.Timestamp last_check_time = 6;
+  string health_check_id = 7;
 }
 
 message CreateHealthCheckRequest {
@@ -58,6 +69,7 @@ message CreateHealthCheckRequest {
   string description = 10;
   map<string, string> tags = 11;
   map<string, string> metadata = 12;
+  DirectHealthTarget direct_target = 13;
 }
 message CreateHealthCheckResponse { HealthCheck health_check = 1; }
 message GetHealthCheckRequest { string id = 1; }
@@ -66,6 +78,9 @@ message ListHealthChecksRequest {
   PaginationRequest pagination = 1;
   string instance_id = 2;
   bool include_disabled = 3;
+  string environment_id = 4;
+  // Empty includes both target kinds; supported filters are registered and direct.
+  string target_source = 5;
 }
 message ListHealthChecksResponse {
   repeated HealthCheck health_checks = 1;
@@ -81,6 +96,9 @@ message UpdateHealthCheckRequest {
   string description = 7;
   map<string, string> metadata = 8;
   bool replace_configuration = 9;
+  DirectHealthTarget direct_target = 10;
+  string instance_id = 11;
+  string endpoint_id = 12;
 }
 message UpdateHealthCheckResponse { HealthCheck health_check = 1; }
 message DeleteHealthCheckRequest { string id = 1; }
@@ -117,6 +135,7 @@ message AvailabilitySummary {
   int32 incident_count = 10;
   optional double observed_availability_percent = 11;
   optional double monitoring_coverage_percent = 12;
+  string health_check_id = 13;
 }
 
 message GetAvailabilityRequest {
@@ -124,6 +143,7 @@ message GetAvailabilityRequest {
   string service_id = 2;
   string deployment_id = 3;
   string instance_id = 4;
+  string health_check_id = 5;
 }
 
 message GetAvailabilityResponse {

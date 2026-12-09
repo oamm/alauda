@@ -390,8 +390,20 @@ func (a *publicContractAPI) deregister(w http.ResponseWriter, r *http.Request, s
 	if !a.authorizeRegistryWriter(w, r, service.Id, env.Id) {
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = a.db.Exec(r.Context(), `UPDATE service_instances SET deleted_at = ?, updated_at = ? WHERE deployment_id = (SELECT id FROM service_deployments WHERE service_id = ? AND environment_id = ? AND deleted_at IS NULL) AND name = ? AND deleted_at IS NULL`, now, now, service.GetId(), env.GetId(), instanceName)
+	var instanceID string
+	err = a.db.QueryRow(r.Context(), `SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id
+		WHERE d.service_id=? AND d.environment_id=? AND d.deleted_at IS NULL AND i.name=? AND i.deleted_at IS NULL`, service.Id, env.Id, instanceName).Scan(&instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err == nil {
+		err = storage.NewInstanceRepository(a.db).Delete(r.Context(), instanceID)
+	}
+	if errors.Is(err, storage.ErrHealthCheckDependency) {
+		publicError(w, http.StatusConflict, "health_check_dependency", "Delete or change the targets of associated Health Checks before deregistering this instance.", nil)
+		return
+	}
 	if err != nil {
 		publicError(w, http.StatusInternalServerError, "server_error", "Failed to deregister instance.", nil)
 		return

@@ -1,0 +1,31 @@
+$kind: http-request
+name: Evaluate an unsaved Network Policy
+order: 1010
+method: POST
+url: '{{baseUrl}}/api/v1/security/network-policies/evaluate'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {"host":"draft.example.test","port":443,"protocol":"secret-provider-https","environmentId":"{{environmentId}}","executionSource":"Core","candidateRule":{"name":"Offline draft fixture","action":"Deny","destinationType":"Hostname","destination":"draft.example.test","ports":"443","protocol":"secret-provider-https","environmentId":"{{environmentId}}","serviceId":"*","executionSource":"Core","enabled":true}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Draft is hypothetical and identifies the evaluated revision", () => {
+        pm.response.to.have.status(200);
+        const result = pm.response.json();
+        pm.expect(result.hypothetical).to.equal(true);
+        pm.expect(result.evaluatedAtUtc).to.be.a("string");
+        pm.expect(result.policyVersion).to.be.a("string").and.not.empty;
+        pm.expect(result.evaluationPhase).to.equal("Static");
+        pm.expect(result.networkConnectivity).to.equal("NotTested");
+      });
+      pm.test("A matching draft Deny is definitive before runtime validation", () => {
+        const result = pm.response.json();
+        pm.expect(result.staticOutcome).to.equal("ExplicitDeny");
+        pm.expect(result.draftMatched).to.equal(true);
+        pm.expect(result.pendingRuntimeValidations || []).to.be.empty;
+      });

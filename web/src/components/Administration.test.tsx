@@ -207,7 +207,7 @@ it("invalidates an evaluated decision when the destination changes", async () =>
   );
   fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
   expect((await screen.findAllByText("Not tested"))[0]).toBeVisible();
-  fireEvent.click(screen.getByText("Technical details"));
+  fireEvent.click(screen.getByRole("button", {name:"View details"}));
   expect(screen.getByText("NoMatchingAllowRule")).toBeVisible();
   fireEvent.change(screen.getByRole("textbox", { name: "Destination" }), {
     target: { value: "192.0.2.11" },
@@ -298,8 +298,9 @@ it("reviews a historical block using only connection fields and recommends the d
   );
   expect(dialog.getByLabelText("Destination")).toHaveValue(input.host);
   fireEvent.click(dialog.getByRole("button", { name: "Evaluate policy" }));
-  fireEvent.click(await dialog.findByText("Technical details"));
-  expect(await dialog.findByText("Not reached")).toBeVisible();
+  fireEvent.click(await dialog.findByRole("button", {name:"View details"}));
+  expect(dialog.getByLabelText("Policy evaluation trace")).toHaveTextContent("Not reached");
+  fireEvent.click(dialog.getByRole("button", {name:"Back to result"}));
   expect(
     dialog.queryByRole("button", { name: "Create Allow rule" }),
   ).not.toBeInTheDocument();
@@ -372,7 +373,7 @@ it("uses a non-destructive preview and independently confirms a retention reduct
   );
 });
 
-it("keeps General and public status settings on separate history-backed routes", async () => {
+it("keeps Service Status configuration out of Settings", async () => {
   window.history.replaceState({}, "", "/settings/general");
   const statusSettings = "/api/v1/settings/service-status";
   api.mockImplementation(async (path) =>
@@ -408,40 +409,16 @@ it("keeps General and public status settings on separate history-backed routes",
   ).not.toBeInTheDocument();
   expect(api.mock.calls.some(([path]) => path === statusSettings)).toBe(false);
 
-  const publication = screen.getByRole("link", { name: "Public status page" });
-  fireEvent.click(publication);
-  expect(window.location.pathname).toBe("/settings/public-status");
-  expect(publication).toHaveAttribute("aria-current", "page");
-  expect(
-    await screen.findByRole("region", { name: "Public access" }),
-  ).toBeVisible();
-  expect(
-    screen.getByRole("textbox", { name: "Public page title" }),
-  ).toHaveValue("Saved public page");
-  expect(
-    screen.queryByRole("heading", { name: "Application information" }),
-  ).not.toBeInTheDocument();
-
-  window.history.back();
-  expect(
-    await screen.findByRole("heading", { name: "Application information" }),
-  ).toBeVisible();
-  expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
-  window.history.forward();
-  expect(
-    await screen.findByRole("region", { name: "Public access" }),
-  ).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Public status page" })).toBeNull();
+  expect(screen.getByRole("link", { name: "General" })).toHaveAttribute("aria-current", "page");
 });
 
-it("evaluates a Secret Provider purpose without asking for a registered service", async () => {
+it("evaluates the Secret provider HTTPS protocol without a registered service", async () => {
   api.mockResolvedValue({decision:"Denied", reasonCode:"ExternalDeploymentDenied", policyOrigin:"Deployment",
     setting:"health.allowedNetworks", destination:{host:"us.infisical.com",port:443,protocol:"secret-provider-https"},
     message:"The deployment has not authorized outbound destination networks.", executionSource:"Core"});
   render(<PolicyEvaluator catalog={catalog} />);
-  fireEvent.change(screen.getByLabelText("Connection purpose"),{target:{value:"Secret provider"}});
+  fireEvent.change(screen.getByLabelText("Protocol"),{target:{value:"secret-provider-https"}});
   expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"us.infisical.com"}});
   fireEvent.change(screen.getByLabelText("Port"),{target:{value:"443"}});
@@ -451,7 +428,8 @@ it("evaluates a Secret Provider purpose without asking for a registered service"
   const body=JSON.parse(api.mock.calls[0][1]!.body as string);
   expect(body).toMatchObject({protocol:"secret-provider-https",serviceId:"",environmentId:"development",executionSource:"Core",port:443});
   expect(await screen.findByText("The deployment has not authorized outbound destination networks.")).toBeVisible();
-  expect(screen.getAllByText("health.allowedNetworks").length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", {name:"View details"}));
+  expect(screen.getByText("health.allowedNetworks")).toBeVisible();
 });
 
 it("keeps rule validation inline and global errors in scrolling document flow", async () => {
@@ -463,8 +441,8 @@ it("keeps rule validation inline and global errors in scrolling document flow", 
   const modal=within(dialog);
   const slot=dialog.querySelector<HTMLElement>(".alauda-dialog-feedback")!;
   expect(slot).toBeEmptyDOMElement();
-  expect(modal.getByLabelText("Protocol")).toHaveAttribute("readonly");
-  expect(modal.getByLabelText("Execution source")).toHaveAttribute("readonly");
+  expect(modal.getByLabelText("Protocol")).toHaveValue("secret-provider-https");
+  expect(modal.getByLabelText("Execution source")).toHaveValue("Core");
   fireEvent.change(modal.getByLabelText("Justification"),{target:{value:"Authorize the fixture integration"}});
   fireEvent.invalid(modal.getByLabelText("Environment"));
   expect(modal.getByLabelText("Environment").closest("label")?.querySelector("[role=alert]")).not.toBeNull();
@@ -472,9 +450,10 @@ it("keeps rule validation inline and global errors in scrolling document flow", 
   expect(modal.getByLabelText("Environment")).toHaveAttribute("aria-invalid","true");
   expect(slot.closest(".alauda-dialog-scroll")).toBeNull();
   expect(slot.nextElementSibling).toHaveClass("alauda-dialog-footer");
-  fireEvent.change(modal.getByLabelText("Policy scope"),{target:{value:"Global"}});
+  const environment = modal.getByLabelText("Environment");
+  fireEvent.change(environment,{target:{value:"*"}});
   await waitFor(()=>expect(slot).toBeEmptyDOMElement());
-  expect(modal.queryByLabelText("Environment")).not.toBeInTheDocument();
+  expect(environment).toHaveValue("*");
   fireEvent.submit(dialog.querySelector("form")!);
   expect(await modal.findByText("The policy revision changed.")).toBeVisible();
   expect(modal.getByText("The policy revision changed.").closest(".alauda-dialog-scroll")).not.toBeNull();
@@ -482,13 +461,14 @@ it("keeps rule validation inline and global errors in scrolling document flow", 
   expect(modal.getByRole("button",{name:"Create rule"})).toHaveAttribute("data-variant","primary");
 });
 
-it("preserves Redis application protocol and makes health purpose selection explicit", async () => {
+it("presents application and provider protocols in the same selector", () => {
   render(<PolicyEvaluator catalog={catalog} initial={{host:"redis.example.test",port:6379,protocol:"redis",environmentId:"development",serviceId:"postgres",executionSource:"Core"}} />);
-  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Health check"}});
+  expect(screen.queryByLabelText("Connection purpose")).toBeNull();
   expect(screen.getByLabelText("Protocol")).toHaveValue("redis");
-  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Secret provider"}});
-  fireEvent.change(screen.getByLabelText("Connection purpose"), {target:{value:"Health check"}});
-  expect(screen.getByLabelText("Protocol")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("Protocol"), {target:{value:"secret-provider-https"}});
+  expect(screen.queryByLabelText("Service")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Protocol"), {target:{value:"redis"}});
+  expect(screen.getByLabelText("Protocol")).toHaveValue("redis");
 });
 
 it("restores UTC expiration and clears it without a native date control", async () => {

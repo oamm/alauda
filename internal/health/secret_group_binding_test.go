@@ -12,7 +12,7 @@ func TestReusableGroupBindingRequiresExactAuthorizedConsumer(t *testing.T) {
 	provider := secrets.Provider{ID: "provider", Name: "Fixture", Type: "Infisical", Method: "TokenAuth", Profile: profile.ID, Endpoint: profile.Endpoint, Project: "project", Path: "/", Source: "Core", Enabled: true, Revision: 1, Timeout: 2, Mappings: []secrets.EnvironmentMapping{{Environment: "development", Remote: "dev"}, {Environment: "production", Remote: "prod"}}}
 	target := Target{Check: &v1.HealthCheck{Id: "check", Type: v1.HealthCheckType_HEALTH_CHECK_TYPE_REDIS, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}, Address: "redis.example", Port: 6379, ServiceID: "service", EnvironmentID: "development", Source: "Core"}
 	entry := secrets.Entry{Provider: provider, Reference: secrets.Reference{ID: "reference", ProviderID: provider.ID, GroupID: "group", Reusable: true, Name: "password", Alias: "password", Path: "/redis", Key: "PASSWORD", Enabled: true, Revision: 1}}
-	for _, scenario := range []string{"valid", "alias rename", "destination changed", "environment changed", "unmapped environment", "Agent", "unverified TLS", "reference location changed", "provider changed", "reference disabled", "group mismatch", "missing stamp"} {
+	for _, scenario := range []string{"valid", "alias rename", "destination changed", "environment changed", "unmapped environment", "Agent", "transport changed without reapproval", "reference location changed", "provider changed", "reference disabled", "group mismatch", "missing stamp"} {
 		t.Run(scenario, func(t *testing.T) {
 			current := target
 			current.Check = &v1.HealthCheck{Id: target.Check.Id, Type: target.Check.Type, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}
@@ -22,7 +22,7 @@ func TestReusableGroupBindingRequiresExactAuthorizedConsumer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b := secrets.Binding{CheckID: current.Check.Id, GroupID: "group", CredentialID: "reference", CredentialStamp: entry.DefinitionStamp(), Destination: dest}
+			b := secrets.Binding{CheckID: current.Check.Id, GroupID: "group", CredentialID: "reference", CredentialStamp: entry.DefinitionStamp(), Destination: dest, Configuration: CredentialFingerprint(current)}
 			switch scenario {
 			case "alias rename":
 				store.entry.Reference.Alias = "renamed"
@@ -35,7 +35,7 @@ func TestReusableGroupBindingRequiresExactAuthorizedConsumer(t *testing.T) {
 				current.EnvironmentID = "staging"
 			case "Agent":
 				current.Source = "Agent"
-			case "unverified TLS":
+			case "transport changed without reapproval":
 				current.Check.Metadata[TLSModeKey] = TLSRequired
 			case "reference location changed":
 				store.entry.Reference.Path = "/other"
@@ -48,7 +48,9 @@ func TestReusableGroupBindingRequiresExactAuthorizedConsumer(t *testing.T) {
 			case "missing stamp":
 				b.CredentialStamp = ""
 			}
-			b.Configuration = CredentialFingerprint(current)
+			if scenario != "transport changed without reapproval" {
+				b.Configuration = CredentialFingerprint(current)
+			}
 			err = runtime.ValidateMapping(context.Background(), current, b)
 			if scenario == "valid" || scenario == "alias rename" {
 				if err != nil {

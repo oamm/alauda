@@ -8,6 +8,7 @@ import (
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/testutil"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -444,6 +445,56 @@ func resultAt(success bool, at time.Time) *registryv1.HealthResult {
 
 func createTestHealthCheck(t testing.TB, ctx context.Context, db *Database) *registryv1.HealthCheck {
 	t.Helper()
+	instance := createTestHealthInstance(t, ctx, db)
+	check, err := NewHealthRepository(db).CreateHealthCheck(ctx, &registryv1.CreateHealthCheckRequest{
+		InstanceId: instance.Id, Name: "ready", Type: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTP,
+		Enabled: true, IntervalSeconds: 10, TimeoutSeconds: 3, FailuresBeforeUnhealthy: 2, SuccessesBeforeHealthy: 2,
+	})
+	if err != nil {
+		t.Fatalf("create health check: %v", err)
+	}
+	return check
+}
+
+func seedLegacyHealthCheck(t testing.TB, ctx context.Context, db *Database) *registryv1.HealthCheck {
+	t.Helper()
+	instance := createTestHealthInstance(t, ctx, db)
+	check := &registryv1.HealthCheck{
+		Id: uuid.NewString(), InstanceId: instance.Id, Name: "ready",
+		Type: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTP, Enabled: true,
+		IntervalSeconds: 10, TimeoutSeconds: 3, FailuresBeforeUnhealthy: 2, SuccessesBeforeHealthy: 2,
+	}
+	writeLegacyHealthCheck(t, ctx, db, check)
+	return check
+}
+
+func writeLegacyHealthCheck(t testing.TB, ctx context.Context, db *Database, check *registryv1.HealthCheck) {
+	t.Helper()
+	now := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := db.Exec(ctx, `INSERT INTO health_checks
+		(id,instance_id,name,type,enabled,interval_seconds,timeout_seconds,failures_before_unhealthy,successes_before_healthy,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, check.Id, check.InstanceId, check.Name, check.Type.String(), check.Enabled,
+		check.IntervalSeconds, check.TimeoutSeconds, check.FailuresBeforeUnhealthy, check.SuccessesBeforeHealthy, now, now); err != nil {
+		t.Fatalf("seed pre-migration check: %v", err)
+	}
+}
+
+func legacyHealthTarget(t testing.TB, ctx context.Context, db *Database, id string) HealthCheckTarget {
+	t.Helper()
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	target, err := readHealthMigrationTarget(ctx, tx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return target
+}
+
+func createTestHealthInstance(t testing.TB, ctx context.Context, db *Database) *registryv1.ServiceInstance {
+	t.Helper()
 
 	env, err := NewEnvironmentRepository(db).Create(ctx, &registryv1.CreateEnvironmentRequest{
 		Key:  "test",
@@ -477,18 +528,5 @@ func createTestHealthCheck(t testing.TB, ctx context.Context, db *Database) *reg
 	if err != nil {
 		t.Fatalf("create instance: %v", err)
 	}
-	check, err := NewHealthRepository(db).CreateHealthCheck(ctx, &registryv1.CreateHealthCheckRequest{
-		InstanceId:              instance.GetId(),
-		Name:                    "ready",
-		Type:                    registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTP,
-		Enabled:                 true,
-		IntervalSeconds:         10,
-		TimeoutSeconds:          3,
-		FailuresBeforeUnhealthy: 2,
-		SuccessesBeforeHealthy:  2,
-	})
-	if err != nil {
-		t.Fatalf("create health check: %v", err)
-	}
-	return check
+	return instance
 }

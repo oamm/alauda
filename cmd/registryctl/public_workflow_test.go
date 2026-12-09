@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/company/service-registry/internal/api"
 	"github.com/company/service-registry/internal/auth"
 	appconfig "github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
 	"gopkg.in/yaml.v3"
 )
@@ -58,7 +60,8 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	api.RegisterRoutesWithConfig(mux, db, &appconfig.Config{Auth: appconfig.AuthConfig{Enabled: true}})
+	api.RegisterRoutesWithConfig(mux, db, &appconfig.Config{Auth: appconfig.AuthConfig{Enabled: true},
+		Health: appconfig.HealthConfig{AllowedNetworks: []string{"127.0.0.1/32"}}})
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	t.Setenv("ALAUDA_TOKEN", key.Secret)
@@ -125,6 +128,19 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 		t.Fatalf("table omitted canonical health status: %s", serviceTable)
 	}
 	require("services", "instances", "Authentication.Grpc", "--output", "table", "--page-size", "1")
+	status := require("health", "status", "--range", "1h", "--output", "json")
+	if !strings.Contains(status, `"range":"1h"`) || !strings.Contains(status, `"overall":"Unknown"`) {
+		t.Fatal("CLI did not return the requested Service Status snapshot")
+	}
+	if config := require("health", "status", "configuration", "--output", "json"); !strings.Contains(config, `"enabled":false`) {
+		t.Fatal("CLI did not return the saved publication switch")
+	}
+	if preview := require("health", "status", "preview", "--range", "6h", "--output", "json"); !strings.Contains(preview, `"range":"6h"`) {
+		t.Fatal("CLI did not retrieve authenticated preview while public access was disabled")
+	}
+	if _, err = run("health", "status", "preview", "--token", "invalid"); exitCode(err) != 3 {
+		t.Fatalf("preview authentication=%v", err)
+	}
 	if _, err = run("services", "endpoints", "Authentication.Grpc", "--instance", "missing"); exitCode(err) != 5 {
 		t.Fatalf("not found=%v", err)
 	}
@@ -134,6 +150,73 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 	if _, err = run("services", "resolve", "Authentication.Grpc", "--token", "invalid", "--output", "value"); exitCode(err) != 3 {
 		t.Fatalf("auth=%v", err)
 	}
+	var calls atomic.Int32
+	monitored := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/ready" {
+			t.Errorf("unexpected monitoring path: %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer monitored.Close()
+	port := strings.TrimPrefix(monitored.URL, "http://127.0.0.1:")
+	env, err := storage.NewEnvironmentRepository(db).GetByKey(ctx, "stg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(action, service string) {
+		t.Helper()
+		data, err := json.Marshal(health.NetworkRule{Name: action + " fixture " + service, Action: action, DestinationType: "IP",
+			Destination: "127.0.0.1", Ports: port, Protocol: "http", EnvironmentID: env.Id, ServiceID: service, Source: "Core", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/security/network-policies", strings.NewReader(string(data)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key.Secret)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("fixture network rule: %d %s", response.Code, response.Body.String())
+		}
+	}
+	created := require("health", "checks", "create", "--target-source", "direct", "--name", "standalone-ready",
+		"--address", "127.0.0.1", "--port", port, "--path", "/ready", "--set", "expectedStatus=204", "--output", "json")
+	var check struct {
+		HealthCheck struct {
+			ID string `json:"id"`
+		} `json:"healthCheck"`
+	}
+	if err := json.Unmarshal([]byte(created), &check); err != nil || check.HealthCheck.ID == "" {
+		t.Fatalf("missing direct check identity: %v", err)
+	}
+	id := check.HealthCheck.ID
+	if list := require("health", "checks", "list", "--target-source", "direct", "--output", "json"); !strings.Contains(list, id) {
+		t.Fatal("direct check not listed")
+	}
+	service, err := storage.NewServiceRepository(db).GetByName(ctx, "Authentication.Grpc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule("Allow", service.Id)
+	require("health", "checks", "run", "--check-id", id, "--output", "json")
+	if calls.Load() != 0 {
+		t.Fatal("standalone check inherited a service-specific Allow")
+	}
+	rule("Allow", health.All)
+	result := require("health", "checks", "run", "--check-id", id, "--output", "json")
+	if calls.Load() != 1 || !strings.Contains(result, `"success":true`) {
+		t.Fatalf("authorized standalone probe did not reach fixture: %s", result)
+	}
+	rule("Deny", health.All)
+	require("health", "checks", "run", "--check-id", id, "--output", "json")
+	if calls.Load() != 1 {
+		t.Fatal("explicit Deny did not block the standalone probe")
+	}
+	if results := require("health", "results", "list", "--check-id", id, "--output", "json"); !strings.Contains(results, "policy_denied") {
+		t.Fatal("blocked result not retained")
+	}
+	require("health", "checks", "delete", "--check-id", id)
 	require("services", "deregister", "--name", "Authentication.Grpc", "--instance", "lynx-authentication.lynx", "--yes")
 	require("services", "deregister", "--name", "Authentication.Grpc", "--instance", "lynx-authentication.lynx", "--yes")
 	if _, err = run("services", "resolve", "Authentication.Grpc", "--output", "value"); exitCode(err) != 7 {

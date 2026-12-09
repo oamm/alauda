@@ -1,0 +1,22 @@
+$kind: http-request
+name: Preview Service Status with sub-hourly history
+order: 1035
+method: GET
+url: '{{baseUrl}}/api/v1/settings/service-status/preview?range=1h'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The authenticated preview returns the requested range", () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
+        const snapshot = pm.response.json();
+        pm.expect(snapshot.range).to.equal("1h");
+        for (const component of snapshot.items) {
+          pm.expect(component.days).to.have.lengthOf(12);
+          pm.expect(component).to.not.have.any.keys("checkId", "serviceId", "environmentId", "endpoint", "diagnostics");
+          for (const interval of component.days) {
+            pm.expect(Date.parse(interval.startUtc)).to.be.at.most(Date.parse(interval.endUtc));
+          }
+        }
+      });

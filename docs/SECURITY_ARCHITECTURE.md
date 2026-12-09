@@ -35,7 +35,7 @@ Public registration serializes changes within the deployment. Material changes t
 | --- | --- |
 | Core health scheduler, test and recovery | `health.Executor` checks protected destinations, declared operator limits, applicable explicit Deny and Allow rules, then denies unmatched service sockets. Every hostname answer must pass before pinned dialing. The actual peer and configured TLS identity are verified. See [legacy compatibility](NETWORK_AUTHORIZATION.md). |
 | Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
-| Health protocol adapters | Core reuses the revisioned Network admission and pinned transport for fixed operations. Credentialed PostgreSQL, Redis and HTTPS checks share one adapter path after credential resolution. Direct envelopes require full verification. External references require a current approved binding and full verification, with the existing development-only exception for precisely granted PostgreSQL or Redis reference revisions. |
+| Health protocol adapters | Core reuses revisioned Network admission and peer pinning for fixed operations. Credentialed PostgreSQL, Redis, HTTP, and HTTPS checks share the authenticated executor. The selected transport must meet the deployment TLS floor. Direct envelopes and current Secret Provider approvals remain bound to their exact configured use. |
 | Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core admits the protected group adapter only with native TLS and working credential custody; legacy resolution remains gated. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
 | Notifications | HTTPS POST to an exact URL with a deployment-pinned IP, TLS identity validation, no redirects or ambient proxy. Four concurrent connections per pin and at most five attempts per channel delivery. Unbound webhooks and legacy SMTP return an error. |
 | Storage, observability and SDK | The deployment provisions DB access separately. Core's telemetry package currently installs a tracer without an OTLP exporter. SDK calls go to its configured registry origin. SDK bearer tokens require HTTPS except local loopback. |
@@ -119,7 +119,7 @@ PostgreSQL with TLS retain their application protocols. Legacy transport-only
 adapters map to TCP; TCP is not equivalent to other application protocols.
 
 Rule attribute predicates now feed both enforcement and near-match diagnostics.
-Saved-check diagnostics and runtime also share `transportDenial` for known deployment TLS floors and exact cleartext exceptions. The repeated Core, provider and authenticated-operation all-address loops now
+Saved-check diagnostics and runtime share `transportDenial` for the deployment TLS floor. The repeated Core, provider and authenticated-operation all-address loops now
 call `evaluateAddresses`, against one atomic snapshot per admission. DNS lookup,
 capacity admission, credential guards and TLS are deliberately outside that pure
 function. Invalid/empty evidence is denied. Every new operation re-reads the

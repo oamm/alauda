@@ -7,7 +7,7 @@ The executable is `alauda`; `registryctl` remains a compatibility name. Stable r
 ```text
 alauda environments list | create
 alauda services create | list | register | deregister | instances | endpoints | resolve
-alauda health checks list | create | configure | test | run | credential | references
+alauda health checks list | create | get | configure | test | run | availability | delete | credential | references
 alauda health results list
 ```
 
@@ -80,6 +80,21 @@ revisions. Use `references bind CHECK_ID --credential-id ID --credential-revisio
 with `--username-id ID --username-revision REV` where required. The check's
 operation determines how each reference is used. `references remove CHECK_ID`
 detaches the binding. Change the check's source explicitly to select None.
+
+## Service Status
+
+Use the authenticated status projection for current health and historical evidence.
+An administrator can also inspect publication settings and the saved public preview,
+including while anonymous access is disabled.
+
+```sh
+alauda health status --range 6h --output json
+alauda health status configuration --output json
+alauda health status preview --range 24h --output json
+```
+
+These operations read existing evidence. See [Service Status](SERVICE_STATUS.md)
+for the supported ranges, evidence metrics and publication rules.
 
 ## Files and precedence
 
@@ -163,14 +178,22 @@ alauda security network-policies list --output json
 alauda security network-policies evaluate --file connection.json --output json
 ```
 
-The evaluation file is either the existing connection request or
-`{"healthCheckId":"<saved check ID>"}`. Do not combine the selector with connection
-overrides or credentials. Core derives saved execution settings; no DNS, socket,
-secret read or health execution occurs. The input is bounded to 16 KiB. A completed
+The evaluation file accepts an explicit connection request or
+`{"healthCheckId":"<saved check ID>"}`. Core derives the settings for a saved
+check. Submit that selector on its own. Neither form performs DNS, opens sockets,
+reads secrets, or executes checks. The input is bounded to 16 KiB. A completed
 diagnostic returns exit zero even when its structured decision is Denied; normal
 HTTP authentication/authorization/error exit codes still apply. Configuration,
 revision, candidate mismatches, blocking setting, phase and recommended resolution
 are server output. Runtime updates retain the existing API/UI CAS and audit flow.
+
+To evaluate an unsaved rule, include `candidateRule` with the create-rule fields
+alongside a concrete connection within its scope. For a proposed replacement,
+also include `replaceRuleId` and the rule's current `version` inside the candidate.
+Use the same `evaluate --file` command. Drafts require the corresponding create
+or update permission in addition to evaluation permission. Core evaluates the
+draft against the current policy revision without publishing it. Reports mark
+the result as hypothetical and identify the evaluated revision.
 
 ## Runtime network policy administration
 
@@ -203,3 +226,17 @@ Use `alauda health checks run` for an existing authorized saved check; static
 policy matching does not establish TCP, TLS or authentication success.
 
 The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.
+### Standalone Health Checks
+
+Use the existing `health checks` commands with a direct target. The following examples assume an authenticated client and a site-approved monitoring destination.
+
+```powershell
+alauda health checks create --target-source direct --environment staging --name dependency-readiness --type https --address status.example.test --port 443 --path /ready
+alauda health checks list --environment staging --target-source direct --output json
+alauda health checks get --check-id CHECK_ID --output json
+alauda health checks run --check-id CHECK_ID --output json
+alauda health results list --check-id CHECK_ID --output json
+alauda health checks availability --check-id CHECK_ID --output json
+```
+
+Use `health checks configure CHECK_ID --instance-id INSTANCE_ID --endpoint-id ENDPOINT_ID` to associate an existing check with the Registry. To select a direct target, pass `--environment`, `--address` and the applicable `--port` and `--path` to `configure`. A target change preserves retained history and requires credentials to be bound again. Use `health checks delete --check-id CHECK_ID` to remove the configuration explicitly.

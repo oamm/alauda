@@ -1,7 +1,7 @@
 .status-composition-settings {
   width: 100%;
   display: grid;
-  gap: 24px;
+  gap: 16px;
   min-width: 0;
 }
 .status-settings-heading {
@@ -18,18 +18,18 @@
 .status-settings-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
+  gap: 16px;
   border: 0;
   padding: 0;
   min-width: 0;
 }
 .composition-card {
-  padding: 20px;
+  padding: 14px;
   box-shadow: none !important;
   min-width: 0;
   display: grid;
   align-content: start;
-  gap: 16px;
+  gap: 10px;
   border-radius: 8px;
 }
 .composition-card h2,
@@ -53,17 +53,24 @@
 .status-url input {
   min-width: 0;
 }
-.published-environments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 24px;
+.status-settings-grid .composition-card > .alauda-button { justify-self: start; }
+.status-settings-grid textarea { height: 54px; min-height: 54px; }
+.status-config-table { min-width: 0; overflow-x: auto; }
+.status-config-table table { width: 100%; font-size: 13px; border-collapse: collapse; }
+.status-config-table :is(td,th) { padding: 7px 9px; border-top: 1px solid var(--border); text-align: start; }
+.status-config-table td small { display: block; margin-top: 3px; }
+.status-config-table thead th { color: var(--text-secondary); font-size: 12px; }
+.status-config-table tbody th { font-weight: 600; }
+.status-config-table input { min-width: 110px; }
+.status-component-filters { display: grid; gap: 8px; grid-template-columns: minmax(160px,2fr) repeat(2,minmax(100px,1fr)); }
+.status-visibility,.status-publication-summary { border: 1px solid var(--border); background: var(--surface); }
+.status-publication-summary dl { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 0; font-size: 13px; }
+.status-publication-summary dd { margin: 3px 0 0; font-weight: 650; font-size: 16px; }
+.status-publication-summary p { display: flex; gap: 6px; align-items: center; }
+@media(max-width: 620px) {
+  .status-component-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .status-component-filters > :first-child { grid-column: 1 / -1; }
 }
-.published-environments > div {
-  display: grid;
-  gap: 12px;
-  min-width: 200px;
-}
-.published-environments label,
 .composition-check {
   display: flex;
   align-items: center;
@@ -73,7 +80,7 @@
 .composition-designer {
   display: grid;
   grid-template-columns: minmax(0, 35fr) minmax(0, 65fr);
-  gap: 24px;
+  gap: 14px;
   margin-top: 16px;
 }
 .catalog-component {

@@ -29,7 +29,7 @@ import (
 )
 
 func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
-	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth", "RuntimeGroupTokenAuth", "RuntimeGroupTokenAuthACL"} {
+	for _, source := range []string{"deployment", "UniversalAuth", "TokenAuth", "RuntimeUniversalAuth", "RuntimeTokenAuth", "RuntimeGroupTokenAuth", "RuntimeGroupTokenAuthACL", "RuntimeGroupTokenAuthStandalone"} {
 		t.Run(source, func(t *testing.T) { testPersistedRedisCredentialBindingExecution(t, source) })
 	}
 }
@@ -37,6 +37,8 @@ func TestPersistedRedisCredentialBindingExecution(t *testing.T) {
 func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	t.Helper()
 	acl := strings.HasSuffix(source, "ACL")
+	standalone := strings.HasSuffix(source, "Standalone")
+	source = strings.TrimSuffix(source, "Standalone")
 	source = strings.TrimSuffix(source, "ACL")
 	applicationManaged := source != "deployment"
 	groupMode := strings.Contains(source, "Group")
@@ -216,6 +218,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 			}
 		}
 	}
+	if standalone {
+		req("POST", networkAPI, health.NetworkRule{Name: "Standalone Redis fixture", Action: "Allow", DestinationType: "IP",
+			Destination: "127.0.0.1", Protocol: "redis", Ports: strconv.Itoa(port), EnvironmentID: f.environmentID,
+			ServiceID: health.All, Source: "Core", Enabled: true}, 201, nil)
+	}
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"redis","address":"127.0.0.1"},"endpoints":[{"name":"redis","kind":"redis","port":%d}]}`, port)))
 	provider := secrets.Provider{Name: "Production", Profile: p.ID, Endpoint: inf.URL, Project: "project", ProviderEnvironment: "prod", Path: "/redis", Environment: f.environmentID, Source: "Core", Enabled: true, Timeout: 3}
 	if applicationManaged {
@@ -304,10 +311,20 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
 	}
 	checks := registerRoute + "/redis/health-checks"
-	req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}}, 201, nil)
 	var id string
-	if err = f.db.QueryRow(context.Background(), "SELECT id FROM health_checks WHERE instance_id=?", reg.Instance.ID).Scan(&id); err != nil {
-		t.Fatal(err)
+	direct := &directTargetInput{EnvironmentID: f.environmentID, Address: "127.0.0.1", Port: int32(port)}
+	if standalone {
+		var created struct{ HealthCheck struct{ ID string } }
+		req("POST", "/registry.v1.HealthService/CreateHealthCheck", map[string]any{
+			"name": "standalone", "type": "HEALTH_CHECK_TYPE_REDIS", "directTarget": direct, "enabled": true,
+			"intervalSeconds": 30, "timeoutSeconds": 3, "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"},
+		}, 200, &created)
+		id = created.HealthCheck.ID
+	} else {
+		req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}}, 201, nil)
+		if err = f.db.QueryRow(context.Background(), "SELECT id FROM health_checks WHERE instance_id=?", reg.Instance.ID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var state struct {
 		Configuration string            `json:"configurationRevision"`
@@ -316,6 +333,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	req("GET", bindingsPath+"/"+id, nil, 200, &state)
 	choicesInput := map[string]any{"type": "redis", "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
+	if standalone {
+		delete(choicesInput, "instanceId")
+		delete(choicesInput, "endpointId")
+		choicesInput["directTarget"] = direct
+	}
 	if groupMode {
 		for _, protocol := range []string{"redis", "https", "http", "postgres"} {
 			for _, mode := range []string{"verify-full", "require"} {
@@ -388,13 +410,32 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	if groupMode {
 		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
+		if standalone {
+			preview.InstanceID, preview.EndpointID, preview.DirectTarget = "", "", direct
+		}
 		req("POST", "/api/v1/health/test/run", preview, 200, &result)
 		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 			t.Fatal("draft authentication did not complete PING/PONG", result.Evidence)
 		}
 		expectedReads *= 2
 	}
-	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
+	run := func() {
+		t.Helper()
+		if standalone {
+			var execution struct {
+				Result struct{ Metadata map[string]string }
+			}
+			req("POST", "/registry.v1.HealthService/RunHealthCheck", map[string]string{"id": id}, 200, &execution)
+			evidence := health.EvidenceFromMetadata(execution.Result.Metadata)
+			if evidence == nil {
+				t.Fatal("missing standalone execution evidence")
+			}
+			result.Evidence = *evidence
+		} else {
+			req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
+		}
+	}
+	run()
 	if result.Evidence.Outcome != "Passed" || result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 		t.Fatalf("evidence: %+v", result.Evidence)
 	}
@@ -405,7 +446,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	} else {
 		req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
 	}
-	req("POST", checks+"/probe/run?environment=stg", nil, 200, &result)
+	run()
 	if result.Evidence.Operational != "Unknown" || gets.Load() != expectedReads {
 		t.Fatal("revoked reference resolved")
 	}

@@ -85,7 +85,7 @@ func newSecurityCommand() *cobra.Command {
 		policies.AddCommand(command)
 	}
 	var file string
-	evaluate := &cobra.Command{Use: "evaluate", Short: "Evaluate a connection or saved health check offline on Core", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	evaluate := &cobra.Command{Use: "evaluate", Short: "Evaluate a connection, saved check or draft rule offline on Core", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		data, err := readSecurityRequest(file)
 		if err != nil {
 			return err
@@ -97,7 +97,7 @@ func newSecurityCommand() *cobra.Command {
 		printAny(out)
 		return nil
 	}}
-	evaluate.Flags().StringVar(&file, "file", "", "JSON connection context or healthCheckId request (no credentials)")
+	evaluate.Flags().StringVar(&file, "file", "", "JSON connection context, optional candidateRule and replaceRuleId, or healthCheckId (no credentials)")
 	policies.AddCommand(evaluate)
 	security.AddCommand(policies)
 	return security

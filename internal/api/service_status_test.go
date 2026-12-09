@@ -106,7 +106,7 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	}
 	for key := range page.Items[0] {
 		switch key {
-		case "name", "description", "category", "status", "days", "coveredDays", "checkSuccessRate":
+		case "name", "description", "category", "status", "days", "coveredDays", "checkSuccessRate", "conclusiveRate", "conclusiveResults", "recordedResults", "lastCompletedCheckUtc":
 		default:
 			t.Fatalf("public response leaked %s", key)
 		}
@@ -122,6 +122,9 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 		t.Fatal("incorrect internal projection")
 	}
 	code(f.request("GET", internalStatusPath+"?days=3650", ""), 400)
+	code(anonym("GET", publicStatusPath+"?range=1h"), 200)
+	code(anonym("GET", publicStatusPath+"?range=1h&range=90d"), 400)
+	code(anonym("GET", publicStatusPath+"?range=1h&environmentId="+f.environmentID), 400)
 	repo := auth.NewRepository(f.db)
 	other, err := storage.NewEnvironmentRepository(f.db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "other", Name: "Other scope"})
 	if err != nil {
@@ -183,7 +186,7 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	code(anonym("GET", publicStatusPath), 404)
 }
 
-func TestServiceStatusOverallUsesOnlyCriticalVisibleEvidence(t *testing.T) {
+func TestServiceStatusOverallUsesEveryVisibleComponent(t *testing.T) {
 	row := func(status string, affects bool) storage.InternalStatusItem {
 		return storage.InternalStatusItem{StatusItem: storage.StatusItem{Status: status, AffectsOverall: affects}}
 	}
@@ -193,9 +196,9 @@ func TestServiceStatusOverallUsesOnlyCriticalVisibleEvidence(t *testing.T) {
 		want    string
 	}{
 		{nil, false, storage.StatusUnknown},
-		{[]storage.InternalStatusItem{row(storage.StatusOperational, false)}, false, storage.StatusUnknown},
+		{[]storage.InternalStatusItem{row(storage.StatusOperational, false)}, false, storage.StatusOperational},
 		{[]storage.InternalStatusItem{row(storage.StatusOperational, true), row(storage.StatusUnknown, true)}, false, storage.StatusUnknown},
-		{[]storage.InternalStatusItem{row(storage.StatusOperational, true), row(storage.StatusUnavailable, false)}, false, storage.StatusOperational},
+		{[]storage.InternalStatusItem{row(storage.StatusOperational, true), row(storage.StatusUnavailable, false)}, false, storage.StatusUnavailable},
 		{[]storage.InternalStatusItem{row(storage.StatusOperational, true)}, true, storage.StatusUnknown},
 		{[]storage.InternalStatusItem{row(storage.StatusUnknown, true), row(storage.StatusDegraded, true)}, false, storage.StatusDegraded},
 		{[]storage.InternalStatusItem{row(storage.StatusDegraded, true), row(storage.StatusUnavailable, true)}, false, storage.StatusUnavailable},

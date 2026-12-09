@@ -3,234 +3,193 @@
   background: var(--surface);
   color: var(--text);
 }
+.public-service-status[data-preview] {
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
 .public-status-frame {
-  width: min(100%, 1120px);
+  width: min(100%, 1080px);
   margin-inline: auto;
   padding-inline: clamp(16px, 3vw, 32px);
 }
-.public-status-header {
-  border-bottom: 1px solid var(--border);
-}
+.public-status-header { border-bottom: 1px solid var(--border); }
 .public-status-header .public-status-frame {
-  min-height: 62px;
+  min-height: 58px;
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.public-status-header button {
-  margin-inline-start: auto;
-}
-.public-service-status main {
-  padding-block: 32px 20px;
+.public-status-header button { margin-inline-start: auto; }
+.public-status-body { padding-block: 26px 12px; }
+.service-status-snapshot {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .public-service-status footer {
   color: var(--text-secondary);
-  padding-block: 16px 24px;
+  padding-block: 12px 20px;
   font-size: 12px;
 }
-.service-status-content,
-.internal-service-status {
+.service-status-workspace { display: grid; gap: 12px; min-width: 0; }
+.service-status-workspace > header h1, .service-status-content h1 {
+  margin: 0;
+  font-size: clamp(22px, 3vw, 29px);
+  font-weight: 650;
+}
+.service-status-workspace > header p, .service-status-content header p {
+  color: var(--text-secondary);
+  margin: 3px 0 0;
+}
+.service-status-workspace [role="tablist"] { margin-bottom: 14px; }
+.service-status-content, .internal-service-status {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 .internal-service-status:fullscreen {
   background: var(--surface);
   color: var(--text);
-  padding: 24px;
+  padding: clamp(16px, 4vw, 48px);
   overflow-y: auto;
   align-content: start;
 }
-.service-status-content :is(h1, h2, h3, p) {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.service-status-content h1 {
-  font-size: clamp(24px, 3vw, 32px);
-  font-weight: 650;
-}
-.service-status-content header p,
-.service-status-item-heading p {
-  color: var(--text-secondary);
-  margin-top: 4px;
-}
-
+.internal-service-status:fullscreen > * { width: min(100%, 1200px); margin-inline: auto; }
+.service-status-content :is(h2, h3, p) { margin: 0; overflow-wrap: anywhere; }
 .service-status-banner {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-inline-start: 4px solid var(--semantic-indicator);
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid var(--semantic-border);
   border-radius: var(--radius-control);
+  color: var(--semantic-foreground);
   background: var(--semantic-background);
 }
-.service-status-banner svg {
-  color: var(--semantic-indicator);
-  flex: 0 0 auto;
-}
+.service-status-banner svg { flex: none; }
 .service-status-summary {
-  display: flex;
-  gap: 12px 24px;
-  flex-wrap: wrap;
-  margin: 0;
-}
-.service-status-summary div {
   display: grid;
-  gap: 2px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
 }
+.service-status-summary div { display: grid; gap: 2px; padding: 8px 11px; }
+.service-status-summary div + div { border-inline-start: 1px solid var(--border); }
 .service-status-summary dt,
 .service-status-updated,
 .service-status-history-footer,
-.service-status-bucket {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.service-status-summary dd {
-  font-weight: 650;
-  margin: 0;
-}
-.service-status-toolbar {
-  display: flex;
-  gap: 12px;
-  align-items: end;
-  flex-wrap: wrap;
-}
-.service-status-toolbar > :first-child {
-  flex: 1 1 14rem;
-}
-.service-status-toolbar > :not(:first-child, button) {
-  min-width: 8rem;
-  flex: 0 1 10rem;
-}
+.service-status-timeline-labels { color: var(--text-secondary); font-size: 12px; }
+.service-status-summary dd { font-size: 17px; font-weight: 650; margin: 0; }
+.service-status-summary div:nth-child(2) dd { color: var(--success-text); }
+.service-status-summary div:nth-child(3) dd { color: var(--warning-text); }
+.service-status-summary div:nth-child(4) dd { color: var(--danger-text); }
+.service-status-summary div:nth-child(5) dd { color: var(--neutral-text); }
+.service-status-toolbar { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.service-status-toolbar > :first-child { flex: 1 1 13rem; }
+.service-status-toolbar > :not(:first-child, button) { flex: 0 1 12rem; min-width: 8rem; }
 .service-status-group {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--surface);
 }
 .service-status-group > h2 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   font-size: 14px;
-  padding: 10px 16px;
+  padding: 10px 14px;
   background: var(--surface-muted);
 }
-.service-status-item {
-  padding: 14px 16px;
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-}
+.service-status-group > h2 small { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
+.service-status-item { padding: 12px 14px; display: grid; min-width: 0; gap: 7px; }
 .service-status-item + .service-status-item,
-.service-status-group > h2 + .service-status-item {
-  border-top: 1px solid var(--border);
-}
-.service-status-item h3 {
-  font-size: 15px;
-  font-weight: 650;
-}
+.service-status-group > h2 + .service-status-item { border-top: 1px solid var(--border); }
+.service-status-item h3 { font-size: 15px; font-weight: 650; }
+.service-status-item-heading p { color: var(--text-secondary); font-size: 12px; }
 .service-status-item-heading,
 .service-status-history-footer,
-.service-status-bucket,
+.service-status-timeline-labels,
 .service-status-actions,
 .service-status-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: 5px 12px;
   align-items: center;
 }
-.service-status-item-heading,
-.service-status-history-footer {
-  justify-content: space-between;
+.service-status-item-heading, .service-status-history-footer, .service-status-timeline-labels { justify-content: space-between; }
+.service-status-component-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
-.service-status-item-heading > :first-child {
-  min-width: 0;
-}
-.service-status-history {
-  display: grid;
-  gap: clamp(1px, 0.2vw, 3px);
-  min-width: 0;
-}
+.service-status-component-link:hover { text-decoration: underline; color: var(--accent); }
+.service-status-history { display: grid; gap: clamp(1px, 0.2vw, 3px); min-width: 0; }
 .service-status-history > button {
   min-width: 0;
   width: 100%;
-  height: 29px;
+  height: 23px;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 2px;
-  background: var(--semantic-indicator);
+  background: var(--neutral-indicator);
+  cursor: pointer;
 }
-.service-status-history > button[data-status="Unknown"] {
-  background: var(--chart-missing);
+.service-status-history > button[data-status="Operational"] { background: color-mix(in srgb, var(--success-indicator) 84%, var(--surface)); }
+.service-status-history > button[data-status="Degraded"] { background: color-mix(in srgb, var(--warning-indicator) 78%, var(--surface)); }
+.service-status-history > button[data-status="Unavailable"] { background: color-mix(in srgb, var(--danger-indicator) 84%, var(--surface)); }
+.service-status-history > button[data-status="No data"] {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--neutral-indicator) 32%, var(--surface)) 0 2px, var(--surface-muted) 2px 5px);
+  border: 1px solid var(--border);
 }
-.service-status-history > button:hover,
-.service-status-history > button[aria-pressed="true"] {
-  background: var(--semantic-indicator);
-  box-shadow: inset 0 0 0 1px var(--text);
+.service-status-history > button:is(:hover, [aria-expanded="true"]) { box-shadow: inset 0 0 0 1px var(--text); }
+.service-status-history > button:focus-visible { position: relative; outline-offset: 1px; z-index: 1; }
+.service-status-no-data { display: inline-flex; gap: 5px; align-items: center; color: var(--text-secondary); font-size: 13px; }
+.service-status-interval {
+  z-index: 60;
+  width: min(310px, calc(100vw - 24px));
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-dialog);
+  font-size: 12px;
 }
-.service-status-history > button:focus-visible {
-  position: relative;
-  outline-offset: 1px;
-  z-index: 1;
-}
+.service-status-interval :is(dl,p,dd) { margin: 0; }
+.service-status-interval dl > div { display: flex; justify-content: space-between; gap: 12px; padding-block: 2px; }
+.service-status-history-footer { border-top: 1px solid var(--border); padding-top: 7px; }
+.service-status-history-footer strong { color: var(--text); }
 .service-status-empty {
   border: 1px dashed var(--border);
+  border-radius: var(--radius-control);
   padding: 24px 16px;
   display: grid;
   justify-items: center;
   text-align: center;
   gap: 6px;
 }
-.status-publication-section {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-.status-publication-section :is(h3, p) {
-  margin: 0;
-}
-.status-publication-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 12px;
-  min-width: 0;
-  border: 0;
-  margin: 0;
-  padding: 0;
-}
-.status-publication-preview {
-  display: grid;
-  gap: 4px;
-  border-block: 1px solid var(--border);
-  padding-block: 8px;
-  overflow-wrap: anywhere;
-}
+.service-status-touch-history { display: none; }
 @media (max-width: 620px) {
-  .status-publication-fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .service-status-item {
-    padding-inline: 10px;
-  }
-  .service-status-history > button {
-    height: 32px;
-  }
-}
-
-.service-status-touch-history {
-  display: none;
+  .service-status-summary { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .service-status-summary div:nth-child(n+4) { border-top: 1px solid var(--border); }
+  .service-status-summary div:nth-child(4) { border-inline-start: 0; }
+  .service-status-item { padding-inline: 10px; }
+  .service-status-toolbar > :first-child { flex-basis: 100%; }
+  .service-status-toolbar > :not(:first-child, button) { flex: 1 1 7rem; }
 }
 @media (pointer: coarse), (max-width: 620px) {
-  .service-status-touch-history {
-    display: block;
-    color: var(--text-secondary);
-    font-size: 12px;
-  }
-  .service-status-touch-history > summary {
-    padding-block: 6px;
-    cursor: pointer;
-  }
+  .service-status-touch-history { display: block; width: min(100%,220px); }
 }
-
-.public-status-frame{width:min(100%,1100px);padding-inline:24px}
-.public-service-status .service-status-history>button{height:26px;min-height:26px}
-@media(max-width:600px){.public-status-frame{padding-inline:16px}}

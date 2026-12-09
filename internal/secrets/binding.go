@@ -14,13 +14,14 @@ type Binding struct {
 	Updated         string      `json:"checkUpdatedAt"`
 	Revision        string      `json:"revision"`
 }
-type RegisteredTarget struct {
+type ExecutionTarget struct {
 	Check, Instance, Endpoint, Service, Environment, Host, Path, Stamp string
 	Port                                                               int32
+	Protocol                                                           int32
 	Draft                                                              bool
 }
 type Store interface {
-	ValidateCredentialTarget(context.Context, RegisteredTarget) error
+	ValidateCredentialTarget(context.Context, ExecutionTarget) error
 	SecretBinding(context.Context, string) (Binding, error)
 	SecretEntry(context.Context, string) (Entry, error)
 	SecretEvent(context.Context, Event) error

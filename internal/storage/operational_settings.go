@@ -155,6 +155,14 @@ func (s *OperationalSettings) View() OperationalView {
 	return s.view()
 }
 
+func (s *OperationalSettings) HealthScheduleInterval() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value, _ := s.resolve(s.stored, config.CheckIntervalProperty)
+	seconds, _ := strconv.ParseFloat(value, 64)
+	return time.Duration(seconds * float64(time.Second))
+}
+
 func (s *OperationalSettings) Save(ctx context.Context, actor AdminActor, next OperationalChange) (OperationalView, error) {
 	if next.Revision < 0 || next.Overrides == nil {
 		return OperationalView{}, ErrAdminInvalid

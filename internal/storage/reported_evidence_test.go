@@ -67,7 +67,7 @@ func TestDependencyEvidenceMigrationKeepsLegacyReports(t *testing.T) {
 	if err = runMigrationsBefore(ctx, db, "033_dependency_evidence.sql"); err != nil {
 		t.Fatal(err)
 	}
-	check := createTestHealthCheck(t, ctx, db)
+	check := seedLegacyHealthCheck(t, ctx, db)
 	observed := time.Now().UTC()
 	if _, err = db.Exec(ctx, `INSERT INTO application_keys(id,name,secret_hash,scopes,created_at,created_by)
  VALUES('legacy-reporter','reporter','fixture-secret-hash','["health.report"]',?,'test')`, observed.Format(time.RFC3339Nano)); err != nil {

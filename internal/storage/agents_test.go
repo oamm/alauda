@@ -17,12 +17,17 @@ import (
 )
 
 func TestAgentLeaseSQLite(t *testing.T) {
-	d := newTestDatabase(t)
-	defer d.Close()
-	agentLeaseContract(t, d)
+	for _, name := range []string{"registered", "direct"} {
+		t.Run(name, func(t *testing.T) {
+			db := newTestDatabase(t)
+			defer db.Close()
+			agentLeaseContract(t, db, name == "direct")
+		})
+	}
 }
 func TestAgentLeasePostgres(t *testing.T) {
-	agentLeaseContract(t, postgresContractDB(t, context.Background()))
+	t.Run("registered", func(t *testing.T) { agentLeaseContract(t, postgresContractDB(t, t.Context()), false) })
+	t.Run("direct", func(t *testing.T) { agentLeaseContract(t, postgresContractDB(t, t.Context()), true) })
 }
 
 func TestAgentDisplayNameUpgrade(t *testing.T) {
@@ -70,17 +75,33 @@ func TestAgentDisplayNameUpgrade(t *testing.T) {
 	}
 }
 
-func agentLeaseContract(t *testing.T, d *Database) {
+func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 	ctx := context.Background()
 	owner := AdminActor{Name: "fixture"}
-	check := createTestHealthCheck(t, ctx, d)
-	if _, err := d.Exec(ctx, "UPDATE service_instances SET address=?,port=? WHERE id=?", "10.19.0.19", 443, check.InstanceId); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"operation":"check-certificate"}`, check.Id); err != nil {
-		t.Fatal(err)
-	}
 	repo := NewHealthRepository(d)
+	var check *v1.HealthCheck
+	if direct {
+		env, err := NewEnvironmentRepository(d).Create(ctx, &v1.CreateEnvironmentRequest{Key: "test", Name: "Test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check, err = repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{
+			DirectTarget: &v1.DirectHealthTarget{EnvironmentId: env.Id, Address: "10.19.0.19", Port: 443},
+			Name:         "direct TLS", Enabled: true, Type: health.ParseProviderType("tls"), TimeoutSeconds: 5, IntervalSeconds: 60,
+			Metadata: map[string]string{"operation": "check-certificate"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		check = createTestHealthCheck(t, ctx, d)
+		if _, err := d.Exec(ctx, "UPDATE service_instances SET address=?,port=? WHERE id=?", "10.19.0.19", 443, check.InstanceId); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"operation":"check-certificate"}`, check.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tgt, e := repo.GetHealthCheckTarget(ctx, check.Id)
 	if e != nil {
 		t.Fatal(e)

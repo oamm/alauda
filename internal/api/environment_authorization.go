@@ -114,6 +114,11 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 					values[key] = v
 				}
 			}
+			if direct, ok := fields["directTarget"].(map[string]any); ok {
+				if environmentID, ok := direct["environmentId"].(string); ok {
+					values["directEnvironmentId"] = environmentID
+				}
+			}
 		}
 		// Global mutations cannot be restricted to one environment safely.
 		if strings.Contains(path, "CatalogService/") && !(strings.HasPrefix(operation, "Get") || strings.HasPrefix(operation, "List")) || strings.Contains(path, "EnvironmentService/Create") || (path == "/api/v1/services" || path == "/api/v1/environments") && r.Method != http.MethodGet {
@@ -147,12 +152,12 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			keys  []string
 			query string
 		}{
-			{[]string{"environmentId", "environment_id"}, "SELECT id FROM environments WHERE id=? AND deleted_at IS NULL"},
+			{[]string{"environmentId", "environment_id", "directEnvironmentId"}, "SELECT id FROM environments WHERE id=? AND deleted_at IS NULL"},
 			{[]string{"environment", "environmentKey", "environment_key"}, "SELECT id FROM environments WHERE key=? AND deleted_at IS NULL"},
 			{[]string{"deploymentId", "deployment_id"}, "SELECT environment_id FROM service_deployments WHERE id=?"},
 			{[]string{"instanceId", "instance_id"}, joins + "WHERE i.id=?"},
 			{[]string{"endpointId", "endpoint_id"}, joins + "JOIN endpoints e ON e.instance_id=i.id WHERE e.id=?"},
-			{[]string{"healthCheckId", "health_check_id", "checkId"}, joins + "JOIN health_checks h ON h.instance_id=i.id WHERE h.id=?"},
+			{[]string{"healthCheckId", "health_check_id", "checkId"}, "SELECT environment_id FROM health_check_scope WHERE check_id=?"},
 		}
 		if strings.HasPrefix(path, "/api/v1/environments/") {
 			parts := resourcePathParts(path, "/api/v1/environments/")
@@ -179,12 +184,18 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			case strings.Contains(path, "EndpointService/"):
 				query = joins + "JOIN endpoints e ON e.instance_id=i.id WHERE e.id=?"
 			case strings.Contains(path, "HealthService/"):
-				query = joins + "JOIN health_checks h ON h.instance_id=i.id WHERE h.id=?"
+				query = "SELECT environment_id FROM health_check_scope WHERE check_id=?"
 			case strings.Contains(path, "IncidentService/"):
-				// History belongs to its original environment; recovery also
-				// acts on the current registered target and requires both scopes.
-				if operation == "VerifyIncidentRecovery" && !check(joins+"JOIN incidents incident ON incident.instance_id=i.id WHERE incident.id=?", id) {
-					return
+				// Verification acts on the originating check. Historical incidents
+				// and the current check must both be in the caller's scope.
+				if operation == "VerifyIncidentRecovery" {
+					if !check("SELECT environment_id FROM incidents WHERE id=?", id) || !check(`SELECT COALESCE(scope.environment_id,d.environment_id,incident.environment_id)
+						FROM incidents incident LEFT JOIN health_check_scope scope ON scope.check_id =
+						COALESCE(incident.health_check_id,json_extract(incident.metadata,'$.health_check_id'))
+						LEFT JOIN service_instances i ON i.id=incident.instance_id
+						LEFT JOIN service_deployments d ON d.id=i.deployment_id WHERE incident.id=?`, id) {
+						return
+					}
 				}
 				query = "SELECT environment_id FROM incidents WHERE id=?"
 			case strings.Contains(path, "CatalogService/"):
@@ -214,7 +225,7 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 		}
 		safeCatalog := path == "/api/v1/services" || path == "/api/v1/environments" || strings.Contains(path, "EnvironmentService/List") || strings.Contains(path, "CatalogService/List")
 		publicResource := strings.HasPrefix(path, "/api/v1/services/") || strings.HasPrefix(path, "/api/v1/discovery/")
-		healthProjection := path == internalStatusPath || path == "/api/v1/health/checks" || path == "/api/v1/health/results" || path == "/api/v1/health/status" || path == "/api/v1/health/providers"
+		healthProjection := path == internalStatusPath || path == "/api/v1/health/checks" || path == "/api/v1/health/results" || path == "/api/v1/health/status" || path == "/api/v1/health/providers" || path == "/registry.v1.HealthService/ListHealthChecks"
 		categoryRead := r.Method == http.MethodGet && (path == "/api/v1/service-categories" || strings.HasPrefix(path, "/api/v1/service-categories/"))
 		if !checked && !safeCatalog && !publicResource && !healthProjection && !categoryRead && path != "/openapi.json" && path != "/swagger" {
 			deny()

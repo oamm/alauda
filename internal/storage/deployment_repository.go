@@ -136,13 +136,27 @@ func (r *DeploymentRepository) Update(ctx context.Context, req *registryv1.Updat
 }
 
 func (r *DeploymentRepository) Delete(ctx context.Context, id string) error {
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
+	if err = guardHealthAssociation(ctx, tx, "deployment_id", id); err != nil {
+		return err
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := r.db.Exec(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		UPDATE service_deployments
 		SET deleted_at = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL
 	`, now, now, id)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanDeployment(row scanner) (*registryv1.ServiceDeployment, error) {

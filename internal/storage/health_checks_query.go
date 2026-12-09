@@ -18,6 +18,7 @@ type HealthChecksQuery struct {
 	EndpointID            string
 	Enabled               *bool
 	LatestStatus          string
+	TargetSource          string
 	Page                  int
 	PageSize              int
 	AllowedEnvironmentIDs []string
@@ -53,6 +54,8 @@ type HealthCheckRecord struct {
 	LatestError             string           `json:"latestError"`
 	LatestEvidence          *health.Evidence `json:"latestEvidence,omitempty"`
 	LatestReasonCode        string           `json:"latestReasonCode,omitempty"`
+	TargetSource            string           `json:"targetSource"`
+	ExecutionSource         string           `json:"executionSource"`
 }
 
 type HealthChecksQueryResult struct {
@@ -92,7 +95,8 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 		if err := rows.Scan(&item.ID, &item.Name, &enabled, &item.Type, &item.IntervalSeconds, &item.TimeoutSeconds,
 			&item.FailuresBeforeUnhealthy, &item.SuccessesBeforeHealthy, &item.Description, &item.Path, &item.ExpectedStatus,
 			&item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.Address,
-			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode, &rawMetadata); err != nil {
+			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode, &rawMetadata,
+			&item.TargetSource, &item.ExecutionSource); err != nil {
 			return HealthChecksQueryResult{}, err
 		}
 		var metadata map[string]string
@@ -129,40 +133,49 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 const healthResultStatusSQL = `CASE WHEN hr.error_type='policy_denied' THEN 'unknown' ELSE COALESCE(NULLIF(LOWER(json_extract(hr.metadata, '$.status')), ''), CASE WHEN hr.success = 1 THEN 'healthy' WHEN hr.success = 0 THEN 'unhealthy' ELSE 'unknown' END) END`
 
 func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
+	const status = `CASE WHEN hr.id IS NULL THEN 'unknown' WHEN scope.direct THEN
+		CASE WHEN NOT hc.enabled OR NOT scope.target_enabled OR CAST(strftime('%s',hr.timestamp) AS BIGINT) +
+			3*hc.interval_seconds + hc.timeout_seconds +
+			COALESCE(CAST(NULLIF(json_extract(hc.metadata, '$.jitterSeconds'),'') AS INTEGER),0) <
+			CAST(strftime('%s','now') AS BIGINT)
+			THEN 'unknown' ELSE COALESCE(LOWER(evaluation.status),` + healthResultStatusSQL + `) END ELSE ` + healthResultStatusSQL + ` END`
+	const effectivePort = `COALESCE(CAST(NULLIF(json_extract(hc.metadata, '$.portOverride'),'') AS INTEGER),scope.port)`
 	query := `SELECT hc.id, hc.name, hc.enabled, hc.type, hc.interval_seconds, hc.timeout_seconds,
 		hc.failures_before_unhealthy, hc.successes_before_healthy, COALESCE(hc.description, ''),
-		COALESCE(json_extract(hc.metadata, '$.path'), ''), COALESCE(json_extract(hc.metadata, '$.expectedStatus'), ''),
-		s.id, COALESCE(NULLIF(s.display_name, ''), s.name), e.id, e.name, i.id, i.name, i.address,
-		COALESCE(ep.id, ''), COALESCE(ep.name, 'Instance address'), COALESCE(CAST(ep.kind AS TEXT), ''), COALESCE(ep.port, i.port, 0),
-		` + healthResultStatusSQL + `, hr.timestamp, hr.latency_ms, hr.status_code,
-		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), ''),hr.metadata
+		COALESCE(NULLIF(json_extract(hc.metadata, '$.path'), ''),scope.path), COALESCE(json_extract(hc.metadata, '$.expectedStatus'), ''),
+		scope.service_id,scope.service_name,scope.environment_id,scope.environment_name,scope.instance_id,scope.instance_name,scope.address,
+		scope.endpoint_id,scope.endpoint_name,scope.endpoint_kind,` + effectivePort + `,
+		` + status + `, hr.timestamp, hr.latency_ms, hr.status_code,
+		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), ''),hr.metadata,
+		CASE WHEN scope.direct THEN 'direct' ELSE 'registered' END,
+		CASE WHEN EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id) THEN 'Agent' ELSE 'Core' END
 		FROM health_checks hc
-		JOIN service_instances i ON i.id = hc.instance_id AND i.deleted_at IS NULL
-		JOIN service_deployments d ON d.id = i.deployment_id AND d.deleted_at IS NULL
-		JOIN services s ON s.id = d.service_id AND s.deleted_at IS NULL
-		JOIN environments e ON e.id = d.environment_id AND e.deleted_at IS NULL
-		LEFT JOIN endpoints ep ON ep.id = hc.endpoint_id AND ep.deleted_at IS NULL
+		JOIN health_check_scope scope ON scope.check_id=hc.id
+		LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
-			WHERE latest.health_check_id = hc.id AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
+			WHERE latest.health_check_id=hc.id AND COALESCE(latest.instance_id,'')=scope.instance_id
+			  AND (hc.measurement_started_at IS NULL OR julianday(latest.timestamp)>=julianday(hc.measurement_started_at))
+			  AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),scope.environment_id)=scope.environment_id
+			ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 		WHERE hc.deleted_at IS NULL`
 	args := make([]any, 0, 8)
 	if q.Search != "" {
 		term := "%" + strings.ToLower(q.Search) + "%"
-		query += ` AND (LOWER(hc.name) LIKE ? OR LOWER(s.name) LIKE ? OR LOWER(s.display_name) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(i.name) LIKE ? OR LOWER(i.address) LIKE ? OR LOWER(ep.name) LIKE ? OR CAST(COALESCE(ep.port, i.port, 0) AS TEXT) LIKE ?)`
-		for range 8 {
+		query += ` AND (LOWER(hc.name) LIKE ? OR LOWER(scope.service_name) LIKE ? OR LOWER(scope.environment_name) LIKE ? OR LOWER(scope.instance_name) LIKE ? OR LOWER(scope.address) LIKE ? OR LOWER(scope.endpoint_name) LIKE ? OR CAST(` + effectivePort + ` AS TEXT) LIKE ?)`
+		for range 7 {
 			args = append(args, term)
 		}
 	}
 	if q.ServiceID != "" {
-		query += " AND s.id = ?"
+		query += " AND scope.service_id = ?"
 		args = append(args, q.ServiceID)
 	}
 	if q.EnvironmentID != "" {
-		query += " AND e.id = ?"
+		query += " AND scope.environment_id = ?"
 		args = append(args, q.EnvironmentID)
 	}
 	if q.InstanceID != "" {
-		query += " AND i.id = ?"
+		query += " AND scope.instance_id = ?"
 		args = append(args, q.InstanceID)
 	}
 	if q.EndpointID != "" {
@@ -173,11 +186,20 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		query += " AND hc.enabled = ?"
 		args = append(args, *q.Enabled)
 	}
+	switch q.TargetSource {
+	case "direct":
+		query += " AND scope.direct"
+	case "registered":
+		query += " AND NOT scope.direct"
+	case "":
+	default:
+		return "", nil, fmt.Errorf("invalid target source")
+	}
 	if q.LatestStatus != "" {
 		if q.LatestStatus != "healthy" && q.LatestStatus != "unhealthy" && q.LatestStatus != "unknown" && q.LatestStatus != "degraded" {
 			return "", nil, fmt.Errorf("invalid latest status")
 		}
-		query += " AND " + healthResultStatusSQL + " = ?"
+		query += " AND " + status + " = ?"
 		args = append(args, q.LatestStatus)
 	}
 	if len(q.AllowedEnvironmentIDs) > 0 {
@@ -186,7 +208,7 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 			placeholders[i] = "?"
 			args = append(args, q.AllowedEnvironmentIDs[i])
 		}
-		query += " AND e.id IN (" + strings.Join(placeholders, ",") + ")"
+		query += " AND scope.environment_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	return query, args, nil
 }

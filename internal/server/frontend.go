@@ -1,14 +1,16 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 )
 
-func frontendHandler(webFS fs.FS) http.Handler {
+func frontendHandler(webFS fs.FS, publicStatusEnabled func(context.Context) (bool, error)) http.Handler {
 	files := http.FileServer(http.FS(webFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
@@ -22,6 +24,20 @@ func frontendHandler(webFS fs.FS) http.Handler {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
+		}
+		if path.Clean(r.URL.Path) == "/status" {
+			w.Header().Set("Cache-Control", "no-store")
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			enabled, err := publicStatusEnabled(ctx)
+			cancel()
+			if err != nil {
+				http.Error(w, "Service status is temporarily unavailable.", http.StatusServiceUnavailable)
+				return
+			}
+			if !enabled {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if name == "" {
@@ -44,8 +60,8 @@ func isFrontendRoute(urlPath string) bool {
 	if path.Ext(urlPath) != "" {
 		return false
 	}
-	switch urlPath {
-	case "/status", "/status/", "/service-status", "/service-status/", "/agents", "/agents/":
+	switch strings.TrimSuffix(urlPath, "/") {
+	case "/status", "/service-status", "/service-status/overview", "/service-status/configuration", "/service-status/public-preview", "/agents":
 		return true
 	}
 	root := strings.Split(strings.Trim(urlPath, "/"), "/")[0]

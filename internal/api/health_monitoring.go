@@ -12,6 +12,7 @@ import (
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 )
 
 type credentialMapping struct {
@@ -21,12 +22,27 @@ type credentialMapping struct {
 	UsernameRevision   string `json:"usernameRevision,omitempty"`
 }
 
+type directTargetInput struct {
+	EnvironmentID string `json:"environmentId"`
+	Address       string `json:"address"`
+	Port          int32  `json:"port,omitempty"`
+	Path          string `json:"path,omitempty"`
+}
+
+func (d *directTargetInput) target() *v1.DirectHealthTarget {
+	if d == nil {
+		return nil
+	}
+	return &v1.DirectHealthTarget{EnvironmentId: d.EnvironmentID, Address: d.Address, Port: d.Port, Path: d.Path}
+}
+
 type healthPreviewInput struct {
 	CredentialMapping *credentialMapping     `json:"credentialMapping,omitempty"`
 	DirectCredentials *directCredentialInput `json:"directCredentials,omitempty"`
 	CheckID           string                 `json:"checkId,omitempty"`
 	InstanceID        string                 `json:"instanceId"`
 	EndpointID        string                 `json:"endpointId,omitempty"`
+	DirectTarget      *directTargetInput     `json:"directTarget,omitempty"`
 	Type              string                 `json:"type"`
 	TimeoutSeconds    int32                  `json:"timeoutSeconds"`
 	IntervalSeconds   int32                  `json:"intervalSeconds,omitempty"`
@@ -51,7 +67,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				}
 			}
 		}
-		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "minimumTLSMode": executor.MinimumTLSMode(), "cleartextAuthenticationProtocols": executor.CleartextAuthenticationProtocols(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute, "directAuthenticationAvailable": executor.SupportsDirectCredentials() && r.TLS != nil && directCredentialAuthority(r)})
+		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "minimumTLSMode": executor.MinimumTLSMode(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute, "directAuthenticationAvailable": executor.SupportsDirectCredentials() && r.TLS != nil && directCredentialAuthority(r)})
 	})
 	mux.HandleFunc("/api/v1/health/test/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -72,8 +88,10 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			return
 		}
 		fields := map[string][]string{}
-		if input.InstanceID == "" {
-			fields["instanceId"] = []string{"Select a registered instance."}
+		if input.InstanceID == "" && input.DirectTarget == nil {
+			fields["instanceId"] = []string{"Select a registered instance or provide a direct target."}
+		} else if input.InstanceID != "" && input.DirectTarget != nil {
+			fields["target"] = []string{"Select one registered or direct target."}
 		}
 		if input.TimeoutSeconds < 1 || input.TimeoutSeconds > 300 {
 			fields["timeoutSeconds"] = []string{"Use 1 to 300 seconds."}
@@ -100,25 +118,33 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			publicError(w, 400, "validation_failed", err.Error(), fields)
 			return
 		}
-		target, serviceID, err := repo.PreviewHealthTarget(r.Context(), input.InstanceID, input.EndpointID)
+		check := &v1.HealthCheck{InstanceId: input.InstanceID, EndpointId: input.EndpointID, DirectTarget: input.DirectTarget.target(),
+			Type: typ, Metadata: input.Metadata, TimeoutSeconds: input.TimeoutSeconds, IntervalSeconds: input.IntervalSeconds}
+		target, err := repo.ResolveHealthTarget(r.Context(), check, true)
 		if err != nil {
+			if errors.Is(err, storage.ErrAdminInvalid) {
+				publicError(w, 400, "validation_failed", err.Error(), nil)
+				return
+			}
 			if errors.Is(err, sql.ErrNoRows) {
 				field := "instanceId"
 				if input.EndpointID != "" {
 					field = "endpointId"
 				}
-				publicError(w, 404, "target_not_found", "The registered target is unavailable.", map[string][]string{field: {"Choose a registered target available in this scope."}})
+				if input.DirectTarget != nil {
+					field = "environmentId"
+				}
+				publicError(w, 404, "target_not_found", "The monitoring target is unavailable.", map[string][]string{field: {"Choose a target available in this scope."}})
 				return
 			}
-			publicLookupError(w, err, "target_not_found", "The registered target is unavailable.")
+			publicLookupError(w, err, "target_not_found", "The monitoring target is unavailable.")
 			return
 		}
-		target.Check.Type, target.Check.Metadata, target.Check.TimeoutSeconds = typ, input.Metadata, input.TimeoutSeconds
-		target.Check.IntervalSeconds = input.IntervalSeconds
 		if input.CheckID != "" {
 			saved, err := repo.CredentialConfigurationTarget(r.Context(), input.CheckID)
-			if err != nil || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID {
-				publicError(w, 400, "invalid_check", "Select the registered check in this scope.", nil)
+			if err != nil || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID ||
+				!proto.Equal(saved.Check.DirectTarget, check.DirectTarget) {
+				publicError(w, 400, "invalid_check", "Saved credentials are only available for the saved target. Test changed targets with draft credentials.", nil)
 				return
 			}
 			if required, err := db.CheckRequiresAgentReassignment(r.Context(), input.CheckID); adminError(w, err) {
@@ -133,7 +159,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			}
 			target.Check.Id = input.CheckID
 		}
-		t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: serviceID, EnvironmentID: target.EnvironmentID, Source: input.ExecutionSource}
+		t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: input.ExecutionSource}
 		if input.DirectCredentials != nil {
 			t.DraftDirect = &health.DirectCredentials{Username: []byte(input.DirectCredentials.Username), Secret: []byte(input.DirectCredentials.Secret)}
 			defer clear(t.DraftDirect.Username)

@@ -35,6 +35,8 @@ func newHealthConfigureCommand() *cobra.Command {
 	var options []string
 	var enabled bool
 	var interval, timeout int32
+	var environment, address, path, instanceID, endpointID string
+	var port int32
 	c := &cobra.Command{Use: "configure CHECK_ID", Short: "Update check settings or enable and disable a check", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := newContext()
@@ -48,6 +50,20 @@ func newHealthConfigureCommand() *cobra.Command {
 			req := &v1.UpdateHealthCheckRequest{Id: check.Id, Enabled: check.Enabled, IntervalSeconds: check.IntervalSeconds,
 				TimeoutSeconds: check.TimeoutSeconds, FailuresBeforeUnhealthy: check.FailuresBeforeUnhealthy,
 				SuccessesBeforeHealthy: check.SuccessesBeforeHealthy, Description: check.Description}
+			if environment != "" || address != "" || port != 0 || path != "" {
+				if environment == "" || address == "" || instanceID != "" || endpointID != "" {
+					return errors.New("a direct target requires --environment and --address, without registered target flags")
+				}
+				req.DirectTarget, err = cliDirectHealthTarget(environment, address, port, path)
+				if err != nil {
+					return err
+				}
+			} else if instanceID != "" || endpointID != "" {
+				if instanceID == "" {
+					return errors.New("--instance-id is required with --endpoint-id")
+				}
+				req.InstanceId, req.EndpointId = instanceID, endpointID
+			}
 			if cmd.Flags().Changed("enabled") {
 				req.Enabled = enabled
 			}
@@ -83,6 +99,12 @@ func newHealthConfigureCommand() *cobra.Command {
 	c.Flags().BoolVar(&enabled, "enabled", false, "Enable or disable the check")
 	c.Flags().Int32Var(&interval, "interval-seconds", 0, "Check interval")
 	c.Flags().Int32Var(&timeout, "timeout-seconds", 0, "Execution timeout")
+	c.Flags().StringVar(&environment, "environment", "", "Environment key for a direct target")
+	c.Flags().StringVar(&address, "address", "", "Hostname, IP address or DNS query name for a direct target")
+	c.Flags().Int32Var(&port, "port", 0, "Direct target port (omit for DNS)")
+	c.Flags().StringVar(&path, "path", "", "Direct target HTTP path")
+	c.Flags().StringVar(&instanceID, "instance-id", "", "Associate the check with this registered instance")
+	c.Flags().StringVar(&endpointID, "endpoint-id", "", "Registered endpoint ID")
 	return c
 }
 

@@ -28,7 +28,7 @@ export const healthTypes = [
 export const allHealthTypes = [...healthTypes, "UDP", "HEARTBEAT"];
 const healthCheckFields = object({
   name: string().trim().min(1, "Check name is required."),
-  instanceId: string().min(1, "Select an instance."),
+  instanceId: string(),
   endpointId: string(),
   type: string().refine(
     (value) => healthTypes.includes(value.replace("HEALTH_CHECK_TYPE_", "")),

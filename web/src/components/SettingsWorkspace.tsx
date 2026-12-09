@@ -42,7 +42,6 @@ import {
 } from "./AdministrationUI";
 import { DetailDrawer } from "./NetworkSecurity";
 import { SecretProviders } from "./SecretProviders";
-import { PublicStatusSettings } from "./StatusPublication";
 import "./settings-workspace.css";
 
 type Policy = {
@@ -1228,7 +1227,6 @@ export function SettingsWorkspace() {
   return (
     <AdministrationLayout area="settings" description={tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." : tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments."  : undefined}>
       {tab === "general" && <GeneralSettings />}
-      {tab === "public-status" && <PublicStatusSettings />}
       {tab === "agent-identity" && <AgentIdentitySettings />}
       {tab === "tls" && <ServerTLSSettings />}
       {tab === "secret-providers" && <SecretProviders key="providers" />}

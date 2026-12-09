@@ -137,7 +137,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 		registerServerTLS(apiMux, manager, cfg.Server.TLSOrigins, auditRepo, cookieName)
 		registerHTTPAPI(apiMux, db, manager, access, cfg.Server)
 	}
-	registerServiceStatus(mux, apiMux, db)
+	registerServiceStatus(mux, apiMux, db, cfg, operational, manager)
 	registerEnvironmentLifecycle(apiMux, db, cfg)
 
 	apiMux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {

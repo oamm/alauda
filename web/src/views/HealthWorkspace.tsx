@@ -10,7 +10,7 @@ import type {
   Environment,
   Endpoint,
 } from "../api";
-import { listHealthResults, queryHealthChecks } from "../api";
+import { getHealthCheck, listHealthResults, queryHealthChecks } from "../api";
 import { healthOverviewRows } from "../lib/health-overview";
 import { formatTimestamp, pluralize } from "../utils/format";
 import { HealthCheckDialog } from "../components/HealthCheckForm";
@@ -88,6 +88,10 @@ function typeName(value: string) {
   return value.replace("HEALTH_CHECK_TYPE_", "");
 }
 function targetLabel(item: HealthCheckRecord) {
+  if (item.targetSource === "direct") {
+    const host = item.port && item.address.includes(":") ? `[${item.address}]` : item.address;
+    return `${host}${item.port ? `:${item.port}` : ""}${item.path || ""}`;
+  }
   return `${item.service} · ${item.environment} · ${item.instance} · ${item.endpoint} :${item.port}`;
 }
 
@@ -107,6 +111,7 @@ export function HealthWorkspace(props: Props) {
   const [pageSize, setPageSize] = useState(25);
   const [resultFilter, setResultFilter] = useState("");
   const [enabledFilter, setEnabledFilter] = useState("");
+  const [targetSource, setTargetSource] = useState("");
   const [catalog, setCatalog] = useState<{
     items: HealthCheckRecord[];
     total: number;
@@ -115,34 +120,48 @@ export function HealthWorkspace(props: Props) {
   }>({ items: [], total: 0, page: 1, pageSize: 25 });
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
+  const [standaloneCount, setStandaloneCount] = useState(0);
   const [selected, setSelected] = useState<HealthCheckRecord>();
   const [running, setRunning] = useState("");
   const [runError, setRunError] = useState("");
-  const scopedService =
-    new URLSearchParams(window.location.search).get("serviceId") || "";
+  const scopedFilters = new URLSearchParams(window.location.search);
+  const scopedService = scopedFilters.get("serviceId") || "";
+  const scopedInstance = scopedFilters.get("instanceId") || "";
+  const scopedEndpoint = scopedFilters.get("endpointId") || "";
   useEffect(() => {
     setService(scopedService);
     setEnvironment("");
     setPage(1);
   }, [scopedService, props.selectedEnvironmentId]);
   useEffect(() => {
-    if (tab !== "checks") return;
+    if (tab === "overview" && (targetSource === "registered" || service)) return;
     const controller = new AbortController();
     const params = new URLSearchParams();
     if (search.trim()) params.set("search", search.trim());
     if (service) params.set("serviceId", service);
+    if (tab === "checks" && scopedInstance) params.set("instanceId", scopedInstance);
+    if (tab === "checks" && scopedEndpoint) params.set("endpointId", scopedEndpoint);
     const environmentId = props.selectedEnvironmentId || environment;
     if (environmentId) params.set("environmentId", environmentId);
     if (enabledFilter) params.set("enabled", enabledFilter);
     if (resultFilter) params.set("latestStatus", resultFilter);
-    params.set("page", String(page));
-    params.set("pageSize", String(pageSize));
+    if (tab === "overview") {
+      params.set("targetSource", "direct");
+      if (props.healthStatusFilter === "disabled") params.set("enabled", "false");
+      else if (props.healthStatusFilter !== "all") params.set("latestStatus", props.healthStatusFilter);
+    } else if (targetSource) {
+      params.set("targetSource", targetSource);
+    }
+    params.set("page", String(tab === "overview" ? 1 : page));
+    params.set("pageSize", String(tab === "overview" ? 25 : pageSize));
     setCatalogLoading(true);
     setCatalogError("");
     queryHealthChecks(params, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
           setCatalog({ ...value, items: value.items ?? [] });
+          if (tab === "overview") setStandaloneCount(value.total);
+        }
       })
       .catch((error) => {
         if (!controller.signal.aborted)
@@ -164,8 +183,13 @@ export function HealthWorkspace(props: Props) {
     props.selectedEnvironmentId,
     enabledFilter,
     resultFilter,
+    targetSource,
     page,
     pageSize,
+    scopedInstance,
+    scopedEndpoint,
+    props.healthChecks,
+    props.healthStatusFilter,
   ]);
   const allRows = healthOverviewRows(props);
   const scope = allRows.filter(
@@ -189,6 +213,8 @@ export function HealthWorkspace(props: Props) {
       props.healthStatusFilter === "all" ||
       row.status === props.healthStatusFilter,
   );
+  const showDirectOverview = targetSource !== "registered" && !service;
+  const directOverview = showDirectOverview ? catalog.items.filter((item) => item.targetSource === "direct") : [];
   const overviewPageCount = Math.max(1, Math.ceil(targets.length / 25));
   const visibleOverview = targets.slice((page - 1) * 25, page * 25);
   const configure = (instanceId?: string) => {
@@ -209,11 +235,13 @@ export function HealthWorkspace(props: Props) {
       setRunning("");
     }
   }
-  function openEdit(item: HealthCheckRecord) {
-    const check = props.healthChecks.find((value) => value.id === item.id);
-    if (check) {
+  async function openEdit(item: HealthCheckRecord) {
+    try {
+      const check = props.healthChecks.find((value) => value.id === item.id) ?? await getHealthCheck(item.id);
       setSelected(undefined);
       setEditor(check);
+    } catch (error) {
+      setRunError(error instanceof Error ? error.message : "Health check is unavailable.");
     }
   }
   function openChecks() {
@@ -339,12 +367,24 @@ export function HealthWorkspace(props: Props) {
                   label="Checks"
                   value={scope.reduce(
                     (total, row) => total + row.checks.length,
-                    0,
+                    showDirectOverview ? standaloneCount : 0,
                   )}
                 />
+                <Stat label="Standalone checks" value={showDirectOverview ? standaloneCount : 0} />
               </StatGroup>
             </div>
             <FilterBar compact>
+              <FormField label="Target source">
+                <Select value={targetSource} onChange={(event) => {
+                  setTargetSource(event.target.value);
+                  if (event.target.value === "direct") setService("");
+                  setPage(1);
+                }}>
+                  <option value="">All checks</option>
+                  <option value="registered">Registered</option>
+                  <option value="direct">Standalone</option>
+                </Select>
+              </FormField>
               <FormField label="Status">
                 <Select
                   value={props.healthStatusFilter}
@@ -369,18 +409,18 @@ export function HealthWorkspace(props: Props) {
                   ))}
                 </Select>
               </FormField>
-              <FormField label="Service">
+              {targetSource !== "direct" && <FormField label="Service">
                 <ServiceIdentityPicker services={props.services} value={service}
                   onChange={(id) => {
                     setService(id);
                     setPage(1);
                   }}
                 />
-              </FormField>
+              </FormField>}
               <FormField label="Search">
                 <SearchInput
                   value={search}
-                  placeholder="Search instances"
+                  placeholder="Search checks and targets"
                   onChange={(e) => {
                     setSearch(e.target.value);
                     setPage(1);
@@ -388,7 +428,7 @@ export function HealthWorkspace(props: Props) {
                 />
               </FormField>
             </FilterBar>
-            {props.loading ? (
+            {targetSource === "direct" ? null : props.loading ? (
               <Skeleton className="m-3 h-20" />
             ) : !visibleOverview.length ? (
               <EmptyState
@@ -494,13 +534,44 @@ export function HealthWorkspace(props: Props) {
                 </div>
               </>
             )}
-            {targets.length > 25 ? (
+            {targetSource !== "direct" && targets.length > 25 ? (
               <Pagination
                 page={Math.min(page, overviewPageCount)}
                 pageCount={overviewPageCount}
                 onPageChange={setPage}
               />
             ) : null}
+            {showDirectOverview && (targetSource === "direct" || directOverview.length > 0) && (
+              <div className="border-t p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold">Standalone checks</h2>
+                  <Button variant="ghost" onClick={() => {
+                    setTargetSource("direct");
+                    setLocalView("checks");
+                    props.onViewChange?.("checks");
+                    openChecks();
+                  }}>View all checks</Button>
+                </div>
+                {catalogError && <Alert tone="danger" title="Health checks unavailable">{catalogError}</Alert>}
+                {catalogLoading && directOverview.length === 0 && <Skeleton className="h-12" />}
+                {!catalogLoading && !catalogError && directOverview.length === 0 && <EmptyState title="No standalone checks" description="No direct targets match the current filters." />}
+                <ResourceList label="Standalone checks">
+                  {directOverview.map((item) => (
+                    <ResourceRow
+                      key={item.id}
+                      title={<Button variant="link" onClick={() => void openEdit(item)}>{item.name}</Button>}
+                      description={`${targetLabel(item)} · ${typeName(item.type)} · ${item.executionSource ?? "Core"}`}
+                      status={<LatestCheckStatus item={item} />}
+                      action={<ActionMenu label={`Actions for ${item.name}`} items={[
+                        { label: "Run check", disabled: !item.enabled || !!running, onSelect: () => void run(item.id) },
+                        { label: "View results", onSelect: () => props.onResults(item.id) },
+                        { label: "Edit", onSelect: () => void openEdit(item) },
+                      ]} />}
+                    />
+                  ))}
+                </ResourceList>
+              </div>
+            )}
           </Workspace>
         </TabsContent>
         <TabsContent value="checks">
@@ -517,6 +588,7 @@ export function HealthWorkspace(props: Props) {
             scopedEnvironment={props.selectedEnvironmentId}
             enabled={enabledFilter}
             result={resultFilter}
+            targetSource={targetSource}
             services={props.services}
             environments={props.environments}
             selected={selected}
@@ -539,6 +611,11 @@ export function HealthWorkspace(props: Props) {
             }}
             onResult={(value) => {
               setResultFilter(value);
+              setPage(1);
+            }}
+            onTargetSource={(value) => {
+              setTargetSource(value);
+              if (value === "direct") setService("");
               setPage(1);
             }}
             onPage={setPage}
@@ -570,7 +647,7 @@ export function HealthWorkspace(props: Props) {
                 editorInstance
                   ? allRows.find((row) => row.instance.id === editorInstance)
                       ?.service?.id
-                  : service || undefined
+                  : scopedService || undefined
               }
               instanceId={editorInstance}
               environmentId={
@@ -592,6 +669,9 @@ export function HealthWorkspace(props: Props) {
 }
 
 function LatestCheckStatus({ item }: { item: HealthCheckRecord }) {
+  if (item.targetSource === "direct") {
+    return <HealthStatus status={item.enabled ? item.latestStatus : "disabled"} />;
+  }
   if (item.latestEvidence && item.latestEvidence.verificationObjective !== "Legacy")
     return <StatusIndicator domain="evidence" status={item.latestEvidence.checkOutcome} />;
   if (item.latestReasonCode && item.latestStatus !== "healthy" && item.latestStatus !== "degraded") {
@@ -613,6 +693,7 @@ function CheckCatalog(props: {
   scopedEnvironment: string;
   enabled: string;
   result: string;
+  targetSource: string;
   services: Service[];
   environments: Environment[];
   selected?: HealthCheckRecord;
@@ -622,6 +703,7 @@ function CheckCatalog(props: {
   onEnvironment: (value: string) => void;
   onEnabled: (value: string) => void;
   onResult: (value: string) => void;
+  onTargetSource: (value: string) => void;
   onPage: (value: number) => void;
   onPageSize: (value: number) => void;
   onSelect: (value?: HealthCheckRecord) => void;
@@ -707,9 +789,18 @@ function CheckCatalog(props: {
             ))}
           </Select>
         </FormField>
-        <FormField label="Service">
-          <ServiceIdentityPicker services={props.services} value={props.service} onChange={props.onService} />
+        <FormField label="Target source">
+          <Select value={props.targetSource} onChange={(e) => props.onTargetSource(e.target.value)}>
+            <option value="">All checks</option>
+            <option value="registered">Registered</option>
+            <option value="direct">Standalone</option>
+          </Select>
         </FormField>
+        {props.targetSource !== "direct" && (
+          <FormField label="Service">
+            <ServiceIdentityPicker services={props.services} value={props.service} onChange={props.onService} />
+          </FormField>
+        )}
         {!props.scopedEnvironment ? (
           <FormField label="Environment">
             <Select
@@ -779,7 +870,7 @@ function CheckCatalog(props: {
                         {item.name}
                       </Button>
                       <div className="text-xs text-[var(--text-muted)]">
-                        {typeName(item.type)}
+                        {[typeName(item.type), item.targetSource === "direct" ? "Standalone" : "", item.executionSource].filter(Boolean).join(" · ")}
                       </div>
                     </TableCell>
                     <TableCell>{targetLabel(item)}</TableCell>
@@ -816,6 +907,7 @@ function CheckCatalog(props: {
                   description={
                     <>
                       <span>{targetLabel(item)}</span>
+                      <span>{[item.targetSource === "direct" ? "Standalone" : "Registered", item.executionSource].filter(Boolean).join(" · ")}</span>
                       <span>
                         {item.intervalSeconds}s ·{" "}
                         {item.latestResultAt

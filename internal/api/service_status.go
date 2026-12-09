@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -31,6 +33,7 @@ type statusOverview struct {
 	Title       string        `json:"title"`
 	Description string        `json:"description,omitempty"`
 	Days        int           `json:"days"`
+	Range       string        `json:"range"`
 	Overall     string        `json:"overall"`
 	Summary     statusSummary `json:"summary"`
 	UpdatedAt   time.Time     `json:"updatedAt"`
@@ -40,31 +43,39 @@ type statusOverview struct {
 // Public and internal DTOs deliberately use different item types. An anonymous
 // response cannot serialize internal IDs even if the storage projection grows.
 type publicStatusDay struct {
-	Date             string   `json:"date"`
-	Status           string   `json:"status"`
-	Covered          bool     `json:"covered"`
-	CheckSuccessRate *float64 `json:"checkSuccessRate,omitempty"`
+	Date             string    `json:"date"`
+	Status           string    `json:"status"`
+	Covered          bool      `json:"covered"`
+	CheckSuccessRate *float64  `json:"checkSuccessRate,omitempty"`
+	Start            time.Time `json:"startUtc"`
+	End              time.Time `json:"endUtc"`
+	Successful       int       `json:"successfulChecks"`
+	Failed           int       `json:"failedChecks"`
+	Unknown          int       `json:"unknownResults"`
 }
 
 type publicStatusItem struct {
-	Name             string            `json:"name"`
-	Description      string            `json:"description,omitempty"`
-	Category         string            `json:"category,omitempty"`
-	Status           string            `json:"status"`
-	Days             []publicStatusDay `json:"days"`
-	CheckSuccessRate *float64          `json:"checkSuccessRate,omitempty"`
-	CoveredDays      int               `json:"coveredDays"`
+	Name               string            `json:"name"`
+	Description        string            `json:"description,omitempty"`
+	Category           string            `json:"category,omitempty"`
+	Status             string            `json:"status"`
+	Days               []publicStatusDay `json:"days"`
+	CheckSuccessRate   *float64          `json:"checkSuccessRate,omitempty"`
+	CoveredDays        int               `json:"coveredDays"`
+	ConclusiveRate     *float64          `json:"conclusiveRate,omitempty"`
+	ConclusiveResults  int               `json:"conclusiveResults"`
+	RecordedResults    int               `json:"recordedResults"`
+	LastCompletedCheck *time.Time        `json:"lastCompletedCheckUtc,omitempty"`
 }
 
 func publicStatusProjection(row storage.StatusItem) publicStatusItem {
 	item := publicStatusItem{Name: row.Name, Description: row.Description, Category: row.Category, Status: row.Status,
-		CheckSuccessRate: row.CheckSuccessRate, CoveredDays: row.CoveredDays, Days: make([]publicStatusDay, 0, len(row.Days))}
+		CheckSuccessRate: row.CheckSuccessRate, CoveredDays: row.CoveredDays, Days: make([]publicStatusDay, 0, len(row.Days)),
+		ConclusiveRate: row.ConclusiveRate, ConclusiveResults: row.ConclusiveResults, RecordedResults: row.RecordedResults, LastCompletedCheck: row.LastCompletedCheck}
 	for _, day := range row.Days {
-		out := publicStatusDay{Date: day.Date, Status: day.Status}
-		if known := day.Passed + day.Degraded + day.Failed; known > 0 {
-			rate := 100 * float64(day.Passed+day.Degraded) / float64(known)
-			out.Covered, out.CheckSuccessRate = true, &rate
-		}
+		out := publicStatusDay{Date: day.Date, Status: day.Status, Start: day.Start, End: day.End,
+			Successful: day.Successful, Failed: day.Unsuccessful, Unknown: day.Unknown,
+			Covered: day.CheckSuccessRate != nil, CheckSuccessRate: day.CheckSuccessRate}
 		item.Days = append(item.Days, out)
 	}
 	return item
@@ -82,7 +93,6 @@ type internalStatusDTO struct {
 
 func evaluateStatus(rows []storage.InternalStatusItem, limited bool) (statusSummary, string) {
 	var summary statusSummary
-	var affects, operational, degraded, unavailable int
 	for _, row := range rows {
 		summary.Total++
 		switch row.Status {
@@ -95,24 +105,13 @@ func evaluateStatus(rows []storage.InternalStatusItem, limited bool) (statusSumm
 		default:
 			summary.Unknown++
 		}
-		if row.AffectsOverall {
-			affects++
-			switch row.Status {
-			case storage.StatusOperational:
-				operational++
-			case storage.StatusDegraded:
-				degraded++
-			case storage.StatusUnavailable:
-				unavailable++
-			}
-		}
 	}
 	switch {
-	case unavailable > 0:
+	case summary.Unavailable > 0:
 		return summary, storage.StatusUnavailable
-	case degraded > 0:
+	case summary.Degraded > 0:
 		return summary, storage.StatusDegraded
-	case affects > 0 && affects == operational && !limited:
+	case summary.Total > 0 && summary.Total == summary.Operational && !limited:
 		return summary, storage.StatusOperational
 	default:
 		return summary, storage.StatusUnknown
@@ -122,11 +121,15 @@ func evaluateStatus(rows []storage.InternalStatusItem, limited bool) (statusSumm
 var statusFilterID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
-	filter := storage.StatusFilter{Days: 30}
+	filter := storage.StatusFilter{}
 	if len(r.URL.RawQuery) > 800 {
 		return filter, false
 	}
-	for key, values := range r.URL.Query() {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || query.Has("days") && query.Has("range") {
+		return filter, false
+	}
+	for key, values := range query {
 		if len(values) != 1 {
 			return filter, false
 		}
@@ -143,6 +146,11 @@ func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
 				return filter, false
 			}
 			filter.Days = days
+		case "range":
+			if !storage.IsStatusHistoryRange(value) {
+				return filter, false
+			}
+			filter.Range = value
 		case "environmentId", "categoryId":
 			if !statusFilterID.MatchString(value) {
 				return filter, false
@@ -164,7 +172,15 @@ func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
 	return filter, true
 }
 
-func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) {
+func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database, cfg *config.Config, operational *storage.OperationalSettings, tlsManager *servertls.Manager) {
+	applyRuntimeContext := func(f storage.StatusFilter) storage.StatusFilter {
+		f.Tolerance = cfg.Health.CheckInterval
+		if operational != nil {
+			f.Tolerance = operational.HealthScheduleInterval()
+		}
+		f.DisableAgents = !cfg.Agents.Enabled
+		return f
+	}
 	failure := func(w http.ResponseWriter) {
 		publicError(w, http.StatusServiceUnavailable, "status_unavailable", "Service status is temporarily unavailable.", nil)
 	}
@@ -172,8 +188,11 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		publicError(w, http.StatusNotFound, "status_unavailable", "Service status is unavailable.", nil)
 	}
 	projection := func(w http.ResponseWriter, r *http.Request, preview bool) {
-		if r.URL.RawQuery != "" {
-			publicError(w, http.StatusBadRequest, "validation_failed", "This status view uses its configured history range.", nil)
+		query, queryErr := url.ParseQuery(r.URL.RawQuery)
+		rangeValue := query.Get("range")
+		if queryErr != nil || len(r.URL.RawQuery) > 32 || len(query) > 0 &&
+			(len(query) != 1 || len(query["range"]) != 1 || !storage.IsStatusHistoryRange(rangeValue)) {
+			publicError(w, http.StatusBadRequest, "validation_failed", "Select a supported history range.", nil)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -188,7 +207,10 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 			return
 		}
 		now := time.Now().UTC()
-		rows, limited, err := db.ComposedStatus(ctx, settings, storage.StatusFilter{Public: true, Days: settings.Days, GroupPublic: settings.GroupByCategory}, now)
+		if rangeValue == "" {
+			rangeValue = storage.StatusHistoryRange(settings.Range, settings.Days)
+		}
+		rows, limited, err := db.ComposedStatus(ctx, settings, applyRuntimeContext(storage.StatusFilter{Public: true, Range: rangeValue}), now)
 		if err != nil {
 			failure(w)
 			return
@@ -210,7 +232,8 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		}
 		out := publicStatusDTO{Items: make([]publicStatusItem, 0, len(rows))}
 		out.Title, out.Description, out.Days = settings.Title, settings.Description, settings.Days
-		out.UpdatedAt, out.Limited = now.Truncate(time.Second), limited
+		out.Range = rangeValue
+		out.UpdatedAt, out.Limited = now, limited
 		out.Summary, out.Overall = evaluateStatus(rows, limited)
 		for _, row := range rows {
 			out.Items = append(out.Items, publicStatusProjection(row.StatusItem))
@@ -247,9 +270,14 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		}
 		var rows []storage.InternalStatusItem
 		var limited bool
-		if filter.AllMonitored || len(settings.Groups) == 0 && r.URL.Query().Get("layout") != "configured" {
-			filter.AllMonitored = true
+		if filter.Range == "" && filter.Days == 0 {
+			filter.Range = storage.StatusHistoryRange(settings.Range, settings.Days)
+		}
+		filter = applyRuntimeContext(filter)
+		if filter.AllMonitored {
 			rows, limited, err = db.ServiceStatus(ctx, filter, now)
+		} else if settings.DefaultToMonitored && r.URL.Query().Get("layout") != "configured" {
+			rows, limited, err = db.MonitoredStatus(ctx, filter, now)
 		} else {
 			rows, limited, err = db.ComposedStatus(ctx, settings, filter, now)
 		}
@@ -261,7 +289,7 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		emptyReason := ""
 		if len(rows) == 0 {
 			switch {
-			case r.URL.Query().Get("layout") == "configured" && len(settings.Groups) == 0:
+			case !filter.AllMonitored && len(settings.Groups) == 0 && (!settings.DefaultToMonitored || r.URL.Query().Get("layout") == "configured"):
 				emptyReason = "NoConfiguredComponents"
 			case filter.Search != "" || filter.Category != "" || filter.Environment != "":
 				emptyReason = "NoMatchingComponents"
@@ -272,8 +300,8 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 			}
 		}
 		writeJSON(w, 200, internalStatusDTO{statusOverview: statusOverview{
-			EmptyReason: emptyReason, Title: "Service Status", Days: filter.Days, Summary: summary, Overall: overall,
-			UpdatedAt: now.Truncate(time.Second), Limited: limited}, Items: rows})
+			EmptyReason: emptyReason, Title: "Service Status", Days: filter.Days, Range: storage.StatusHistoryRange(filter.Range, filter.Days), Summary: summary, Overall: overall,
+			UpdatedAt: now, Limited: limited}, Items: rows})
 	})
 	admin := func(w http.ResponseWriter, r *http.Request) bool {
 		principal, ok := auth.PrincipalFromContext(r.Context())
@@ -283,6 +311,20 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 			return false
 		}
 		return true
+	}
+	settingsResponse := func(w http.ResponseWriter, s storage.PublicStatusSettings) {
+		var publicURL string
+		origin := cfg.Server.PublicBaseURL
+		if tlsManager != nil {
+			origin = tlsManager.Status(time.Now()).PublicBaseURL
+		}
+		if base, err := url.Parse(origin); err == nil && base.Host != "" && (base.Scheme == "https" || base.Scheme == "http") {
+			publicURL = (&url.URL{Scheme: base.Scheme, Host: base.Host, Path: "/status"}).String()
+		}
+		writeJSON(w, 200, struct {
+			storage.PublicStatusSettings
+			PublicURL string `json:"publicUrl,omitempty"`
+		}{s, publicURL})
 	}
 	secureMux.HandleFunc("GET "+statusSettingsPath+"/catalog", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(w, r) {
@@ -301,7 +343,8 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		if !admin(w, r) || !adminCollectionDecode(w, r, &input) {
 			return
 		}
-		if !storage.IsStatusRange(input.Settings.Days) {
+		if !storage.IsStatusHistoryRange(storage.StatusHistoryRange(input.Settings.Range, input.Settings.Days)) ||
+			input.Settings.Range == "" && !storage.IsStatusRange(input.Settings.Days) {
 			adminError(w, storage.ErrAdminInvalid)
 			return
 		}
@@ -309,11 +352,12 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 			return
 		}
 		now := time.Now().UTC()
-		rows, limited, err := db.ComposedStatus(r.Context(), input.Settings, storage.StatusFilter{Public: input.Public, Days: input.Settings.Days}, now)
+		rangeValue := storage.StatusHistoryRange(input.Settings.Range, input.Settings.Days)
+		rows, limited, err := db.ComposedStatus(r.Context(), input.Settings, applyRuntimeContext(storage.StatusFilter{Public: input.Public, Range: rangeValue}), now)
 		if adminError(w, err) {
 			return
 		}
-		overview := statusOverview{Title: input.Settings.Title, Description: input.Settings.Description, Days: input.Settings.Days, UpdatedAt: now, Limited: limited}
+		overview := statusOverview{Title: input.Settings.Title, Description: input.Settings.Description, Days: input.Settings.Days, Range: rangeValue, UpdatedAt: now, Limited: limited}
 		overview.Summary, overview.Overall = evaluateStatus(rows, limited)
 		w.Header().Set("Cache-Control", "no-store")
 		if input.Public {
@@ -337,7 +381,7 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		}
 		settings, err := db.PublicStatusSettings(r.Context())
 		if !adminError(w, err) {
-			writeJSON(w, 200, settings)
+			settingsResponse(w, settings)
 		}
 	})
 	secureMux.HandleFunc("PUT "+statusSettingsPath, func(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +391,7 @@ func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database) 
 		}
 		settings, err := db.SetPublicStatusSettings(r.Context(), adminActor(r), settings)
 		if !adminError(w, err) {
-			writeJSON(w, 200, settings)
+			settingsResponse(w, settings)
 		}
 	})
 	secureMux.HandleFunc("GET "+statusSettingsPath+"/checks/{id}", func(w http.ResponseWriter, r *http.Request) {

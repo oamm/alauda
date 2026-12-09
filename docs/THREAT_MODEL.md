@@ -17,7 +17,7 @@ The relevant crossings are browser or SDK → API → database, worker → DNS �
 | ZT-09 Denial of service | SDK content reads and server-directed delays lacked an operation-wide bound. Alert retry metadata could select unbounded attempt counts. | Memory pressure and stalled workers or consumers. High, plausible with a failing upstream. | SDK deadline, body ceiling, short retry window and origin check. Alerts cap backoff and attempts. SDK oversized-response, Retry-After and origin tests. | An injected SDK handler or an application callback can ignore cancellation internally. Apply independent process budgets. |
 | ZT-10 Tampering / repudiation | Concurrent edits can use the same previous endpoint or category revision, including on coarse clocks. | Stale overwrite. Medium, plausible with two administrators. | SQL compare-and-update for endpoints, ETag/If-Match, monotonic update timestamps, registry audit. TestEndpointRevisionProtectsConcurrentUpdate and category lifecycle regression. | Some routes allow unconditional edits for compatibility. Audited digests are insufficient for point-in-time reconstruction. |
 | ZT-11 Spoofing / disclosure | Development auth bypass, TLS-optional DB settings and bearer transport could be selected outside a protected boundary. | Identity or inventory exposure. High, conditional on deployment configuration. | Configured API always authenticates. Secure cookies in production, origin checks, role ceiling, metrics capability. PostgreSQL requires an explicit non-opportunistic mode and defaults to a production minimum of verify-full. TestServerDeploymentBounds, TestStorageTLSRequiresExplicitModeAndDeploymentConsent and the SDK origin test. | Trusted TLS ingress is required. Bearers remain replayable until expiration or revocation. An operator who authorizes a weaker DB mode accepts its exposure and must isolate the traffic. |
-| ZT-14 Disclosure / spoofing | A monitoring operator can request cleartext or TLS without hostname verification. | Credential or evidence exposure. High for authenticated traffic if a less trusted system can observe or manipulate the network. | Core enforces the deployment floor before dialing. Cleartext authentication requires an exact local PostgreSQL or Redis destination grant for each reference revision and the usual binding. The deployment gate for secret resolution still applies. TestMonitoringTransportDeniedBeforeDial and TestCleartextCredentialGrantRequiresExactReferenceRevision. | Authorized cleartext can disclose credentials and returned evidence on the wire. TLS modes below verify-full give weaker peer identity guarantees. |
+| ZT-14 Disclosure / spoofing | A monitoring operator can select plaintext or TLS without hostname verification. | Credential or evidence exposure. High for authenticated traffic if a less trusted system can observe or manipulate the network. | Core enforces the deployment TLS floor and centralized Network policy before dialing. It pins the peer, completes the selected TLS handshake where configured, and checks current credential-use approval before delivery. `TestMonitoringTransportDeniedBeforeDial` and `TestCredentialUseIsBoundToTheOperation` exercise these boundaries. | Plaintext can disclose credentials and returned evidence on the wire. TLS modes below Verify full give weaker peer identity guarantees. |
 | ZT-15 Disclosure / tampering | Direct provider registration accepts credentials over HTTPS and encrypts them in Core. A privileged operator or a database attacker may attempt to reuse credentials against a different origin or scope. | Exposure of an Infisical Machine Identity and its approved secret reads. High if authorized inputs or deployment keys are compromised. | Require native Core TLS, role and environment authorization, an exact authorized origin and scope, pinned network policy, and versioned AES-256-GCM bound to provider identity and scope. Use body-free audit events, disable direct mode without a valid key and keep legacy production resolution disabled; require exact administrator-authorized bindings for reusable groups. Verify with TestDirectProviderRequiresTrustedIngressAndPersistsOnlyCiphertext and TestDirectCustodyBindsOriginScopeAndProvider. | A compromised Core or a party with both the database and the custody key can recover bootstrap credentials. A restored backup can contain an older credential until it is revoked in Infisical. |
 | ZT-16 Availability / tampering | A custody key may be lost, replaced, or provisioned inconsistently across Core replicas. Concurrent changes can conflict with credential rotation or policy changes. | Previously registered provider credentials may become unavailable. Services are reported with unknown or blocked monitoring evidence where applicable. | Require a protected key outside the database, serialize automatic initialization with a persisted key identifier, and use revision checks for policy changes, credential replacement and removal. Validate candidate Universal Auth credentials before replacing ciphertext. Preserve previous key reads during a controlled maintenance rotation. Verify with TestAutomaticCredentialKeyAndStagedRotation and the SQLite/PostgreSQL credential storage contracts. | Deployment-owned keys require coordinated rollout and separate backup. Token Auth connectivity tests verify TLS only. Authentication and access require testing an approved secret reference. Removal from current storage cannot revoke upstream credentials or recover copies in backups. |
 | ZT-17 Elevation / disclosure | A global administrator can select Default allow for unmatched Core health destinations. A hostname can resolve inside or outside the deployment boundary. | Broader Core egress inside a deployment's authorized networks. High when the deployment ceiling is broad and the setting is enabled. | Keep Default deny on upgrade. Require admin authorization, confirmation, revision checks and an atomic audit event for the change. Evaluate protected addresses, deployment CIDRs and ports, and explicit denials before the fallback. Revalidate DNS answers and use the existing pinned transport. Preserve independent agent and provider grants. TestNetworkDefaultsAndEvaluationTrace and TestNetworkDefaultRequiresAdminConfirmationAndPersists cover these boundaries. | Privileged administrators can broaden access inside the deployment ceiling. Use narrow CIDRs and independent egress enforcement. Upgrade all Core replicas before enabling the new mode. |
@@ -28,6 +28,8 @@ The relevant crossings are browser or SDK → API → database, worker → DNS �
 | ZT-18 Agent distribution tampering | A substituted script or archive is supplied to a privileged installer, or an untrusted job attempts to publish it. | High for installer-host compromise. | Official product tags are protected and must reference source reachable from `main`. Read-only jobs build and test both targets. The privileged publishing job verifies its attested assets and remote downloads. Operators verify the scripts before running them, and the installer verifies an exact-tag publisher attestation and extracts only known regular files. | Repository release permissions, GitHub's public trust roots and the operator's privileged verification environment remain trusted. Root compromise and execution of an unverified installer are outside those guarantees. |
 
 ## Invariants for changes
+
+Direct Health Checks add an authorized destination without registering a dependency. Core resolves the Environment from the target and checks it against the caller's grants. A direct check supplies no Service identity to Network matching. Environment and execution source still participate in policy evaluation, and runtime DNS and peer binding still apply. Reassociation invalidates saved credentials and starts a new evidence window. Published results require explicit revision-bound approval and omit addresses and execution diagnostics. The authenticated CLI and custody fixtures exercise service-scoped Allow isolation, explicit Deny, scheduling, and credential removal after a destination change. A broad Environment or deployment policy can still authorize broad egress for a privileged operator.
 
 External TLS trusts the last proxy to enforce client-side HTTPS, validate the host and overwrite forwarding headers. Core accepts application requests only from a configured proxy peer with one HTTPS protocol and the exact public authority. An optional single proxy-supplied client IP affects rate limits and audit attribution. No proxy metadata supplies a native TLS connection or client certificate. Direct requests are limited to unauthenticated health and readiness probes. The private HTTP hop exposes request data to parties able to observe or control that hop. Restrict it independently and keep trust ranges narrow. HTTP-only browser sessions require an explicit HTTP origin in production. Tests exercise untrusted IPs, incorrect schemes and hosts, list-form headers, cross-origin writes, and Secure cookies through an actual TLS reverse proxy.
 
@@ -60,6 +62,17 @@ The outbound controls, secret lifecycle, audit design, client lifetime and provi
 ## Provider policy scope consolidation
 
 Application provider traffic uses the existing Secret provider HTTPS purpose, exact host and port, Core source and an explicit Global or effective environment grant. Global grants carry no service association and do not bypass reference bindings or provider mappings. Generic HTTPS and historical protocol/source wildcard Allow rules retain their prior permissions. Generic HTTPS Deny rules continue to cover provider HTTPS. The shared evaluator checks protected destinations, deployment boundaries and Deny rules before the explicit provider grant. Deployment profiles retain their existing deployment authorization path through an internal context flag, which cannot be submitted through the evaluation API. Policy-only hostname results remain indeterminate pending validation of every resolved address. Residual uncertainty includes external DNS changes and upstream availability, which require the existing pinned dial and TLS identity checks.
+
+Draft Network Policy evaluation accepts untrusted proposed rule fields only after
+the existing evaluation permission and the corresponding create or update
+permission are checked. It applies the draft to a private copy of one current
+policy snapshot. A replacement requires the saved rule version and inherits its
+migrated address restriction from that snapshot. System rules cannot be replaced.
+The static evaluator cannot publish a rule, issue a grant, resolve DNS, dial a
+socket or record a blocked attempt. The presented policy revision can change
+before a later execution, and runtime DNS, peer and transport evidence remain
+unavailable from this operation. The draft API and no-network regression tests
+exercise these boundaries.
 
 
 ## Retired deployment authorization
@@ -185,14 +198,14 @@ sources or changing recipient settings removes obsolete credential authority.
 Draft values remain request-local.
 
 Core authorizes the destination through the existing Network snapshot, pins
-the peer and verifies the TLS identity before opening a direct envelope.
+the peer, and completes the configured handshake before opening a direct envelope.
 It rechecks the live registered target, the policy and the stored envelope
 before delivery. Agents retain their credentialless admission. No client
 follows HTTP redirects during credential submission or authenticated probes.
 HTTP assertions evaluate one bounded response and record an outcome instead
 of the body or the selected JSON value. Missing and null fields have distinct
-semantics. Existing development cleartext grants remain scoped to approved
-external references.
+semantics. Each TLS mode applies the same checks for all credential sources.
+Plaintext, Required, and Verify CA leave residual interception or identity risks.
 
 Negative coverage includes plaintext management, missing Network authorization,
 credential replacement or removal, recipient changes, bad credentials and
@@ -213,3 +226,18 @@ remain in their original formats.
 A compromised rule-management account can create explicit egress grants within independently installed ceilings. Consolidated mode requires a matching Allow for each service socket, applies IP/CIDR Denys to DNS answers and rejects private or special-use answers authorized only by hostname. An independent IP or CIDR rule can authorize permitted private peers. Tests cover mixed DNS, pinned TLS and a changed policy revision. Administrative access and transactional audit remain required even when justification is empty.
 
 Removing a managed eligibility predicate can widen an existing grant. Migration checks the old intersection and deployment fingerprint under the revision write lock. A conflict rolls back the transaction. Disabled or expired rules confer no current authority. Legacy modes preserve restrictions pending review. Already leased jobs may finish within their existing deadline; an independently installed offline executor has no live Core synchronization channel.
+
+### Service Status history and publication
+
+Anonymous history queries accept one fixed range and apply the same environment,
+component and revision-bound check approvals at every range. Current and historical
+status share the check approval cutoff with the internal projection for approved
+checks. The public DTO admits aggregate counts and UTC interval timestamps. It
+cannot serialize targets, check identifiers, diagnostic categories or execution
+metadata. A draft preview uses the same DTO, requires an administrator and cannot
+publish changes. Core retains the anonymous request budget, concurrency limit,
+publication revision recheck and no-store response policy. Browsers discard a
+public snapshot when refresh fails. Recipients can retain already published
+information and an in-flight request observes a database snapshot. Regression
+tests cover visibility, approval revocation, malformed query parameters and
+projection parity.

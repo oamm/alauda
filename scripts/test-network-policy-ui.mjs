@@ -1,25 +1,42 @@
 // Run with PLAYWRIGHT_PACKAGE_ROOT pointing to an installed Playwright package root.
+import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(
   path.join(process.env.PLAYWRIGHT_PACKAGE_ROOT || root, "package.json"),
 );
 const { chromium } = require("playwright");
-import fs from "node:fs/promises";
-const out = path.join(root, ".artifacts/network-policy-review");
-await fs.mkdir(out, { recursive: true });
+const out = path.join(root, ".artifacts/network-policy-review/ux");
 const fixture = path.join(root, "web/.network-review.tsx");
 const html = path.join(root, "web/.network-review.html");
+const origin = "http://127.0.0.1:4187";
+await fs.mkdir(out, { recursive: true });
 await fs.writeFile(
   fixture,
-  "import React from 'react';\nimport {createRoot} from 'react-dom/client';\nimport './src/index.css';\nimport './src/App.css';\nimport './src/components/ui/console.css';\nimport './src/components/ui/ui.css';\nimport {NetworkRuleDialog,PolicyEvaluatorDialog} from './src/components/NetworkSecurity';\nimport {Dialog,DialogContent,DialogHeader,DialogTitle,DialogBody,DialogFooter,FormField,SelectList,MultiSelect} from './src/components/ui';\nconst selection=()=> <Dialog open><DialogContent><DialogHeader><DialogTitle>Shared selection fixture</DialogTitle></DialogHeader><DialogBody><FormField label=\"Long selection\"><SelectList value=\"0\" options={Array.from({length:60},(_,i)=>({value:String(i),content:'Option '+i}))} onChange={()=>{}}/></FormField><MultiSelect aria-label=\"Many choices\" options={Array.from({length:60},(_,i)=>({value:String(i),label:'Choice '+i}))} value={[]} onValueChange={()=>{}}/></DialogBody><DialogFooter>Fixture actions</DialogFooter></DialogContent></Dialog>;\nconst catalog={environments:[{id:'prod',key:'prod',name:'Production',enabled:true},{id:'dev',key:'dev',name:'dev',enabled:true}],services:[{id:'redis',name:'Redis'}]};\nconst connection={host:'creative-sunfish-19514.upstash.io',port:6379,protocol:'https',environmentId:'prod',serviceId:'redis',executionSource:'Core'};\nconst rule={id:'redis-rule',name:'Redis',action:'Allow',destinationType:'Hostname',destination:connection.host,ports:'6379',protocol:'redis',environmentId:'*',serviceId:'redis',executionSource:'Core',enabled:true,expiresAtUtc:'2027-05-03T14:35:00Z'};\ncreateRoot(document.getElementById('root')!).render(location.search.includes('selection')?selection():location.search.includes('redis-preview')?<NetworkRuleDialog mode=\"edit\" catalog={catalog} initial={{...rule, environmentId:'dev', serviceId:'*', expiresAtUtc:undefined}} onClose={()=>{}} onSaved={()=>{}}/>:location.search.includes('editor')?<NetworkRuleDialog mode=\"edit\" catalog={catalog} initial={rule} onClose={()=>{}} onSaved={()=>{}}/>:<PolicyEvaluatorDialog catalog={catalog} initial={connection} onClose={()=>{}}/>);\n\n",
+  "import React from 'react';\n" +
+    "import {createRoot} from 'react-dom/client';\n" +
+    "import './src/index.css';\nimport './src/App.css';\nimport './src/components/ui/console.css';\nimport './src/components/ui/ui.css';\nimport './src/components/ui/status-indicator.css';\n" +
+    "import {NetworkRuleDialog,PolicyEvaluatorDialog} from './src/components/NetworkSecurity';\n" +
+    "import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogBody,DialogFooter,FormField,SelectList,MultiSelect} from './src/components/ui';\n" +
+    "const selection = <Dialog open><DialogContent><DialogHeader><DialogTitle>Shared selection fixture</DialogTitle></DialogHeader><DialogBody>" +
+    "<FormField label='Long selection'><SelectList value='0' options={Array.from({length:60},(_,i)=>({value:String(i),content:'Option '+i}))} onChange={()=>{}}/></FormField>" +
+    "<MultiSelect aria-label='Many choices' options={Array.from({length:60},(_,i)=>({value:String(i),label:'Choice '+i}))} value={[]} onValueChange={()=>{}}/>" +
+    "</DialogBody><DialogFooter>Fixture actions</DialogFooter></DialogContent></Dialog>;\n" +
+    "const catalog={environments:[{id:'stg',key:'stg',name:'Staging',enabled:true}],services:[{id:'redis',name:'Redis',displayName:'Redis'}]};\n" +
+    "const connection={host:'redis.example.test',port:6379,protocol:'redis',environmentId:'stg',serviceId:'redis',executionSource:'Core'};\n" +
+    "const rule={id:'redis-rule',version:4,name:'Allow Staging Redis',action:'Allow',destinationType:'Hostname',destination:connection.host,ports:'6379',protocol:'redis',environmentId:'stg',serviceId:'*',executionSource:'Core',enabled:true,justification:'Monitor the Staging Redis service.',legacyPublicOnly:true};\n" +
+    "const view = new URLSearchParams(location.search).get('view');\n" +
+    "if (view === 'dark') document.documentElement.dataset.theme = 'dark';\n" +
+    "createRoot(document.getElementById('root')!).render(view === 'selection' ? selection : view === 'evaluator' ? <PolicyEvaluatorDialog catalog={catalog} initial={connection} onClose={()=>{}}/> : <NetworkRuleDialog mode={view === 'create' ? 'create' : 'edit'} catalog={catalog} initial={view === 'create' ? undefined : rule} onClose={()=>{}} onSaved={()=>{}}/>);\n",
 );
 await fs.writeFile(
   html,
-  '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/.network-review.tsx"></script></body></html>\n',
+  '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/.network-review.tsx"></script></body></html>',
 );
 const server = spawn(
   process.platform === "win32" ? "cmd.exe" : "npm",
@@ -42,303 +59,457 @@ const server = spawn(
       ],
   { cwd: path.join(root, "web"), windowsHide: true, stdio: "ignore" },
 );
+const errors = [];
 let browser;
 try {
-  for (let i = 0; i < 50; i++) {
-    try {
-      if ((await fetch("http://127.0.0.1:4187")).ok) break;
-    } catch {}
-    await new Promise((r) => setTimeout(r, 200));
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (
+      await fetch(origin).then(
+        (response) => response.ok,
+        () => false,
+      )
+    )
+      break;
+    if (attempt === 49) throw Error("Browser fixture did not start");
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
-
   browser = await chromium.launch({
     headless: true,
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
       ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH }
       : {}),
   });
-  const page = await browser.newPage({
-    viewport: { width: 1440, height: 980 },
-  });
-  page.on("pageerror", (e) => console.error(e.message));
-  await page.route("**/api/**", (route) =>
-    route.fulfill({
-      json: route.request().url().endsWith("/evaluate")
-        ? {
-            decision: "Indeterminate",
-            evaluationPhase: "Static",
-            recommendedResolution:
-              "Review candidate redis: Protocol expects redis; requested https. Runtime DNS evidence is still required.",
-            staticPolicyMatch: "Not matched",
-            effectiveAuthorization: "Pending runtime validation",
-            reasonCode: "ResolutionRequired",
+  const outcomes = {
+    allow: [
+      "MatchingAllow",
+      "Draft Allow policy matches",
+      "Indeterminate",
+      "ResolutionRequired",
+    ],
+    deny: ["ExplicitDeny", "Explicitly denied", "Denied", "ExplicitDenyRule"],
+    missing: [
+      "NoMatchingAllow",
+      "No matching authorization",
+      "Denied",
+      "NoMatchingAllowRule",
+    ],
+    dns: [
+      "AddressEvidenceRequired",
+      "Runtime validation required",
+      "Indeterminate",
+      "ResolutionRequired",
+    ],
+  };
+  let evaluated;
+  let outcome = "allow";
+  async function prepare(page) {
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/api/**", async (route) => {
+      const request = route.request();
+      if (request.url().endsWith("/evaluate")) {
+        evaluated = request.postDataJSON();
+        const [staticOutcome, , decision, reasonCode] = outcomes[outcome];
+        return route.fulfill({
+          json: {
+            staticOutcome,
+            decision,
+            reasonCode,
+            hypothetical: Boolean(evaluated.candidateRule),
+            draftMatched:
+              outcome === "allow" && Boolean(evaluated.candidateRule),
             message:
-              "Runtime DNS validation is required. Review the protocol mismatch before running the check.",
+              outcome === "missing"
+                ? "No active policy allows this destination."
+                : "Policy snapshot evaluated.",
+            evaluatedAtUtc: "2026-12-08T19:32:00Z",
             policyVersion: "42",
+            evaluationPhase: "Static",
             executionSource: "Core",
             networkConnectivity: "NotTested",
-            destination: { host: "creative-sunfish-19514.upstash.io" },
-            ruleDiagnostics: [
+            destination: {
+              host: evaluated.host,
+              port: evaluated.port,
+              protocol: evaluated.protocol,
+            },
+            candidateRuleName: outcome === "allow" ? "Règle Redis" : undefined,
+            matchedRuleName: outcome === "deny" ? "Block Redis" : undefined,
+            trace: [
               {
-                ruleId: "redis",
-                ruleName: "redis",
-                action: "Allow",
-                matched: false,
-                attributes: [
-                  {
-                    attribute: "Destination",
-                    status: "Matched",
-                    expected: "creative-sunfish-19514.upstash.io",
-                    requested: "creative-sunfish-19514.upstash.io",
-                  },
-                  {
-                    attribute: "Protocol",
-                    status: "Mismatch",
-                    expected: "redis",
-                    requested: "https",
-                  },
-                ],
+                layer: "Protected destinations",
+                status: "Indeterminate",
+                message: "Validate resolved addresses",
+                origin: "System",
               },
             ],
-            pendingRuntimeValidations: [
-              "Resolve and validate every address",
-              "Validate current policy, connected peer and TLS",
-            ],
-            trace: Array.from({ length: 11 }, (_, i) => ({
-              layer: [
-                "Execution source constraints",
-                "Protected destinations",
-                "External deployment restrictions",
-                "Explicit Deny rules",
-                "Managed network eligibility",
-                "Public hostname eligibility",
-                "Explicit Allow rules",
-                "Inherited grants",
-                "Default policy",
-                "DNS evidence",
-                "Executor restrictions",
-              ][i],
-              status: "Indeterminate",
-              message:
-                "Runtime evidence is required. Every returned address must pass mandatory restrictions before a pinned connection is established.",
-            })),
-          }
-        : route.request().url().includes("/health/checks?")
-          ? {
-              items: [
-                {
-                  id: "one",
-                  name: "Redis TLS",
-                  instance: "redis-1",
-                  environment: "Production",
-                },
-                {
-                  id: "two",
-                  name: "Redis TLS",
-                  instance: "redis-2",
-                  environment: "Production",
-                },
-              ],
-              total: 2,
-            }
-          : { items: [], warnings: [] },
-    }),
+          },
+        });
+      }
+      assert(["GET", "POST"].includes(request.method()));
+      assert(
+        !request.url().endsWith("/redis-rule"),
+        "evaluate changed the persisted rule",
+      );
+      return route.fulfill({ json: { warnings: [], items: [], total: 0 } });
+    });
+  }
+
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await context.newPage();
+  await prepare(page);
+  const screenshot = (name) =>
+    page.screenshot({
+      path: path.join(out, name + ".png"),
+      animations: "disabled",
+    });
+  async function open(view = "editor") {
+    await page.goto(origin + "/.network-review.html?view=" + view);
+    await page.getByRole("dialog").waitFor();
+  }
+  const evaluateButton = () =>
+    page.getByRole("button", { name: "Evaluate", exact: true });
+  async function chooseRepresentativeService() {
+    await page
+      .getByRole("group", { name: "Representative connection" })
+      .getByRole("combobox", { name: "Service", exact: true })
+      .selectOption("redis");
+  }
+  async function assertModalLayout(stacked, width, height) {
+    const box = await page.getByRole("dialog").boundingBox();
+    const form = await page
+      .locator(".network-rule-configuration")
+      .boundingBox();
+    const preview = await page.locator(".network-rule-sidebar").boundingBox();
+    const footer = await page.locator(".alauda-dialog-footer").boundingBox();
+    const scroll = await page.locator(".alauda-dialog-scroll").boundingBox();
+    assert(
+      box.x >= 0 &&
+        box.y >= 0 &&
+        box.x + box.width <= width &&
+        box.y + box.height <= height,
+      "modal fits viewport",
+    );
+    assert(
+      scroll.y + scroll.height <= footer.y + 2 &&
+        footer.y + footer.height <= height,
+      "footer never obscures body",
+    );
+    if (stacked)
+      assert(
+        preview.y > form.y && Math.abs(form.x - preview.x) < 2,
+        "columns stack",
+      );
+    else {
+      assert(Math.abs(form.y - preview.y) < 3, "columns align");
+      assert(
+        form.width / (form.width + preview.width) > 0.52 &&
+          form.width / (form.width + preview.width) < 0.55,
+        "balanced columns",
+      );
+    }
+  }
+  await open();
+  await assertModalLayout(false, 1440, 900);
+  await page.getByRole("heading", { name: "Additional settings" }).waitFor();
+  assert.equal(await page.getByRole("table").count(), 0);
+  assert.equal(
+    await page.getByRole("button", { name: "Download TXT" }).count(),
+    0,
   );
-  for (const theme of ["light", "dark"]) {
-    for (const mode of ["editor", "evaluator"]) {
-      await page.goto("http://127.0.0.1:4187/.network-review.html?" + mode);
-      await page.evaluate(
-        (theme) => document.documentElement.setAttribute("data-theme", theme),
-        theme,
-      );
-      await page.getByRole("dialog").waitFor();
-      if (mode === "evaluator")
-        await page.getByLabel("Saved health check").waitFor({ timeout: 3000 });
-      if (mode === "evaluator")
-        await page
-          .getByRole("button", { name: "Evaluate policy", exact: true })
-          .click();
+  assert.equal(
+    await page.locator(".alauda-dialog-footer").getByRole("button").count(),
+    2,
+  );
+  assert.equal(await page.locator(".network-rule-dialog details").count(), 0);
+  await page
+    .getByText("This migrated rule retains its public address scope.")
+    .waitFor();
+  await screenshot("editor-1440-empty-light");
 
-      await page.waitForTimeout(350);
-      await page.screenshot({ path: out + "/" + mode + "-" + theme + ".png" });
-      console.log(
-        theme,
-        mode,
-        await page.evaluate(() => ({
-          dialog: document
-            .querySelector("[role=dialog]")
-            .getBoundingClientRect()
-            .toJSON(),
-          scrolls: [...document.querySelectorAll("[role=dialog] *")]
-            .filter(
-              (e) =>
-                getComputedStyle(e).overflowY.match(/auto|scroll/) &&
-                e.scrollHeight > e.clientHeight + 2,
-            )
-            .map((e) => ({
-              class: e.className,
-              h: e.clientHeight,
-              total: e.scrollHeight,
-            })),
-          overflow: document.documentElement.scrollWidth > innerWidth,
-        })),
-      );
-    }
+  await chooseRepresentativeService();
+  for (const kind of Object.keys(outcomes)) {
+    outcome = kind;
+    await page
+      .getByRole("textbox", { name: "Rule name" })
+      .fill("Unsaved rule " + kind);
+    await evaluateButton().click();
+    const title = outcomes[kind][1];
+    await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    assert.equal(evaluated.replaceRuleId, "redis-rule");
+    assert.equal(evaluated.candidateRule.name, "Unsaved rule " + kind);
+    assert.equal(evaluated.serviceId, "redis");
+    assert.equal(
+      await page
+        .getByRole("heading", { name: "Connection authorized", exact: true })
+        .count(),
+      0,
+    );
+    if (kind === "deny" || kind === "missing")
+      assert.equal(await page.getByText("Pending", { exact: true }).count(), 0);
+    const actionsBox = await page
+      .locator(".network-diagnostic-actions")
+      .boundingBox();
+    const footerBox = await page.locator(".alauda-dialog-footer").boundingBox();
+    assert(
+      actionsBox.y + actionsBox.height <= footerBox.y + 1,
+      "desktop diagnostic actions fit above the footer",
+    );
+    await screenshot("editor-1440-" + kind + "-light");
   }
+  await page.getByRole("button", { name: "Copy summary" }).click();
+  await page.getByText("Evaluation summary copied.").waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, /Destination: redis.example.test/);
+  assert.match(copied, /Policy revision: 42/);
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download TXT" }).click();
+  const download = await downloadPromise;
+  assert.equal(
+    download.suggestedFilename(),
+    "alauda-network-evaluation-20261208T193200Z.txt",
+  );
+  const report = await fs.readFile(await download.path(), "utf8");
+  assert.match(report, /Draft evaluation — unsaved changes/);
+  assert.match(report, /Unsaved rule dns/);
+  assert.match(report, /Policy revision: 42/);
+  assert.match(report, /No DNS lookup or network connection was attempted/);
+  assert.match(report, /Protected destinations/);
+  await page.getByRole("button", { name: "View details" }).click();
+  await page
+    .getByRole("heading", { name: "Technical diagnostic report" })
+    .waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  assert.equal(
+    await page
+      .getByRole("heading", { name: "Technical diagnostic report" })
+      .evaluate((node) => node === document.activeElement),
+    true,
+  );
+  await screenshot("editor-1440-technical-report-light");
+  await page.getByLabel("Policy evaluation trace").scrollIntoViewIfNeeded();
+  await screenshot("editor-1440-technical-trace-light");
+  await page.getByRole("button", { name: "Back to result" }).click();
+  assert.equal(
+    await page
+      .getByRole("button", { name: "View details" })
+      .evaluate((node) => node === document.activeElement),
+    true,
+  );
+  await page.getByRole("textbox", { name: "Rule name" }).fill("Newer draft");
+  assert.equal(
+    await page.getByRole("button", { name: "Download TXT" }).count(),
+    0,
+  );
+  console.log(
+    "PASS editor draft snapshots, four outcomes, copy, TXT, report focus and invalidation",
+  );
 
-  for (const size of [
-    { width: 1440, height: 900 },
-    { width: 1366, height: 768 },
-    { width: 720, height: 450 }, // Effective CSS viewport of a 1440 x 900 desktop at 200% zoom.
-    { width: 390, height: 844 },
-  ]) {
-    await page.setViewportSize(size);
-    for (const mode of ["editor", "evaluator"]) {
-      await page.goto("http://127.0.0.1:4187/.network-review.html?" + mode);
-      if (mode === "evaluator")
-        await page
-          .getByRole("button", { name: "Evaluate policy", exact: true })
-          .click();
-      await page.waitForTimeout(150);
-      const metrics = await page.evaluate(() => ({
-        overflow: document.documentElement.scrollWidth > innerWidth,
-        scrolls: [...document.querySelectorAll("[role=dialog] *")].filter(
-          (e) =>
-            getComputedStyle(e).overflowY.match(/auto|scroll/) &&
-            e.scrollHeight > e.clientHeight + 2,
-        ).length,
-        footer:
-          document
-            .querySelector(".alauda-dialog-footer")
-            .getBoundingClientRect().bottom <= innerHeight,
-        form: document
-          .querySelector(".admin-evaluator > section")
-          ?.getBoundingClientRect().top,
-      }));
-      if (mode === "evaluator" && size.width >= 960 && size.height >= 720) {
-        const fits = await page
-          .getByRole("button", { name: "Evaluate policy", exact: true })
-          .evaluate(
-            (e) =>
-              e.getBoundingClientRect().bottom <
-              document
-                .querySelector(".alauda-dialog-footer")
-                .getBoundingClientRect().top,
-          );
-        if (!fits) throw Error("Evaluation form clipped");
-      }
-      if (metrics.overflow || !metrics.footer || metrics.scrolls > 1)
-        throw Error(JSON.stringify({ size, mode, metrics }));
-      if (mode === "evaluator" && size.width >= 960 && size.height >= 720) {
-        await page
-          .locator(".network-evaluation-scroll .alauda-scroll-viewport")
-          .evaluate((e) => (e.scrollTop = 500));
-        const top = await page
-          .locator(".admin-evaluator > section")
-          .evaluate((e) => e.getBoundingClientRect().top);
-        if (top !== metrics.form)
-          throw Error("Configuration moved with results");
-      }
-      console.log("PASS responsive layout", size, mode, metrics);
-    }
+  await open("evaluator");
+  const connection = await page
+    .getByRole("region", { name: "Connection configuration" })
+    .boundingBox();
+  const result = await page
+    .getByRole("region", { name: "Evaluation result" })
+    .boundingBox();
+  assert(result.y > connection.y && Math.abs(result.x - connection.x) < 2);
+  outcome = "allow";
+  await page.getByRole("button", { name: "Evaluate policy" }).click();
+  await page
+    .getByRole("heading", { name: "Matching Allow policy found" })
+    .waitFor();
+  assert.equal("candidateRule" in evaluated, false);
+  await screenshot("standalone-1440-allow-light");
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await open("dark");
+  await assertModalLayout(false, 1366, 768);
+  await chooseRepresentativeService();
+  outcome = "deny";
+  await evaluateButton().click();
+  await page.getByRole("heading", { name: "Explicitly denied" }).waitFor();
+  await screenshot("editor-1366-deny-dark");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await open();
+  await assertModalLayout(false, 1024, 768);
+  await screenshot("editor-1024-empty-light");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open("dark");
+  await assertModalLayout(true, 390, 844);
+  await screenshot("editor-390-configuration-dark");
+  await chooseRepresentativeService();
+  outcome = "allow";
+  await evaluateButton().click();
+  await page
+    .getByRole("heading", { name: "Draft Allow policy matches" })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Download TXT" })
+    .scrollIntoViewIfNeeded();
+  for (const action of await page
+    .locator(".network-diagnostic-actions button")
+    .all()) {
+    assert(
+      (await action.boundingBox()).height >= 44,
+      "narrow diagnostic actions fit their label and icon",
+    );
   }
-  await page.setViewportSize({ width: 1440, height: 980 });
-  await page.goto("http://127.0.0.1:4187/.network-review.html?editor");
-  // Exercise the editor's native, top-layer picker as well as the portalled lists.
-  const protocol = page.getByRole("combobox", {name: "Protocol", exact: true});
-  const compactPicker = await page.addStyleTag({content: ".alauda-select::picker(select) { max-height: 100px }"});
+  await screenshot("editor-390-allow-dark");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await open("create");
+  await screenshot("editor-1366-create-light");
+  const zoomContext = await browser.newContext({
+    viewport: { width: 1093, height: 614 },
+    deviceScaleFactor: 1.25,
+  });
+  const zoom = await zoomContext.newPage();
+  await prepare(zoom);
+  await zoom.goto(origin + "/.network-review.html");
+  await zoom.getByRole("dialog").waitFor();
+  const zoomFooter = await zoom.locator(".alauda-dialog-footer").boundingBox();
+  assert(zoomFooter.y + zoomFooter.height <= 614);
+  await zoom.screenshot({
+    path: path.join(out, "editor-125-percent-light.png"),
+    animations: "disabled",
+  });
+  await zoomContext.close();
+  console.log(
+    "PASS 1440×900, 1366×768, 1024×768, 390×844 and 125% zoom-equivalent viewport",
+  );
+
+  await open();
+  const protocol = page.getByRole("combobox", {
+    name: "Protocol",
+    exact: true,
+  });
+  const pickerStyle = await page.addStyleTag({
+    content: ".alauda-select::picker(select) { max-height: 100px }",
+  });
   await protocol.click();
   const firstOption = protocol.locator("option").first();
-  const pickerPoint = await protocol.evaluate(select => {
+  const pickerPoint = await protocol.evaluate((select) => {
     for (const option of select.options) {
-      const rect = option.getBoundingClientRect();
-      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-      if (document.elementFromPoint(x, y) === option) return {x, y};
+      const bounds = option.getBoundingClientRect();
+      const x = bounds.left + bounds.width / 2;
+      const y = bounds.top + bounds.height / 2;
+      if (document.elementFromPoint(x, y) === option) return { x, y };
     }
     throw Error("Protocol picker did not expose a visible option");
   });
   await page.mouse.move(pickerPoint.x, pickerPoint.y);
   await page.mouse.wheel(0, -600);
-  await page.waitForTimeout(200);
-  const initialTop = await firstOption.evaluate(o => o.getBoundingClientRect().top);
+  await page.waitForTimeout(160);
+  const initialTop = await firstOption.evaluate(
+    (option) => option.getBoundingClientRect().top,
+  );
   for (let i = 0; i < 8; i++) await page.mouse.wheel(0, 6.5);
-  await page.waitForFunction(({id, top}) => document.getElementById(id).options[0].getBoundingClientRect().top < top, {id: await protocol.getAttribute("id"), top: initialTop}, {timeout: 2500});
+  await page.waitForFunction(
+    ({ id, top }) =>
+      document.getElementById(id).options[0].getBoundingClientRect().top < top,
+    { id: await protocol.getAttribute("id"), top: initialTop },
+    { timeout: 2500 },
+  );
   await page.keyboard.press("Escape");
-  await compactPicker.evaluate(style => style.remove());
-  console.log("PASS editor protocol dropdown wheel and Escape");
+  await pickerStyle.evaluate((sheet) => sheet.remove());
+  assert.equal(await protocol.inputValue(), "redis");
   await page.getByRole("button", { name: "Open calendar" }).click();
   await page.getByRole("grid").waitFor();
-  await page.screenshot({ path: out + "/expiration-calendar.png" });
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Clear expiration" }).click();
-  if (await page.getByRole("button", { name: "Clear expiration" }).count())
-    throw Error("Expiration did not clear");
-  console.log("PASS calendar open, Escape, clear");
-  await page.goto("http://127.0.0.1:4187/.network-review.html?selection");
+  await page.getByRole("grid").waitFor({ state: "hidden" });
+  await open("selection");
   for (const label of ["Long selection", "Many choices"]) {
-    const trigger = page.getByRole("button", {name: label, exact: true}).or(page.getByRole("combobox", {name: label, exact: true}));
+    const trigger = page
+      .getByRole("button", { name: label, exact: true })
+      .or(page.getByRole("combobox", { name: label, exact: true }));
     await trigger.click();
     const menu = page.locator(".alauda-options");
-    await menu.waitFor();
     await menu.hover();
     await page.mouse.wheel(0, 500);
-    await page.waitForTimeout(150);
-    if (await menu.evaluate(e => e.scrollTop) <= 0) throw Error(label+" wheel scrolling failed inside modal");
+    await page.waitForFunction(
+      () => document.querySelector(".alauda-options").scrollTop > 0,
+    );
     await page.keyboard.press("Escape");
-    await menu.waitFor({state:"hidden"});
-    await page.waitForFunction(element => element === document.activeElement, await trigger.elementHandle());
-    console.log("PASS shared dropdown wheel and Escape", label);
+    await menu.waitFor({ state: "hidden" });
+    await page.waitForFunction(
+      (element) => element === document.activeElement,
+      await trigger.elementHandle(),
+    );
   }
-  const selectionTrigger = page.getByRole("combobox", {name:"Long selection"});
+  const selectionTrigger = page.getByRole("combobox", {
+    name: "Long selection",
+  });
   await selectionTrigger.press("ArrowDown");
   await page.getByRole("listbox").waitFor();
   await selectionTrigger.press("End");
-  if (await page.getByRole("option", {name:"Option 59",exact:true}).getAttribute("data-highlighted") !== "") throw Error("Keyboard navigation failed");
+  assert.equal(
+    await page
+      .getByRole("option", { name: "Option 59", exact: true })
+      .getAttribute("data-highlighted"),
+    "",
+  );
   await page.keyboard.press("Enter");
-  await page.locator(".alauda-options").waitFor({state:"hidden"});
-  console.log("PASS shared dropdown keyboard selection");
+  await page.locator(".alauda-options").waitFor({ state: "hidden" });
+  console.log(
+    "PASS mouse wheel, keyboard, Escape and focus in native and shared selectors",
+  );
 
-  await page.goto("http://127.0.0.1:4187/.network-review.html?redis-preview");
-  await page.getByText("Service scope: All services in dev.", {exact:true}).waitFor();
-  await page.getByText("Core health checks in dev may attempt Redis connections to creative-sunfish-19514.upstash.io:6379, subject to mandatory runtime security validation.", {exact:true}).waitFor();
-  if (await page.getByText(/deployment has not authorized any destination networks|This rule covers all services/i).count()) throw Error("Retired warning remains in the Redis editor");
-  console.log("PASS Redis scope and neutral preview");
-
-  const navigation = await browser.newPage({viewport:{width:1440,height:900}});
+  const navigation = await browser.newPage({
+    viewport: { width: 1440, height: 900 },
+  });
   await navigation.addInitScript(() => {
     const original = window.fetch.bind(window);
     window.fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input, location.href);
-      if (url.origin === location.origin && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/registry.v1."))) {
-        const {mockResponse} = await import("/src/test/fixtures.ts");
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (
+        url.origin === location.origin &&
+        (url.pathname.startsWith("/api/") ||
+          url.pathname.startsWith("/registry.v1."))
+      ) {
+        const { mockResponse } = await import("/src/test/fixtures.ts");
         return Response.json(mockResponse(url.pathname + url.search, init));
       }
       return original(input, init);
     };
   });
-  await navigation.goto("http://127.0.0.1:4187/security?tab=evaluator");
+  await navigation.goto(origin + "/security?tab=evaluator");
   await navigation.waitForURL("**/network/policy-evaluator");
-  const sections = navigation.getByRole("navigation", {name:"Network sections"});
-  await sections.getByRole("link",{name:"Network policies"}).click();
-  await navigation.getByRole("button",{name:"Create rule",exact:true}).waitFor();
-  await navigation.getByRole("button",{name:"Evaluate policy",exact:true}).click();
-  await navigation.getByRole("dialog",{name:"Evaluate network policy"}).waitFor();
+  await navigation
+    .getByRole("heading", { name: "Connection configuration" })
+    .waitFor();
+  await navigation.screenshot({
+    path: path.join(out, "dedicated-evaluator-1440-light.png"),
+    animations: "disabled",
+  });
+  const sections = navigation.getByRole("navigation", {
+    name: "Network sections",
+  });
+  await sections.getByRole("link", { name: "Network policies" }).click();
+  await navigation
+    .getByRole("button", { name: "Create rule", exact: true })
+    .waitFor();
+  await navigation
+    .getByRole("button", { name: "Evaluate policy", exact: true })
+    .click();
+  await navigation
+    .getByRole("dialog", { name: "Evaluate network policy" })
+    .waitFor();
   await navigation.keyboard.press("Escape");
-  await navigation.getByRole("button",{name:"Security",exact:true}).click();
-  const security = navigation.getByRole("navigation",{name:"Security sections"});
-  await security.getByRole("link",{name:"Users",exact:true}).waitFor();
-  if (await security.getByRole("link",{name:"Network policies"}).count()) throw Error("Network still appears under Security");
-  console.log("PASS Network deep link, navigation, evaluator action and Security separation");
-  await navigation.close();
-
+  console.log(
+    "PASS dedicated evaluator deep link and existing modal entry point",
+  );
+  assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
-  if (process.platform === "win32")
+  if (process.platform === "win32" && server.pid) {
     spawnSync("taskkill", ["/pid", String(server.pid), "/t", "/f"], {
       windowsHide: true,
       stdio: "ignore",
     });
-  else server.kill();
+  } else server.kill();
   await fs.rm(fixture, { force: true });
   await fs.rm(html, { force: true });
 }

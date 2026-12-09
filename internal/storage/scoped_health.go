@@ -45,6 +45,9 @@ func (r *HealthRepository) SaveHealthPolicy(ctx context.Context, serviceID strin
 		return policy, err
 	}
 	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return policy, err
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO scoped_health_policies
 		(id,service_id,environment_id,name,endpoint_name,type,enabled,interval_seconds,timeout_seconds,failures_before_unhealthy,
 		successes_before_healthy,description,metadata,updated_at)
@@ -78,6 +81,9 @@ func (r *HealthRepository) ReconcileHealthPolicies(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
 	if err := reconcileHealthPolicies(ctx, tx); err != nil {
 		return err
 	}
@@ -94,6 +100,8 @@ func reconcileHealthPolicies(ctx context.Context, tx transaction) error {
 		JOIN service_deployments d ON d.service_id=p.service_id AND d.deleted_at IS NULL AND (p.environment_id='' OR p.environment_id=d.environment_id)
 		JOIN service_instances i ON i.deployment_id=d.id AND i.deleted_at IS NULL
 		LEFT JOIN endpoints e ON e.instance_id=i.id AND e.name=p.endpoint_name AND e.deleted_at IS NULL AND e.enabled=TRUE
+		WHERE NOT EXISTS (SELECT 1 FROM health_checks moved
+			WHERE moved.id=p.id||'-'||i.id AND COALESCE(moved.instance_id,'')<>i.id)
 	)
 	INSERT INTO health_checks(id,instance_id,endpoint_id,name,type,enabled,interval_seconds,timeout_seconds,
 		failures_before_unhealthy,successes_before_healthy,description,tags,metadata,created_at,updated_at,inherited_policy_id)

@@ -18,6 +18,10 @@ export const webBuild = __ALAUDA_WEB_BUILD__;
 type BuildState = { core?: ApplicationBuild; pending?: boolean };
 const BuildContext = createContext<BuildState>({});
 
+export function useCoreBuild() {
+  return useContext(BuildContext).core;
+}
+
 export function ApplicationBuildProvider({
   children,
 }: {

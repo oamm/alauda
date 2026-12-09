@@ -1,7 +1,13 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
-import { PolicyEvaluator } from "./NetworkSecurity";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import {
+  PolicyEvaluator,
+  type Connection,
+  type Decision,
+} from "./NetworkSecurity";
+import { evaluationReport } from "./NetworkEvaluation";
 import { restRequest, queryHealthChecks, runHealthCheck } from "../api";
+
 vi.mock("../api", async (original) => ({
   ...(await original<typeof import("../api")>()),
   queryHealthChecks: vi.fn(),
@@ -9,105 +15,249 @@ vi.mock("../api", async (original) => ({
   runHealthCheck: vi.fn(),
 }));
 
-it.each(["Allowed", "Indeterminate"])("keeps a static %s match separate from runtime authorization", async (decision) => {
-  vi.mocked(queryHealthChecks).mockResolvedValue({items:[],total:0,page:1,pageSize:100});
-  vi.mocked(restRequest).mockResolvedValue({decision, staticPolicyMatch:"Matched", reasonCode:"ResolutionRequired", message:"Runtime validation required", destination:{host:"redis.example.test"}, policyVersion:"42", executionSource:"Core", networkConnectivity:"NotTested"});
-  render(<PolicyEvaluator catalog={{environments:[],services:[]}} initial={{host:"redis.example.test",port:6379,protocol:"redis",environmentId:"staging",serviceId:"redis",executionSource:"Core"}} />);
-  fireEvent.submit(screen.getByRole("button", {name:"Evaluate policy"}).closest("form")!);
-  expect(await screen.findByText("Matching Allow policy found")).toBeVisible();
-  expect(screen.queryByText("Connection authorized")).not.toBeInTheDocument();
-  expect(screen.getByText("Pending")).toBeVisible();
-  expect(screen.getAllByText("Not tested")).toHaveLength(3);
-  expect(screen.getByText("42")).not.toBeVisible();
-  fireEvent.click(screen.getByText("Technical details"));
-  expect(screen.getByText("42")).toBeVisible();
-});
-it("loads an unambiguous saved Redis TLS check with its port override", async () => {
+const catalog = {
+  environments: [
+    { id: "staging", key: "staging", name: "Staging", enabled: true },
+  ],
+  services: [{ id: "redis", name: "Redis", displayName: "Redis" }],
+};
+const input = {
+  host: "redis.example.test",
+  port: 6379,
+  protocol: "redis",
+  environmentId: "staging",
+  serviceId: "redis",
+  executionSource: "Core",
+};
+const baseResult = {
+  destination: input,
+  decision: "Indeterminate",
+  reasonCode: "ResolutionRequired",
+  message: "Runtime validation is required.",
+  policyVersion: "42",
+  evaluatedAtUtc: "2026-12-08T19:32:00Z",
+  executionSource: "Core",
+  networkConnectivity: "NotTested",
+};
+beforeEach(() => {
+  vi.resetAllMocks();
   vi.mocked(queryHealthChecks).mockResolvedValue({
-    items: [
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 100,
+  });
+});
+
+it.each([
+  [
+    "MatchingAllow",
+    "Indeterminate",
+    "Matching Allow policy found",
+    "Matched (Allow)",
+    "Pending",
+  ],
+  [
+    "ExplicitDeny",
+    "Denied",
+    "Explicitly denied",
+    "Matched (Deny)",
+    "Not applicable",
+  ],
+  [
+    "NoMatchingAllow",
+    "Denied",
+    "No matching authorization",
+    "Not matched",
+    "Not applicable",
+  ],
+  [
+    "ProtectedDestination",
+    "Denied",
+    "Blocked by system protection",
+    "Not applicable",
+    "Not applicable",
+  ],
+  [
+    "AddressEvidenceRequired",
+    "Indeterminate",
+    "Runtime validation required",
+    "Requires DNS evidence",
+    "Pending",
+  ],
+])(
+  "renders evidence for %s",
+  async (staticOutcome, decision, title, match, runtime) => {
+    vi.mocked(restRequest).mockResolvedValue({
+      ...baseResult,
+      staticOutcome,
+      decision,
+    });
+    render(<PolicyEvaluator catalog={catalog} initial={input} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
+    expect(await screen.findByText(title)).toBeVisible();
+    const stage = (name: string) =>
+      within(screen.getByRole("row", { name: new RegExp(name) })).getByRole(
+        "cell",
+      );
+    expect(stage("Policy matching")).toHaveTextContent(match);
+    expect(stage("Runtime security validation")).toHaveTextContent(runtime);
+    expect(stage("Network connectivity")).toHaveTextContent("Not tested");
+    expect(screen.queryByText("Connection authorized")).toBeNull();
+    expect(screen.getByText("42")).toBeVisible();
+  },
+);
+
+it("opens a structured trace with keyboard focus and copies the evaluated context", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  vi.mocked(restRequest).mockResolvedValue({
+    ...baseResult,
+    staticOutcome: "MatchingAllow",
+    candidateRuleName: "Règle Redis",
+    trace: [
       {
-        id: "check",
-        instanceId: "instance",
-        address: "redis.example.test",
-        serviceId: "redis",
-        environmentId: "prod",
-        port: 6379,
-      } as never,
+        layer: "Hostname evaluation",
+        status: "Candidate",
+        message: "Runtime validation required",
+      },
     ],
+  });
+  render(<PolicyEvaluator catalog={catalog} initial={input} />);
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
+  const details = await screen.findByRole("button", { name: "View details" });
+  fireEvent.click(details);
+  expect(
+    screen.getByRole("heading", { name: "Technical diagnostic report" }),
+  ).toHaveFocus();
+  expect(screen.getByLabelText("Policy evaluation trace")).toHaveTextContent(
+    "Hostname evaluation",
+  );
+  expect(screen.getByText("Règle Redis")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Back to result" }));
+  expect(screen.getByRole("button", { name: "View details" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Copy summary" }));
+  expect(await screen.findByText("Evaluation summary copied.")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining("Policy revision: 42"),
+  );
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining("Destination: redis.example.test"),
+  );
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining("DNS lookup: Not tested"),
+  );
+});
+
+it("exports only the evaluated snapshot and approved diagnostic fields", () => {
+  const result: Decision & { password: string; authorizationHeader: string } = {
+    ...baseResult,
+    candidateRuleName: "Règle Redis",
+    staticOutcome: "MatchingAllow",
+    hypothetical: true,
+    draftMatched: true,
+    password: "never-export-this",
+    authorizationHeader: "Bearer hidden-value",
+    trace: [
+      {
+        layer: "Protected destinations",
+        status: "Indeterminate",
+        message: "Validate resolved addresses",
+        origin: "System",
+      },
+    ],
+  };
+  const report = evaluationReport({
+    core: { version: "0.16.0", commit: "abc1234" },
+    context: {
+      connection: input,
+      protocol: "Redis",
+      environment: "Staging",
+      service: "Redis",
+      draft: {
+        name: "Proposed Redis",
+        enabled: true,
+        action: "Allow",
+        revision: 3,
+        scope: "Redis in Staging",
+        destination: "redis.example.test · 6379",
+        protocol: "redis",
+        source: "Core",
+      },
+    },
+    timestamp: "2026-12-08T19:32:00Z",
+    result,
+  });
+  expect(report).toContain("Evaluated (UTC): 2026-12-08T19:32:00Z");
+  expect(report).toContain("Build revision: abc1234");
+  expect(report).toContain("Draft evaluation — unsaved changes");
+  expect(report).toContain("Replacement of rule version 3");
+  expect(report).toContain("Policy revision: 42");
+  expect(report).toContain("Matching rule: Règle Redis");
+  expect(report).toContain(
+    "No DNS lookup or network connection was attempted.",
+  );
+  expect(report).toContain("Protected destinations");
+  expect(report).not.toMatch(/never-export-this|hidden-value/);
+});
+
+it("keeps an explicitly selected saved check and its port override separate from manual input", async () => {
+  vi.mocked(queryHealthChecks).mockResolvedValue({
+    items: [{ id: "check", name: "Saved Redis check" } as never],
     total: 1,
     page: 1,
     pageSize: 100,
   });
   vi.mocked(restRequest).mockResolvedValue({
-    destination: { host: "redis.example.test", port: 6380, protocol: "redis" },
+    ...baseResult,
+    destination: { ...input, host: "saved-redis.example.test", port: 6380 },
+    staticOutcome: "MatchingAllow",
     serviceId: "redis",
-    environmentId: "prod",
-    executionSource: "Core",
-    decision: "Indeterminate",
-    message: "Pending DNS",
-    networkConnectivity: "NotTested",
+    environmentId: "staging",
   });
-  render(
-    <PolicyEvaluator
-      catalog={{
-        environments: [
-          { id: "prod", key: "prod", name: "Production", enabled: true },
-        ],
-        services: [{ id: "redis", name: "Redis", displayName: "Redis" }],
-      }}
-      initial={{
-        host: "",
-        port: 0,
-        protocol: "",
-        serviceId: "redis",
-        environmentId: "prod",
-        executionSource: "Core",
-      }}
-    />,
+  const manual: Connection = { ...input, host: "manual-redis.example.test" };
+  render(<PolicyEvaluator catalog={catalog} initial={manual} />);
+  fireEvent.change(
+    await screen.findByRole("combobox", { name: "Saved health check" }),
+    { target: { value: "check" } },
   );
-  await waitFor(() =>
-    expect(screen.getByLabelText("Destination")).toHaveValue(
-      "redis.example.test",
-    ),
+  expect(restRequest).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Evaluate saved settings" }),
   );
+  await screen.findByText("Matching Allow policy found");
   expect(restRequest).toHaveBeenCalledWith(
     expect.stringContaining("/evaluate"),
     expect.objectContaining({
       body: JSON.stringify({ healthCheckId: "check" }),
     }),
   );
-  expect(screen.getByLabelText("Protocol")).toHaveValue("redis");
-  expect(screen.getByLabelText("Port")).toHaveValue(6380);
-  expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
+  expect(screen.getByLabelText("Destination")).toHaveValue(
+    "manual-redis.example.test",
+  );
+  expect(screen.getByLabelText("Port")).toHaveValue(6379);
+  fireEvent.click(screen.getByRole("button", { name: "View details" }));
+  expect(screen.getByText("saved-redis.example.test")).toBeVisible();
+  expect(screen.getByText("6380")).toBeVisible();
   expect(runHealthCheck).not.toHaveBeenCalled();
-  vi.mocked(runHealthCheck).mockRejectedValueOnce(new Error("Check is disabled"));
-  fireEvent.click(screen.getByRole("button", {name:"Run saved health check"}));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Check is disabled");
+  vi.mocked(runHealthCheck).mockRejectedValueOnce(
+    new Error("Check is disabled"),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Run saved health check" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Check is disabled",
+  );
   expect(runHealthCheck).toHaveBeenCalledWith("check");
-  vi.mocked(runHealthCheck).mockResolvedValueOnce({result:{id:"observation", healthCheckId:"check", instanceId:"instance", success:true, metadata:{status:"Healthy"}}});
-  fireEvent.click(screen.getByRole("button", {name:"Run saved health check"}));
-  expect(await screen.findByRole("heading", {name:"Saved check result"})).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Port"), {target:{value:"6379"}});
-  expect(screen.queryByRole("button", {name:"Run saved health check"})).not.toBeInTheDocument();
-});
-
-it("keeps a blocked destination when its service also has a different saved check", async () => {
-  vi.mocked(queryHealthChecks).mockResolvedValue({items:[{id:"unrelated",name:"Different host"} as never],total:1,page:1,pageSize:100});
-  render(<PolicyEvaluator catalog={{environments:[],services:[]}} initial={{host:"blocked.example.test",port:5432,protocol:"postgres",environmentId:"staging",serviceId:"db",executionSource:"Core"}} />);
-  expect(await screen.findByLabelText("Saved health check")).toHaveValue("");
-  expect(screen.getByLabelText("Destination")).toHaveValue("blocked.example.test");
-  expect(screen.queryByRole("button", {name:"Run saved health check"})).not.toBeInTheDocument();
-});
-
-it.each([
-  ["Custom", "deny-rule", "Connection denied by an explicit rule", "Failed"],
-  ["System", "system:protected", "Destination blocked by system protection", "Not tested"],
-])("reports the actual policy matching stage for a %s denial", async (policyOrigin, matchedRuleId, title, status) => {
-  vi.mocked(queryHealthChecks).mockResolvedValue({items:[],total:0,page:1,pageSize:100});
-  vi.mocked(restRequest).mockResolvedValue({decision:"Denied", staticPolicyMatch:"Matched", reasonCode:"ExplicitDenyRule", policyOrigin, matchedRuleId, destination:{host:"db.example.test"}});
-  render(<PolicyEvaluator catalog={{environments:[],services:[]}} initial={{host:"db.example.test",port:6379,protocol:"redis",environmentId:"staging",serviceId:"redis",executionSource:"Core"}} />);
-  fireEvent.submit(screen.getByRole("button", {name:"Evaluate policy"}).closest("form")!);
-  expect(await screen.findByRole("heading", {name:title})).toBeVisible();
-  expect(screen.getByText("Policy matching").nextElementSibling).toHaveTextContent(status);
-  expect(screen.queryByText("Passed")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Port"), {
+    target: { value: "6381" },
+  });
+  expect(
+    screen.queryByRole("button", { name: "Run saved health check" }),
+  ).not.toBeInTheDocument();
 });

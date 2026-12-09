@@ -44,11 +44,13 @@ type HealthResultRecord struct {
 }
 
 func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResultsQuery) ([]HealthResultRecord, string, error) {
+	const address = `COALESCE(json_extract(hr.metadata,'$.registryTargetAddress'),si.address,'')`
+	const port = `COALESCE(CAST(json_extract(hr.metadata,'$.registryTargetPort') AS INTEGER),e.port,si.port,0)`
 	where := []string{"1 = 1"}
 	args := []any{}
 	for _, filter := range []struct{ column, value string }{
 		{"d.service_id", q.ServiceID}, {"env.id", q.EnvironmentID}, {"hr.instance_id", q.InstanceID},
-		{"hc.endpoint_id", q.EndpointID}, {"hr.health_check_id", q.CheckID}, {"hc.type", q.Type},
+		{"e.id", q.EndpointID}, {"hr.health_check_id", q.CheckID}, {"hc.type", q.Type},
 	} {
 		if filter.value != "" {
 			where = append(where, filter.column+" = ?")
@@ -57,7 +59,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	}
 	if q.Search != "" {
 		term := "%" + strings.ToLower(q.Search) + "%"
-		where = append(where, `(LOWER(s.name) LIKE ? OR LOWER(s.display_name) LIKE ? OR LOWER(env.name) LIKE ? OR LOWER(si.name) LIKE ? OR LOWER(si.address) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(hc.name) LIKE ? OR LOWER(COALESCE(hr.error_message, '')) LIKE ? OR CAST(COALESCE(e.port, si.port) AS TEXT) LIKE ?)`)
+		where = append(where, `(LOWER(s.name) LIKE ? OR LOWER(s.display_name) LIKE ? OR LOWER(env.name) LIKE ? OR LOWER(si.name) LIKE ? OR LOWER(`+address+`) LIKE ? OR LOWER(e.name) LIKE ? OR LOWER(hc.name) LIKE ? OR LOWER(COALESCE(hr.error_message, '')) LIKE ? OR CAST(`+port+` AS TEXT) LIKE ?)`)
 		for range 9 {
 			args = append(args, term)
 		}
@@ -71,7 +73,7 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		args = append(args, q.To)
 	}
 	if q.Port > 0 {
-		where = append(where, "COALESCE(e.port, si.port) = ?")
+		where = append(where, port+" = ?")
 		args = append(args, q.Port)
 	}
 	if q.Outcome != "" {
@@ -100,13 +102,16 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	if q.Offset < 0 {
 		q.Offset = 0
 	}
-	query := `SELECT hr.id, hr.timestamp, s.id, COALESCE(NULLIF(s.display_name,''),s.name), env.id, env.name,
-	 si.id, si.name, COALESCE(e.id,''), COALESCE(e.name,''), COALESCE(e.kind,0), COALESCE(e.port,si.port), si.address,
-	 hc.id, hc.name, hc.type, hc.metadata, COALESCE(e.path,''), hr.success, hr.latency_ms, hr.status_code, COALESCE(hr.error_type,''), COALESCE(hr.error_message,''), hr.metadata
+	query := `SELECT hr.id, hr.timestamp, COALESCE(s.id,''), COALESCE(NULLIF(s.display_name,''),s.name,''), env.id, env.name,
+	 COALESCE(si.id,''), COALESCE(si.name,''), COALESCE(e.id,''), COALESCE(e.name,''), COALESCE(e.kind,0), ` + port + `, ` + address + `,
+	 hc.id, hc.name, hc.type, CASE WHEN hc.measurement_started_at IS NULL THEN hc.metadata ELSE '{}' END,
+	 COALESCE(json_extract(hr.metadata,'$.registryTargetPath'),e.path,''), hr.success, hr.latency_ms, hr.status_code, COALESCE(hr.error_type,''), COALESCE(hr.error_message,''), hr.metadata
 	 FROM health_results hr JOIN health_checks hc ON hc.id=hr.health_check_id
-	 JOIN service_instances si ON si.id=hr.instance_id JOIN service_deployments d ON d.id=si.deployment_id
-	 JOIN services s ON s.id=d.service_id JOIN environments env ON env.id=COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)
-	 LEFT JOIN endpoints e ON e.id=hc.endpoint_id WHERE ` + strings.Join(where, " AND ") + " ORDER BY julianday(hr.timestamp) " + order + ", hr.id " + order + " LIMIT ? OFFSET ?"
+	 LEFT JOIN service_instances si ON si.id=hr.instance_id LEFT JOIN service_deployments d ON d.id=si.deployment_id
+	 LEFT JOIN services s ON s.id=COALESCE(json_extract(hr.metadata,'$.registryServiceId'),d.service_id)
+	 JOIN environments env ON env.id=COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)
+	 LEFT JOIN endpoints e ON e.id=COALESCE(json_extract(hr.metadata,'$.registryEndpointId'),CASE WHEN hc.measurement_started_at IS NULL THEN hc.endpoint_id END)
+	 WHERE ` + strings.Join(where, " AND ") + " ORDER BY julianday(hr.timestamp) " + order + ", hr.id " + order + " LIMIT ? OFFSET ?"
 	args = append(args, q.PageSize+1, q.Offset)
 	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
@@ -130,10 +135,14 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		var fields map[string]string
 		_ = json.Unmarshal([]byte(metadata), &fields)
 		_ = json.Unmarshal([]byte(resultMetadata), &item.Metadata)
-		if fields["path"] != "" {
+		if _, recorded := item.Metadata["registryTargetPath"]; !recorded && fields["path"] != "" {
 			item.Path = fields["path"]
 		}
-		item.ExpectedStatus = fields["expectedStatus"]
+		if expected, recorded := item.Metadata["registryTargetExpectedStatus"]; recorded {
+			item.ExpectedStatus = expected
+		} else {
+			item.ExpectedStatus = fields["expectedStatus"]
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {

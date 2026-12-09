@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+func readDirectHealthState(ctx context.Context, tx transaction, checkID string) (*v1.HealthStateView, error) {
+	var status string
+	state := &v1.HealthStateView{}
+	err := tx.QueryRowContext(ctx, "SELECT status,failures,successes FROM health_check_evaluations WHERE check_id=?", checkID).
+		Scan(&status, &state.ConsecutiveFailures, &state.ConsecutiveSuccesses)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case "Healthy":
+		state.CurrentState = v1.HealthState_HEALTH_STATE_HEALTHY
+	case "Degraded":
+		state.CurrentState = v1.HealthState_HEALTH_STATE_DEGRADED
+	case "Unhealthy":
+		state.CurrentState = v1.HealthState_HEALTH_STATE_UNHEALTHY
+	default:
+		state.CurrentState = v1.HealthState_HEALTH_STATE_UNKNOWN
+	}
+	return state, nil
+}
+
 // Both source assignment and Core claiming lock the same check on PostgreSQL.
 // SQLite serializes the conditional writes at the database level.
 func lockCheckSource(ctx context.Context, tx *Tx, id string) error {
@@ -41,7 +62,8 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 			_, _ = hash.Write([]byte(check.Id))
 			delay += int64(hash.Sum32() % uint32(jitter+1))
 		}
-		query += ` AND NOT EXISTS (SELECT 1 FROM health_results result WHERE result.health_check_id=hc.id AND julianday(result.timestamp)>julianday(?))`
+		query += ` AND NOT EXISTS (SELECT 1 FROM health_results result WHERE result.health_check_id=hc.id AND julianday(result.timestamp)>julianday(?)
+		 AND (hc.measurement_started_at IS NULL OR julianday(result.timestamp)>=julianday(hc.measurement_started_at)))`
 		args = append(args, now.Add(-time.Duration(delay)*time.Second).Format(time.RFC3339Nano))
 	}
 	query += ` ON CONFLICT(check_id) DO UPDATE SET holder=excluded.holder,expires_at_us=excluded.expires_at_us WHERE health_check_leases.expires_at_us<=?`
@@ -77,7 +99,16 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 func updateHealthEvaluation(ctx context.Context, tx transaction, check *v1.HealthCheck, result *v1.HealthResult) error {
 	status := result.Metadata["operationalHealth"]
 	if status == "" {
-		return nil
+		if check.DirectTarget == nil {
+			return nil
+		}
+		status = "Unhealthy"
+		if result.GetSuccess() {
+			status = "Healthy"
+		}
+		if result.GetMetadata()["status"] == "Unknown" {
+			status = "Unknown"
+		}
 	}
 	prior := "Unknown"
 	var failures, successes int32

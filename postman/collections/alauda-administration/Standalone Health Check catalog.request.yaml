@@ -1,0 +1,20 @@
+$kind: http-request
+name: List standalone Health Checks
+order: 1040
+method: GET
+url: '{{baseUrl}}/api/v1/health/checks?targetSource=direct'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The authenticated catalog includes only standalone checks", () => {
+        pm.response.to.have.status(200);
+        const result = pm.response.json();
+        pm.expect(result.items).to.be.an("array");
+        for (const item of result.items) {
+          pm.expect(item.targetSource).to.equal("direct");
+          pm.expect(item.environmentId).to.be.a("string").and.not.empty;
+          pm.expect(item.instanceId).to.equal("");
+          pm.expect(item.serviceId).to.equal("");
+        }
+      });

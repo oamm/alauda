@@ -241,8 +241,10 @@ type Destination struct {
 	Database    string `json:"database,omitempty"`
 }
 
+func (d Destination) IsHTTP() bool { return d.Protocol == "http" || d.Protocol == "https" }
+
 func (d Destination) Valid() bool {
-	if d.Source != "Core" || d.Port < 1 || d.Port > 65535 || address.ValidateHost(d.Host) != nil || d.Host != strings.ToLower(d.Host) || strings.HasSuffix(d.Host, ".") || !nameRE.MatchString(d.Environment) || !nameRE.MatchString(d.Service) {
+	if d.Source != "Core" || d.Port < 1 || d.Port > 65535 || address.ValidateHost(d.Host) != nil || d.Host != strings.ToLower(d.Host) || strings.HasSuffix(d.Host, ".") || !nameRE.MatchString(d.Environment) || d.Service != "" && !nameRE.MatchString(d.Service) {
 		return false
 	}
 	switch d.Protocol {
@@ -250,7 +252,8 @@ func (d Destination) Valid() bool {
 		return d.Operation == "RedisPing" && d.Path == "" && d.Database == ""
 	case "postgres":
 		return d.Operation == "PostgresSelectOne" && nameRE.MatchString(d.Database) && d.Path == ""
-	case "https":
+	case "http", "https":
+		// The operation identifiers predate plaintext HTTP and are part of stored bindings.
 		return (d.Operation == "HttpsBearer" || d.Operation == "HttpsBasic" || d.Operation == "HttpsApiKey") && validPath(d.Path) && d.Database == ""
 	}
 	return false
@@ -278,10 +281,10 @@ type Reference struct {
 
 func (r Reference) Valid(p Provider) bool {
 	remote, mapped := p.Mapping(r.Destination.Environment)
-	if !mapped || r.ProviderEnvironment != remote {
+	if !mapped || r.ProviderEnvironment != remote || r.Destination.Service == "" && !r.Reusable {
 		return false
 	}
-	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (r.Destination.Protocol != "https" || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
+	return r.Destination.Valid() && len(strings.TrimSpace(r.Name)) > 0 && len(r.Name) <= 100 && r.ProviderID == p.ID && r.Project == p.Project && r.Destination.Source == p.Source && (r.Role == "credential" || r.Role == "username" && (!r.Destination.IsHTTP() || r.Destination.Operation == "HttpsBasic")) && nameRE.MatchString(r.ProviderEnvironment) && nameRE.MatchString(r.Key) && validPath(r.Path) && (p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/"))
 }
 
 type Entry struct {

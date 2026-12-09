@@ -22,6 +22,75 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// A direct target belongs to a registry environment without a service or instance.
+type DirectHealthTarget struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	Address       string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	Port          int32                  `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`
+	Path          string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DirectHealthTarget) Reset() {
+	*x = DirectHealthTarget{}
+	mi := &file_api_registry_v1_health_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DirectHealthTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DirectHealthTarget) ProtoMessage() {}
+
+func (x *DirectHealthTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_api_registry_v1_health_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DirectHealthTarget.ProtoReflect.Descriptor instead.
+func (*DirectHealthTarget) Descriptor() ([]byte, []int) {
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *DirectHealthTarget) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *DirectHealthTarget) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *DirectHealthTarget) GetPort() int32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *DirectHealthTarget) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
 type HealthCheck struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	Id                      string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -37,13 +106,15 @@ type HealthCheck struct {
 	Description             string                 `protobuf:"bytes,11,opt,name=description,proto3" json:"description,omitempty"`
 	Tags                    map[string]string      `protobuf:"bytes,12,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Metadata                map[string]string      `protobuf:"bytes,13,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,14,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
+	MeasurementStartedAt    string                 `protobuf:"bytes,15,opt,name=measurement_started_at,json=measurementStartedAt,proto3" json:"measurement_started_at,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
 
 func (x *HealthCheck) Reset() {
 	*x = HealthCheck{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[0]
+	mi := &file_api_registry_v1_health_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -55,7 +126,7 @@ func (x *HealthCheck) String() string {
 func (*HealthCheck) ProtoMessage() {}
 
 func (x *HealthCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[0]
+	mi := &file_api_registry_v1_health_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -68,7 +139,7 @@ func (x *HealthCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthCheck.ProtoReflect.Descriptor instead.
 func (*HealthCheck) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{0}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *HealthCheck) GetId() string {
@@ -162,6 +233,20 @@ func (x *HealthCheck) GetMetadata() map[string]string {
 	return nil
 }
 
+func (x *HealthCheck) GetDirectTarget() *DirectHealthTarget {
+	if x != nil {
+		return x.DirectTarget
+	}
+	return nil
+}
+
+func (x *HealthCheck) GetMeasurementStartedAt() string {
+	if x != nil {
+		return x.MeasurementStartedAt
+	}
+	return ""
+}
+
 type HealthResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -180,7 +265,7 @@ type HealthResult struct {
 
 func (x *HealthResult) Reset() {
 	*x = HealthResult{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[1]
+	mi := &file_api_registry_v1_health_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -192,7 +277,7 @@ func (x *HealthResult) String() string {
 func (*HealthResult) ProtoMessage() {}
 
 func (x *HealthResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[1]
+	mi := &file_api_registry_v1_health_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -205,7 +290,7 @@ func (x *HealthResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResult.ProtoReflect.Descriptor instead.
 func (*HealthResult) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{1}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *HealthResult) GetId() string {
@@ -286,13 +371,14 @@ type HealthStateView struct {
 	ConsecutiveFailures  int32                  `protobuf:"varint,4,opt,name=consecutive_failures,json=consecutiveFailures,proto3" json:"consecutive_failures,omitempty"`
 	LastTransitionTime   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=last_transition_time,json=lastTransitionTime,proto3" json:"last_transition_time,omitempty"`
 	LastCheckTime        *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=last_check_time,json=lastCheckTime,proto3" json:"last_check_time,omitempty"`
+	HealthCheckId        string                 `protobuf:"bytes,7,opt,name=health_check_id,json=healthCheckId,proto3" json:"health_check_id,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
 
 func (x *HealthStateView) Reset() {
 	*x = HealthStateView{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[2]
+	mi := &file_api_registry_v1_health_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -304,7 +390,7 @@ func (x *HealthStateView) String() string {
 func (*HealthStateView) ProtoMessage() {}
 
 func (x *HealthStateView) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[2]
+	mi := &file_api_registry_v1_health_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -317,7 +403,7 @@ func (x *HealthStateView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthStateView.ProtoReflect.Descriptor instead.
 func (*HealthStateView) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{2}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *HealthStateView) GetInstanceId() string {
@@ -362,6 +448,13 @@ func (x *HealthStateView) GetLastCheckTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *HealthStateView) GetHealthCheckId() string {
+	if x != nil {
+		return x.HealthCheckId
+	}
+	return ""
+}
+
 type CreateHealthCheckRequest struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	InstanceId              string                 `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
@@ -376,13 +469,14 @@ type CreateHealthCheckRequest struct {
 	Description             string                 `protobuf:"bytes,10,opt,name=description,proto3" json:"description,omitempty"`
 	Tags                    map[string]string      `protobuf:"bytes,11,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Metadata                map[string]string      `protobuf:"bytes,12,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,13,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
 
 func (x *CreateHealthCheckRequest) Reset() {
 	*x = CreateHealthCheckRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[3]
+	mi := &file_api_registry_v1_health_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -394,7 +488,7 @@ func (x *CreateHealthCheckRequest) String() string {
 func (*CreateHealthCheckRequest) ProtoMessage() {}
 
 func (x *CreateHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[3]
+	mi := &file_api_registry_v1_health_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -407,7 +501,7 @@ func (x *CreateHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*CreateHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{3}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CreateHealthCheckRequest) GetInstanceId() string {
@@ -494,6 +588,13 @@ func (x *CreateHealthCheckRequest) GetMetadata() map[string]string {
 	return nil
 }
 
+func (x *CreateHealthCheckRequest) GetDirectTarget() *DirectHealthTarget {
+	if x != nil {
+		return x.DirectTarget
+	}
+	return nil
+}
+
 type CreateHealthCheckResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HealthCheck   *HealthCheck           `protobuf:"bytes,1,opt,name=health_check,json=healthCheck,proto3" json:"health_check,omitempty"`
@@ -503,7 +604,7 @@ type CreateHealthCheckResponse struct {
 
 func (x *CreateHealthCheckResponse) Reset() {
 	*x = CreateHealthCheckResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[4]
+	mi := &file_api_registry_v1_health_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -515,7 +616,7 @@ func (x *CreateHealthCheckResponse) String() string {
 func (*CreateHealthCheckResponse) ProtoMessage() {}
 
 func (x *CreateHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[4]
+	mi := &file_api_registry_v1_health_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -528,7 +629,7 @@ func (x *CreateHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*CreateHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{4}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CreateHealthCheckResponse) GetHealthCheck() *HealthCheck {
@@ -547,7 +648,7 @@ type GetHealthCheckRequest struct {
 
 func (x *GetHealthCheckRequest) Reset() {
 	*x = GetHealthCheckRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[5]
+	mi := &file_api_registry_v1_health_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -559,7 +660,7 @@ func (x *GetHealthCheckRequest) String() string {
 func (*GetHealthCheckRequest) ProtoMessage() {}
 
 func (x *GetHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[5]
+	mi := &file_api_registry_v1_health_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -572,7 +673,7 @@ func (x *GetHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*GetHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{5}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetHealthCheckRequest) GetId() string {
@@ -591,7 +692,7 @@ type GetHealthCheckResponse struct {
 
 func (x *GetHealthCheckResponse) Reset() {
 	*x = GetHealthCheckResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[6]
+	mi := &file_api_registry_v1_health_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -603,7 +704,7 @@ func (x *GetHealthCheckResponse) String() string {
 func (*GetHealthCheckResponse) ProtoMessage() {}
 
 func (x *GetHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[6]
+	mi := &file_api_registry_v1_health_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -616,7 +717,7 @@ func (x *GetHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*GetHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{6}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetHealthCheckResponse) GetHealthCheck() *HealthCheck {
@@ -631,13 +732,16 @@ type ListHealthChecksRequest struct {
 	Pagination      *PaginationRequest     `protobuf:"bytes,1,opt,name=pagination,proto3" json:"pagination,omitempty"`
 	InstanceId      string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	IncludeDisabled bool                   `protobuf:"varint,3,opt,name=include_disabled,json=includeDisabled,proto3" json:"include_disabled,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	EnvironmentId   string                 `protobuf:"bytes,4,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
+	// Empty includes both target kinds; supported filters are registered and direct.
+	TargetSource  string `protobuf:"bytes,5,opt,name=target_source,json=targetSource,proto3" json:"target_source,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListHealthChecksRequest) Reset() {
 	*x = ListHealthChecksRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[7]
+	mi := &file_api_registry_v1_health_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -649,7 +753,7 @@ func (x *ListHealthChecksRequest) String() string {
 func (*ListHealthChecksRequest) ProtoMessage() {}
 
 func (x *ListHealthChecksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[7]
+	mi := &file_api_registry_v1_health_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -662,7 +766,7 @@ func (x *ListHealthChecksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHealthChecksRequest.ProtoReflect.Descriptor instead.
 func (*ListHealthChecksRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{7}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ListHealthChecksRequest) GetPagination() *PaginationRequest {
@@ -686,6 +790,20 @@ func (x *ListHealthChecksRequest) GetIncludeDisabled() bool {
 	return false
 }
 
+func (x *ListHealthChecksRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
+	}
+	return ""
+}
+
+func (x *ListHealthChecksRequest) GetTargetSource() string {
+	if x != nil {
+		return x.TargetSource
+	}
+	return ""
+}
+
 type ListHealthChecksResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HealthChecks  []*HealthCheck         `protobuf:"bytes,1,rep,name=health_checks,json=healthChecks,proto3" json:"health_checks,omitempty"`
@@ -696,7 +814,7 @@ type ListHealthChecksResponse struct {
 
 func (x *ListHealthChecksResponse) Reset() {
 	*x = ListHealthChecksResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[8]
+	mi := &file_api_registry_v1_health_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -708,7 +826,7 @@ func (x *ListHealthChecksResponse) String() string {
 func (*ListHealthChecksResponse) ProtoMessage() {}
 
 func (x *ListHealthChecksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[8]
+	mi := &file_api_registry_v1_health_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -721,7 +839,7 @@ func (x *ListHealthChecksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHealthChecksResponse.ProtoReflect.Descriptor instead.
 func (*ListHealthChecksResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{8}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ListHealthChecksResponse) GetHealthChecks() []*HealthCheck {
@@ -749,13 +867,16 @@ type UpdateHealthCheckRequest struct {
 	Description             string                 `protobuf:"bytes,7,opt,name=description,proto3" json:"description,omitempty"`
 	Metadata                map[string]string      `protobuf:"bytes,8,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	ReplaceConfiguration    bool                   `protobuf:"varint,9,opt,name=replace_configuration,json=replaceConfiguration,proto3" json:"replace_configuration,omitempty"`
+	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,10,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
+	InstanceId              string                 `protobuf:"bytes,11,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	EndpointId              string                 `protobuf:"bytes,12,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
 
 func (x *UpdateHealthCheckRequest) Reset() {
 	*x = UpdateHealthCheckRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[9]
+	mi := &file_api_registry_v1_health_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -767,7 +888,7 @@ func (x *UpdateHealthCheckRequest) String() string {
 func (*UpdateHealthCheckRequest) ProtoMessage() {}
 
 func (x *UpdateHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[9]
+	mi := &file_api_registry_v1_health_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -780,7 +901,7 @@ func (x *UpdateHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*UpdateHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{9}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpdateHealthCheckRequest) GetId() string {
@@ -846,6 +967,27 @@ func (x *UpdateHealthCheckRequest) GetReplaceConfiguration() bool {
 	return false
 }
 
+func (x *UpdateHealthCheckRequest) GetDirectTarget() *DirectHealthTarget {
+	if x != nil {
+		return x.DirectTarget
+	}
+	return nil
+}
+
+func (x *UpdateHealthCheckRequest) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *UpdateHealthCheckRequest) GetEndpointId() string {
+	if x != nil {
+		return x.EndpointId
+	}
+	return ""
+}
+
 type UpdateHealthCheckResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	HealthCheck   *HealthCheck           `protobuf:"bytes,1,opt,name=health_check,json=healthCheck,proto3" json:"health_check,omitempty"`
@@ -855,7 +997,7 @@ type UpdateHealthCheckResponse struct {
 
 func (x *UpdateHealthCheckResponse) Reset() {
 	*x = UpdateHealthCheckResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[10]
+	mi := &file_api_registry_v1_health_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -867,7 +1009,7 @@ func (x *UpdateHealthCheckResponse) String() string {
 func (*UpdateHealthCheckResponse) ProtoMessage() {}
 
 func (x *UpdateHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[10]
+	mi := &file_api_registry_v1_health_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -880,7 +1022,7 @@ func (x *UpdateHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*UpdateHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{10}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UpdateHealthCheckResponse) GetHealthCheck() *HealthCheck {
@@ -899,7 +1041,7 @@ type DeleteHealthCheckRequest struct {
 
 func (x *DeleteHealthCheckRequest) Reset() {
 	*x = DeleteHealthCheckRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[11]
+	mi := &file_api_registry_v1_health_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -911,7 +1053,7 @@ func (x *DeleteHealthCheckRequest) String() string {
 func (*DeleteHealthCheckRequest) ProtoMessage() {}
 
 func (x *DeleteHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[11]
+	mi := &file_api_registry_v1_health_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -924,7 +1066,7 @@ func (x *DeleteHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*DeleteHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{11}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DeleteHealthCheckRequest) GetId() string {
@@ -942,7 +1084,7 @@ type DeleteHealthCheckResponse struct {
 
 func (x *DeleteHealthCheckResponse) Reset() {
 	*x = DeleteHealthCheckResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[12]
+	mi := &file_api_registry_v1_health_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -954,7 +1096,7 @@ func (x *DeleteHealthCheckResponse) String() string {
 func (*DeleteHealthCheckResponse) ProtoMessage() {}
 
 func (x *DeleteHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[12]
+	mi := &file_api_registry_v1_health_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -967,7 +1109,7 @@ func (x *DeleteHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*DeleteHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{12}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{13}
 }
 
 type RunHealthCheckRequest struct {
@@ -979,7 +1121,7 @@ type RunHealthCheckRequest struct {
 
 func (x *RunHealthCheckRequest) Reset() {
 	*x = RunHealthCheckRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[13]
+	mi := &file_api_registry_v1_health_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -991,7 +1133,7 @@ func (x *RunHealthCheckRequest) String() string {
 func (*RunHealthCheckRequest) ProtoMessage() {}
 
 func (x *RunHealthCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[13]
+	mi := &file_api_registry_v1_health_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1004,7 +1146,7 @@ func (x *RunHealthCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunHealthCheckRequest.ProtoReflect.Descriptor instead.
 func (*RunHealthCheckRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{13}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RunHealthCheckRequest) GetId() string {
@@ -1024,7 +1166,7 @@ type RunHealthCheckResponse struct {
 
 func (x *RunHealthCheckResponse) Reset() {
 	*x = RunHealthCheckResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[14]
+	mi := &file_api_registry_v1_health_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1036,7 +1178,7 @@ func (x *RunHealthCheckResponse) String() string {
 func (*RunHealthCheckResponse) ProtoMessage() {}
 
 func (x *RunHealthCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[14]
+	mi := &file_api_registry_v1_health_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1049,7 +1191,7 @@ func (x *RunHealthCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunHealthCheckResponse.ProtoReflect.Descriptor instead.
 func (*RunHealthCheckResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{14}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RunHealthCheckResponse) GetResult() *HealthResult {
@@ -1075,7 +1217,7 @@ type GetInstanceHealthStateRequest struct {
 
 func (x *GetInstanceHealthStateRequest) Reset() {
 	*x = GetInstanceHealthStateRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[15]
+	mi := &file_api_registry_v1_health_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1087,7 +1229,7 @@ func (x *GetInstanceHealthStateRequest) String() string {
 func (*GetInstanceHealthStateRequest) ProtoMessage() {}
 
 func (x *GetInstanceHealthStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[15]
+	mi := &file_api_registry_v1_health_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1100,7 +1242,7 @@ func (x *GetInstanceHealthStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInstanceHealthStateRequest.ProtoReflect.Descriptor instead.
 func (*GetInstanceHealthStateRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{15}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetInstanceHealthStateRequest) GetInstanceId() string {
@@ -1119,7 +1261,7 @@ type GetInstanceHealthStateResponse struct {
 
 func (x *GetInstanceHealthStateResponse) Reset() {
 	*x = GetInstanceHealthStateResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[16]
+	mi := &file_api_registry_v1_health_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1131,7 +1273,7 @@ func (x *GetInstanceHealthStateResponse) String() string {
 func (*GetInstanceHealthStateResponse) ProtoMessage() {}
 
 func (x *GetInstanceHealthStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[16]
+	mi := &file_api_registry_v1_health_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1144,7 +1286,7 @@ func (x *GetInstanceHealthStateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInstanceHealthStateResponse.ProtoReflect.Descriptor instead.
 func (*GetInstanceHealthStateResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{16}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GetInstanceHealthStateResponse) GetState() *HealthStateView {
@@ -1165,7 +1307,7 @@ type ListHealthResultsRequest struct {
 
 func (x *ListHealthResultsRequest) Reset() {
 	*x = ListHealthResultsRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[17]
+	mi := &file_api_registry_v1_health_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1177,7 +1319,7 @@ func (x *ListHealthResultsRequest) String() string {
 func (*ListHealthResultsRequest) ProtoMessage() {}
 
 func (x *ListHealthResultsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[17]
+	mi := &file_api_registry_v1_health_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1190,7 +1332,7 @@ func (x *ListHealthResultsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHealthResultsRequest.ProtoReflect.Descriptor instead.
 func (*ListHealthResultsRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{17}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListHealthResultsRequest) GetHealthCheckId() string {
@@ -1224,7 +1366,7 @@ type ListHealthResultsResponse struct {
 
 func (x *ListHealthResultsResponse) Reset() {
 	*x = ListHealthResultsResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[18]
+	mi := &file_api_registry_v1_health_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1236,7 +1378,7 @@ func (x *ListHealthResultsResponse) String() string {
 func (*ListHealthResultsResponse) ProtoMessage() {}
 
 func (x *ListHealthResultsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[18]
+	mi := &file_api_registry_v1_health_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1249,7 +1391,7 @@ func (x *ListHealthResultsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHealthResultsResponse.ProtoReflect.Descriptor instead.
 func (*ListHealthResultsResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{18}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListHealthResultsResponse) GetResults() []*HealthResult {
@@ -1280,13 +1422,14 @@ type AvailabilitySummary struct {
 	IncidentCount               int32                  `protobuf:"varint,10,opt,name=incident_count,json=incidentCount,proto3" json:"incident_count,omitempty"`
 	ObservedAvailabilityPercent *float64               `protobuf:"fixed64,11,opt,name=observed_availability_percent,json=observedAvailabilityPercent,proto3,oneof" json:"observed_availability_percent,omitempty"`
 	MonitoringCoveragePercent   *float64               `protobuf:"fixed64,12,opt,name=monitoring_coverage_percent,json=monitoringCoveragePercent,proto3,oneof" json:"monitoring_coverage_percent,omitempty"`
+	HealthCheckId               string                 `protobuf:"bytes,13,opt,name=health_check_id,json=healthCheckId,proto3" json:"health_check_id,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *AvailabilitySummary) Reset() {
 	*x = AvailabilitySummary{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[19]
+	mi := &file_api_registry_v1_health_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1298,7 +1441,7 @@ func (x *AvailabilitySummary) String() string {
 func (*AvailabilitySummary) ProtoMessage() {}
 
 func (x *AvailabilitySummary) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[19]
+	mi := &file_api_registry_v1_health_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1311,7 +1454,7 @@ func (x *AvailabilitySummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AvailabilitySummary.ProtoReflect.Descriptor instead.
 func (*AvailabilitySummary) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{19}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *AvailabilitySummary) GetEnvironmentId() string {
@@ -1398,19 +1541,27 @@ func (x *AvailabilitySummary) GetMonitoringCoveragePercent() float64 {
 	return 0
 }
 
+func (x *AvailabilitySummary) GetHealthCheckId() string {
+	if x != nil {
+		return x.HealthCheckId
+	}
+	return ""
+}
+
 type GetAvailabilityRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	ServiceId     string                 `protobuf:"bytes,2,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
 	DeploymentId  string                 `protobuf:"bytes,3,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
 	InstanceId    string                 `protobuf:"bytes,4,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	HealthCheckId string                 `protobuf:"bytes,5,opt,name=health_check_id,json=healthCheckId,proto3" json:"health_check_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetAvailabilityRequest) Reset() {
 	*x = GetAvailabilityRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[20]
+	mi := &file_api_registry_v1_health_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1422,7 +1573,7 @@ func (x *GetAvailabilityRequest) String() string {
 func (*GetAvailabilityRequest) ProtoMessage() {}
 
 func (x *GetAvailabilityRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[20]
+	mi := &file_api_registry_v1_health_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1435,7 +1586,7 @@ func (x *GetAvailabilityRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAvailabilityRequest.ProtoReflect.Descriptor instead.
 func (*GetAvailabilityRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{20}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetAvailabilityRequest) GetEnvironmentId() string {
@@ -1466,6 +1617,13 @@ func (x *GetAvailabilityRequest) GetInstanceId() string {
 	return ""
 }
 
+func (x *GetAvailabilityRequest) GetHealthCheckId() string {
+	if x != nil {
+		return x.HealthCheckId
+	}
+	return ""
+}
+
 type GetAvailabilityResponse struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Availability_24H *AvailabilitySummary   `protobuf:"bytes,1,opt,name=availability_24h,json=availability24h,proto3" json:"availability_24h,omitempty"`
@@ -1477,7 +1635,7 @@ type GetAvailabilityResponse struct {
 
 func (x *GetAvailabilityResponse) Reset() {
 	*x = GetAvailabilityResponse{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[21]
+	mi := &file_api_registry_v1_health_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1489,7 +1647,7 @@ func (x *GetAvailabilityResponse) String() string {
 func (*GetAvailabilityResponse) ProtoMessage() {}
 
 func (x *GetAvailabilityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[21]
+	mi := &file_api_registry_v1_health_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1502,7 +1660,7 @@ func (x *GetAvailabilityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAvailabilityResponse.ProtoReflect.Descriptor instead.
 func (*GetAvailabilityResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{21}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetAvailabilityResponse) GetAvailability_24H() *AvailabilitySummary {
@@ -1538,7 +1696,7 @@ type WatchHealthEventsRequest struct {
 
 func (x *WatchHealthEventsRequest) Reset() {
 	*x = WatchHealthEventsRequest{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[22]
+	mi := &file_api_registry_v1_health_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1550,7 +1708,7 @@ func (x *WatchHealthEventsRequest) String() string {
 func (*WatchHealthEventsRequest) ProtoMessage() {}
 
 func (x *WatchHealthEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[22]
+	mi := &file_api_registry_v1_health_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1563,7 +1721,7 @@ func (x *WatchHealthEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchHealthEventsRequest.ProtoReflect.Descriptor instead.
 func (*WatchHealthEventsRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{22}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *WatchHealthEventsRequest) GetEnvironmentId() string {
@@ -1608,7 +1766,7 @@ type HealthEvent struct {
 
 func (x *HealthEvent) Reset() {
 	*x = HealthEvent{}
-	mi := &file_api_registry_v1_health_proto_msgTypes[23]
+	mi := &file_api_registry_v1_health_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1620,7 +1778,7 @@ func (x *HealthEvent) String() string {
 func (*HealthEvent) ProtoMessage() {}
 
 func (x *HealthEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_health_proto_msgTypes[23]
+	mi := &file_api_registry_v1_health_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1633,7 +1791,7 @@ func (x *HealthEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthEvent.ProtoReflect.Descriptor instead.
 func (*HealthEvent) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{23}
+	return file_api_registry_v1_health_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *HealthEvent) GetInstanceId() string {
@@ -1682,7 +1840,12 @@ var File_api_registry_v1_health_proto protoreflect.FileDescriptor
 
 const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\n" +
-	"\x1capi/registry/v1/health.proto\x12\vregistry.v1\x1a\x1capi/registry/v1/common.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9d\x05\n" +
+	"\x1capi/registry/v1/health.proto\x12\vregistry.v1\x1a\x1capi/registry/v1/common.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"}\n" +
+	"\x12DirectHealthTarget\x12%\n" +
+	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x18\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
+	"\x04port\x18\x03 \x01(\x05R\x04port\x12\x12\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\"\x99\x06\n" +
 	"\vHealthCheck\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
@@ -1699,7 +1862,9 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	" \x01(\x05R\x16successesBeforeHealthy\x12 \n" +
 	"\vdescription\x18\v \x01(\tR\vdescription\x126\n" +
 	"\x04tags\x18\f \x03(\v2\".registry.v1.HealthCheck.TagsEntryR\x04tags\x12B\n" +
-	"\bmetadata\x18\r \x03(\v2&.registry.v1.HealthCheck.MetadataEntryR\bmetadata\x1a7\n" +
+	"\bmetadata\x18\r \x03(\v2&.registry.v1.HealthCheck.MetadataEntryR\bmetadata\x12D\n" +
+	"\rdirect_target\x18\x0e \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x124\n" +
+	"\x16measurement_started_at\x18\x0f \x01(\tR\x14measurementStartedAt\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -1724,7 +1889,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	" \x03(\v2'.registry.v1.HealthResult.MetadataEntryR\bmetadata\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xeb\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x93\x03\n" +
 	"\x0fHealthStateView\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12=\n" +
@@ -1732,7 +1897,8 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x15consecutive_successes\x18\x03 \x01(\x05R\x14consecutiveSuccesses\x121\n" +
 	"\x14consecutive_failures\x18\x04 \x01(\x05R\x13consecutiveFailures\x12L\n" +
 	"\x14last_transition_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x12lastTransitionTime\x12B\n" +
-	"\x0flast_check_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastCheckTime\"\xb4\x05\n" +
+	"\x0flast_check_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastCheckTime\x12&\n" +
+	"\x0fhealth_check_id\x18\a \x01(\tR\rhealthCheckId\"\xfa\x05\n" +
 	"\x18CreateHealthCheckRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x1f\n" +
@@ -1748,7 +1914,8 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\vdescription\x18\n" +
 	" \x01(\tR\vdescription\x12C\n" +
 	"\x04tags\x18\v \x03(\v2/.registry.v1.CreateHealthCheckRequest.TagsEntryR\x04tags\x12O\n" +
-	"\bmetadata\x18\f \x03(\v23.registry.v1.CreateHealthCheckRequest.MetadataEntryR\bmetadata\x1a7\n" +
+	"\bmetadata\x18\f \x03(\v23.registry.v1.CreateHealthCheckRequest.MetadataEntryR\bmetadata\x12D\n" +
+	"\rdirect_target\x18\r \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -1760,19 +1927,21 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x15GetHealthCheckRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"U\n" +
 	"\x16GetHealthCheckResponse\x12;\n" +
-	"\fhealth_check\x18\x01 \x01(\v2\x18.registry.v1.HealthCheckR\vhealthCheck\"\xa5\x01\n" +
+	"\fhealth_check\x18\x01 \x01(\v2\x18.registry.v1.HealthCheckR\vhealthCheck\"\xf1\x01\n" +
 	"\x17ListHealthChecksRequest\x12>\n" +
 	"\n" +
 	"pagination\x18\x01 \x01(\v2\x1e.registry.v1.PaginationRequestR\n" +
 	"pagination\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
 	"instanceId\x12)\n" +
-	"\x10include_disabled\x18\x03 \x01(\bR\x0fincludeDisabled\"\x9a\x01\n" +
+	"\x10include_disabled\x18\x03 \x01(\bR\x0fincludeDisabled\x12%\n" +
+	"\x0eenvironment_id\x18\x04 \x01(\tR\renvironmentId\x12#\n" +
+	"\rtarget_source\x18\x05 \x01(\tR\ftargetSource\"\x9a\x01\n" +
 	"\x18ListHealthChecksResponse\x12=\n" +
 	"\rhealth_checks\x18\x01 \x03(\v2\x18.registry.v1.HealthCheckR\fhealthChecks\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xf3\x03\n" +
+	"pagination\"\xfb\x04\n" +
 	"\x18UpdateHealthCheckRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12)\n" +
@@ -1782,7 +1951,13 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x18successes_before_healthy\x18\x06 \x01(\x05R\x16successesBeforeHealthy\x12 \n" +
 	"\vdescription\x18\a \x01(\tR\vdescription\x12O\n" +
 	"\bmetadata\x18\b \x03(\v23.registry.v1.UpdateHealthCheckRequest.MetadataEntryR\bmetadata\x123\n" +
-	"\x15replace_configuration\x18\t \x01(\bR\x14replaceConfiguration\x1a;\n" +
+	"\x15replace_configuration\x18\t \x01(\bR\x14replaceConfiguration\x12D\n" +
+	"\rdirect_target\x18\n" +
+	" \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x12\x1f\n" +
+	"\vinstance_id\x18\v \x01(\tR\n" +
+	"instanceId\x12\x1f\n" +
+	"\vendpoint_id\x18\f \x01(\tR\n" +
+	"endpointId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"X\n" +
@@ -1812,7 +1987,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\aresults\x18\x01 \x03(\v2\x19.registry.v1.HealthResultR\aresults\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\x93\x05\n" +
+	"pagination\"\xbb\x05\n" +
 	"\x13AvailabilitySummary\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x1d\n" +
 	"\n" +
@@ -1829,16 +2004,18 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x0eincident_count\x18\n" +
 	" \x01(\x05R\rincidentCount\x12G\n" +
 	"\x1dobserved_availability_percent\x18\v \x01(\x01H\x00R\x1bobservedAvailabilityPercent\x88\x01\x01\x12C\n" +
-	"\x1bmonitoring_coverage_percent\x18\f \x01(\x01H\x01R\x19monitoringCoveragePercent\x88\x01\x01B \n" +
+	"\x1bmonitoring_coverage_percent\x18\f \x01(\x01H\x01R\x19monitoringCoveragePercent\x88\x01\x01\x12&\n" +
+	"\x0fhealth_check_id\x18\r \x01(\tR\rhealthCheckIdB \n" +
 	"\x1e_observed_availability_percentB\x1e\n" +
-	"\x1c_monitoring_coverage_percent\"\xa4\x01\n" +
+	"\x1c_monitoring_coverage_percent\"\xcc\x01\n" +
 	"\x16GetAvailabilityRequest\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x1d\n" +
 	"\n" +
 	"service_id\x18\x02 \x01(\tR\tserviceId\x12#\n" +
 	"\rdeployment_id\x18\x03 \x01(\tR\fdeploymentId\x12\x1f\n" +
 	"\vinstance_id\x18\x04 \x01(\tR\n" +
-	"instanceId\"\xfe\x01\n" +
+	"instanceId\x12&\n" +
+	"\x0fhealth_check_id\x18\x05 \x01(\tR\rhealthCheckId\"\xfe\x01\n" +
 	"\x17GetAvailabilityResponse\x12K\n" +
 	"\x10availability_24h\x18\x01 \x01(\v2 .registry.v1.AvailabilitySummaryR\x0favailability24h\x12I\n" +
 	"\x0favailability_7d\x18\x02 \x01(\v2 .registry.v1.AvailabilitySummaryR\x0eavailability7d\x12K\n" +
@@ -1883,102 +2060,106 @@ func file_api_registry_v1_health_proto_rawDescGZIP() []byte {
 	return file_api_registry_v1_health_proto_rawDescData
 }
 
-var file_api_registry_v1_health_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_api_registry_v1_health_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_api_registry_v1_health_proto_goTypes = []any{
-	(*HealthCheck)(nil),                    // 0: registry.v1.HealthCheck
-	(*HealthResult)(nil),                   // 1: registry.v1.HealthResult
-	(*HealthStateView)(nil),                // 2: registry.v1.HealthStateView
-	(*CreateHealthCheckRequest)(nil),       // 3: registry.v1.CreateHealthCheckRequest
-	(*CreateHealthCheckResponse)(nil),      // 4: registry.v1.CreateHealthCheckResponse
-	(*GetHealthCheckRequest)(nil),          // 5: registry.v1.GetHealthCheckRequest
-	(*GetHealthCheckResponse)(nil),         // 6: registry.v1.GetHealthCheckResponse
-	(*ListHealthChecksRequest)(nil),        // 7: registry.v1.ListHealthChecksRequest
-	(*ListHealthChecksResponse)(nil),       // 8: registry.v1.ListHealthChecksResponse
-	(*UpdateHealthCheckRequest)(nil),       // 9: registry.v1.UpdateHealthCheckRequest
-	(*UpdateHealthCheckResponse)(nil),      // 10: registry.v1.UpdateHealthCheckResponse
-	(*DeleteHealthCheckRequest)(nil),       // 11: registry.v1.DeleteHealthCheckRequest
-	(*DeleteHealthCheckResponse)(nil),      // 12: registry.v1.DeleteHealthCheckResponse
-	(*RunHealthCheckRequest)(nil),          // 13: registry.v1.RunHealthCheckRequest
-	(*RunHealthCheckResponse)(nil),         // 14: registry.v1.RunHealthCheckResponse
-	(*GetInstanceHealthStateRequest)(nil),  // 15: registry.v1.GetInstanceHealthStateRequest
-	(*GetInstanceHealthStateResponse)(nil), // 16: registry.v1.GetInstanceHealthStateResponse
-	(*ListHealthResultsRequest)(nil),       // 17: registry.v1.ListHealthResultsRequest
-	(*ListHealthResultsResponse)(nil),      // 18: registry.v1.ListHealthResultsResponse
-	(*AvailabilitySummary)(nil),            // 19: registry.v1.AvailabilitySummary
-	(*GetAvailabilityRequest)(nil),         // 20: registry.v1.GetAvailabilityRequest
-	(*GetAvailabilityResponse)(nil),        // 21: registry.v1.GetAvailabilityResponse
-	(*WatchHealthEventsRequest)(nil),       // 22: registry.v1.WatchHealthEventsRequest
-	(*HealthEvent)(nil),                    // 23: registry.v1.HealthEvent
-	nil,                                    // 24: registry.v1.HealthCheck.TagsEntry
-	nil,                                    // 25: registry.v1.HealthCheck.MetadataEntry
-	nil,                                    // 26: registry.v1.HealthResult.MetadataEntry
-	nil,                                    // 27: registry.v1.CreateHealthCheckRequest.TagsEntry
-	nil,                                    // 28: registry.v1.CreateHealthCheckRequest.MetadataEntry
-	nil,                                    // 29: registry.v1.UpdateHealthCheckRequest.MetadataEntry
-	(HealthCheckType)(0),                   // 30: registry.v1.HealthCheckType
-	(*timestamppb.Timestamp)(nil),          // 31: google.protobuf.Timestamp
-	(HealthState)(0),                       // 32: registry.v1.HealthState
-	(*PaginationRequest)(nil),              // 33: registry.v1.PaginationRequest
-	(*PaginationResponse)(nil),             // 34: registry.v1.PaginationResponse
+	(*DirectHealthTarget)(nil),             // 0: registry.v1.DirectHealthTarget
+	(*HealthCheck)(nil),                    // 1: registry.v1.HealthCheck
+	(*HealthResult)(nil),                   // 2: registry.v1.HealthResult
+	(*HealthStateView)(nil),                // 3: registry.v1.HealthStateView
+	(*CreateHealthCheckRequest)(nil),       // 4: registry.v1.CreateHealthCheckRequest
+	(*CreateHealthCheckResponse)(nil),      // 5: registry.v1.CreateHealthCheckResponse
+	(*GetHealthCheckRequest)(nil),          // 6: registry.v1.GetHealthCheckRequest
+	(*GetHealthCheckResponse)(nil),         // 7: registry.v1.GetHealthCheckResponse
+	(*ListHealthChecksRequest)(nil),        // 8: registry.v1.ListHealthChecksRequest
+	(*ListHealthChecksResponse)(nil),       // 9: registry.v1.ListHealthChecksResponse
+	(*UpdateHealthCheckRequest)(nil),       // 10: registry.v1.UpdateHealthCheckRequest
+	(*UpdateHealthCheckResponse)(nil),      // 11: registry.v1.UpdateHealthCheckResponse
+	(*DeleteHealthCheckRequest)(nil),       // 12: registry.v1.DeleteHealthCheckRequest
+	(*DeleteHealthCheckResponse)(nil),      // 13: registry.v1.DeleteHealthCheckResponse
+	(*RunHealthCheckRequest)(nil),          // 14: registry.v1.RunHealthCheckRequest
+	(*RunHealthCheckResponse)(nil),         // 15: registry.v1.RunHealthCheckResponse
+	(*GetInstanceHealthStateRequest)(nil),  // 16: registry.v1.GetInstanceHealthStateRequest
+	(*GetInstanceHealthStateResponse)(nil), // 17: registry.v1.GetInstanceHealthStateResponse
+	(*ListHealthResultsRequest)(nil),       // 18: registry.v1.ListHealthResultsRequest
+	(*ListHealthResultsResponse)(nil),      // 19: registry.v1.ListHealthResultsResponse
+	(*AvailabilitySummary)(nil),            // 20: registry.v1.AvailabilitySummary
+	(*GetAvailabilityRequest)(nil),         // 21: registry.v1.GetAvailabilityRequest
+	(*GetAvailabilityResponse)(nil),        // 22: registry.v1.GetAvailabilityResponse
+	(*WatchHealthEventsRequest)(nil),       // 23: registry.v1.WatchHealthEventsRequest
+	(*HealthEvent)(nil),                    // 24: registry.v1.HealthEvent
+	nil,                                    // 25: registry.v1.HealthCheck.TagsEntry
+	nil,                                    // 26: registry.v1.HealthCheck.MetadataEntry
+	nil,                                    // 27: registry.v1.HealthResult.MetadataEntry
+	nil,                                    // 28: registry.v1.CreateHealthCheckRequest.TagsEntry
+	nil,                                    // 29: registry.v1.CreateHealthCheckRequest.MetadataEntry
+	nil,                                    // 30: registry.v1.UpdateHealthCheckRequest.MetadataEntry
+	(HealthCheckType)(0),                   // 31: registry.v1.HealthCheckType
+	(*timestamppb.Timestamp)(nil),          // 32: google.protobuf.Timestamp
+	(HealthState)(0),                       // 33: registry.v1.HealthState
+	(*PaginationRequest)(nil),              // 34: registry.v1.PaginationRequest
+	(*PaginationResponse)(nil),             // 35: registry.v1.PaginationResponse
 }
 var file_api_registry_v1_health_proto_depIdxs = []int32{
-	30, // 0: registry.v1.HealthCheck.type:type_name -> registry.v1.HealthCheckType
-	24, // 1: registry.v1.HealthCheck.tags:type_name -> registry.v1.HealthCheck.TagsEntry
-	25, // 2: registry.v1.HealthCheck.metadata:type_name -> registry.v1.HealthCheck.MetadataEntry
-	31, // 3: registry.v1.HealthResult.timestamp:type_name -> google.protobuf.Timestamp
-	26, // 4: registry.v1.HealthResult.metadata:type_name -> registry.v1.HealthResult.MetadataEntry
-	32, // 5: registry.v1.HealthStateView.current_state:type_name -> registry.v1.HealthState
-	31, // 6: registry.v1.HealthStateView.last_transition_time:type_name -> google.protobuf.Timestamp
-	31, // 7: registry.v1.HealthStateView.last_check_time:type_name -> google.protobuf.Timestamp
-	30, // 8: registry.v1.CreateHealthCheckRequest.type:type_name -> registry.v1.HealthCheckType
-	27, // 9: registry.v1.CreateHealthCheckRequest.tags:type_name -> registry.v1.CreateHealthCheckRequest.TagsEntry
-	28, // 10: registry.v1.CreateHealthCheckRequest.metadata:type_name -> registry.v1.CreateHealthCheckRequest.MetadataEntry
-	0,  // 11: registry.v1.CreateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
-	0,  // 12: registry.v1.GetHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
-	33, // 13: registry.v1.ListHealthChecksRequest.pagination:type_name -> registry.v1.PaginationRequest
-	0,  // 14: registry.v1.ListHealthChecksResponse.health_checks:type_name -> registry.v1.HealthCheck
-	34, // 15: registry.v1.ListHealthChecksResponse.pagination:type_name -> registry.v1.PaginationResponse
-	29, // 16: registry.v1.UpdateHealthCheckRequest.metadata:type_name -> registry.v1.UpdateHealthCheckRequest.MetadataEntry
-	0,  // 17: registry.v1.UpdateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
-	1,  // 18: registry.v1.RunHealthCheckResponse.result:type_name -> registry.v1.HealthResult
-	2,  // 19: registry.v1.RunHealthCheckResponse.state:type_name -> registry.v1.HealthStateView
-	2,  // 20: registry.v1.GetInstanceHealthStateResponse.state:type_name -> registry.v1.HealthStateView
-	33, // 21: registry.v1.ListHealthResultsRequest.pagination:type_name -> registry.v1.PaginationRequest
-	1,  // 22: registry.v1.ListHealthResultsResponse.results:type_name -> registry.v1.HealthResult
-	34, // 23: registry.v1.ListHealthResultsResponse.pagination:type_name -> registry.v1.PaginationResponse
-	31, // 24: registry.v1.AvailabilitySummary.window_start:type_name -> google.protobuf.Timestamp
-	31, // 25: registry.v1.AvailabilitySummary.window_end:type_name -> google.protobuf.Timestamp
-	19, // 26: registry.v1.GetAvailabilityResponse.availability_24h:type_name -> registry.v1.AvailabilitySummary
-	19, // 27: registry.v1.GetAvailabilityResponse.availability_7d:type_name -> registry.v1.AvailabilitySummary
-	19, // 28: registry.v1.GetAvailabilityResponse.availability_30d:type_name -> registry.v1.AvailabilitySummary
-	32, // 29: registry.v1.HealthEvent.previous_state:type_name -> registry.v1.HealthState
-	32, // 30: registry.v1.HealthEvent.current_state:type_name -> registry.v1.HealthState
-	31, // 31: registry.v1.HealthEvent.timestamp:type_name -> google.protobuf.Timestamp
-	3,  // 32: registry.v1.HealthService.CreateHealthCheck:input_type -> registry.v1.CreateHealthCheckRequest
-	5,  // 33: registry.v1.HealthService.GetHealthCheck:input_type -> registry.v1.GetHealthCheckRequest
-	7,  // 34: registry.v1.HealthService.ListHealthChecks:input_type -> registry.v1.ListHealthChecksRequest
-	9,  // 35: registry.v1.HealthService.UpdateHealthCheck:input_type -> registry.v1.UpdateHealthCheckRequest
-	11, // 36: registry.v1.HealthService.DeleteHealthCheck:input_type -> registry.v1.DeleteHealthCheckRequest
-	13, // 37: registry.v1.HealthService.RunHealthCheck:input_type -> registry.v1.RunHealthCheckRequest
-	15, // 38: registry.v1.HealthService.GetInstanceHealthState:input_type -> registry.v1.GetInstanceHealthStateRequest
-	17, // 39: registry.v1.HealthService.ListHealthResults:input_type -> registry.v1.ListHealthResultsRequest
-	20, // 40: registry.v1.HealthService.GetAvailability:input_type -> registry.v1.GetAvailabilityRequest
-	22, // 41: registry.v1.HealthService.WatchHealthEvents:input_type -> registry.v1.WatchHealthEventsRequest
-	4,  // 42: registry.v1.HealthService.CreateHealthCheck:output_type -> registry.v1.CreateHealthCheckResponse
-	6,  // 43: registry.v1.HealthService.GetHealthCheck:output_type -> registry.v1.GetHealthCheckResponse
-	8,  // 44: registry.v1.HealthService.ListHealthChecks:output_type -> registry.v1.ListHealthChecksResponse
-	10, // 45: registry.v1.HealthService.UpdateHealthCheck:output_type -> registry.v1.UpdateHealthCheckResponse
-	12, // 46: registry.v1.HealthService.DeleteHealthCheck:output_type -> registry.v1.DeleteHealthCheckResponse
-	14, // 47: registry.v1.HealthService.RunHealthCheck:output_type -> registry.v1.RunHealthCheckResponse
-	16, // 48: registry.v1.HealthService.GetInstanceHealthState:output_type -> registry.v1.GetInstanceHealthStateResponse
-	18, // 49: registry.v1.HealthService.ListHealthResults:output_type -> registry.v1.ListHealthResultsResponse
-	21, // 50: registry.v1.HealthService.GetAvailability:output_type -> registry.v1.GetAvailabilityResponse
-	23, // 51: registry.v1.HealthService.WatchHealthEvents:output_type -> registry.v1.HealthEvent
-	42, // [42:52] is the sub-list for method output_type
-	32, // [32:42] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	31, // 0: registry.v1.HealthCheck.type:type_name -> registry.v1.HealthCheckType
+	25, // 1: registry.v1.HealthCheck.tags:type_name -> registry.v1.HealthCheck.TagsEntry
+	26, // 2: registry.v1.HealthCheck.metadata:type_name -> registry.v1.HealthCheck.MetadataEntry
+	0,  // 3: registry.v1.HealthCheck.direct_target:type_name -> registry.v1.DirectHealthTarget
+	32, // 4: registry.v1.HealthResult.timestamp:type_name -> google.protobuf.Timestamp
+	27, // 5: registry.v1.HealthResult.metadata:type_name -> registry.v1.HealthResult.MetadataEntry
+	33, // 6: registry.v1.HealthStateView.current_state:type_name -> registry.v1.HealthState
+	32, // 7: registry.v1.HealthStateView.last_transition_time:type_name -> google.protobuf.Timestamp
+	32, // 8: registry.v1.HealthStateView.last_check_time:type_name -> google.protobuf.Timestamp
+	31, // 9: registry.v1.CreateHealthCheckRequest.type:type_name -> registry.v1.HealthCheckType
+	28, // 10: registry.v1.CreateHealthCheckRequest.tags:type_name -> registry.v1.CreateHealthCheckRequest.TagsEntry
+	29, // 11: registry.v1.CreateHealthCheckRequest.metadata:type_name -> registry.v1.CreateHealthCheckRequest.MetadataEntry
+	0,  // 12: registry.v1.CreateHealthCheckRequest.direct_target:type_name -> registry.v1.DirectHealthTarget
+	1,  // 13: registry.v1.CreateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
+	1,  // 14: registry.v1.GetHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
+	34, // 15: registry.v1.ListHealthChecksRequest.pagination:type_name -> registry.v1.PaginationRequest
+	1,  // 16: registry.v1.ListHealthChecksResponse.health_checks:type_name -> registry.v1.HealthCheck
+	35, // 17: registry.v1.ListHealthChecksResponse.pagination:type_name -> registry.v1.PaginationResponse
+	30, // 18: registry.v1.UpdateHealthCheckRequest.metadata:type_name -> registry.v1.UpdateHealthCheckRequest.MetadataEntry
+	0,  // 19: registry.v1.UpdateHealthCheckRequest.direct_target:type_name -> registry.v1.DirectHealthTarget
+	1,  // 20: registry.v1.UpdateHealthCheckResponse.health_check:type_name -> registry.v1.HealthCheck
+	2,  // 21: registry.v1.RunHealthCheckResponse.result:type_name -> registry.v1.HealthResult
+	3,  // 22: registry.v1.RunHealthCheckResponse.state:type_name -> registry.v1.HealthStateView
+	3,  // 23: registry.v1.GetInstanceHealthStateResponse.state:type_name -> registry.v1.HealthStateView
+	34, // 24: registry.v1.ListHealthResultsRequest.pagination:type_name -> registry.v1.PaginationRequest
+	2,  // 25: registry.v1.ListHealthResultsResponse.results:type_name -> registry.v1.HealthResult
+	35, // 26: registry.v1.ListHealthResultsResponse.pagination:type_name -> registry.v1.PaginationResponse
+	32, // 27: registry.v1.AvailabilitySummary.window_start:type_name -> google.protobuf.Timestamp
+	32, // 28: registry.v1.AvailabilitySummary.window_end:type_name -> google.protobuf.Timestamp
+	20, // 29: registry.v1.GetAvailabilityResponse.availability_24h:type_name -> registry.v1.AvailabilitySummary
+	20, // 30: registry.v1.GetAvailabilityResponse.availability_7d:type_name -> registry.v1.AvailabilitySummary
+	20, // 31: registry.v1.GetAvailabilityResponse.availability_30d:type_name -> registry.v1.AvailabilitySummary
+	33, // 32: registry.v1.HealthEvent.previous_state:type_name -> registry.v1.HealthState
+	33, // 33: registry.v1.HealthEvent.current_state:type_name -> registry.v1.HealthState
+	32, // 34: registry.v1.HealthEvent.timestamp:type_name -> google.protobuf.Timestamp
+	4,  // 35: registry.v1.HealthService.CreateHealthCheck:input_type -> registry.v1.CreateHealthCheckRequest
+	6,  // 36: registry.v1.HealthService.GetHealthCheck:input_type -> registry.v1.GetHealthCheckRequest
+	8,  // 37: registry.v1.HealthService.ListHealthChecks:input_type -> registry.v1.ListHealthChecksRequest
+	10, // 38: registry.v1.HealthService.UpdateHealthCheck:input_type -> registry.v1.UpdateHealthCheckRequest
+	12, // 39: registry.v1.HealthService.DeleteHealthCheck:input_type -> registry.v1.DeleteHealthCheckRequest
+	14, // 40: registry.v1.HealthService.RunHealthCheck:input_type -> registry.v1.RunHealthCheckRequest
+	16, // 41: registry.v1.HealthService.GetInstanceHealthState:input_type -> registry.v1.GetInstanceHealthStateRequest
+	18, // 42: registry.v1.HealthService.ListHealthResults:input_type -> registry.v1.ListHealthResultsRequest
+	21, // 43: registry.v1.HealthService.GetAvailability:input_type -> registry.v1.GetAvailabilityRequest
+	23, // 44: registry.v1.HealthService.WatchHealthEvents:input_type -> registry.v1.WatchHealthEventsRequest
+	5,  // 45: registry.v1.HealthService.CreateHealthCheck:output_type -> registry.v1.CreateHealthCheckResponse
+	7,  // 46: registry.v1.HealthService.GetHealthCheck:output_type -> registry.v1.GetHealthCheckResponse
+	9,  // 47: registry.v1.HealthService.ListHealthChecks:output_type -> registry.v1.ListHealthChecksResponse
+	11, // 48: registry.v1.HealthService.UpdateHealthCheck:output_type -> registry.v1.UpdateHealthCheckResponse
+	13, // 49: registry.v1.HealthService.DeleteHealthCheck:output_type -> registry.v1.DeleteHealthCheckResponse
+	15, // 50: registry.v1.HealthService.RunHealthCheck:output_type -> registry.v1.RunHealthCheckResponse
+	17, // 51: registry.v1.HealthService.GetInstanceHealthState:output_type -> registry.v1.GetInstanceHealthStateResponse
+	19, // 52: registry.v1.HealthService.ListHealthResults:output_type -> registry.v1.ListHealthResultsResponse
+	22, // 53: registry.v1.HealthService.GetAvailability:output_type -> registry.v1.GetAvailabilityResponse
+	24, // 54: registry.v1.HealthService.WatchHealthEvents:output_type -> registry.v1.HealthEvent
+	45, // [45:55] is the sub-list for method output_type
+	35, // [35:45] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_api_registry_v1_health_proto_init() }
@@ -1987,14 +2168,14 @@ func file_api_registry_v1_health_proto_init() {
 		return
 	}
 	file_api_registry_v1_common_proto_init()
-	file_api_registry_v1_health_proto_msgTypes[19].OneofWrappers = []any{}
+	file_api_registry_v1_health_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_registry_v1_health_proto_rawDesc), len(file_api_registry_v1_health_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

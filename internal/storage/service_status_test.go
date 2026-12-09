@@ -23,13 +23,37 @@ func TestServiceStatusPostgres(t *testing.T) {
 	testServiceStatus(t, openPostgresContractDB(t, context.Background()))
 }
 
+func TestStatusRangeUpgradePreservesExplicitPreference(t *testing.T) {
+	ctx := t.Context()
+	db, err := NewDatabase(ctx, filepath.Join(t.TempDir(), "range-upgrade.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := runMigrationsBefore(ctx, db, "047_status_history_default.sql"); err != nil {
+		t.Fatal(err)
+	}
+	saved := `{"enabled":true,"title":"Existing status","description":"Published description","days":7,"groups":[],"publishedEnvironments":[]}`
+	if _, err := db.Exec(ctx, "UPDATE application_settings SET document=?,revision=2 WHERE setting_key=?", saved, publicStatusSetting); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunMigrations(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := db.PublicStatusSettings(ctx)
+	if err != nil || !settings.Enabled || settings.Title != "Existing status" || settings.Description != "Published description" ||
+		StatusHistoryRange(settings.Range, settings.Days) != "7d" || settings.Groups == nil || settings.DefaultToMonitored || settings.Revision != 2 {
+		t.Fatalf("upgrade changed saved configuration: %+v %v", settings, err)
+	}
+}
+
 func testServiceStatus(t *testing.T, db *Database) {
 	t.Helper()
 	ctx := t.Context()
 	if err := runMigrationsBefore(ctx, db, "036_service_status.sql"); err != nil {
 		t.Fatal(err)
 	}
-	check := createTestHealthCheck(t, ctx, db)
+	check := seedLegacyHealthCheck(t, ctx, db)
 	if err := RunMigrations(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +62,7 @@ func testServiceStatus(t *testing.T, db *Database) {
 		t.Fatal(err)
 	}
 	settings, err := db.PublicStatusSettings(ctx)
-	if err != nil || settings.Enabled || settings.Days != 30 {
+	if err != nil || settings.Enabled || settings.Range != "24h" {
 		t.Fatalf("default public settings: %+v, %v", settings, err)
 	}
 	visibility, err := db.StatusVisibility(ctx, check.Id)
@@ -82,7 +106,7 @@ func testServiceStatus(t *testing.T, db *Database) {
 	insert(now.AddDate(0, 0, -1), `{"operationalHealth":"Healthy","checkOutcome":"Passed"}`, "")
 	insert(now.Add(-time.Second), `{"operationalHealth":"Unhealthy","checkOutcome":"Blocked"}`, "policy_denied")
 	if rows := snapshot(ctx, false); len(rows) != 1 || rows[0].Status != StatusUnknown || rows[0].CoveredDays != 2 ||
-		rows[0].CheckSuccessRate == nil || *rows[0].CheckSuccessRate != 50 || rows[0].Days[0].Status != StatusUnknown {
+		rows[0].CheckSuccessRate == nil || *rows[0].CheckSuccessRate != 50 || rows[0].Days[0].Status != StatusNoData {
 		t.Fatalf("incorrect internal evidence: %+v", rows)
 	}
 	if rows := snapshot(WithEnvironmentAccess(ctx, []string{"out-of-scope"}), false); len(rows) != 0 {
@@ -101,8 +125,8 @@ func testServiceStatus(t *testing.T, db *Database) {
 		t.Fatal(err)
 	}
 	if rows := snapshot(ctx, true); len(rows) != 1 || rows[0].Name != "Public component" || rows[0].Category != "Platform" ||
-		rows[0].Days[3].Failed != 0 || rows[0].CheckSuccessRate == nil || *rows[0].CheckSuccessRate != 100 ||
-		rows[0].CoveredDays != 1 || rows[0].Days[6].Unknown != 1 {
+		rows[0].CheckSuccessRate == nil || *rows[0].CheckSuccessRate != 100 ||
+		rows[0].CoveredDays != 1 || rows[0].Days[len(rows[0].Days)-1].Unknown != 1 {
 		t.Fatalf("incorrect public evidence: %+v", rows)
 	}
 

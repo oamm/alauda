@@ -191,6 +191,29 @@ func TestSecurityCLIRuleLifecycleWithoutJustification(t *testing.T) {
 		}
 	}
 	evaluate("ResolutionRequired")
+	env, err := storage.NewEnvironmentRepository(db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "evaluation", Name: "Evaluation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := storage.NewServiceRepository(db).Create(t.Context(), &v1.CreateServiceRequest{Name: "Redis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := rule
+	candidate.Action = "Deny"
+	draft := struct {
+		health.ConnectionScope
+		Candidate health.NetworkRule `json:"candidateRule"`
+		ReplaceID string             `json:"replaceRuleId"`
+	}{scope, candidate, rule.ID}
+	draft.EnvironmentID, draft.ServiceID = env.Id, svc.Id
+	var proposed health.NetworkDecision
+	if err = json.Unmarshal([]byte(run("evaluate", draft, "")), &proposed); err != nil ||
+		!proposed.Hypothetical || !proposed.DraftMatched || proposed.MatchedRuleID != rule.ID ||
+		proposed.StaticOutcome != "ExplicitDeny" || proposed.Connectivity != "NotTested" {
+		t.Fatalf("CLI draft evaluation: %+v %v", proposed, err)
+	}
+	evaluate("ResolutionRequired")
 	rule.Enabled = false
 	if err = json.Unmarshal([]byte(run("update", rule, rule.ID)), &rule); err != nil || rule.Enabled {
 		t.Fatal("disable failed", err)

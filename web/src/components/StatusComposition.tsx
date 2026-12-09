@@ -1,5 +1,5 @@
 import { restRequest } from "../api";
-import { useContext, useRef, useState, type DragEvent } from "react";
+import { useContext, useEffect, useRef, useState, type DragEvent } from "react";
 import {
   GripVertical,
   Plus,
@@ -12,6 +12,8 @@ import { send, errorText, useAdminData } from "./AdministrationUI";
 import {
   serviceStatusSettingsURL,
   StatusPresentation,
+  StatusRangeSelect,
+  statusRangeValue,
   type Snapshot,
   type StatusItem,
 } from "./ServiceStatus";
@@ -44,6 +46,7 @@ export type StatusComponent = {
   displayName: string;
   checkIds: string[];
   visibility: "internal" | "public";
+  internal?: boolean;
 };
 export type PresentationGroup = {
   id: string;
@@ -63,6 +66,9 @@ export type StatusSettings = {
   title: string;
   description: string;
   days: number;
+  range?: string;
+  defaultToMonitored?: boolean;
+  publicUrl?: string;
   groupByCategory: boolean;
   revision: number;
   groups: PresentationGroup[];
@@ -99,8 +105,10 @@ function move<T>(values: T[], from: number, to: number) {
 }
 export function StatusCompositionFields({
   initial,
+  onPreview,
 }: {
   initial: StatusSettings;
+  onPreview?: () => void;
 }) {
   const access = useContext(PolicyAccess),
     [value, setValue] = useState<StatusSettings>({
@@ -116,6 +124,7 @@ export function StatusCompositionFields({
     ),
     catalog = catalogState.data?.items ?? [];
   const [query, setQuery] = useState(""),
+    [catalogQuery, setCatalogQuery] = useState(""),
     [environment, setEnvironment] = useState(""),
     [category, setCategory] = useState(""),
     [newGroup, setNewGroup] = useState(""),
@@ -132,15 +141,25 @@ export function StatusCompositionFields({
   const pending = useRef(false),
     drag = useRef<DragItem>();
   const dirty = JSON.stringify(value) !== JSON.stringify(saved),
-    url = new URL("/status", window.location.origin).href;
+    url = value.publicUrl || new URL("/status", window.location.origin).href;
+  useEffect(() => {
+    if (!dirty) return;
+    const protectEdits = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", protectEdits);
+    return () => window.removeEventListener("beforeunload", protectEdits);
+  }, [dirty]);
   const patch = (p: Partial<StatusSettings>) => {
-    setValue((v) => ({ ...v, ...p }));
+    setValue((v) => ({
+      ...v,
+      ...p,
+      ...(p.groups ? { defaultToMonitored: false } : {}),
+    }));
     setError("");
     setMessage("");
   };
   const allComponents = value.groups.flatMap((g) => g.components),
-    identity = (c: { serviceId: string; environmentId: string }) =>
-      c.serviceId + "|" + c.environmentId;
+    identity = (c: { id: string; serviceId: string; environmentId: string; checkIds?: string[] }) =>
+      JSON.stringify([c.serviceId, c.environmentId, c.serviceId ? "" : c.checkIds?.[0] ?? c.id]);
   const services = [...new Map(catalog.map((c) => [identity(c), c])).values()];
   const categories = [
     ...new Map(
@@ -157,6 +176,76 @@ export function StatusCompositionFields({
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  const placed = new Set(allComponents.map(identity));
+  const unplaced = services.filter(
+    (service) =>
+      !placed.has(identity(service)) &&
+      (service.serviceName + " " + service.environmentName)
+        .toLowerCase()
+        .includes(catalogQuery.toLowerCase()),
+  );
+  const approvedEnvironments = new Set(
+    value.publishedEnvironments.map((env) => env.id),
+  );
+  const stagedChecks = new Set(
+    value.checkApprovals?.map((approval) => approval.id),
+  );
+  const approvedChecks = new Set(
+    catalog.filter((check) => check.publicApproved).map((check) => check.id),
+  );
+  const effectivePublic = (component: StatusComponent) =>
+    value.enabled &&
+    component.visibility === "public" &&
+    approvedEnvironments.has(component.environmentId) &&
+    component.checkIds.every(
+      (id) => approvedChecks.has(id) || stagedChecks.has(id),
+    );
+  function updateComponent(
+    component: StatusComponent,
+    changes: Partial<StatusComponent>,
+  ) {
+    patch({
+      groups: value.groups.map((group) => ({
+        ...group,
+        components: group.components.map((entry) =>
+          entry.id === component.id ? { ...entry, ...changes } : entry,
+        ),
+      })),
+    });
+  }
+  function approveEnvironment(id: string, approved: boolean) {
+    patch(
+      approved
+        ? {
+            publishedEnvironments: [
+              ...value.publishedEnvironments,
+              { id, label: "" },
+            ],
+          }
+        : {
+            publishedEnvironments: value.publishedEnvironments.filter(
+              (env) => env.id !== id,
+            ),
+            ...(allComponents.some(
+              (component) =>
+                component.environmentId === id &&
+                component.visibility === "public",
+            )
+              ? {
+                  groups: value.groups.map((group) => ({
+                    ...group,
+                    components: group.components.map((component) =>
+                      component.environmentId === id &&
+                      component.visibility === "public"
+                        ? { ...component, visibility: "internal" }
+                        : component,
+                    ),
+                  })),
+                }
+              : {}),
+          },
+    );
+  }
   function groupPatch(id: string, p: Partial<PresentationGroup>) {
     patch({
       groups: value.groups.map((g) => (g.id === id ? { ...g, ...p } : g)),
@@ -193,7 +282,7 @@ export function StatusCompositionFields({
         serviceId: c.serviceId,
         environmentId: c.environmentId,
         displayName: c.serviceName,
-        checkIds: [],
+        checkIds: c.serviceId ? [] : [c.id],
         visibility: "internal",
       },
     });
@@ -241,10 +330,12 @@ export function StatusCompositionFields({
           .flatMap((c) => c.checkIds),
       ),
     );
-    return {
+    const request = {
       ...value,
       checkApprovals: value.checkApprovals?.filter((a) => ids.has(a.id)),
     };
+    delete request.publicUrl;
+    return request;
   }
   async function save() {
     if (pending.current || !dirty) return;
@@ -314,9 +405,7 @@ export function StatusCompositionFields({
   }
   const selectedChecks = editing
     ? catalog.filter(
-        (c) =>
-          c.serviceId === editing.component.serviceId &&
-          c.environmentId === editing.component.environmentId,
+        (c) => identity(c) === identity(editing.component),
       )
     : [];
   const publicEligible =
@@ -354,12 +443,12 @@ export function StatusCompositionFields({
       }}
     >
       <div className="status-settings-heading">
-        <p>Configure appearance, access and monitored components.</p>
-        <Button asChild variant="secondary">
-          <a href={url} target="_blank" rel="noopener noreferrer">
-            <ExternalLink size={15} /> Open public page
-          </a>
-        </Button>
+        <h2>Status page configuration</h2>
+        {onPreview && (
+          <Button variant="secondary" onClick={onPreview}>
+            Preview saved page
+          </Button>
+        )}
       </div>
       <fieldset disabled={busy} className="status-settings-grid">
         <Card
@@ -374,6 +463,10 @@ export function StatusCompositionFields({
               onCheckedChange={(enabled) => patch({ enabled })}
             />
           </FormField>
+          <p>
+            {value.enabled ? "Public access enabled" : "Public access disabled"}
+            {dirty ? " in this draft" : ""}
+          </p>
           <FormField label="Public URL">
             <div className="status-url">
               <Input readOnly value={url} />
@@ -389,10 +482,11 @@ export function StatusCompositionFields({
               </Button>
             </div>
           </FormField>
-          <p>
-            Anonymous visitors see only explicitly approved components. Verify
-            the visitor-accessible URL before sharing.
-          </p>
+          <Button asChild variant="secondary">
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={15} /> Open public page
+            </a>
+          </Button>
         </Card>
         <Card
           className="composition-card"
@@ -407,6 +501,11 @@ export function StatusCompositionFields({
               onChange={(e) => patch({ title: e.target.value })}
             />
           </FormField>
+          <StatusRangeSelect
+            label="Default history"
+            value={statusRangeValue(value.range, value.days)}
+            set={(range) => patch({ range, days: 0 })}
+          />
           <FormField label="Public page description">
             <Textarea
               rows={2}
@@ -414,18 +513,6 @@ export function StatusCompositionFields({
               value={value.description}
               onChange={(e) => patch({ description: e.target.value })}
             />
-          </FormField>
-          <FormField label="Historical range">
-            <Select
-              value={value.days}
-              onChange={(e) => patch({ days: Number(e.target.value) })}
-            >
-              {[7, 30, 90].map((n) => (
-                <option key={n} value={n}>
-                  {n} days
-                </option>
-              ))}
-            </Select>
           </FormField>
         </Card>
       </fieldset>
@@ -435,61 +522,193 @@ export function StatusCompositionFields({
           Approve environments explicitly. Public labels are required when more
           than one environment is published.
         </p>
-        <div className="published-environments">
-          {access?.environments.map((e) => {
-            const chosen = value.publishedEnvironments.find(
-              (v) => v.id === e.id,
-            );
-            return (
-              <div key={e.id}>
-                <label>
-                  <Checkbox
-                    checked={!!chosen}
-                    onCheckedChange={(v) =>
-                      patch({
-                        publishedEnvironments: v
-                          ? [
-                              ...value.publishedEnvironments,
-                              { id: e.id, label: "" },
-                            ]
-                          : value.publishedEnvironments.filter(
-                              (v) => v.id !== e.id,
-                            ),
-                      })
-                    }
-                  />
-                  {e.name}
-                </label>
-                {chosen && (
-                  <Input
-                    aria-label={"Public label for " + e.name}
-                    placeholder="Approved public label (optional for one environment)"
-                    maxLength={100}
-                    value={chosen.label}
-                    onChange={(event) =>
-                      patch({
-                        publishedEnvironments: value.publishedEnvironments.map(
-                          (v) =>
-                            v.id === e.id
-                              ? { ...v, label: event.target.value }
-                              : v,
-                        ),
-                      })
-                    }
-                  />
-                )}
-              </div>
-            );
-          })}
+        <div className="status-config-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Environment</th>
+                <th scope="col">Public visibility</th>
+                <th scope="col">Public label</th>
+              </tr>
+            </thead>
+            <tbody>
+              {access?.environments.map((e) => {
+                const chosen = value.publishedEnvironments.find(
+                  (v) => v.id === e.id,
+                );
+                return (
+                  <tr key={e.id}>
+                    <th scope="row">{e.name}</th>
+                    <td>
+                      <Checkbox
+                        aria-label={"Approve " + e.name}
+                        checked={!!chosen}
+                        disabled={busy || (!chosen && !e.enabled)}
+                        onCheckedChange={(v) =>
+                          approveEnvironment(e.id, v === true)
+                        }
+                      />
+                    </td>
+                    <td>
+                      {chosen && (
+                        <Input
+                          aria-label={"Public label for " + e.name}
+                          placeholder="Approved public label (optional for one environment)"
+                          maxLength={100}
+                          value={chosen.label}
+                          onChange={(event) =>
+                            patch({
+                              publishedEnvironments:
+                                value.publishedEnvironments.map((v) =>
+                                  v.id === e.id
+                                    ? { ...v, label: event.target.value }
+                                    : v,
+                                ),
+                            })
+                          }
+                        />
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </Card>
+      <section className="composition-card status-visibility">
+        <h2>Component visibility</h2>
+        {value.defaultToMonitored && (
+          <p>Overview shows monitored services until you configure a layout.</p>
+        )}
+        <div className="status-component-filters">
+          <Input
+            type="search"
+            aria-label="Search services"
+            placeholder="Search services"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Select
+            aria-label="Catalog environment"
+            value={environment}
+            onChange={(event) => setEnvironment(event.target.value)}
+          >
+            <option value="">All environments</option>
+            {access?.environments.map((env) => (
+              <option key={env.id} value={env.id}>
+                {env.name}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Catalog category"
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+          >
+            <option value="">All categories</option>
+            {categories.map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        {catalogState.error && (
+          <Alert tone="danger" title="Catalog unavailable">
+            {catalogState.error}
+          </Alert>
+        )}
+        <div className="status-config-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Component</th>
+                <th scope="col">Environment</th>
+                <th scope="col">Internal</th>
+                <th scope="col">Public</th>
+              </tr>
+            </thead>
+            <tbody>
+              {available.map((service) => {
+                const group = value.groups.find((group) =>
+                  group.components.some(
+                    (entry) => identity(entry) === identity(service),
+                  ),
+                );
+                const component = group?.components.find(
+                  (entry) => identity(entry) === identity(service),
+                );
+                const name =
+                  service.serviceName + " in " + service.environmentName;
+                const environmentApproved = approvedEnvironments.has(
+                  service.environmentId,
+                );
+                return (
+                  <tr key={identity(service)}>
+                    <th scope="row">{service.serviceName}</th>
+                    <td>{service.environmentName}</td>
+                    <td>
+                      <Checkbox
+                        aria-label={"Include " + name + " internally"}
+                        checked={!!component && component.internal !== false}
+                        disabled={busy}
+                        onCheckedChange={(checked) =>
+                          component
+                            ? updateComponent(component, {
+                                internal: checked === true,
+                              })
+                            : add(service)
+                        }
+                      />
+                    </td>
+                    <td>
+                      <Checkbox
+                        aria-label={"Publish " + name}
+                        checked={component?.visibility === "public"}
+                        disabled={busy || !component || !environmentApproved}
+                        onCheckedChange={(checked) => {
+                          if (!component || !group) return;
+                          if (checked)
+                            setEditing({
+                              component: { ...component, visibility: "public" },
+                              groupId: group.id,
+                              fresh: false,
+                            });
+                          else
+                            updateComponent(component, {
+                              visibility: "internal",
+                            });
+                        }}
+                      />
+                      {!environmentApproved && (
+                        <small>Approve environment first</small>
+                      )}
+                      {environmentApproved && !component && (
+                        <small>Add to layout first</small>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {!available.length && (
+          <p>
+            {catalogState.loading
+              ? "Loading monitored services…"
+              : "No monitored services match these filters."}
+          </p>
+        )}
+      </section>
       <section>
         {value.migrationNotice && (
           <Alert tone="warning" title="Migration review required">
             {value.migrationNotice}
           </Alert>
         )}
-        <h2>Status page composition</h2>
+        <h2>Page composition</h2>
         <p className="composition-support">
           Select services and arrange how their availability is displayed.
           Changes affect presentation only.
@@ -498,49 +717,18 @@ export function StatusCompositionFields({
           <Card className="composition-card composition-catalog">
             <h3>Available components</h3>
             <Input
-              aria-label="Search services"
-              placeholder="Search services…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              type="search"
+              aria-label="Search available components"
+              placeholder="Search available components"
+              value={catalogQuery}
+              onChange={(event) => setCatalogQuery(event.target.value)}
             />
-            <Select
-              aria-label="Catalog environment"
-              value={environment}
-              onChange={(e) => setEnvironment(e.target.value)}
-            >
-              <option value="">All environments</option>
-              {access?.environments.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </Select>
-            <Select
-              aria-label="Catalog category"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              <option value="">All categories</option>
-              {categories.map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </Select>
-            {catalogState.error && (
-              <Alert tone="danger" title="Catalog unavailable">
-                {catalogState.error}
-              </Alert>
-            )}
-            {available.map((c) => {
-              const included = allComponents.some(
-                (v) => identity(v) === identity(c),
-              );
+            {unplaced.map((c) => {
               return (
                 <div
                   className="catalog-component"
                   key={identity(c)}
-                  draggable={!included}
+                  draggable={!busy}
                   onDragStart={(e) =>
                     start(e, { kind: "catalog", id: identity(c) })
                   }
@@ -560,22 +748,22 @@ export function StatusCompositionFields({
                   </div>
                   <Button
                     size="sm"
-                    disabled={included || busy}
+                    disabled={busy}
                     aria-label={
                       "Add " + c.serviceName + " " + c.environmentName
                     }
                     onClick={() => add(c)}
                   >
-                    {included ? "Added" : <Plus size={16} />}
+                    <Plus size={16} />
                   </Button>
                 </div>
               );
             })}
-            {!available.length && (
+            {!unplaced.length && (
               <p>
                 {catalogState.loading
                   ? "Loading monitored services…"
-                  : "No monitored services match these filters."}
+                  : "No available components match the search."}
               </p>
             )}
           </Card>
@@ -672,7 +860,9 @@ export function StatusCompositionFields({
                         · {c.checkIds.length} checks ·{" "}
                         {c.visibility === "public"
                           ? "Internal and public"
-                          : "Internal only"}
+                          : c.internal === false
+                            ? "Hidden"
+                            : "Internal only"}
                       </small>
                     </div>
                     <ActionMenu
@@ -731,10 +921,7 @@ export function StatusCompositionFields({
               </section>
             ))}
             {!value.groups.length && (
-              <p>
-                Create a presentation group to begin. The internal All monitored
-                services view remains available.
-              </p>
+              <p>Create a display group to arrange components.</p>
             )}
             <div className="composition-add-group">
               <Input
@@ -757,6 +944,34 @@ export function StatusCompositionFields({
           </Card>
         </div>
       </section>
+      <section className="composition-card status-publication-summary">
+        <h2>Publication summary</h2>
+        <dl>
+          <div>
+            <dt>Public environments</dt>
+            <dd>{value.enabled ? approvedEnvironments.size : 0}</dd>
+          </div>
+          <div>
+            <dt>Public components</dt>
+            <dd>{allComponents.filter(effectivePublic).length}</dd>
+          </div>
+          <div>
+            <dt>Internal-only components</dt>
+            <dd>
+              {
+                allComponents.filter(
+                  (component) =>
+                    component.internal !== false && !effectivePublic(component),
+                ).length
+              }
+            </dd>
+          </div>
+        </dl>
+        <p>
+          <LockKeyhole size={14} aria-hidden="true" /> Private endpoints and
+          technical details stay private.
+        </p>
+      </section>
       {error && (
         <Alert
           tone="danger"
@@ -777,21 +992,20 @@ export function StatusCompositionFields({
               setError("");
             }}
           >
-            Discard
+            Cancel
           </Button>
-          <Button disabled={busy} onClick={() => void showPreview(false)}>
-            Internal preview
-          </Button>
-          <Button disabled={busy} onClick={() => void showPreview(true)}>
-            Public preview
-          </Button>
+          {dirty && (
+            <Button disabled={busy} onClick={() => void showPreview(true)}>
+              Preview draft
+            </Button>
+          )}
           <Button
             variant="primary"
             loading={busy}
             disabled={busy || !dirty || !value.title.trim()}
             onClick={() => void save()}
           >
-            Save changes
+            Save configuration
           </Button>
         </div>
       </footer>
@@ -878,8 +1092,8 @@ export function StatusCompositionFields({
                       })
                     }
                   >
-                    <option value="internal">Internal only</option>
-                    <option value="public">Internal and public</option>
+                    <option value="internal">Private</option>
+                    <option value="public">Approve public publication</option>
                   </Select>
                 </FormField>
                 {editing.component.visibility === "public" && (
@@ -1007,10 +1221,6 @@ export function StatusCompositionFields({
           </DialogContent>
         </Dialog>
       )}
-      <p className="composition-support">
-        <LockKeyhole size={14} /> Public approval never exposes technical
-        diagnostics, destinations or secret configuration.
-      </p>
     </div>
   );
 }

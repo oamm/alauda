@@ -16,6 +16,24 @@ func localJob(e *LocalExecution) LocalRequest {
 	return LocalRequest{LocalRevisions: e.Revisions(), ID: uuid.NewString(), ExecutorID: e.identity, ConfigurationID: e.target.Check.Id, Deadline: time.Now().Add(time.Second)}
 }
 
+func TestLocalExecutionDirectTargetUsesInstalledBoundary(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	policy := localTestPolicy(listener.Addr().(*net.TCPAddr).Port)
+	policy.Definition.Service = ""
+	executor, err := NewLocalExecution(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.Run(t.Context(), localJob(executor))
+	if err != nil || ResultEvidence(result).Outcome != "Passed" || ResultEvidence(result).Operational != "NotApplicable" {
+		t.Fatalf("standalone TCP evidence: %v %v", result, err)
+	}
+}
+
 func TestLocalExecutionRejectsBeforeDial(t *testing.T) {
 	policy := localTestPolicy(443)
 	for _, change := range []func(*LocalPolicy){

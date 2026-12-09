@@ -37,18 +37,17 @@ type Target struct {
 }
 
 type TargetPolicy struct {
-	NetworkSecurity           *NetworkDeployment
-	CleartextCredentialGrants []CleartextCredentialGrant
-	MinimumTLSMode            string
-	MonitoringRoots           *x509.CertPool
-	DNSNames                  []string
-	TrustedRoots              *x509.CertPool // nil uses the executor's system trust store.
-	BoundaryOnly              bool
-	Provider                  NetworkPolicyProvider
-	Networks                  []string
-	Ports                     []int
-	Concurrency               int
-	PerDestination            int
+	NetworkSecurity *NetworkDeployment
+	MinimumTLSMode  string
+	MonitoringRoots *x509.CertPool
+	DNSNames        []string
+	TrustedRoots    *x509.CertPool // nil uses the executor's system trust store.
+	BoundaryOnly    bool
+	Provider        NetworkPolicyProvider
+	Networks        []string
+	Ports           []int
+	Concurrency     int
+	PerDestination  int
 }
 
 type ipResolver interface {
@@ -65,7 +64,6 @@ type Executor struct {
 	tlsRoots              *x509.CertPool
 	monitoringRoots       *x509.CertPool
 	minimumTLSMode        string
-	cleartextGrants       []CleartextCredentialGrant
 	boundaryOnly          bool
 	provider              NetworkPolicyProvider
 	deploymentFingerprint string
@@ -104,13 +102,6 @@ func NewPolicyExecutor(policy TargetPolicy) *Executor {
 		e.minimumTLSMode = TLSDisabled
 	}
 	e.invalidPolicy = TLSModeRank(e.minimumTLSMode) < 0
-	for _, grant := range policy.CleartextCredentialGrants {
-		if !grant.Valid() {
-			e.invalidPolicy = true
-			continue
-		}
-		e.cleartextGrants = append(e.cleartextGrants, grant)
-	}
 	e.monitoringRoots = policy.MonitoringRoots
 	if e.monitoringRoots == nil {
 		e.monitoringRoots = e.tlsRoots
@@ -300,10 +291,10 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		target.Address, target.Port = setting(config, "recordName", target.Address), 0
 	}
 	if address.ValidateHost(target.Address) != nil || p.ID == "dns" && net.ParseIP(target.Address) != nil || p.ID != "dns" && (target.Port < 1 || target.Port > 65535) {
-		return invalid("invalid_target", "InvalidConfiguration", "A valid registered target is required.")
+		return invalid("invalid_target", "InvalidConfiguration", "A valid monitoring destination is required.")
 	}
 	if (p.ID == "http" || p.ID == "https") && config["path"] == "" && (address.ValidatePath(target.Path) != nil || strings.Contains(target.Path, "@")) {
-		return invalid("invalid_target", "InvalidConfiguration", "The registered HTTP path is invalid.")
+		return invalid("invalid_target", "InvalidConfiguration", "The HTTP path is invalid.")
 	}
 	scopeTarget := target
 	scopeTarget.Source = e.source
@@ -623,7 +614,7 @@ func networkError(err error, dns bool) (legacy, reason, message, state string) {
 	var alert tls.AlertError
 	switch {
 	case errors.Is(err, errPostgresTLSUnsupported):
-		return "tls_error", "TlsNotSupported", "The PostgreSQL server declined required TLS.", "Unknown"
+		return "tls_error", "TlsNotSupported", "The PostgreSQL server declined required TLS. Enable TLS on the server, or select Disabled if the endpoint is intended for plaintext and the deployment permits it.", "Unknown"
 	case errors.Is(err, context.Canceled):
 		return "canceled", "ExecutionCancelled", "The check was canceled.", "Unknown"
 	case errors.Is(err, context.DeadlineExceeded) || socketErrorIs(err, syscall.ETIMEDOUT, 10060) || errors.As(err, &ne) && ne.Timeout():

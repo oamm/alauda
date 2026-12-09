@@ -6,6 +6,9 @@ import (
 	"net/url"
 	"strings"
 
+	"connectrpc.com/connect"
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
 	"github.com/spf13/cobra"
 )
 
@@ -68,14 +71,14 @@ func newPublicEnvironmentsCommand() *cobra.Command {
 func newPublicHealthCommand() *cobra.Command {
 	c := &cobra.Command{Use: "health", Short: "Manage Health Checks using public resource names"}
 	checks := &cobra.Command{Use: "checks", Short: "Create, list and execute Health Checks"}
-	for _, action := range []string{"list", "create", "run"} {
+	for _, action := range []string{"list", "create", "run", "get", "delete", "availability"} {
 		checks.AddCommand(newPublicHealthAction(action))
 	}
 	checks.AddCommand(newHealthConfigureCommand(), newHealthCredentialCommand(), newHealthPreviewCommand(), newHealthReferenceCommand())
 	c.AddCommand(checks)
 	results := &cobra.Command{Use: "results", Short: "Query Health results"}
 	results.AddCommand(newPublicHealthResultsCommand())
-	c.AddCommand(results)
+	c.AddCommand(results, newServiceStatusCommand())
 	// Preserve the previous health alias grammar during migration.
 	for _, legacy := range []*cobra.Command{newHealthCheckCreateCommand(), newHealthCheckListCommand(), newHealthCheckRunCommand()} {
 		legacy.Deprecated = "use health checks commands with public resource names"
@@ -84,10 +87,60 @@ func newPublicHealthCommand() *cobra.Command {
 	return c
 }
 
+func newServiceStatusCommand() *cobra.Command {
+	request := func(path string, params url.Values) error {
+		if len(params) > 0 {
+			path += "?" + params.Encode()
+		}
+		var out any
+		if err := doJSON(http.MethodGet, path, nil, &out); err != nil {
+			return err
+		}
+		printAny(out)
+		return nil
+	}
+	var history, environment string
+	rangeQuery := func() url.Values {
+		q := make(url.Values)
+		if history != "" {
+			q.Set("range", history)
+		}
+		return q
+	}
+	const settings = "/api/v1/settings/service-status"
+	c := &cobra.Command{Use: "status", Short: "Read current Service Status and retained monitoring history", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			q := rangeQuery()
+			if environment != "" {
+				q.Set("environmentId", environment)
+			}
+			return request("/api/v1/health/service-status", q)
+		}}
+	c.PersistentFlags().StringVar(&history, "range", "", "History range: 1h, 6h, 24h, 7d, 30d, 90d (defaults to the configured range)")
+	c.Flags().StringVar(&environment, "environment-id", "", "Scope the status snapshot to an authorized environment ID")
+	c.AddCommand(
+		&cobra.Command{Use: "configuration", Short: "Read saved status composition and public approvals", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error { return request(settings, nil) }},
+		&cobra.Command{Use: "preview", Short: "Read the saved public projection as an administrator", Args: cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error { return request(settings+"/preview", rangeQuery()) }},
+	)
+	return c
+}
+
 func newPublicHealthResultsCommand() *cobra.Command {
 	var service, env, instance, endpoint, check, from, to, token string
+	var checkID string
 	var size int
 	c := &cobra.Command{Use: "list", Short: "List Service Health results by public names", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if checkID != "" {
+			q := url.Values{"checkId": {checkID}, "from": {from}, "to": {to}, "pageSize": {fmt.Sprint(size)}, "pageToken": {token}}
+			var out any
+			if err := doJSON(http.MethodGet, "/api/v1/health/results?"+q.Encode(), nil, &out); err != nil {
+				return err
+			}
+			printPublicOutput(out)
+			return nil
+		}
 		if service == "" || publicEnvironment(cmd, env) == "" {
 			return fmt.Errorf("--service and --environment are required")
 		}
@@ -104,6 +157,7 @@ func newPublicHealthResultsCommand() *cobra.Command {
 	c.Flags().StringVar(&instance, "instance", "", "Instance name filter")
 	c.Flags().StringVar(&endpoint, "endpoint", "", "Endpoint name filter")
 	c.Flags().StringVar(&check, "check", "", "Health Check name filter")
+	c.Flags().StringVar(&checkID, "check-id", "", "List retained results for a Health Check ID")
 	c.Flags().StringVar(&from, "from", "", "UTC RFC3339 timestamp")
 	c.Flags().StringVar(&to, "to", "", "UTC RFC3339 timestamp")
 	c.Flags().IntVar(&size, "page-size", 50, "Page size 1..200")
@@ -113,11 +167,100 @@ func newPublicHealthResultsCommand() *cobra.Command {
 
 func newPublicHealthAction(action string) *cobra.Command {
 	var service, env, instance, endpoint, name, typ, token string
+	var targetSource, address, directPath, checkID string
 	var enabled bool
-	var interval, timeout, size int32
+	var interval, timeout, size, port int32
+	var page int32
 	var options []string
 	c := &cobra.Command{Use: action, Short: action + " Health Checks by public names", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		environment := publicEnvironment(cmd, env)
+		if checkID != "" {
+			if service != "" || instance != "" || name != "" {
+				return fmt.Errorf("--check-id cannot be combined with registered resource names")
+			}
+			ctx, cancel := newContext()
+			defer cancel()
+			client := registryv1connect.NewHealthServiceClient(newHTTPClient(), cliConfig.ServerURL)
+			switch action {
+			case "run":
+				result, err := client.RunHealthCheck(ctx, connect.NewRequest(&v1.RunHealthCheckRequest{Id: checkID}))
+				if err == nil {
+					printProto(result.Msg)
+				}
+				return err
+			case "get":
+				result, err := client.GetHealthCheck(ctx, connect.NewRequest(&v1.GetHealthCheckRequest{Id: checkID}))
+				if err == nil {
+					printProto(result.Msg)
+				}
+				return err
+			case "delete":
+				_, err := client.DeleteHealthCheck(ctx, connect.NewRequest(&v1.DeleteHealthCheckRequest{Id: checkID}))
+				return err
+			case "availability":
+				result, err := client.GetAvailability(ctx, connect.NewRequest(&v1.GetAvailabilityRequest{HealthCheckId: checkID}))
+				if err == nil {
+					printProto(result.Msg)
+				}
+				return err
+			}
+		}
+		if action == "get" || action == "delete" || action == "availability" {
+			return fmt.Errorf("--check-id is required")
+		}
+		if action == "create" && targetSource == "direct" {
+			if service != "" || instance != "" || endpoint != "" || environment == "" || address == "" || name == "" {
+				return fmt.Errorf("direct checks require --environment, --address and --name; omit registered target flags")
+			}
+			target, err := cliDirectHealthTarget(environment, address, port, directPath)
+			if err != nil {
+				return err
+			}
+			checkType, err := parseHealthCheckTypeFlag(typ)
+			if err != nil {
+				return err
+			}
+			metadata := map[string]string{}
+			if err = healthCheckOptions(metadata, options); err != nil {
+				return err
+			}
+			ctx, cancel := newContext()
+			defer cancel()
+			client := registryv1connect.NewHealthServiceClient(newHTTPClient(), cliConfig.ServerURL)
+			result, err := client.CreateHealthCheck(ctx, connect.NewRequest(&v1.CreateHealthCheckRequest{
+				Name: name, DirectTarget: target, Type: checkType, Enabled: enabled, IntervalSeconds: interval, TimeoutSeconds: timeout,
+				Metadata: metadata, FailuresBeforeUnhealthy: 3, SuccessesBeforeHealthy: 2,
+			}))
+			if err == nil {
+				printProto(result.Msg)
+			}
+			return err
+		}
+		if action == "list" && service == "" && instance == "" {
+			if token != "" {
+				return fmt.Errorf("use --page for the global check list")
+			}
+			q := url.Values{"targetSource": {targetSource}, "page": {fmt.Sprint(page)}, "pageSize": {fmt.Sprint(size)}}
+			if environment != "" {
+				target, err := cliDirectHealthTarget(environment, "", 0, "")
+				if err != nil {
+					return err
+				}
+				q.Set("environmentId", target.EnvironmentId)
+			}
+			var out any
+			if err := doJSON(http.MethodGet, "/api/v1/health/checks?"+q.Encode(), nil, &out); err != nil {
+				return err
+			}
+			printPublicOutput(out)
+			return nil
+		}
+		if action == "list" && targetSource != "" && targetSource != "registered" {
+			return fmt.Errorf("use the global check list to filter for direct targets")
+		}
+		if action == "create" && (targetSource != "" && targetSource != "registered" || address != "" || port != 0 || directPath != "") {
+			return fmt.Errorf("use --target-source direct for a destination configured directly")
+		}
 		if service == "" || environment == "" || instance == "" {
 			return fmt.Errorf("--service, --environment and --instance are required")
 		}
@@ -161,6 +304,10 @@ func newPublicHealthAction(action string) *cobra.Command {
 	c.Flags().StringVar(&instance, "instance", "", "Instance name")
 	c.Flags().StringVar(&name, "name", "", "Health Check name")
 	if action == "create" {
+		c.Flags().StringVar(&targetSource, "target-source", "", "Target source: registered or direct")
+		c.Flags().StringVar(&address, "address", "", "Direct target hostname, IP address or DNS query name")
+		c.Flags().Int32Var(&port, "port", 0, "Direct target port (omit for DNS)")
+		c.Flags().StringVar(&directPath, "path", "", "Direct HTTP path")
 		c.Flags().StringVar(&endpoint, "endpoint", "", "Endpoint name")
 		c.Flags().StringVar(&typ, "type", "http", "Monitoring protocol")
 		c.Flags().StringArrayVar(&options, "set", nil, "Non-secret check setting (key=value; repeatable)")
@@ -168,7 +315,27 @@ func newPublicHealthAction(action string) *cobra.Command {
 		c.Flags().Int32Var(&interval, "interval-seconds", 30, "Check interval")
 		c.Flags().Int32Var(&timeout, "timeout-seconds", 5, "Execution timeout")
 	}
+	if action == "list" {
+		c.Flags().StringVar(&targetSource, "target-source", "", "Filter the global check list by registered or direct")
+		c.Flags().Int32Var(&page, "page", 1, "Page number for the global check list")
+	}
+	if action == "run" || action == "get" || action == "delete" || action == "availability" {
+		c.Flags().StringVar(&checkID, "check-id", "", "Health Check ID")
+	}
 	c.Flags().StringVar(&token, "page-token", "", "Next page token")
-	c.Flags().Int32Var(&size, "page-size", 50, "Page size 1..200")
+	c.Flags().Int32Var(&size, "page-size", 50, "Page size (global list: 25, 50 or 100)")
 	return c
+}
+
+func cliDirectHealthTarget(environment, address string, port int32, path string) (*v1.DirectHealthTarget, error) {
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := doJSON(http.MethodGet, "/api/v1/environments/"+url.PathEscape(environment), nil, &result); err != nil {
+		return nil, err
+	}
+	if result.ID == "" {
+		return nil, fmt.Errorf("the environment response has no ID")
+	}
+	return &v1.DirectHealthTarget{EnvironmentId: result.ID, Address: address, Port: port, Path: path}, nil
 }

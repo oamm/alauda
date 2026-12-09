@@ -41,7 +41,7 @@ func TestProviderCredentialPolicyUpgrade(t *testing.T) {
 			if err := runMigrationsBefore(ctx, db, "038_provider_credential_policy.sql"); err != nil {
 				t.Fatal(err)
 			}
-			check := createTestHealthCheck(t, ctx, db)
+			check := seedLegacyHealthCheck(t, ctx, db)
 			if _, err := db.Exec(ctx, "UPDATE service_instances SET address='redis.example',port=6379 WHERE id=?", check.InstanceId); err != nil {
 				t.Fatal(err)
 			}
@@ -49,19 +49,17 @@ func TestProviderCredentialPolicyUpgrade(t *testing.T) {
 				"HEALTH_CHECK_TYPE_REDIS", `{"verificationObjective":"OperationalHealth","authenticationMode":"ExternalSecretProvider"}`, check.Id); err != nil {
 				t.Fatal(err)
 			}
-			target, err := NewHealthRepository(db).GetHealthCheckTarget(ctx, check.Id)
-			if err != nil {
-				t.Fatal(err)
-			}
+			target := legacyHealthTarget(t, ctx, db, check.Id)
 			legacy := providerDocument{Provider: secrets.Provider{ID: "legacy", Name: "Existing provider", CredentialSource: "Direct", Revision: 2,
 				Type: "Infisical", Method: "TokenAuth", Profile: secrets.RuntimeProfileID, Endpoint: "https://example.test", Environment: target.EnvironmentID,
 				Project: "project", ProviderEnvironment: "dev", Path: "/protected", Source: "Core", Enabled: true, Timeout: 2}}
 			vault := secrets.NewCustody(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{12}, 32)))
 			input := secrets.Credentials{AccessToken: "synthetic-upgrade-token"}
-			legacy.Ciphertext, err = vault.Seal(legacy.Provider, legacy.ApplicationProfile(), input)
+			ciphertext, err := vault.Seal(legacy.Provider, legacy.ApplicationProfile(), input)
 			if err != nil {
 				t.Fatal(err)
 			}
+			legacy.Ciphertext = ciphertext
 			raw, err := json.Marshal(legacy)
 			if err != nil {
 				t.Fatal(err)

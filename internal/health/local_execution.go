@@ -73,7 +73,11 @@ func (s localSnapshot) NetworkPolicy(context.Context) (PolicySnapshot, error) {
 func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
 	invalid := errors.New("invalid local executor policy")
 	def := policy.Definition
-	for _, id := range []string{policy.Identity, def.ID, def.Environment, def.Service} {
+	ids := []string{policy.Identity, def.ID, def.Environment}
+	if def.Service != "" {
+		ids = append(ids, def.Service)
+	}
+	for _, id := range ids {
 		if u, err := uuid.Parse(id); err != nil || u == uuid.Nil || u.String() != id {
 			return nil, invalid
 		}

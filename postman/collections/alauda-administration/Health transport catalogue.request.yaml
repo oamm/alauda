@@ -11,7 +11,6 @@ scripts:
         pm.response.to.have.status(200);
         const data = pm.response.json();
         pm.expect(["disable", "require", "verify-ca", "verify-full"]).to.include(data.minimumTLSMode);
-        pm.expect(data.cleartextAuthenticationProtocols).to.be.an("array");
         pm.expect(data.directAuthenticationAvailable).to.be.a("boolean");
       });
       pm.test("Advertises modes only for adaptable protocols", () => {

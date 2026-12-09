@@ -95,7 +95,10 @@ func (d *Database) SecretGroup(ctx context.Context, id string) (SecretGroup, err
 		return g, err
 	}
 	g.Usages = []string{}
-	usageRows, e := d.Query(ctx, "SELECT DISTINCT s.display_name || ' / ' || h.name || ' (' || e.name || ')' AS consumer FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments sd ON sd.id=i.deployment_id JOIN services s ON s.id=sd.service_id JOIN environments e ON e.id=sd.environment_id JOIN secret_references r ON r.id=b.credential_id OR r.id=b.username_id WHERE r.group_id=? ORDER BY consumer", id)
+	usageRows, e := d.Query(ctx, `SELECT DISTINCT
+		CASE WHEN scope.direct THEN '' ELSE scope.service_name || ' / ' END || h.name || ' (' || scope.environment_name || ')' AS consumer
+		FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id JOIN health_check_scope scope ON scope.check_id=h.id
+		JOIN secret_references r ON r.id=b.credential_id OR r.id=b.username_id WHERE r.group_id=? ORDER BY consumer`, id)
 	if e != nil {
 		return g, e
 	}

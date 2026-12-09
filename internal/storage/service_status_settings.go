@@ -30,16 +30,18 @@ type StatusCheckApproval struct {
 	DisplayName   string `json:"displayName"`
 }
 type PublicStatusSettings struct {
-	CheckApprovals  []StatusCheckApproval        `json:"checkApprovals,omitempty"`
-	MigrationNotice string                       `json:"migrationNotice,omitempty"`
-	Groups          []StatusPresentationGroup    `json:"groups"`
-	Environments    []StatusPublishedEnvironment `json:"publishedEnvironments"`
-	Enabled         bool                         `json:"enabled"`
-	Title           string                       `json:"title"`
-	Description     string                       `json:"description"`
-	Days            int                          `json:"days"`
-	GroupByCategory bool                         `json:"groupByCategory"`
-	Revision        int64                        `json:"revision"`
+	CheckApprovals     []StatusCheckApproval        `json:"checkApprovals,omitempty"`
+	MigrationNotice    string                       `json:"migrationNotice,omitempty"`
+	Groups             []StatusPresentationGroup    `json:"groups"`
+	Environments       []StatusPublishedEnvironment `json:"publishedEnvironments"`
+	Enabled            bool                         `json:"enabled"`
+	Title              string                       `json:"title"`
+	Description        string                       `json:"description"`
+	Days               int                          `json:"days"`
+	Range              string                       `json:"range,omitempty"`
+	DefaultToMonitored bool                         `json:"defaultToMonitored,omitempty"`
+	GroupByCategory    bool                         `json:"groupByCategory"`
+	Revision           int64                        `json:"revision"`
 }
 
 const publicStatusSetting = "public-service-status"
@@ -144,38 +146,46 @@ func readPublicStatusSettings(ctx context.Context, db statusRowReader) (PublicSt
 }
 
 func (d *Database) PublicStatusSettings(ctx context.Context) (PublicStatusSettings, error) {
+	return readPublicStatusSettings(ctx, d.QueryRow)
+}
+
+// initializeStatusComposition runs during migrations, before public requests.
+func (d *Database) initializeStatusComposition(ctx context.Context) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		settings, err := readPublicStatusSettings(ctx, d.QueryRow)
 		if err != nil || settings.Groups != nil {
-			return settings, err
+			return err
 		}
 		if err = d.importLegacyStatusComposition(ctx, &settings); err != nil {
-			return settings, err
+			return err
 		}
 		document, err := json.Marshal(settings)
 		if err != nil {
-			return settings, err
+			return err
 		}
 		result, err := d.Exec(ctx, "UPDATE application_settings SET document=?,revision=revision+1 WHERE setting_key=? AND revision=?", string(document), publicStatusSetting, settings.Revision)
 		if err != nil {
-			return settings, err
+			return err
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return settings, err
+			return err
 		}
 		if n == 1 {
-			settings.Revision++
-			return settings, nil
+			return nil
 		}
 	}
-	return PublicStatusSettings{}, ErrAdminConflict
+	return ErrAdminConflict
 }
 
 func (d *Database) SetPublicStatusSettings(ctx context.Context, actor AdminActor, settings PublicStatusSettings) (PublicStatusSettings, error) {
 	settings.Title = strings.TrimSpace(settings.Title)
 	settings.Description = strings.TrimSpace(settings.Description)
-	if settings.Title == "" || !statusText(settings.Title, 100) || !statusText(settings.Description, 240) || !IsStatusRange(settings.Days) {
+	for i := range settings.Environments {
+		settings.Environments[i].Label = strings.TrimSpace(settings.Environments[i].Label)
+	}
+	if settings.Title == "" || !statusText(settings.Title, 100) || !statusText(settings.Description, 240) ||
+		(settings.Range == "" && !IsStatusRange(settings.Days) || settings.Range != "" && !IsStatusHistoryRange(settings.Range)) {
 		return settings, ErrAdminInvalid
 	}
 	// Disabling public access must remain possible after a check approval is revoked.
@@ -211,6 +221,9 @@ func (d *Database) SetPublicStatusSettings(ctx context.Context, actor AdminActor
 	if settings.Groups == nil {
 		settings.Groups = before.Groups
 		settings.Environments = before.Environments
+		settings.DefaultToMonitored = before.DefaultToMonitored
+	} else {
+		settings.DefaultToMonitored = before.DefaultToMonitored && settings.DefaultToMonitored && len(settings.Groups) == 0
 	}
 	for _, approval := range settings.CheckApprovals {
 		current, e := readStatusVisibility(ctx, tx.QueryRowContext, approval.ID)

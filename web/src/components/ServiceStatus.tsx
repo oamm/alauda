@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import {
   Activity,
   Moon,
@@ -6,6 +7,7 @@ import {
   ExternalLink,
   Maximize,
   Minimize,
+  Minus,
   RefreshCw,
 } from "lucide-react";
 import { getPublicServiceStatus, restRequest } from "../api";
@@ -30,7 +32,12 @@ const maxSnapshotAge = 2 * refreshInterval;
 type Status = "Operational" | "Degraded" | "Unavailable" | "Unknown";
 type Bucket = {
   date: string;
-  status: Status;
+  status: Status | "No data";
+  startUtc?: string;
+  endUtc?: string;
+  successfulChecks?: number;
+  failedChecks?: number;
+  unknownResults?: number;
   passed?: number;
   degraded?: number;
   failed?: number;
@@ -43,10 +50,13 @@ export type StatusItem = {
   description?: string;
   category?: string;
   status: Status;
-  affectsOverallStatus: boolean;
   days: Bucket[];
   checkSuccessRate?: number;
   coveredDays: number;
+  conclusiveRate?: number;
+  conclusiveResults?: number;
+  recordedResults?: number;
+  lastCompletedCheckUtc?: string;
 };
 type StatusRow = StatusItem & {
   componentId?: string;
@@ -59,6 +69,7 @@ export type Snapshot<T> = {
   emptyReason?: string;
   description?: string;
   days: number;
+  range?: string;
   overall: Status;
   updatedAt: string;
   limited?: boolean;
@@ -72,21 +83,75 @@ export type Snapshot<T> = {
   };
 };
 const statements = {
-  Operational: "Overall service status operational",
-  Degraded: "Partial service degradation",
-  Unavailable: "Service disruption detected",
+  Operational: "All systems operational",
+  Degraded: "Some systems are degraded",
+  Unavailable: "One or more systems are unavailable",
   Unknown: "Monitoring status unknown",
 };
-const rate = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const dayFormat = new Intl.DateTimeFormat(undefined, {
+export const statusRanges = [
+  { value: "1h", label: "Last hour" },
+  { value: "6h", label: "Last 6 hours" },
+  { value: "24h", label: "Last 24 hours" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: "90d", label: "Last 90 days" },
+];
+export function statusRangeValue(range?: string, days?: number) {
+  return range || (days && [7, 30, 90].includes(days) ? days + "d" : "24h");
+}
+export function StatusRangeSelect({
+  value,
+  set,
+  label = "History",
+}: {
+  value: string;
+  set: (value: string) => void;
+  label?: string;
+}) {
+  return (
+    <FormField label={label}>
+      <Select value={value} onChange={(event) => set(event.target.value)}>
+        {statusRanges.map((range) => (
+          <option key={range.value} value={range.value}>
+            {range.label}
+          </option>
+        ))}
+      </Select>
+    </FormField>
+  );
+}
+const rate = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const dayFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
   year: "numeric",
   timeZone: "UTC",
 });
 const dayLabel = (iso: string) => dayFormat.format(new Date(iso));
+const clockFormat = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const relativeFormat = new Intl.RelativeTimeFormat("en-US", {
+  numeric: "auto",
+});
+const percent = (value?: number) =>
+  value === undefined ? "—" : rate.format(value) + "%";
+function relativeCheck(at: string, snapshot: string) {
+  const seconds = Math.max(
+    0,
+    Math.round((Date.parse(snapshot) - Date.parse(at)) / 1000),
+  );
+  if (seconds < 60) return relativeFormat.format(-seconds, "second");
+  if (seconds < 3600)
+    return relativeFormat.format(-Math.floor(seconds / 60), "minute");
+  if (seconds < 86400)
+    return relativeFormat.format(-Math.floor(seconds / 3600), "hour");
+  return relativeFormat.format(-Math.floor(seconds / 86400), "day");
+}
 
-function useStatus<T>(path: string, anonymous: boolean) {
+function useStatus<T>(path: string, anonymous: boolean, range?: string) {
   const [state, setState] = useState<{
     path: string;
     response?: Snapshot<T>;
@@ -122,7 +187,7 @@ function useStatus<T>(path: string, anonymous: boolean) {
       );
       const deadline = window.setTimeout(() => request.abort(), 10_000);
       const result = anonymous
-        ? getPublicServiceStatus<Snapshot<T>>(request.signal)
+        ? getPublicServiceStatus<Snapshot<T>>(request.signal, range)
         : restRequest<Snapshot<T>>(path, { signal: request.signal });
       result
         .then(
@@ -140,12 +205,13 @@ function useStatus<T>(path: string, anonymous: boolean) {
             const missing =
               failure instanceof Error &&
               "status" in failure &&
-              failure.status === 404;
+              [401, 403, 404].includes(Number(failure.status));
             const message = missing
               ? "This status page is unavailable."
               : "The latest status could not be loaded.";
             setState((previous) =>
               !missing &&
+              !anonymous &&
               previous.path === path &&
               previous.received &&
               Date.now() - previous.received < maxSnapshotAge
@@ -175,7 +241,7 @@ function useStatus<T>(path: string, anonymous: boolean) {
       window.clearInterval(expiry);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [path, anonymous]);
+  }, [path, anonymous, range]);
   return {
     ...(state.path === path
       ? state
@@ -184,124 +250,195 @@ function useStatus<T>(path: string, anonymous: boolean) {
   };
 }
 
-function StatusLabel({ status }: { status: Status }) {
+function StatusLabel({ status }: { status: Status | "No data" }) {
+  if (status === "No data")
+    return (
+      <span className="service-status-no-data">
+        <Minus size={14} aria-hidden="true" />
+        No data
+      </span>
+    );
   return <StatusIndicator domain="availability" status={status} />;
 }
 
-function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
-  const [selected, setSelected] = useState<number>();
+function intervalLabel(bucket: Bucket) {
+  if (!bucket.startUtc || !bucket.endUtc) return dayLabel(bucket.date) + " UTC";
+  const start = new Date(bucket.startUtc);
+  const end = new Date(bucket.endUtc);
+  const endDay = dayLabel(bucket.endUtc);
+  return (
+    dayLabel(bucket.startUtc) +
+    ", " +
+    clockFormat.format(start) +
+    " – " +
+    (endDay !== dayLabel(bucket.startUtc) ? endDay + ", " : "") +
+    clockFormat.format(end) +
+    " UTC"
+  );
+}
+
+function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
+  const [cursor, setCursor] = useState<number>();
+  const [focused, setFocused] = useState<number>();
   const [hover, setHover] = useState<number>();
+  const active = hover ?? focused;
   const selectedIndex = Math.min(
-    selected ?? item.days.length - 1,
+    cursor ?? item.days.length - 1,
     item.days.length - 1,
   );
-  const detail = item.days[hover ?? selectedIndex];
+  const detail = active === undefined ? undefined : item.days[active];
+  const rangeLabel =
+    statusRanges.find((entry) => entry.value === range)?.label ?? "History";
   return (
     <>
-      <div
-        className="service-status-history"
-        role="group"
-        aria-label={item.name + " daily monitoring history"}
-        style={{
-          gridTemplateColumns:
-            "repeat(" + item.days.length + ", minmax(0, 1fr))",
-        }}
-        onMouseLeave={() => setHover(undefined)}
-      >
-        {item.days.map((bucket, index) => (
-          <button
-            type="button"
-            key={bucket.date}
-            data-status={bucket.status}
-            data-semantic-role={
-              resolveStatus("availability", bucket.status).role
-            }
-            aria-label={dayLabel(bucket.date) + " UTC, " + bucket.status}
-            aria-pressed={selected === index}
-            title={dayLabel(bucket.date) + " UTC: " + bucket.status}
-            tabIndex={index === selectedIndex ? 0 : -1}
-            onMouseEnter={() => setHover(index)}
-            onFocus={() => {
-              setHover(undefined);
-              setSelected(index);
-            }}
-            onClick={() => {
-              setHover(undefined);
-              setSelected(index);
-            }}
-            onKeyDown={(event) => {
-              const offsets: Record<string, number> = {
-                ArrowLeft: index - 1,
-                ArrowRight: index + 1,
-                Home: 0,
-                End: item.days.length - 1,
-              };
-              if (!(event.key in offsets)) return;
-              event.preventDefault();
-              const next = Math.max(
-                0,
-                Math.min(offsets[event.key], item.days.length - 1),
-              );
-              (
-                event.currentTarget.parentElement?.children[next] as
-                  HTMLElement | undefined
-              )?.focus();
-            }}
-          />
-        ))}
-      </div>
-      <details className="service-status-touch-history">
-        <summary>Choose a day</summary>
-        <Select
-          aria-label={item.name + " history date"}
-          value={selectedIndex}
-          onChange={(event) => {
+      <Popover.Root
+        open={!!detail}
+        onOpenChange={(open) => {
+          if (!open) {
+            setFocused(undefined);
             setHover(undefined);
-            setSelected(Number(event.target.value));
-          }}
+          }
+        }}
+      >
+        <Popover.Anchor asChild>
+          <div
+            className="service-status-history"
+            role="group"
+            aria-label={item.name + " monitoring history"}
+            style={{
+              gridTemplateColumns:
+                "repeat(" + item.days.length + ", minmax(0, 1fr))",
+            }}
+            onMouseLeave={() => setHover(undefined)}
+          >
+            {item.days.map((bucket, index) => (
+              <button
+                type="button"
+                key={bucket.startUtc || bucket.date}
+                data-status={bucket.status}
+                aria-label={intervalLabel(bucket) + ", " + bucket.status}
+                aria-expanded={active === index}
+                tabIndex={index === selectedIndex ? 0 : -1}
+                onMouseEnter={() => setHover(index)}
+                onFocus={() => {
+                  setCursor(index);
+                  setFocused(index);
+                }}
+                onBlur={() => setFocused(undefined)}
+                onClick={() => {
+                  setHover(undefined);
+                  setCursor(index);
+                  setFocused(index);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setFocused(undefined);
+                    setHover(undefined);
+                    return;
+                  }
+                  const positions: Record<string, number> = {
+                    ArrowLeft: index - 1,
+                    ArrowRight: index + 1,
+                    Home: 0,
+                    End: item.days.length - 1,
+                  };
+                  if (!(event.key in positions)) return;
+                  event.preventDefault();
+                  const next = Math.max(
+                    0,
+                    Math.min(positions[event.key], item.days.length - 1),
+                  );
+                  (
+                    event.currentTarget.parentElement?.children[next] as
+                      HTMLElement | undefined
+                  )?.focus();
+                }}
+              />
+            ))}
+          </div>
+        </Popover.Anchor>
+        {detail && (
+          <Popover.Portal
+            container={document.fullscreenElement as HTMLElement | undefined}
+          >
+            <Popover.Content
+              className="service-status-interval"
+              sideOffset={8}
+              align="start"
+              onOpenAutoFocus={(event) => event.preventDefault()}
+              onCloseAutoFocus={(event) => event.preventDefault()}
+              aria-label="Interval evidence"
+            >
+              <strong>{intervalLabel(detail)}</strong>
+              <StatusLabel status={detail.status} />
+              {detail.status === "No data" ? (
+                <p>No recorded evidence in this interval.</p>
+              ) : (
+                <dl>
+                  <div>
+                    <dt>Successful checks</dt>
+                    <dd>
+                      {detail.successfulChecks ??
+                        (detail.passed ?? 0) + (detail.degraded ?? 0)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Failed checks</dt>
+                    <dd>{detail.failedChecks ?? detail.failed ?? 0}</dd>
+                  </div>
+                  <div>
+                    <dt>Unknown results</dt>
+                    <dd>{detail.unknownResults ?? detail.unknown ?? 0}</dd>
+                  </div>
+                  <div>
+                    <dt>Check success rate</dt>
+                    <dd>{percent(detail.checkSuccessRate)}</dd>
+                  </div>
+                </dl>
+              )}
+            </Popover.Content>
+          </Popover.Portal>
+        )}
+      </Popover.Root>
+      <div className="service-status-touch-history">
+        <Select
+          aria-label={"Inspect interval for " + item.name}
+          value={focused ?? ""}
+          onChange={(event) =>
+            setFocused(
+              event.target.value === ""
+                ? undefined
+                : Number(event.target.value),
+            )
+          }
         >
+          <option value="">Inspect interval</option>
           {item.days.map((bucket, index) => (
-            <option key={bucket.date} value={index}>
-              {dayLabel(bucket.date)} UTC
+            <option key={bucket.startUtc || bucket.date} value={index}>
+              {intervalLabel(bucket)} · {bucket.status}
             </option>
           ))}
         </Select>
-      </details>
+      </div>
+      <div className="service-status-timeline-labels">
+        <span>{rangeLabel}</span>
+        <span>Now</span>
+      </div>
       <div className="service-status-history-footer">
-        <span>{days}-day history</span>
         <span>
-          {item.checkSuccessRate === undefined
-            ? "Check success rate unavailable"
-            : rate.format(item.checkSuccessRate) + "% check success rate"}
+          Check success rate <strong>{percent(item.checkSuccessRate)}</strong>
         </span>
         <span>
-          {item.coveredDays}/{days} days with operational evidence
+          Conclusive results <strong>{percent(item.conclusiveRate)}</strong>
+          {Boolean(item.recordedResults) && (
+            <small>
+              {" "}
+              ({item.conclusiveResults} of {item.recordedResults} recorded
+              results)
+            </small>
+          )}
         </span>
       </div>
-      {detail && (
-        <p className="service-status-bucket" role="status">
-          <span>{dayLabel(detail.date)} UTC</span>
-          <StatusLabel status={detail.status} />
-          <span>
-            {detail.covered !== undefined
-              ? detail.covered
-                ? rate.format(detail.checkSuccessRate ?? 0) +
-                  "% check success rate"
-                : "No conclusive evidence"
-              : (detail.passed ?? 0) +
-                  (detail.failed ?? 0) +
-                  (detail.degraded ?? 0) +
-                  (detail.unknown ?? 0)
-                ? [
-                    detail.passed + " operational",
-                    detail.degraded + " degraded",
-                    detail.failed + " unavailable",
-                    detail.unknown + " unknown",
-                  ].join(" / ")
-                : "No retained observations"}
-          </span>
-        </p>
-      )}
     </>
   );
 }
@@ -309,13 +446,19 @@ function StatusHistory({ item, days }: { item: StatusItem; days: number }) {
 export function StatusPresentation<T extends StatusItem>({
   snapshot,
   controls,
+  historyControl,
   access,
   heading = true,
+  filtered = false,
+  openComponent,
 }: {
   snapshot: Snapshot<T>;
   controls?: ReactNode;
+  historyControl?: ReactNode;
   access?: (item: T) => ReactNode;
   heading?: boolean;
+  filtered?: boolean;
+  openComponent?: (item: T) => void;
 }) {
   const [limit, setLimit] = useState(25);
   const groups = new Map<string, T[]>();
@@ -328,7 +471,7 @@ export function StatusPresentation<T extends StatusItem>({
   const overall = resolveStatus("availability", snapshot.overall);
   const Icon = overall.icon ?? semanticIcons[overall.role];
   const summary = [
-    [snapshot.summary.total, "Monitored components"],
+    [snapshot.summary.total, filtered ? "Matching components" : "Components"],
     [snapshot.summary.operational, "Operational"],
     [snapshot.summary.degraded, "Degraded"],
     [snapshot.summary.unavailable, "Unavailable"],
@@ -350,7 +493,12 @@ export function StatusPresentation<T extends StatusItem>({
             data-semantic-role={overall.role}
           >
             <Icon size={23} aria-hidden="true" />
-            <strong>{statements[snapshot.overall]}</strong>
+            <strong>
+              {snapshot.overall === "Unknown" &&
+              snapshot.summary.total > snapshot.summary.unknown
+                ? "Monitoring status partially unknown"
+                : statements[snapshot.overall]}
+            </strong>
           </div>
           <dl className="service-status-summary">
             {summary.map(([count, label]) => (
@@ -363,15 +511,19 @@ export function StatusPresentation<T extends StatusItem>({
         </>
       )}
       {controls}
-      <p className="service-status-updated">
-        Last updated{" "}
-        <time dateTime={snapshot.updatedAt}>
-          {new Date(snapshot.updatedAt).toLocaleString()}
-        </time>
-      </p>
+      <div className="service-status-snapshot">
+        <p className="service-status-updated">
+          Last updated{" "}
+          <time dateTime={snapshot.updatedAt}>
+            {dayLabel(snapshot.updatedAt)},{" "}
+            {clockFormat.format(new Date(snapshot.updatedAt))} UTC
+          </time>
+        </p>
+        {historyControl}
+      </div>
       {snapshot.limited && (
         <Alert tone="warning" title="Component limit reached">
-          This view shows the first 250 matching components.
+          This snapshot includes up to 250 matching checks.
         </Alert>
       )}
       {snapshot.items.length === 0 ? (
@@ -388,9 +540,9 @@ export function StatusPresentation<T extends StatusItem>({
           </h2>
           <p>
             {snapshot.emptyReason === "NoConfiguredComponents"
-              ? "Choose All monitored services or configure the layout in Public status page settings."
+              ? "Add components in Service Status configuration."
               : snapshot.emptyReason === "NoMatchingComponents"
-                ? "Adjust filters or choose All monitored services to view other authorized checks."
+                ? "Adjust the filters to view more components."
                 : "No components are currently available in this view."}
           </p>
         </div>
@@ -401,20 +553,66 @@ export function StatusPresentation<T extends StatusItem>({
             key={label}
             aria-label={label || "Monitored components"}
           >
-            {label && <h2>{label}</h2>}
+            {label && (
+              <h2>
+                {label}
+                <small>
+                  {items.length}{" "}
+                  {items.length === 1 ? "component" : "components"}
+                </small>
+              </h2>
+            )}
             {items.map((item, index) => (
               <article className="service-status-item" key={index}>
                 <div className="service-status-item-heading">
                   <div>
-                    <h3>{item.name}</h3>
+                    <h3>
+                      {openComponent ? (
+                        <button
+                          type="button"
+                          className="service-status-component-link"
+                          onClick={() => openComponent(item)}
+                        >
+                          {item.name}
+                        </button>
+                      ) : (
+                        item.name
+                      )}
+                    </h3>
                     {item.description && <p>{item.description}</p>}
+                    {item.lastCompletedCheckUtc ? (
+                      <p>
+                        Last check{" "}
+                        <time
+                          dateTime={item.lastCompletedCheckUtc}
+                          title={
+                            dayLabel(item.lastCompletedCheckUtc) +
+                            ", " +
+                            clockFormat.format(
+                              new Date(item.lastCompletedCheckUtc),
+                            ) +
+                            " UTC"
+                          }
+                        >
+                          {relativeCheck(
+                            item.lastCompletedCheckUtc,
+                            snapshot.updatedAt,
+                          )}
+                        </time>
+                      </p>
+                    ) : (
+                      access && <p>Last check —</p>
+                    )}
                   </div>
                   <div className="service-status-actions">
                     <StatusLabel status={item.status} />
                     {access?.(item)}
                   </div>
                 </div>
-                <StatusHistory item={item} days={snapshot.days} />
+                <StatusHistory
+                  item={item}
+                  range={statusRangeValue(snapshot.range, snapshot.days)}
+                />
               </article>
             ))}
           </section>
@@ -430,7 +628,15 @@ export function StatusPresentation<T extends StatusItem>({
           {(Object.keys(statements) as Status[]).map((status) => (
             <StatusLabel key={status} status={status} />
           ))}
+          <StatusLabel status="No data" />
         </div>
+      )}
+      {snapshot.items.some((item) =>
+        item.days.some((bucket) => bucket.status === "No data"),
+      ) && (
+        <p className="service-status-updated">
+          No data marks intervals without retained monitoring results.
+        </p>
       )}
     </div>
   );
@@ -438,19 +644,24 @@ export function StatusPresentation<T extends StatusItem>({
 
 export function PublicServiceStatus({
   preview = false,
+  theme,
 }: {
   preview?: boolean;
+  theme?: { dark: boolean; toggle: () => void };
 }) {
+  const [range, setRange] = useState("");
   const status = useStatus<StatusItem>(
-    serviceStatusSettingsURL + "/preview",
+    serviceStatusSettingsURL + "/preview" + (range ? "?range=" + range : ""),
     !preview,
+    range || undefined,
   );
-  const [dark, setDark] = useState(
+  const [localDark, setDark] = useState(
     () =>
       localStorage.getItem("alauda.theme") === "dark" ||
       (localStorage.getItem("alauda.theme") === null &&
         window.matchMedia?.("(prefers-color-scheme: dark)").matches),
   );
+  const dark = theme?.dark ?? localDark;
   useEffect(() => {
     if (!preview)
       document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -469,15 +680,26 @@ export function PublicServiceStatus({
         </Alert>
       )}
       {status.response ? (
-        <StatusPresentation snapshot={status.response} />
+        <StatusPresentation
+          snapshot={status.response}
+          historyControl={
+            <StatusRangeSelect
+              value={
+                range ||
+                statusRangeValue(status.response.range, status.response.days)
+              }
+              set={setRange}
+            />
+          }
+        />
       ) : (
         status.pending && <LoadingState label="Loading service status" />
       )}
     </>
   );
-  if (preview) return content;
+  const Body = preview ? "div" : "main";
   return (
-    <div className="public-service-status">
+    <div className="public-service-status" data-preview={preview || undefined}>
       <header className="public-status-header">
         <div className="public-status-frame">
           <span className="alauda-brand-mark" aria-hidden="true">
@@ -488,6 +710,10 @@ export function PublicServiceStatus({
             variant="ghost"
             aria-label={dark ? "Use light theme" : "Use dark theme"}
             onClick={() => {
+              if (theme) {
+                theme.toggle();
+                return;
+              }
               localStorage.setItem("alauda.theme", dark ? "light" : "dark");
               setDark(!dark);
             }}
@@ -500,7 +726,7 @@ export function PublicServiceStatus({
           </Button>
         </div>
       </header>
-      <main className="public-status-frame">{content}</main>
+      <Body className="public-status-frame public-status-body">{content}</Body>
       <footer className="public-status-frame">Powered by Alauda</footer>
     </div>
   );
@@ -510,13 +736,14 @@ export function InternalServiceStatus({
   environment,
   categories,
   onHistory,
+  onService,
 }: {
   environment: string;
   categories: { id: string; name: string }[];
   onHistory: (service: string, check: string, environment: string) => void;
+  onService?: (service: string, environment: string) => void;
 }) {
-  const [days, setDays] = useState(30);
-  const [layout, setLayout] = useState("");
+  const [range, setRange] = useState("");
   const [category, setCategory] = useState("");
   const [search, setSearch] = useState("");
   const [querySearch, setQuerySearch] = useState("");
@@ -531,8 +758,8 @@ export function InternalServiceStatus({
     document.addEventListener("fullscreenchange", change);
     return () => document.removeEventListener("fullscreenchange", change);
   }, []);
-  const params = new URLSearchParams({ days: String(days) });
-  if (layout) params.set("layout", layout);
+  const params = new URLSearchParams();
+  if (range) params.set("range", range);
   if (environment) params.set("environmentId", environment);
   if (category) params.set("categoryId", category);
   if (querySearch) params.set("search", querySearch);
@@ -542,13 +769,6 @@ export function InternalServiceStatus({
   );
   const controls = (
     <div className="service-status-toolbar">
-      <FormField label="Layout">
-        <Select value={layout} onChange={(e) => setLayout(e.target.value)}>
-          <option value="">Configured layout (all monitored if empty)</option>
-          <option value="configured">Configured layout</option>
-          <option value="all">All monitored services</option>
-        </Select>
-      </FormField>
       <FormField label="Search components">
         <Input
           type="search"
@@ -570,18 +790,13 @@ export function InternalServiceStatus({
           ))}
         </Select>
       </FormField>
-      <FormField label="History">
-        <Select
-          value={days}
-          onChange={(event) => setDays(Number(event.target.value))}
-        >
-          {[7, 30, 90].map((n) => (
-            <option key={n} value={n}>
-              {n} days
-            </option>
-          ))}
-        </Select>
-      </FormField>
+      <StatusRangeSelect
+        value={
+          range ||
+          statusRangeValue(status.response?.range, status.response?.days)
+        }
+        set={setRange}
+      />
       <Button onClick={status.refresh} loading={status.pending}>
         <RefreshCw size={16} aria-hidden="true" />
         Refresh
@@ -624,6 +839,13 @@ export function InternalServiceStatus({
           snapshot={status.response}
           controls={controls}
           heading={false}
+          filtered={Boolean(querySearch || category)}
+          openComponent={
+            onService
+              ? (item: StatusRow) =>
+                  onService(item.serviceId, item.environmentId)
+              : undefined
+          }
           access={(item) => (
             <Button
               variant="ghost"

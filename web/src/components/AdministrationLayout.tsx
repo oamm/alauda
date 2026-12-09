@@ -35,7 +35,6 @@ const groups: Record<AdminArea, SectionGroup[]> = {
       name: "Application",
       items: [
         { id: "general", title: "General", icon: Settings },
-        { id: "public-status", title: "Public status page", icon: Globe },
         { id: "tls", title: "TLS & Certificates", icon: Shield },
       ],
     },

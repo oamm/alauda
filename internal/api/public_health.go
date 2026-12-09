@@ -143,8 +143,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			enabled = *input.Enabled
 		}
 		input.Metadata = healthsvc.ConfigureNewCheck(typ, input.Metadata)
-		proposed := &v1.HealthCheck{Type: typ, InstanceId: instanceID, EndpointId: endpointID, Metadata: input.Metadata}
-		if err := validateHealthTransport(r.Context(), repo, a.healthExecutor, proposed); err != nil {
+		if err := a.healthExecutor.ValidateTransport(typ, input.Metadata); err != nil {
 			publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
 			return
 		}
@@ -166,7 +165,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	checks, next, err := repo.ListHealthChecks(r.Context(), instanceID, true, size, r.URL.Query().Get("pageToken"))
+	checks, next, err := repo.ListHealthChecks(r.Context(), &v1.ListHealthChecksRequest{InstanceId: instanceID, IncludeDisabled: true}, size, r.URL.Query().Get("pageToken"))
 	if err != nil {
 		publicStorageError(w, err)
 		return

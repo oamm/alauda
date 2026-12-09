@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -30,170 +31,131 @@ const initial = {
   serviceId: "service",
   executionSource: "Agent",
   enabled: true,
-  revision: 1,
+  version: 1,
 };
-beforeEach(() => api.mockReset());
-function purpose(value: string) {
-  fireEvent.change(screen.getByLabelText("Connection purpose"), {
-    target: { value },
-  });
-}
-function flow() {
-  return document.querySelector<HTMLElement>(".network-rule-flow")!;
-}
-function summary() {
-  return within(screen.getByRole("complementary", { name: "Policy preview" }));
-}
-
-it.each(["create", "edit"] as const)("saves a %s policy without justification and preserves advanced scope", async (mode) => {
-  api.mockResolvedValue({});
-  render(<NetworkRuleDialog mode={mode} catalog={catalog} initial={{...initial, id: mode === "edit" ? "saved" : undefined, justification: "", expiresAtUtc: "2027-05-03T14:35:00Z"}} onClose={() => {}} onSaved={() => {}} />);
-  expect(screen.getByLabelText("Justification")).not.toBeRequired();
-  fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-  await waitFor(() => expect(api.mock.calls.some(([path]) => path.endsWith(mode === "edit" ? "/saved" : "/network-policies"))).toBe(true));
-  const call = api.mock.calls.find(([path]) => path.endsWith(mode === "edit" ? "/saved" : "/network-policies"))!;
-  expect(JSON.parse(call[1]!.body as string)).toMatchObject({justification: "", serviceId: "service", environmentId: "dev", expiresAtUtc: "2027-05-03T14:35:00.000Z"});
+const renderEditor = (mode: "create" | "edit", fields = {}) =>
+  render(
+    <NetworkRuleDialog
+      mode={mode}
+      catalog={catalog}
+      initial={{
+        ...initial,
+        id: mode === "edit" ? "saved" : undefined,
+        ...fields,
+      }}
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const preview = () =>
+  within(screen.getByRole("region", { name: "Policy preview" }));
+const result = (name: string, outcome = "MatchingAllow") => ({
+  destination: { host: "192.168.0.109" },
+  decision: outcome === "MatchingAllow" ? "Allowed" : "Denied",
+  staticOutcome: outcome,
+  hypothetical: true,
+  draftMatched: true,
+  message: name,
+  policyVersion: "42",
+  evaluatedAtUtc: "2026-12-08T19:32:00Z",
+  executionSource: "Agent",
+  networkConnectivity: "NotTested",
+});
+beforeEach(() => {
+  api.mockReset();
+  api.mockResolvedValue({ warnings: [] });
 });
 
-it.each([
-  ["create", "", "Executor"],
-  ["create", "*", "Executor"],
-  ["create", "Core", "Alauda Core"],
-  ["create", "Agent", "Alauda Agent"],
-  ["edit", "*", "Executor"],
-  ["edit", "Core", "Alauda Core"],
-  ["edit", "Agent", "Alauda Agent"],
-] as const)(
-  "restores %s executor %s after repeated provider transitions",
-  async (mode, executor, label) => {
-    api.mockResolvedValue({});
-    render(
-      <NetworkRuleDialog
-        mode={mode}
-        catalog={catalog}
-        initial={{
-          ...initial,
-          id: mode === "edit" ? "saved" : undefined,
-          executionSource: executor,
-        }}
-        onClose={() => {}}
-        onSaved={() => {}}
-      />,
+it.each(["create", "edit"] as const)(
+  "saves a %s policy with optional settings and intact scope",
+  async (mode) => {
+    renderEditor(mode, {
+      justification: "",
+      expiresAtUtc: "2027-05-03T14:35:00Z",
+    });
+    expect(
+      screen.getByRole("heading", { name: "Additional settings" }),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Justification")).not.toBeRequired();
+    expect(screen.queryByLabelText("Connection purpose")).toBeNull();
+    expect(screen.queryByLabelText("Policy scope")).toBeNull();
+    expect(screen.getByLabelText("Service scope")).toHaveValue("service");
+    expect(screen.getByRole("button", { name: "Evaluate" })).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: mode === "edit" ? "Save changes" : "Create rule",
+      }),
     );
-    for (let i = 0; i < 2; i++) {
-      expect(flow()).toHaveTextContent(label);
-      purpose("Secret provider");
-      expect(screen.getByLabelText("Protocol")).toHaveValue("HTTPS");
-      expect(screen.getByLabelText("Protocol")).toHaveAttribute("readonly");
-      expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
-      expect(screen.getByLabelText("Execution source")).toHaveAttribute(
-        "readonly",
-      );
-      expect(flow()).toHaveTextContent("Alauda Core");
-      expect(screen.queryByLabelText("Service")).toBeNull();
-      purpose("Health check");
-      expect(screen.getByLabelText("Protocol")).toHaveValue("tcp");
-      expect(screen.getByLabelText("Execution source")).toHaveValue(executor);
-      expect(screen.getByLabelText("Execution source")).not.toHaveAttribute(
-        "readonly",
-      );
-      expect(screen.getByLabelText("Service")).toHaveValue("service");
-      expect(flow()).toHaveTextContent(label);
-      expect(screen.getByLabelText("Address")).toHaveValue(initial.destination);
-      expect(screen.getByLabelText("Ports")).toHaveValue(initial.ports);
-    }
-    if (executor) {
-      fireEvent.change(screen.getByLabelText("Justification"), {
-        target: { value: "Confirm the retained configuration" },
-      });
-      fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
-      await waitFor(() =>
-        expect(
-          api.mock.calls.some(([path]) =>
-            path.endsWith(mode === "edit" ? "/saved" : "/network-policies"),
-          ),
-        ).toBe(true),
-      );
-      const call = api.mock.calls.find(([path]) =>
-        path.endsWith(mode === "edit" ? "/saved" : "/network-policies"),
-      )!;
-      expect(JSON.parse(call[1]!.body as string)).toMatchObject({
-        protocol: "tcp",
-        executionSource: executor,
-        serviceId: "service",
-        action: "Deny",
-      });
-    }
+    await waitFor(() =>
+      expect(
+        api.mock.calls.some(([path]) =>
+          path.endsWith(mode === "edit" ? "/saved" : "/network-policies"),
+        ),
+      ).toBe(true),
+    );
+    const call = api.mock.calls.find(([path]) =>
+      path.endsWith(mode === "edit" ? "/saved" : "/network-policies"),
+    )!;
+    expect(JSON.parse(call[1]!.body as string)).toMatchObject({
+      justification: "",
+      serviceId: "service",
+      environmentId: "dev",
+      expiresAtUtc: "2027-05-03T14:35:00.000Z",
+    });
   },
 );
 
-it("starts with the existing empty health defaults and restores them", () => {
-  render(
-    <NetworkRuleDialog
-      mode="create"
-      catalog={catalog}
-      onClose={() => {}}
-      onSaved={() => {}}
-    />,
-  );
-  expect(screen.getByLabelText("Connection purpose")).toHaveValue(
-    "Health check",
-  );
+it.each(["Core", "Agent", "*"])(
+  "retains the %s health execution scope after briefly selecting the provider protocol",
+  (source) => {
+    renderEditor("edit", { executionSource: source });
+    change("Protocol", "secret-provider-https");
+    expect(screen.getByLabelText("Protocol")).toHaveValue(
+      "secret-provider-https",
+    );
+    expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
+    expect(screen.queryByLabelText("Service scope")).toBeNull();
+    change("Protocol", "tcp");
+    const config = within(
+      document.querySelector<HTMLElement>(".network-rule-configuration")!,
+    );
+    expect(config.getByLabelText("Execution source")).toHaveValue(source);
+    expect(screen.getByLabelText("Service scope")).toHaveValue("service");
+    expect(screen.getByLabelText("Address")).toHaveValue(initial.destination);
+    expect(screen.getByLabelText("Ports")).toHaveValue(initial.ports);
+  },
+);
+
+it("keeps Agent unavailable for unsupported protocols without selecting a substitute", () => {
+  renderEditor("create");
+  change("Protocol", "https");
   expect(screen.getByLabelText("Execution source")).toHaveValue("");
-  expect(screen.getByRole("switch", { name: "Rule status" })).toBeChecked();
-  purpose("Secret provider");
-  purpose("Health check");
-  expect(screen.getByLabelText("Protocol")).toHaveValue("");
-  expect(screen.getByLabelText("Execution source")).toHaveValue("");
-  expect(flow()).toHaveTextContent("Executor");
+  expect(
+    within(screen.getByLabelText("Execution source")).queryByRole("option", {
+      name: "Agent health checks",
+    }),
+  ).toBeNull();
+  expect(screen.getByLabelText("Address")).toHaveValue(initial.destination);
+  expect(screen.getByLabelText("Ports")).toHaveValue(initial.ports);
 });
 
-it("disables the proposed diagram from the persistent header without changing its action", async () => {
-  render(
-    <NetworkRuleDialog
-      mode="edit"
-      catalog={catalog}
-      initial={initial}
-      onClose={() => {}}
-      onSaved={() => {}}
-    />,
-  );
+it("reflects the keyboard-accessible header switch in the preview", async () => {
+  renderEditor("edit");
   const toggle = screen.getByRole("switch", { name: "Rule status" });
   expect(toggle.closest(".alauda-dialog-header")).not.toBeNull();
-  expect(toggle.closest(".alauda-dialog-scroll")).toBeNull();
-  expect(screen.queryByRole("checkbox", { name: "Enabled" })).toBeNull();
-  expect(flow()).toHaveAttribute("data-action", "Deny");
   toggle.focus();
   await userEvent.keyboard(" ");
   expect(toggle).not.toBeChecked();
-  expect(summary().getByText("Disabled")).toBeInTheDocument();
-  expect(flow()).toHaveAttribute("data-action", "Incomplete");
-  expect(
-    summary().getByText(/Disabled rules do not participate/),
-  ).toBeVisible();
+  expect(preview().getByText("This rule is disabled.")).toBeVisible();
   expect(screen.getByRole("radio", { name: "Deny" })).toBeChecked();
-  await userEvent.keyboard(" ");
-  expect(toggle).toBeChecked();
-  expect(summary().getByText("Enabled")).toBeInTheDocument();
-  expect(flow()).toHaveAttribute("data-action", "Deny");
 });
 
-it("submits mandatory provider values and the disabled state from the header", async () => {
-  api.mockResolvedValue({});
-  render(
-    <NetworkRuleDialog
-      mode="create"
-      catalog={catalog}
-      initial={initial}
-      onClose={() => {}}
-      onSaved={() => {}}
-    />,
-  );
-  purpose("Secret provider");
+it("submits the selected provider protocol with its required source and no service association", async () => {
+  renderEditor("create");
+  change("Protocol", "secret-provider-https");
   fireEvent.click(screen.getByRole("switch", { name: "Rule status" }));
-  fireEvent.change(screen.getByLabelText("Justification"), {
-    target: { value: "Prepare the disabled provider rule" },
-  });
   fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
   await waitFor(() => expect(api).toHaveBeenCalled());
   const call = api.mock.calls.find(([path]) =>
@@ -207,81 +169,124 @@ it("submits mandatory provider values and the disabled state from the header", a
   });
 });
 
-it("clears Agent when a health protocol makes it unavailable, preserving destination and port", () => {
-  render(
-    <NetworkRuleDialog
-      mode="create"
-      catalog={catalog}
-      initial={initial}
-      onClose={() => {}}
-      onSaved={() => {}}
-    />,
-  );
-  fireEvent.change(screen.getByLabelText("Protocol"), {
-    target: { value: "https" },
+it("retains the saved justification and migrated public scope when editing", () => {
+  renderEditor("edit", {
+    destinationType: "Hostname",
+    destination: "redis.example.test",
+    legacyPublicOnly: true,
+    justification: "Retained operational context",
   });
-  expect(screen.getByLabelText("Execution source")).toHaveValue("");
+  expect(screen.getByLabelText("Justification")).toHaveValue(
+    "Retained operational context",
+  );
   expect(
-    within(screen.getByLabelText("Execution source")).queryByRole("option", {
-      name: "Agent",
-    }),
-  ).toBeNull();
-  expect(flow()).toHaveTextContent("Executor");
-  expect(screen.getByLabelText("Address")).toHaveValue(initial.destination);
-  expect(screen.getByLabelText("Ports")).toHaveValue(initial.ports);
+    preview().getByText("This migrated rule retains its public address scope."),
+  ).toBeVisible();
 });
 
-it("initializes a saved provider as disabled and resets transient choices on reopening", () => {
-  const props = {
-    mode: "edit" as const,
-    catalog,
-    onClose: () => {},
-    onSaved: () => {},
-  };
-  const mounted = render(
-    <NetworkRuleDialog
-      {...props}
-      initial={{
-        ...initial,
-        protocol: "secret-provider-https",
-        executionSource: "Core",
-        serviceId: "*",
-        enabled: false,
-      }}
-    />,
+it.each(["create", "edit"] as const)(
+  "evaluates the current %s draft without submitting the rule",
+  async (mode) => {
+    api.mockImplementation(async (path) =>
+      path.endsWith("/evaluate") ? result("Draft") : { warnings: [] },
+    );
+    renderEditor(mode);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download TXT" })).toBeNull();
+    change("Rule name", "Unsaved replacement");
+    fireEvent.click(screen.getByRole("radio", { name: "Allow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+    expect(await screen.findByText("Draft Allow policy matches")).toBeVisible();
+    expect(
+      screen.getByText("Draft evaluation — unsaved changes"),
+    ).toBeVisible();
+    const [, request] = api.mock.calls.find(([path]) =>
+      path.endsWith("/evaluate"),
+    )!;
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      host: initial.destination,
+      port: 443,
+      protocol: "tcp",
+      environmentId: "dev",
+      serviceId: "service",
+      candidateRule: {
+        name: "Unsaved replacement",
+        action: "Allow",
+        version: 1,
+      },
+    });
+    expect(JSON.parse(String(request?.body)).replaceRuleId).toBe(
+      mode === "edit" ? "saved" : undefined,
+    );
+    expect(
+      api.mock.calls.some(
+        ([path]) =>
+          path.endsWith("/network-policies") || path.endsWith("/saved"),
+      ),
+    ).toBe(false);
+  },
+);
+
+it("requires a representative address, port, environment and service for broad rules", async () => {
+  api.mockImplementation(async (path) =>
+    path.endsWith("/evaluate") ? result("Draft") : { warnings: [] },
   );
-  expect(screen.getByRole("switch", { name: "Rule status" })).not.toBeChecked();
-  expect(summary().getByText("Disabled")).toBeInTheDocument();
-  purpose("Health check");
-  expect(screen.getByLabelText("Execution source")).toHaveValue("");
-  fireEvent.change(screen.getByLabelText("Protocol"), {
-    target: { value: "tcp" },
+  renderEditor("create", {
+    destinationType: "CIDR",
+    destination: "192.168.0.0/24",
+    ports: "443-445",
+    environmentId: "*",
+    serviceId: "*",
   });
-  fireEvent.change(screen.getByLabelText("Execution source"), {
-    target: { value: "Agent" },
-  });
-  mounted.unmount();
-  render(
-    <NetworkRuleDialog
-      {...props}
-      initial={{
-        ...initial,
-        protocol: "https",
-        executionSource: "Core",
-        serviceId: "*",
-        enabled: true,
-      }}
-    />,
+  const panel = within(
+    screen.getByRole("group", { name: "Representative connection" }),
   );
-  expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
-  expect(screen.getByRole("switch", { name: "Rule status" })).toBeChecked();
-  purpose("Secret provider");
-  purpose("Health check");
-  expect(screen.getByLabelText("Execution source")).toHaveValue("Core");
-  expect(screen.getByLabelText("Protocol")).toHaveValue("https");
+  const button = screen.getByRole("button", { name: "Evaluate" });
+  expect(button).toBeDisabled();
+  expect(panel.getByLabelText("Port").closest("form")).toBeNull();
+  fireEvent.change(panel.getByLabelText("Destination"), {
+    target: { value: "192.168.0.42" },
+  });
+  fireEvent.change(panel.getByLabelText("Port"), { target: { value: "444" } });
+  fireEvent.change(panel.getByLabelText("Environment"), {
+    target: { value: "dev" },
+  });
+  fireEvent.change(panel.getByLabelText("Service"), {
+    target: { value: "service" },
+  });
+  fireEvent.click(button);
+  expect(await screen.findByText("Draft Allow policy matches")).toBeVisible();
+  const [, request] = api.mock.calls.find(([path]) =>
+    path.endsWith("/evaluate"),
+  )!;
+  expect(JSON.parse(String(request?.body))).toMatchObject({
+    host: "192.168.0.42",
+    port: 444,
+    environmentId: "dev",
+    serviceId: "service",
+  });
 });
 
-it("retains a saved justification while editing", () => {
-  render(<NetworkRuleDialog mode="edit" catalog={catalog} initial={{...initial, justification:"Retained operational context"}} onClose={()=>{}} onSaved={()=>{}} />);
-  expect(screen.getByLabelText("Justification")).toHaveValue("Retained operational context");
+it("clears outdated evidence and ignores delayed responses after editing", async () => {
+  let finish!: (value: unknown) => void;
+  let executions = 0;
+  api.mockImplementation(async (path) => {
+    if (!path.endsWith("/evaluate")) return { warnings: [] };
+    if (++executions === 1)
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return result("New denial", "ExplicitDeny");
+  });
+  renderEditor("edit");
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  expect(screen.getByRole("button", { name: "Evaluating…" })).toBeDisabled();
+  change("Rule name", "Newer draft");
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  expect(await screen.findByText("Explicitly denied")).toBeVisible();
+  await act(async () => finish(result("Old match")));
+  expect(screen.queryByText("Draft Allow policy matches")).toBeNull();
+  change("Address", "192.168.0.110");
+  expect(screen.queryByText("Explicitly denied")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download TXT" })).toBeNull();
 });

@@ -24,7 +24,7 @@ func appendAgentAccess(ctx context.Context, query string, args []any) (string, [
 
 const agentEnvironmentFilter = " AND EXISTS(SELECT 1 FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id AND m.environment_id=?)"
 
-const checkEnvironmentSQL = "SELECT dep.environment_id FROM health_checks hc JOIN service_instances si ON si.id=hc.instance_id JOIN service_deployments dep ON dep.id=si.deployment_id"
+const checkEnvironmentSQL = "SELECT hc.environment_id FROM health_check_scope hc"
 
 func checkAgentEnvironment(ctx context.Context, row func(context.Context, string, ...any) *sql.Row, id, env string) error {
 	var one int
@@ -33,7 +33,7 @@ func checkAgentEnvironment(ctx context.Context, row func(context.Context, string
 
 func checkAgentAssignmentEnvironment(ctx context.Context, tx *Tx, id, check string) error {
 	var env string
-	if err := tx.QueryRowContext(ctx, checkEnvironmentSQL+" WHERE hc.id=?", check).Scan(&env); err != nil {
+	if err := tx.QueryRowContext(ctx, checkEnvironmentSQL+" WHERE hc.check_id=?", check).Scan(&env); err != nil {
 		return err
 	}
 	return checkAgentEnvironment(ctx, tx.QueryRowContext, id, env)

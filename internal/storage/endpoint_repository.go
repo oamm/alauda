@@ -260,7 +260,18 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 }
 
 func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
-	result, err := r.db.Exec(ctx, `
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
+	if err = guardHealthAssociation(ctx, tx, "endpoint_id", id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `
 		UPDATE endpoints
 		SET deleted_at = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL
@@ -275,7 +286,7 @@ func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
 	if rows == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 func scanEndpoint(scanner interface{ Scan(...interface{}) error }, extra ...any) (*registryv1.Endpoint, error) {

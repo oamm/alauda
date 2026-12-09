@@ -8,8 +8,8 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getPublicServiceStatus, restRequest } from "../api";
 import { InternalServiceStatus, PublicServiceStatus } from "./ServiceStatus";
+import { ServiceStatusWorkspace } from "./ServiceStatusWorkspace";
 import {
-  HealthStatusVisibility,
   PublicStatusSettings,
   StatusAdministration,
 } from "./StatusPublication";
@@ -67,15 +67,15 @@ it("renders approved content as text and supports keyboard exploration of unknow
   expect(screen.getByText("<script>Fixture component</script>")).toBeVisible();
   expect(container.querySelector("script")).toBeNull();
   expect(screen.getByText("Monitoring status unknown")).toBeVisible();
-  expect(screen.getByText("100% check success rate")).toBeVisible();
+  expect(screen.getByText("100%")).toBeVisible();
   const history = within(
-    screen.getByRole("group", { name: /daily monitoring history/ }),
+    screen.getByRole("group", { name: /monitoring history/ }),
   );
   const unknown = history.getByRole("button", {
     name: /UTC, Unknown$/,
   });
   unknown.focus();
-  expect(screen.getByText("No conclusive evidence")).toBeVisible();
+  expect(await screen.findByText("Unknown results")).toBeVisible();
   fireEvent.keyDown(unknown, { key: "ArrowLeft" });
   expect(history.getByRole("button", { name: /Operational/ })).toHaveFocus();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
@@ -127,54 +127,73 @@ it("sends bounded filters through the existing authenticated client and links to
     target: { value: "cat1" },
   });
   fireEvent.change(screen.getByLabelText("History"), {
-    target: { value: "90" },
+    target: { value: "90d" },
   });
   await waitFor(() =>
     expect(authenticatedRead).toHaveBeenCalledWith(
-      expect.stringContaining("days=90&environmentId=env1&categoryId=cat1"),
+      expect.stringContaining("range=90d&environmentId=env1&categoryId=cat1"),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ),
   );
 });
 
-it("requires a public name and saves publication independently of check execution settings", async () => {
-  authenticatedRead.mockResolvedValue({
-    visibility: "hidden",
-    displayName: "",
-    description: "",
-    publicCategory: "",
-    affectsOverallStatus: true,
-    revision: 0,
-    checkRevision: "r1",
+it("opens saved Public preview independently of configuration and preserves unsaved edits", async () => {
+  window.history.replaceState({}, "", "/service-status");
+  authenticatedRead.mockImplementation(async (path) => {
+    if (path.endsWith("/catalog")) return { items: [] };
+    if (path.endsWith("/preview"))
+      return { ...snapshot, title: "Saved public page" };
+    if (path === "/api/v1/settings/service-status")
+      return {
+        enabled: false,
+        title: "Saved public page",
+        description: "",
+        days: 0,
+        range: "24h",
+        groups: [],
+        publishedEnvironments: [],
+        revision: 1,
+      };
+    return snapshot;
   });
   render(
     <StatusAdministration.Provider value>
-      <HealthStatusVisibility
-        checkId="check1"
-        name="private-check"
-        locked={false}
+      <ServiceStatusWorkspace
+        admin
+        environment=""
+        categories={[]}
+        onHistory={() => {}}
+        onService={() => {}}
+        theme={{ dark: false, toggle: () => {} }}
       />
     </StatusAdministration.Provider>,
   );
-  fireEvent.change(await screen.findByLabelText("Visibility"), {
-    target: { value: "public" },
+  fireEvent.click(screen.getByRole("tab", { name: "Configuration" }));
+  const title = await screen.findByRole("textbox", {
+    name: "Public page title",
   });
-  expect(screen.getByText("Anonymous publication")).toBeVisible();
-  const button = screen.getByRole("button", { name: "Save status visibility" });
-  expect(button).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Public display name"), {
-    target: { value: "Customer status" },
-  });
-  fireEvent.click(button);
-  await waitFor(() =>
-    expect(authenticatedRead).toHaveBeenCalledWith(
-      "/api/v1/settings/service-status/checks/check1",
-      expect.objectContaining({
-        method: "PUT",
-        body: expect.stringContaining('"displayName":"Customer status"'),
-      }),
-    ),
-  );
+  fireEvent.change(title, { target: { value: "Unsaved public page" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview saved page" }));
+  expect(
+    await screen.findByRole("heading", { name: "Saved public page" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "Unsaved public page" }),
+  ).toBeNull();
+  expect(window.location.pathname).toBe("/service-status/public-preview");
+  expect(publicRead).not.toHaveBeenCalled();
+  expect(
+    authenticatedRead.mock.calls.every(([, init]) => init?.method !== "PUT"),
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Configuration" }));
+  expect(
+    screen.getByRole("textbox", { name: "Public page title" }),
+  ).toHaveValue("Unsaved public page");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(
+    screen.getByRole("textbox", { name: "Public page title" }),
+  ).toHaveValue("Saved public page");
+  window.history.replaceState({}, "", "/");
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -205,9 +224,11 @@ it("previews unsaved composition through the authenticated sanitized endpoint an
   const title = await screen.findByRole("textbox", {
     name: "Public page title",
   });
-  expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Save configuration" }),
+  ).toBeDisabled();
   fireEvent.change(title, { target: { value: "Draft title" } });
-  fireEvent.click(screen.getByRole("button", { name: "Public preview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Preview draft" }));
   const dialog = await screen.findByRole("dialog", {
     name: "Public preview · Draft",
   });
@@ -229,7 +250,7 @@ it("previews unsaved composition through the authenticated sanitized endpoint an
   fireEvent.click(
     screen.getByRole("switch", { name: "Enable public status page" }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
   await screen.findByText("Status page configuration saved.");
   const update = authenticatedRead.mock.calls.find(
     ([, init]) => init?.method === "PUT",

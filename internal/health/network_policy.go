@@ -47,6 +47,7 @@ type NetworkRule struct {
 type ConnectionScope struct {
 	// Deployment profiles retain their existing inherited authorization mechanism.
 	deploymentProvider bool
+	directCheck        bool
 	DiagnosticTarget
 	EnvironmentID string `json:"environmentId"`
 	ServiceID     string `json:"serviceId"`
@@ -74,6 +75,10 @@ type NetworkDecision struct {
 	Resolution        string           `json:"recommendedResolution,omitempty"`
 	ResolvedAddress   string           `json:"resolvedAddress,omitempty"`
 	StaticMatch       string           `json:"staticPolicyMatch,omitempty"`
+	StaticOutcome     string           `json:"staticOutcome,omitempty"`
+	EvaluatedAt       *time.Time       `json:"evaluatedAtUtc,omitempty"`
+	Hypothetical      bool             `json:"hypothetical,omitempty"`
+	DraftMatched      bool             `json:"draftMatched,omitempty"`
 	Authorization     string           `json:"effectiveAuthorization,omitempty"`
 	Pending           []string         `json:"pendingRuntimeValidations,omitempty"`
 	RuleDiagnostics   []RuleDiagnostic `json:"ruleDiagnostics,omitempty"`
@@ -87,6 +92,44 @@ type NetworkDecision struct {
 	Connectivity  string           `json:"networkConnectivity"`
 	Message       string           `json:"message"`
 	Trace         []PolicyStage    `json:"trace,omitempty"`
+}
+
+type NetworkRuleDraft struct {
+	Rule      NetworkRule
+	ReplaceID string
+}
+
+var ErrDraftRuleChanged = errors.New("The rule changed or is no longer available. Reopen it before evaluating.")
+
+// withDraft selects a hypothetical rule set without mutating the published snapshot.
+func (s PolicySnapshot) withDraft(draft NetworkRuleDraft, c ConnectionScope, ip netip.Addr, now time.Time) (PolicySnapshot, string, error) {
+	rule := draft.Rule
+	if err := NormalizeNetworkRule(&rule); err != nil {
+		return s, "", err
+	}
+	scope := rule
+	scope.Enabled, scope.ExpiresAt = true, nil
+	// A wildcard source can cover this administrative example even when the
+	// runtime evaluator requires an explicit Agent Allow.
+	scope.Action = "Deny"
+	if c.EnvironmentID == All || c.Protocol != "secret-provider-https" && c.ServiceID == All ||
+		rule.Protocol != All && rule.Protocol != c.Protocol || !scope.scopeMatches(c, now) || !rule.matches(c.Host, ip) {
+		return s, "", errors.New("Select a concrete connection within the draft rule's destination, ports, protocol and scope.")
+	}
+	rule.ID, rule.Origin, rule.SystemManaged, rule.LegacyPublicOnly = "draft:rule", "Draft", false, false
+	s.Rules = slices.Clone(s.Rules)
+	if draft.ReplaceID == "" {
+		s.Rules = append(s.Rules, rule)
+		return s, rule.ID, nil
+	}
+	index := slices.IndexFunc(s.Rules, func(r NetworkRule) bool { return r.ID == draft.ReplaceID })
+	if index < 0 || s.Rules[index].SystemManaged || s.Rules[index].Origin != "Custom" ||
+		s.Rules[index].Version != rule.Version || rule.Version < 1 {
+		return s, "", ErrDraftRuleChanged
+	}
+	rule.ID, rule.LegacyPublicOnly = draft.ReplaceID, s.Rules[index].LegacyPublicOnly
+	s.Rules[index] = rule
+	return s, rule.ID, nil
 }
 
 type PolicySnapshot struct {
@@ -284,14 +327,22 @@ func AgentAddress(host string) bool {
 }
 
 func (e *Executor) EvaluatePolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
-	return e.evaluatePolicy(ctx, c, nil)
+	return e.evaluatePolicy(ctx, c, nil, nil)
 }
 
 // ExplainPolicy performs the same checks as execution's policy evaluator using
 // only the supplied host and the current policy snapshot.
 func (e *Executor) ExplainPolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
+	return e.explainPolicy(ctx, c, nil)
+}
+
+func (e *Executor) ExplainDraftPolicy(ctx context.Context, c ConnectionScope, draft NetworkRuleDraft) (NetworkDecision, error) {
+	return e.explainPolicy(ctx, c, &draft)
+}
+
+func (e *Executor) explainPolicy(ctx context.Context, c ConnectionScope, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	trace := newPolicyTrace()
-	result, err := e.evaluatePolicy(ctx, c, trace)
+	result, err := e.evaluatePolicy(ctx, c, trace, draft)
 	if err == nil {
 		for i := range trace {
 			if trace[i].Status == "Not reached" {
@@ -303,17 +354,19 @@ func (e *Executor) ExplainPolicy(ctx context.Context, c ConnectionScope) (Networ
 		}
 	}
 	result.Phase = "Static"
+	// The evaluator can parse a supplied literal, but obtains no DNS evidence.
+	result.ResolvedAddress = ""
 	result.Resolution = networkResolution(result)
 	return result, err
 }
 
-func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace) (NetworkDecision, error) {
+func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	host, err := normalizeHost(c.Host)
 	if err != nil {
 		return NetworkDecision{}, err
 	}
 	dnsQuestion := c.Protocol == "dns" && c.Port == 0
-	if (!dnsQuestion && (c.Port < 1 || c.Port > 65535)) || (!supportedPolicyProtocol(c.Protocol) && !dnsQuestion) || c.Protocol == All || (c.Source != "Core" && c.Source != "Agent") || c.EnvironmentID == "" || (c.ServiceID == "" && c.Protocol != "secret-provider-https") {
+	if (!dnsQuestion && (c.Port < 1 || c.Port > 65535)) || (!supportedPolicyProtocol(c.Protocol) && !dnsQuestion) || c.Protocol == All || (c.Source != "Core" && c.Source != "Agent") || c.EnvironmentID == "" || (c.ServiceID == "" && c.Protocol != "secret-provider-https" && !c.directCheck) {
 		return NetworkDecision{}, errors.New("Select a port, protocol, environment, service and supported executor.")
 	}
 	c.Host = host
@@ -337,10 +390,21 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 	if ip.IsValid() {
 		trace.set(traceDNS, "Not applicable", "The destination is a literal IP; DNS resolution is not needed.", "")
 	}
-	now := time.Now()
+	now := time.Now().UTC()
+	var draftID string
+	if draft != nil {
+		s, draftID, err = s.withDraft(*draft, c, ip, now)
+		if err != nil {
+			return NetworkDecision{}, err
+		}
+	}
 	result := e.evaluateConnection(c, ip, s, now, trace)
 	result.Phase = "Static"
 	if trace != nil {
+		result.EvaluatedAt = &now
+		result.Hypothetical = draft != nil
+		result.DraftMatched = draftID != "" && (draftID == result.MatchedRuleID || draftID == result.CandidateRuleID)
+		result.StaticOutcome = staticPolicyOutcome(result)
 		result.StaticMatch = "Not matched"
 		for _, rule := range s.Rules {
 			if !rule.matches(c.Host, ip) {
@@ -370,11 +434,9 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 				result.RuleDiagnostics = append(result.RuleDiagnostics, diagnostic)
 			}
 		}
-		result.Authorization = result.Decision
+		result.Authorization = "Denied"
 		if result.Decision != "Denied" {
 			result.Authorization = "Pending runtime validation"
-		}
-		if result.Decision != "Denied" {
 			if !ip.IsValid() {
 				result.Pending = append(result.Pending, "Resolve DNS and validate every returned address against the current policy")
 			}
@@ -392,6 +454,25 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 		trace.set(traceLocal, "Indeterminate", "The assigned agent and its installed executor policy are checked independently during execution.", "")
 	}
 	return result, nil
+}
+
+func staticPolicyOutcome(result NetworkDecision) string {
+	switch {
+	case result.MatchedRuleID == "system:protected":
+		return "ProtectedDestination"
+	case result.ReasonCode == "ExplicitDenyRule":
+		return "ExplicitDeny"
+	case result.ReasonCode == "NoMatchingAllowRule":
+		return "NoMatchingAllow"
+	case result.Decision == "Denied":
+		return "Denied"
+	case result.ReasonCode == "ResolverOnly":
+		return "ResolverOnly"
+	case result.CandidateRuleID != "" || result.Decision == "Allowed":
+		return "MatchingAllow"
+	default:
+		return "AddressEvidenceRequired"
+	}
 }
 
 func (e *Executor) snapshot(ctx context.Context) (PolicySnapshot, error) {
@@ -517,6 +598,9 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 			return decisionFromRule(rule, "Denied", "ExplicitDenyRule")
 		}
 		if rule.Action == "Allow" {
+			if c.Protocol == "secret-provider-https" && !c.deploymentProvider && !providerRuleMatches(c, rule, now) {
+				continue
+			}
 			candidate = candidate || rule.DestinationType != "Hostname" || rule.matches(c.Host, ip)
 			if rule.DestinationType == "Hostname" && rule.matches(c.Host, ip) {
 				r := rule
@@ -541,6 +625,8 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		if hostnameCandidate != nil {
 			d.CandidateRuleID, d.CandidateRuleName = hostnameCandidate.ID, hostnameCandidate.Name
 			trace.set(traceAllow, "Candidate", "An active hostname Allow is a candidate, not a confirmed IP authorization.", hostnameCandidate.Name)
+		} else {
+			trace.set(traceAllow, "Indeterminate", "An applicable IP or CIDR Allow can only be matched against DNS answers.", "")
 		}
 		return result("Indeterminate", "ResolutionRequired", "System", "", "Runtime DNS validation of every returned address is required; connectivity has not been tested.")
 	}
@@ -781,13 +867,13 @@ func HealthConnectionScope(t Target) (ConnectionScope, error) {
 	}
 	host, err := normalizeHost(host)
 	if err != nil || p.ID != "dns" && (port < 1 || port > 65535) {
-		return ConnectionScope{}, errors.New("A valid registered target is required.")
+		return ConnectionScope{}, errors.New("A valid monitoring destination is required.")
 	}
 	source := t.Source
 	if source == "" {
 		source = "Core"
 	}
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: port, Protocol: connectionProtocol(p, config)}, EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: source}, nil
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: port, Protocol: connectionProtocol(p, config)}, EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: source, directCheck: t.Check.GetDirectTarget() != nil}, nil
 }
 func connectionProtocol(p provider, config map[string]string) string {
 	switch p.ID {

@@ -29,7 +29,7 @@ func NewIncidentRepositoryWithAlerts(db *Database, dispatcher AlertDispatcher) *
 
 func (r *IncidentRepository) Get(ctx context.Context, id string) (*registryv1.Incident, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, instance_id, deployment_id, environment_id, service_id, state, opened_at,
+		SELECT id, COALESCE(instance_id,''), COALESCE(deployment_id,''), environment_id, COALESCE(service_id,''), state, opened_at,
 		       resolved_at, duration_seconds, reason, impact_summary, tags, metadata,
 		       resolution_method, resolution_note, resolution_evidence_health_result_id, resolved_by
 		FROM incidents
@@ -51,7 +51,7 @@ func (r *IncidentRepository) List(ctx context.Context, environmentID, serviceID,
 	}
 
 	query := `
-		SELECT id, instance_id, deployment_id, environment_id, service_id, state, opened_at,
+		SELECT id, COALESCE(instance_id,''), COALESCE(deployment_id,''), environment_id, COALESCE(service_id,''), state, opened_at,
 		       resolved_at, duration_seconds, reason, impact_summary, tags, metadata,
 		       resolution_method, resolution_note, resolution_evidence_health_result_id, resolved_by
 		FROM incidents
@@ -137,7 +137,7 @@ func (r *IncidentRepository) ResolveManually(ctx context.Context, id, note strin
 func resolveIncidentTx(ctx context.Context, tx transaction, id, note, method, evidenceID, actor, message string, resolvedAt time.Time) (bool, error) {
 	var instanceID, deploymentID, environmentID, serviceID string
 	err := tx.QueryRowContext(ctx, `
-		SELECT instance_id, deployment_id, environment_id, service_id
+		SELECT COALESCE(instance_id,''), COALESCE(deployment_id,''), environment_id, COALESCE(service_id,'')
 		FROM incidents
 		WHERE id = ? AND state = ?
 	`, id, registryv1.IncidentState_INCIDENT_STATE_OPEN.String()).Scan(&instanceID, &deploymentID, &environmentID, &serviceID)
@@ -170,14 +170,16 @@ func resolveIncidentTx(ctx context.Context, tx transaction, id, note, method, ev
 	return true, nil
 }
 
-func openIncidentForInstanceTx(ctx context.Context, tx transaction, check *registryv1.HealthCheck, result *registryv1.HealthResult, openedAt time.Time) (string, error) {
+func openHealthIncidentTx(ctx context.Context, tx transaction, target HealthCheckTarget, result *registryv1.HealthResult, openedAt time.Time) (string, error) {
+	check := target.Check
+	column, id := incidentTarget(check)
 	var existingID string
 	err := tx.QueryRowContext(ctx, `
 		SELECT id
 		FROM incidents
-		WHERE instance_id = ? AND state = ?
+		WHERE `+column+` = ? AND state = ?
 		LIMIT 1
-	`, check.GetInstanceId(), registryv1.IncidentState_INCIDENT_STATE_OPEN.String()).Scan(&existingID)
+	`, id, registryv1.IncidentState_INCIDENT_STATE_OPEN.String()).Scan(&existingID)
 	if err == nil {
 		return "", nil
 	}
@@ -185,13 +187,10 @@ func openIncidentForInstanceTx(ctx context.Context, tx transaction, check *regis
 		return "", err
 	}
 
-	var deploymentID, environmentID, serviceID string
+	var deploymentID string
 	err = tx.QueryRowContext(ctx, `
-		SELECT si.deployment_id, d.environment_id, d.service_id
-		FROM service_instances si
-		JOIN service_deployments d ON d.id = si.deployment_id
-		WHERE si.id = ? AND si.deleted_at IS NULL AND d.deleted_at IS NULL
-	`, check.GetInstanceId()).Scan(&deploymentID, &environmentID, &serviceID)
+		SELECT deployment_id FROM health_check_scope WHERE check_id = ?
+	`, check.Id).Scan(&deploymentID)
 	if err != nil {
 		return "", err
 	}
@@ -219,22 +218,23 @@ func openIncidentForInstanceTx(ctx context.Context, tx transaction, check *regis
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO incidents (
 			id, instance_id, deployment_id, environment_id, service_id, state, opened_at,
-			reason, impact_summary, tags, metadata, created_at
+			reason, impact_summary, tags, metadata, created_at, health_check_id
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		incidentID,
-		check.GetInstanceId(),
-		deploymentID,
-		environmentID,
-		serviceID,
+		nullIfEmpty(check.GetInstanceId()),
+		nullIfEmpty(deploymentID),
+		target.EnvironmentID,
+		nullIfEmpty(target.ServiceID),
 		registryv1.IncidentState_INCIDENT_STATE_OPEN.String(),
 		openedAt.Format(time.RFC3339Nano),
 		reason,
-		"Instance became unhealthy",
+		"Monitoring detected unhealthy operation",
 		string(tagsJSON),
 		string(metadataJSON),
 		time.Now().UTC().Format(time.RFC3339Nano),
+		check.Id,
 	)
 	if err != nil {
 		return "", err
@@ -244,12 +244,12 @@ func openIncidentForInstanceTx(ctx context.Context, tx transaction, check *regis
 		Timestamp:     timestamppb.New(openedAt),
 		ResourceType:  "incident",
 		ResourceId:    incidentID,
-		EnvironmentId: environmentID,
-		ServiceId:     serviceID,
+		EnvironmentId: target.EnvironmentID,
+		ServiceId:     target.ServiceID,
 		DeploymentId:  deploymentID,
 		InstanceId:    check.GetInstanceId(),
 		Actor:         "health-monitor",
-		Message:       "Incident opened after instance became unhealthy",
+		Message:       "Incident opened after monitoring detected unhealthy operation",
 		Metadata: map[string]string{
 			"health_check_id": check.GetId(),
 			"reason":          reason,
@@ -260,46 +260,45 @@ func openIncidentForInstanceTx(ctx context.Context, tx transaction, check *regis
 	return incidentID, nil
 }
 
-func resolveOpenIncidentsForInstanceTx(ctx context.Context, tx transaction, instanceID, reason, evidenceID string, resolvedAt time.Time) ([]string, error) {
-	if reason == "" {
-		reason = "health check recovered"
+func incidentTarget(check *registryv1.HealthCheck) (column string, id string) {
+	if check.DirectTarget != nil {
+		return "CASE WHEN instance_id IS NULL THEN health_check_id END", check.Id
 	}
+	return "instance_id", check.InstanceId
+}
+
+func resolveHealthIncidentsTx(ctx context.Context, tx transaction, target HealthCheckTarget, reason, evidenceID string, resolvedAt time.Time) ([]string, error) {
+	column, id := incidentTarget(target.Check)
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, deployment_id, environment_id, service_id
+		SELECT id
 		FROM incidents
-		WHERE instance_id = ? AND state = ?
-	`, instanceID, registryv1.IncidentState_INCIDENT_STATE_OPEN.String())
+		WHERE `+column+` = ? AND state = ?
+	`, id, registryv1.IncidentState_INCIDENT_STATE_OPEN.String())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	type incidentScope struct {
-		id            string
-		deploymentID  string
-		environmentID string
-		serviceID     string
-	}
-	scopes := make([]incidentScope, 0)
+	var ids []string
 	for rows.Next() {
-		var scope incidentScope
-		if err := rows.Scan(&scope.id, &scope.deploymentID, &scope.environmentID, &scope.serviceID); err != nil {
+		var incidentID string
+		if err := rows.Scan(&incidentID); err != nil {
 			return nil, err
 		}
-		scopes = append(scopes, scope)
+		ids = append(ids, incidentID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	incidentIDs := make([]string, 0, len(scopes))
-	for _, scope := range scopes {
-		resolved, err := resolveIncidentTx(ctx, tx, scope.id, reason, "AutoRecovered", evidenceID, "health-monitor", "Incident resolved after instance recovered", resolvedAt)
+	incidentIDs := make([]string, 0, len(ids))
+	for _, incidentID := range ids {
+		resolved, err := resolveIncidentTx(ctx, tx, incidentID, reason, "AutoRecovered", evidenceID, "health-monitor", "Incident resolved after monitoring verified recovery", resolvedAt)
 		if err != nil {
 			return nil, err
 		}
 		if resolved {
-			incidentIDs = append(incidentIDs, scope.id)
+			incidentIDs = append(incidentIDs, incidentID)
 		}
 	}
 	return incidentIDs, nil

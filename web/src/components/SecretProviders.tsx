@@ -115,9 +115,9 @@ const newReference: Reference = {
 const operations: Record<string, string> = {
   RedisPing: "Redis · AUTH and PING",
   PostgresSelectOne: "PostgreSQL · SELECT 1",
-  HttpsBearer: "HTTPS GET · Bearer",
-  HttpsBasic: "HTTPS GET · Basic",
-  HttpsApiKey: "HTTPS GET · X-API-Key",
+  HttpsBearer: "HTTP request · Bearer",
+  HttpsBasic: "HTTP request · Basic",
+  HttpsApiKey: "HTTP request · X-API-Key",
 };
 function providerStatus(p: Provider, now: number) {
   return p.lastVerifiedAt && now - Date.parse(p.lastVerifiedAt) <= 300000

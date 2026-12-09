@@ -40,12 +40,20 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 	query := `SELECT hr.health_check_id,hr.timestamp,hr.success,hr.metadata,hc.metadata,hc.interval_seconds,COALESCE(hr.error_type,'')
 		FROM health_results hr
 		JOIN health_checks hc ON hc.id=hr.health_check_id
-		JOIN service_instances i ON i.id=hr.instance_id
-		JOIN service_deployments d ON d.id=i.deployment_id
-		WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?)`
+		LEFT JOIN service_instances i ON i.id=hr.instance_id
+		LEFT JOIN service_deployments d ON d.id=i.deployment_id
+		WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?)
+		AND (hc.measurement_started_at IS NULL OR julianday(hr.timestamp)>=julianday(hc.measurement_started_at))`
 	args := []any{from.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
+	environment := "COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)"
+	if req.GetHealthCheckId() != "" {
+		query += " AND hr.instance_id IS NULL AND hr.health_check_id=? AND " + environment + "=hc.direct_environment_id"
+		args = append(args, req.GetHealthCheckId())
+	} else {
+		query += " AND hr.instance_id IS NOT NULL AND " + environment + "=d.environment_id"
+	}
 	for _, filter := range []struct{ column, value string }{
-		{"d.environment_id", req.GetEnvironmentId()}, {"d.service_id", req.GetServiceId()},
+		{environment, req.GetEnvironmentId()}, {"d.service_id", req.GetServiceId()},
 		{"d.id", req.GetDeploymentId()}, {"i.id", req.GetInstanceId()},
 	} {
 		if filter.value != "" {
@@ -53,7 +61,7 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 			args = append(args, filter.value)
 		}
 	}
-	query, args = appendEnvironmentAccess(ctx, query, "d.environment_id", args)
+	query, args = appendEnvironmentAccess(ctx, query, environment, args)
 	rows, err := r.db.Query(ctx, query+" ORDER BY julianday(hr.timestamp) DESC,hr.id DESC LIMIT ?", append(args, maxSamples+1)...)
 	var spans observationIntervals
 	if err != nil {

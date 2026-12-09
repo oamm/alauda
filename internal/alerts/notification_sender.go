@@ -66,6 +66,11 @@ func (s *Sender) sendWebhook(ctx context.Context, channel *registryv1.Notificati
 		"instance_id":    notification.Incident.GetInstanceId(),
 		"reason":         notification.Incident.GetReason(),
 	}
+	if notification.Incident.GetInstanceId() == "" {
+		if checkID := notification.Incident.GetMetadata()["health_check_id"]; checkID != "" {
+			payload["health_check_id"] = checkID
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return SendResult{ErrorMessage: "Notification delivery failed."}
@@ -97,7 +102,11 @@ func (s *Sender) sendEmail(channel *registryv1.NotificationChannel, notification
 	}
 
 	subject := fmt.Sprintf("Service Registry alert: %s", notification.Type)
-	body := fmt.Sprintf("Incident %s for instance %s: %s", notification.Incident.GetId(), notification.Incident.GetInstanceId(), notification.Incident.GetReason())
+	target := "instance " + notification.Incident.GetInstanceId()
+	if notification.Incident.GetInstanceId() == "" {
+		target = "health check " + notification.Incident.GetMetadata()["health_check_id"]
+	}
+	body := fmt.Sprintf("Incident %s for %s: %s", notification.Incident.GetId(), target, notification.Incident.GetReason())
 	message := []byte("To: " + to + "\r\n" +
 		"Subject: " + subject + "\r\n" +
 		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +

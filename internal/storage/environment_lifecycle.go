@@ -48,6 +48,10 @@ func (r *EnvironmentRepository) lifecycleTx(ctx context.Context) (*Tx, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
 	if r.db.provider == "postgres" {
 		_, err = tx.ExecContext(ctx, `LOCK TABLE environments,services,service_deployments,service_instances,endpoints,health_checks,health_check_leases,health_secret_bindings,secret_providers,secret_references,secret_groups,network_policy_rules,monitoring_agents,monitoring_agent_environments,monitoring_agent_jobs,scoped_health_policies,health_reporter_bindings,application_keys,api_tokens,application_settings,alert_policies,incidents IN SHARE ROW EXCLUSIVE MODE`)
 		if err != nil {
@@ -143,9 +147,14 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	if err != nil {
 		return out, err
 	}
-	err = scan(`SELECT h.id,h.name,h.updated_at,h.metadata,COALESCE(b.document,''),h.status_visibility FROM health_checks h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id LEFT JOIN health_secret_bindings b ON b.check_id=h.id WHERE d.environment_id=? AND d.deleted_at IS NULL AND h.deleted_at IS NULL ORDER BY h.id`, []any{id}, func(v []string) {
+	err = scan(`SELECT h.id,h.name,h.updated_at,h.metadata,COALESCE(b.document,''),h.status_visibility,scope.instance_id
+		FROM health_checks h JOIN health_check_scope scope ON scope.check_id=h.id
+		LEFT JOIN health_secret_bindings b ON b.check_id=h.id WHERE scope.environment_id=? ORDER BY h.id`, []any{id}, func(v []string) {
 		checks[v[0]] = true
 		evidence = append(evidence, v)
+		if v[6] == "" {
+			add("directHealthCheck", v[0], v[1], "resolution", "Move or delete this direct Health Check before removing its environment.", 1)
+		}
 		var m map[string]string
 		_ = json.Unmarshal([]byte(v[3]), &m)
 		if m["authenticationMode"] == "ExternalSecretProvider" || m["authenticationMode"] == "Direct" || v[4] != "" {
@@ -191,12 +200,12 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	}); err != nil {
 		return out, err
 	}
-	if err = scan(`SELECT h.id,h.name FROM health_check_leases l JOIN health_checks h ON h.id=l.check_id JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL AND l.expires_at_us>? ORDER BY h.id`, []any{id, time.Now().UnixMicro()}, func(v []string) {
+	if err = scan(`SELECT h.id,h.name FROM health_check_leases l JOIN health_checks h ON h.id=l.check_id JOIN health_check_scope scope ON scope.check_id=h.id WHERE scope.environment_id=? AND l.expires_at_us>? ORDER BY h.id`, []any{id, time.Now().UnixMicro()}, func(v []string) {
 		add("execution", v[0], v[1], "blocking", "A health check is executing. Wait for its bounded execution to finish and review again.", 1)
 	}); err != nil {
 		return out, err
 	}
-	if err = scan(`SELECT j.id,h.name FROM monitoring_agent_jobs j JOIN health_checks h ON h.id=j.check_id JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL AND j.state IN ('Pending','Leased','Cancelled') AND j.deadline>? ORDER BY j.id`, []any{id, time.Now().UnixMilli()}, func(v []string) {
+	if err = scan(`SELECT j.id,h.name FROM monitoring_agent_jobs j JOIN health_checks h ON h.id=j.check_id JOIN health_check_scope scope ON scope.check_id=h.id WHERE scope.environment_id=? AND j.state IN ('Pending','Leased','Cancelled') AND j.deadline>? ORDER BY j.id`, []any{id, time.Now().UnixMilli()}, func(v []string) {
 		add("agentExecution", v[0], v[1], "blocking", "An Agent execution may still be in flight. Wait for its bounded deadline before reassignment.", 1)
 	}); err != nil {
 		return out, err
@@ -256,7 +265,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 		{"archivedDeployments", `SELECT COUNT(*) FROM service_deployments WHERE environment_id=? AND deleted_at IS NOT NULL`},
 		{"archivedInstances", `SELECT COUNT(*) FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND (d.deleted_at IS NOT NULL OR i.deleted_at IS NOT NULL)`},
 		{"retiredAgents", `SELECT COUNT(*) FROM monitoring_agents WHERE environment_id=? AND status='Deleted'`},
-		{"healthResults", `SELECT COUNT(*) FROM health_results h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE COALESCE(NULLIF(json_extract(h.metadata,'$.registryEnvironmentId'),''),d.environment_id)=?`},
+		{"healthResults", `SELECT COUNT(*) FROM health_results h LEFT JOIN service_instances i ON i.id=h.instance_id LEFT JOIN service_deployments d ON d.id=i.deployment_id WHERE COALESCE(NULLIF(json_extract(h.metadata,'$.registryEnvironmentId'),''),d.environment_id)=?`},
 		{"incidents", `SELECT COUNT(*) FROM incidents WHERE environment_id=?`},
 		{"availability", `SELECT COUNT(*) FROM availability_history WHERE environment_id=?`},
 		{"events", `SELECT COUNT(*) FROM events WHERE environment_id=?`},

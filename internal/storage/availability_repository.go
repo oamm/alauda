@@ -24,6 +24,16 @@ func NewAvailabilityRepository(db *Database) *AvailabilityRepository {
 }
 
 func (r *AvailabilityRepository) GetAvailability(ctx context.Context, req *registryv1.GetAvailabilityRequest) (*registryv1.GetAvailabilityResponse, error) {
+	if req.GetHealthCheckId() != "" {
+		check, err := NewHealthRepository(r.db).GetHealthCheck(ctx, req.GetHealthCheckId())
+		if err != nil {
+			return nil, err
+		}
+		if check.DirectTarget == nil || req.ServiceId != "" || req.DeploymentId != "" || req.InstanceId != "" ||
+			req.EnvironmentId != "" && req.EnvironmentId != check.DirectTarget.EnvironmentId {
+			return nil, ErrAdminInvalid
+		}
+	}
 	end := time.Now().UTC()
 	availability24h, err := r.Calculate(ctx, req, 24, end)
 	if err != nil {
@@ -81,6 +91,15 @@ func (r *AvailabilityRepository) Calculate(ctx context.Context, req *registryv1.
 		query += ` AND instance_id = ?`
 		args = append(args, req.GetInstanceId())
 	}
+	if req.GetHealthCheckId() != "" {
+		query += ` AND instance_id IS NULL AND health_check_id=? AND EXISTS (
+			SELECT 1 FROM health_checks hc WHERE hc.id=incidents.health_check_id
+			AND hc.direct_environment_id=incidents.environment_id
+			AND (hc.measurement_started_at IS NULL OR julianday(incidents.opened_at)>=julianday(hc.measurement_started_at)))`
+		args = append(args, req.GetHealthCheckId())
+	} else {
+		query += " AND instance_id IS NOT NULL"
+	}
 	query, args = appendEnvironmentAccess(ctx, query, "environment_id", args)
 	query += ` ORDER BY julianday(opened_at) ASC`
 
@@ -136,12 +155,17 @@ func (r *AvailabilityRepository) Calculate(ctx context.Context, req *registryv1.
 		ServiceId:           req.GetServiceId(),
 		DeploymentId:        req.GetDeploymentId(),
 		InstanceId:          req.GetInstanceId(),
+		HealthCheckId:       req.GetHealthCheckId(),
 		WindowHours:         windowHours,
 		WindowStart:         timestamppb.New(start),
 		WindowEnd:           timestamppb.New(end),
 		AvailabilityPercent: availabilityPercent,
 		DowntimeSeconds:     downtimeSeconds,
 		IncidentCount:       int32(len(intervals)),
+	}
+	if req.GetHealthCheckId() != "" {
+		summary.AvailabilityPercent = 0
+		return summary, nil
 	}
 	if err := r.storeSnapshot(ctx, summary); err != nil {
 		return nil, err

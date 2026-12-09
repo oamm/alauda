@@ -173,12 +173,26 @@ func (r *ServiceRepository) BelongsToEnvironment(ctx context.Context, serviceID,
 }
 
 func (r *ServiceRepository) Delete(ctx context.Context, id string) error {
-	_, err := r.db.Exec(ctx, `
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
+	if err = guardHealthAssociation(ctx, tx, "service_id", id); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
 		UPDATE services
 		SET deleted_at = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL
 	`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), id)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanService(row scanner, extra ...any) (*registryv1.Service, error) {

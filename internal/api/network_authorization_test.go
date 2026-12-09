@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/health"
 )
@@ -37,4 +38,75 @@ func TestPolicyOnlyPreviewAndEvaluationThroughHTTP(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "canManageNetworks") || strings.Contains(w.Body.String(), "networkAuthorization") {
 		t.Fatalf("configuration: %d %s", w.Code, w.Body.String())
 	}
+}
+
+func TestDraftPolicyEvaluationHTTPIsHypotheticalAndAuthorized(t *testing.T) {
+	f := newPublicFixture(t)
+	rule := health.NetworkRule{Name: "Database", Action: "Deny", DestinationType: "IP", Destination: "192.168.0.42",
+		Protocol: "postgres", Ports: "5432", EnvironmentID: f.environmentID, ServiceID: f.serviceID, Source: "Core", Enabled: true}
+	var original health.NetworkRule
+	adminCall(t, f, "POST", networkAPI, rule, 201, &original)
+	var before, after networkConfigurationView
+	adminCall(t, f, "GET", networkAPI+"/configuration", nil, 200, &before)
+
+	input := map[string]any{"host": rule.Destination, "port": 5432, "protocol": rule.Protocol,
+		"environmentId": f.environmentID, "serviceId": f.serviceID, "executionSource": "Core"}
+	original.Action = "Allow"
+	input["candidateRule"], input["replaceRuleId"] = original, original.ID
+	var result health.NetworkDecision
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 200, &result)
+	if !result.Hypothetical || !result.DraftMatched || result.StaticOutcome != "MatchingAllow" || result.Version != before.PolicyVersion ||
+		result.MatchedRuleID != original.ID || result.Connectivity != "NotTested" || result.EvaluatedAt == nil {
+		t.Fatalf("unexpected hypothetical result: %+v", result)
+	}
+	adminCall(t, f, "GET", networkAPI+"/configuration", nil, 200, &after)
+	var stored health.NetworkRule
+	adminCall(t, f, "GET", networkAPI+"/"+original.ID, nil, 200, &stored)
+	if before.PolicyVersion != after.PolicyVersion || stored.Action != "Deny" || stored.Version != original.Version {
+		t.Fatalf("draft altered current policy: before=%+v after=%+v persisted=%+v", before, after, stored)
+	}
+	var blocked struct{ Items []json.RawMessage }
+	adminCall(t, f, "GET", "/api/v1/security/blocked-destinations", nil, 200, &blocked)
+	if len(blocked.Items) != 0 {
+		t.Fatal("draft evaluation changed blocked-destination history")
+	}
+	original.Version++
+	input["candidateRule"] = original
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 409, nil)
+	input["healthCheckId"] = "unrelated"
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 400, nil)
+	delete(input, "healthCheckId")
+
+	rule.Name = "Unrelated saved Deny"
+	var other health.NetworkRule
+	adminCall(t, f, "POST", networkAPI, rule, 201, &other)
+	original.Version = stored.Version
+	input["candidateRule"] = original
+	result = health.NetworkDecision{}
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 200, &result)
+	if !result.Hypothetical || result.DraftMatched || result.StaticOutcome != "ExplicitDeny" ||
+		result.MatchedRuleID != other.ID || result.Version == before.PolicyVersion {
+		t.Fatalf("draft ignored the current policy revision or unrelated denial: %+v", result)
+	}
+	activeRevision := result.Version
+
+	repo := auth.NewRepository(f.db)
+	evaluator, err := repo.CreateApplicationKey(t.Context(), auth.CreateApplicationKeyInput{
+		Name: "static evaluator", Scopes: []auth.Scope{"security.policies.evaluate"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.token = evaluator.Secret
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 403, nil)
+	delete(input, "replaceRuleId")
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 403, nil)
+	delete(input, "candidateRule")
+	result = health.NetworkDecision{}
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 200, &result)
+	if result.Hypothetical || result.StaticOutcome != "ExplicitDeny" || result.Version != activeRevision {
+		t.Fatalf("unexpected persisted result: %+v", result)
+	}
+	f.token = ""
+	adminCall(t, f, "POST", networkAPI+"/evaluate", input, 401, nil)
 }

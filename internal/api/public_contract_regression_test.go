@@ -142,6 +142,23 @@ func TestPublicHealthExecutionAndRetainedLifecycle(t *testing.T) {
 	requireRegistration(t, f.request("POST", registerRoute, `{"environment":"stg","instance":{"name":"probe"},"endpoints":[{"name":"default","enabled":false}]}`))
 	run(404)
 	w = f.request("DELETE", registerRoute+"/probe?environment=stg", "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "health_check_dependency") {
+		t.Fatalf("expected monitoring dependency conflict: %d %s", w.Code, w.Body.String())
+	}
+	checks, _, err := storage.NewHealthRepository(f.db).ListHealthChecks(t.Context(), &v1.ListHealthChecksRequest{InstanceId: out.Instance.ID, IncludeDisabled: true}, 10, "")
+	if err != nil || len(checks) != 1 {
+		t.Fatalf("missing associated check: %v", err)
+	}
+	update := func(target string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"id":%q,"enabled":true,"intervalSeconds":30,"timeoutSeconds":3,"failuresBeforeUnhealthy":3,"successesBeforeHealthy":1,%s}`, checks[0].Id, target)
+		res := f.request("POST", "/registry.v1.HealthService/UpdateHealthCheck", body)
+		if res.Code != 200 {
+			t.Fatalf("target update: %d %s", res.Code, res.Body.String())
+		}
+	}
+	update(fmt.Sprintf(`"directTarget":{"environmentId":%q,"address":%q,"port":%d}`, f.environmentID, u.Hostname(), port))
+	w = f.request("DELETE", registerRoute+"/probe?environment=stg", "")
 	if w.Code != 204 {
 		t.Fatal(w.Body.String())
 	}
@@ -153,6 +170,7 @@ func TestPublicHealthExecutionAndRetainedLifecycle(t *testing.T) {
 	if out2.Instance.ID != out.Instance.ID {
 		t.Fatal("restore identity changed")
 	}
+	update(fmt.Sprintf(`"instanceId":%q,"endpointId":%q`, out2.Instance.ID, out2.Endpoints[0].ID))
 	run(200)
 }
 

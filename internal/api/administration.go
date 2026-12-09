@@ -273,13 +273,37 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		health.ConnectionScope
-		CheckID string `json:"healthCheckId,omitempty"`
+		CheckID   string              `json:"healthCheckId,omitempty"`
+		Candidate *health.NetworkRule `json:"candidateRule,omitempty"`
+		ReplaceID string              `json:"replaceRuleId,omitempty"`
 	}
 	if !adminDecode(w, r, &input) {
 		return
 	}
 	var savedTarget *health.Target
 	scope := input.ConnectionScope
+	if input.ReplaceID != "" && input.Candidate == nil {
+		adminError(w, storage.ErrAdminInvalid)
+		return
+	}
+	if input.Candidate != nil {
+		required := auth.Scope("security.policies.create")
+		if input.ReplaceID != "" {
+			required = "security.policies.update"
+		}
+		principal, ok := auth.PrincipalFromContext(r.Context())
+		if !ok || !auth.HasScope(principal.Scopes, required) {
+			adminError(w, storage.ErrAdminPermission)
+			return
+		}
+		if input.CheckID != "" {
+			publicError(w, 400, "evaluation_unavailable", "A draft rule requires an explicit connection context.", nil)
+			return
+		}
+		if err := a.db.ValidateNetworkScope(r.Context(), input.Candidate.EnvironmentID, input.Candidate.ServiceID); adminError(w, err) {
+			return
+		}
+	}
 	if input.CheckID != "" {
 		if scope != (health.ConnectionScope{}) {
 			publicError(w, 400, "evaluation_unavailable", "A saved check cannot be combined with connection overrides.", nil)
@@ -306,7 +330,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	service := scope.ServiceID
-	if scope.Protocol == "secret-provider-https" && service == "" {
+	if service == "" && (scope.Protocol == "secret-provider-https" || savedTarget != nil && savedTarget.Check.DirectTarget != nil) {
 		service = health.All
 	}
 	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, service); adminError(w, err) {
@@ -316,11 +340,17 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if savedTarget != nil {
 		result, err = a.executor.ExplainHealthPolicy(r.Context(), *savedTarget)
+	} else if input.Candidate != nil {
+		result, err = a.executor.ExplainDraftPolicy(r.Context(), scope, health.NetworkRuleDraft{Rule: *input.Candidate, ReplaceID: input.ReplaceID})
 	} else {
 		result, err = a.executor.ExplainPolicy(r.Context(), scope)
 	}
 	if errors.Is(err, health.ErrNetworkPolicyUnavailable) {
 		publicError(w, 503, "policy_unavailable", err.Error(), nil)
+		return
+	}
+	if errors.Is(err, health.ErrDraftRuleChanged) {
+		publicError(w, 409, "concurrent_modification", err.Error(), nil)
 		return
 	}
 	if err != nil {

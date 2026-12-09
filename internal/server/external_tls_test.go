@@ -47,7 +47,7 @@ func TestExternalTLSRealReverseProxy(t *testing.T) {
 	for _, tc := range []struct {
 		path   string
 		status int
-	}{{"/", 200}, {"/status", 200}, {"/api/v1/services", 401}, {"/api/v1/public/service-status", 404}} {
+	}{{"/", 200}, {"/status", 404}, {"/api/v1/services", 401}, {"/api/v1/public/service-status", 404}} {
 		res := transportRequest(t, proxy.Client(), http.MethodGet, proxy.URL+tc.path, "", nil, tc.status)
 		res.Body.Close()
 	}

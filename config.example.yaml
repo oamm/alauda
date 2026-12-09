@@ -46,7 +46,6 @@ health:
   # to Core protocol and certificate probes, independently of socket policy.
   minimumTLSMode: disable
   # tlsRootCAFile: /etc/alauda/certs/health-ca.pem
-  cleartextCredentialGrants: [] # Exact development-only grants. See docs/STORAGE.md.
   perDestination: 2
 
 serviceTopology:

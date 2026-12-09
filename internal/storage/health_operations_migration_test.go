@@ -12,6 +12,7 @@ import (
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/secrets"
+	"github.com/google/uuid"
 )
 
 func TestHealthOperationUpgrade(t *testing.T) {
@@ -33,7 +34,7 @@ func TestHealthOperationUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			repo := NewHealthRepository(db)
-			check := createTestHealthCheck(t, ctx, db)
+			check := seedLegacyHealthCheck(t, ctx, db)
 			legacyMetadata := `{"scheme":"https","authenticationMode":"ExternalSecretProvider","verificationObjective":"OperationalHealth","credentialOperation":"HttpsBearer","policyVersion":"1"}`
 			mustWrite := func(sql string, args ...any) {
 				t.Helper()
@@ -42,10 +43,7 @@ func TestHealthOperationUpgrade(t *testing.T) {
 				}
 			}
 			mustWrite("UPDATE health_checks SET metadata=? WHERE id=?", legacyMetadata, check.Id)
-			target, err := repo.CredentialConfigurationTarget(ctx, check.Id)
-			if err != nil {
-				t.Fatal(err)
-			}
+			target := legacyHealthTarget(t, ctx, db, check.Id)
 			destination := secrets.Destination{Protocol: "https", Operation: "HttpsBearer", Source: "Core",
 				Environment: target.EnvironmentID, Service: target.ServiceID, Host: target.Address, Port: int(target.Port), Path: "/"}
 			mustWrite("INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled) VALUES('provider',1,'{}','provider',?,1)", target.EnvironmentID)
@@ -64,28 +62,20 @@ func TestHealthOperationUpgrade(t *testing.T) {
 			approved := bind(target, false)
 			create := func(name, typ, raw string) string {
 				t.Helper()
-				item, err := repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: check.InstanceId,
-					Name: name, Type: parseHealthCheckType(typ), Enabled: true, TimeoutSeconds: 3, IntervalSeconds: 10})
-				if err != nil {
-					t.Fatal(err)
-				}
+				item := &v1.HealthCheck{Id: uuid.NewString(), InstanceId: check.InstanceId,
+					Name: name, Type: parseHealthCheckType(typ), Enabled: true, TimeoutSeconds: 3, IntervalSeconds: 10}
+				writeLegacyHealthCheck(t, ctx, db, item)
 				mustWrite("UPDATE health_checks SET metadata=? WHERE id=?", raw, item.Id)
 				return item.Id
 			}
 			oldBindingID := create("stale", "HEALTH_CHECK_TYPE_HTTP", legacyMetadata)
-			staleTarget, err := repo.CredentialConfigurationTarget(ctx, oldBindingID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			staleTarget := legacyHealthTarget(t, ctx, db, oldBindingID)
 			stale := bind(staleTarget, true)
 			grpcID := create("transport", "HEALTH_CHECK_TYPE_GRPC", `{"verificationObjective":"NetworkReachability"}`)
 			postgresID := create("negotiation", "HEALTH_CHECK_TYPE_POSTGRES", `{"verificationObjective":"ProtocolAvailability"}`)
 			redisID := create("plaintext", "HEALTH_CHECK_TYPE_REDIS", `{"tls":"false","verificationObjective":"ProtocolAvailability"}`)
 			directID := create("direct", "HEALTH_CHECK_TYPE_HTTP", `{"authenticationMode":"Direct","scheme":"https","verificationObjective":"OperationalHealth"}`)
-			direct, err := repo.CredentialConfigurationTarget(ctx, directID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			direct := legacyHealthTarget(t, ctx, db, directID)
 			custody := secrets.NewCustody(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{31}, 32)))
 			priorContext := secrets.Digest([]any{"alauda:health:direct:v1", directID, direct.Check.InstanceId, direct.Check.EndpointId,
 				direct.Check.Type.String(), destination, secrets.Digest([]string{"Direct", "", "https", "", "", "", "", "", "", "OperationalHealth"})})
@@ -98,10 +88,14 @@ func TestHealthOperationUpgrade(t *testing.T) {
 			mustWrite("UPDATE health_checks SET direct_credential_envelope=? WHERE id=?", oldEnvelope, directID)
 			past := `{"verificationObjective":"OperationalHealth","checkOutcome":"Passed"}`
 			result := resultAt(true, time.Now().UTC())
+			result.Id = uuid.NewString()
 			result.Metadata = map[string]string{"diagnostics": `{"executionId":"old","evidence":` + past + `}`}
-			if _, err := repo.RecordHealthResult(ctx, check, result); err != nil {
+			rawResult, err := json.Marshal(result.Metadata)
+			if err != nil {
 				t.Fatal(err)
 			}
+			mustWrite(`INSERT INTO health_results(id,health_check_id,instance_id,timestamp,success,metadata)
+				VALUES(?,?,?,?,?,?)`, result.Id, check.Id, check.InstanceId, time.Now().UTC().Format(time.RFC3339Nano), result.Success, string(rawResult))
 			mustWrite("UPDATE service_instances SET enabled=FALSE WHERE id=?", check.InstanceId)
 			upgrades := make(chan error, 2)
 			for range 2 {

@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.16.1](docs/releases/v0.16.1.md) (2026-12-08)
+
+- Run Health Checks against standalone endpoints or registered instances through the same scheduler, Network policy, credential resolver, and executor. Reassociation preserves check history and requires fresh credential bindings.
+- Respect the configured monitored-service transport regardless of credential source. Keep deployment TLS requirements, verified management channels, and explicit warnings for plaintext or unverified TLS.
+- Evaluate unsaved Network policies without DNS or connections. Report definitive denials and address-dependent outcomes, and export the evaluated snapshot as a text report.
+- Unify internal and public Service Status calculation. Add sub-hourly history, separate Unknown from No data, and support explicit publication of standalone checks.
+- Apply migrations 047 and 048 to preserve existing status range preferences, Registry associations, encrypted credentials, and monitoring history.
+
+Review the upgrade instructions before replacing Core. Existing Registry resources with attached checks require reassociation or explicit check removal before deletion.
+
 ## [0.16.0](docs/releases/v0.16.0.md) (2026-12-08)
 
 - Use protocol-specific health operations with explicit TLS modes and bounded HTTP status, text, and JSON assertions.

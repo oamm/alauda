@@ -41,11 +41,6 @@ func registerEnvironmentLifecycle(mux *http.ServeMux, db *storage.Database, cfg 
 				}
 			}
 		}
-		for _, grant := range cfg.Health.CleartextCredentialGrants {
-			if grant.EnvironmentID == review.SourceID {
-				add("deploymentCredentialGrant", grant.ReferenceID, "Deployment credential transport grant", "Remove this environment-specific credential grant from deployment configuration first.")
-			}
-		}
 		for _, writer := range cfg.Auth.RegistryWriters {
 			if writer.EnvironmentID == review.SourceID {
 				review.Blocked = true

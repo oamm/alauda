@@ -37,10 +37,17 @@ func (s credentialScheduleStore) ListDueHealthCheckTargets(ctx context.Context, 
 }
 
 func TestDirectHealthCredentialLifecycle(t *testing.T) {
+	for _, scheme := range []string{"https", "http"} {
+		t.Run(scheme+"/registered", func(t *testing.T) { testDirectHealthCredentialLifecycle(t, scheme, false) })
+		t.Run(scheme+"/standalone", func(t *testing.T) { testDirectHealthCredentialLifecycle(t, scheme, true) })
+	}
+}
+
+func testDirectHealthCredentialLifecycle(t *testing.T, scheme string, standalone bool) {
 	f := newPublicFixture(t)
 	const canary = "synthetic-health-test-token"
 	var targetCalls atomic.Int64
-	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetCalls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+canary {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -48,12 +55,19 @@ func TestDirectHealthCredentialLifecycle(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"status":"Healthy","unused":"synthetic-response-canary"}`)
 	}))
+	if scheme == "https" {
+		target.StartTLS()
+	} else {
+		target.Start()
+	}
 	defer target.Close()
 	t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{19}, 32)))
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
 	cfg.Server.TLSCert, cfg.Server.TLSKey = "fixture.crt", "fixture.key"
 	roots := x509.NewCertPool()
-	roots.AddCert(target.Certificate())
+	if certificate := target.Certificate(); certificate != nil {
+		roots.AddCert(certificate)
+	}
 	executor := health.NewPolicyExecutor(health.TargetPolicy{
 		Provider: f.db, NetworkSecurity: &health.NetworkDeployment{ManagementMode: health.PolicyOnly},
 		Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots,
@@ -83,18 +97,35 @@ func TestDirectHealthCredentialLifecycle(t *testing.T) {
 		}
 		return raw
 	}
-	port := strings.TrimPrefix(target.URL, "https://127.0.0.1:")
-	registration := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(
-		`{"environment":"stg","instance":{"name":"direct-target","address":"127.0.0.1"},"endpoints":[{"name":"health","kind":"https","port":%s,"path":"/health"}]}`, port)))
+	port := strings.TrimPrefix(target.URL, scheme+"://127.0.0.1:")
 	const metadata = `"metadata":{"authenticationMode":"Direct","jsonField":"$.status","jsonOperator":"equals","jsonValue":"\"Healthy\""}`
-	targetJSON := fmt.Sprintf(`"instanceId":%q,"endpointId":%q,"type":"HEALTH_CHECK_TYPE_HTTPS","timeoutSeconds":3,"intervalSeconds":30`, registration.Instance.ID, registration.Endpoints[0].ID)
+	var targetJSON, instanceID string
+	if standalone {
+		targetJSON = fmt.Sprintf(`"directTarget":{"environmentId":%q,"address":"127.0.0.1","port":%s,"path":"/health"}`, f.environmentID, port)
+	} else {
+		registration := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(
+			`{"environment":"stg","instance":{"name":"direct-target","address":"127.0.0.1"},"endpoints":[{"name":"health","kind":%q,"port":%s,"path":"/health"}]}`, scheme, port)))
+		instanceID = registration.Instance.ID
+		targetJSON = fmt.Sprintf(`"instanceId":%q,"endpointId":%q`, instanceID, registration.Endpoints[0].ID)
+	}
+	targetJSON += fmt.Sprintf(`,"type":%q,"timeoutSeconds":3,"intervalSeconds":30`, "HEALTH_CHECK_TYPE_"+strings.ToUpper(scheme))
 	previewPath := "/api/v1/health/test/run"
 	preview := "{" + targetJSON + "," + metadata + fmt.Sprintf(`,"directCredentials":{"secret":%q}}`, canary)
 	raw := call("POST", previewPath, preview, 200)
 	if !bytes.Contains(raw, []byte(`"checkOutcome":"Blocked"`)) || targetCalls.Load() != 0 {
 		t.Fatal("draft before a Network grant did not fail closed")
 	}
-	allowFixtureConnection(t, f, "https", port)
+	if standalone {
+		rule := health.NetworkRule{Name: "Standalone fixture", Action: "Allow", DestinationType: "IP", Destination: "127.0.0.1",
+			Ports: port, Protocol: scheme, EnvironmentID: f.environmentID, ServiceID: health.All, Source: "Core", Enabled: true}
+		payload, err := json.Marshal(rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call("POST", networkAPI, string(payload), 201)
+	} else {
+		allowFixtureConnection(t, f, scheme, port)
+	}
 	raw = call("POST", previewPath, preview, 200)
 	if !bytes.Contains(raw, []byte(`"checkOutcome":"Passed"`)) {
 		t.Fatalf("authorized draft should pass: %s", raw)
@@ -129,7 +160,7 @@ func TestDirectHealthCredentialLifecycle(t *testing.T) {
 	defer monitor.Stop()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		results, _, err := repo.ListHealthResults(t.Context(), id, registration.Instance.ID, 10, "")
+		results, _, err := repo.ListHealthResults(t.Context(), id, instanceID, 10, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +192,12 @@ func TestDirectHealthCredentialLifecycle(t *testing.T) {
 	call("DELETE", path, "", 200)
 	run("SecretNotFound")
 	call("PUT", path, credential, 200)
-	call("POST", update, fmt.Sprintf(`{"id":%q,"enabled":true,"intervalSeconds":45,"timeoutSeconds":3,"replaceConfiguration":true,"metadata":{"authenticationMode":"Direct","path":"/other"}}`, id), 200)
+	if standalone {
+		call("POST", update, fmt.Sprintf(`{"id":%q,"enabled":true,"intervalSeconds":45,"timeoutSeconds":3,
+			"directTarget":{"environmentId":%q,"address":"127.0.0.1","port":%s,"path":"/other"}}`, id, f.environmentID, port), 200)
+	} else {
+		call("POST", update, fmt.Sprintf(`{"id":%q,"enabled":true,"intervalSeconds":45,"timeoutSeconds":3,"replaceConfiguration":true,"metadata":{"authenticationMode":"Direct","path":"/other"}}`, id), 200)
+	}
 	run("SecretNotFound")
 	if err := f.db.QueryRow(t.Context(), "SELECT COUNT(*) FROM audit_logs WHERE changes LIKE ?", "%"+canary+"%").Scan(&count); err != nil || count != 0 {
 		t.Fatal("direct credential persisted in audit data")

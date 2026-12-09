@@ -89,7 +89,7 @@ func TestProviderDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
-func (s *credentialFixtureStore) ValidateCredentialTarget(context.Context, secrets.RegisteredTarget) error {
+func (s *credentialFixtureStore) ValidateCredentialTarget(context.Context, secrets.ExecutionTarget) error {
 	return nil
 }
 func (s *credentialFixtureStore) SecretBinding(context.Context, string) (secrets.Binding, error) {
@@ -223,13 +223,12 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 	if reads.Load() != before {
 		t.Fatal("untrusted service retrieved credentials")
 	}
-	t.Run("explicit cleartext grant", func(t *testing.T) {
+	t.Run("explicit plaintext", func(t *testing.T) {
 		securePort, originalEntry, originalBinding := target.Port, store.entry, store.binding
 		t.Cleanup(func() {
 			target.Port, store.entry, store.binding = securePort, originalEntry, originalBinding
 			delete(target.Check.Metadata, TLSModeKey)
-			e.cleartextGrants = nil
-			e.SetCredentialRuntime(e.credentials)
+			e.minimumTLSMode = TLSDisabled
 		})
 		clearAddr := evidenceListener(t, nil, serveRedis)
 		_, clearPort, err := net.SplitHostPort(clearAddr)
@@ -244,22 +243,18 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 		store.binding.CredentialStamp = store.entry.Reference.Approval
 		store.binding.Configuration = CredentialFingerprint(target)
 		readsBefore := reads.Load()
+		e.minimumTLSMode = TLSRequired
 		run(ctx, "PolicyDenied", "Unknown")
 		if reads.Load() != readsBefore {
 			t.Fatal("transport denial allowed secret resolution")
 		}
 
-		e.cleartextGrants = []CleartextCredentialGrant{{
-			EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID, Host: target.Address,
-			Port: target.Port, Protocol: "redis", ReferenceID: store.entry.Reference.ID,
-			ReferenceRevision: store.entry.Reference.Revision,
-		}}
-		e.SetCredentialRuntime(e.credentials)
+		e.minimumTLSMode = TLSDisabled
 		e.tlsRoots.AddCert(inf.Certificate())
 		mode.Store(0)
 		run(ctx, "AuthenticationSucceeded", "Healthy")
 		if reads.Load() != readsBefore+1 {
-			t.Fatal("an explicitly granted check should read exactly one credential")
+			t.Fatal("an authorized plaintext check should read exactly one credential")
 		}
 	})
 	before = reads.Load()

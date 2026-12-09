@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
-	"github.com/company/service-registry/internal/secrets"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
@@ -99,11 +97,13 @@ func TestMonitoringTransportDeniedBeforeDial(t *testing.T) {
 		t.Fatal("policy-denied check reached the dialer")
 		return nil, nil
 	}
-	for _, mode := range []string{TLSDisabled, TLSRequired, TLSVerifyCA} {
-		d := executeEvidence(t, e, "127.0.0.1:6379", "redis", OperationRedis, map[string]string{TLSModeKey: mode})
-		if d.Policy == nil || d.Policy.ReasonCode != "TransportPolicyDenied" || d.Evidence.Outcome != "Blocked" ||
-			d.Stages[stageTCP].Status != "NotExecuted" {
-			t.Fatalf("unexpected diagnostic: %+v", d)
+	for _, auth := range []string{"None", directAuthentication, "ExternalSecretProvider"} {
+		for _, mode := range []string{TLSDisabled, TLSRequired, TLSVerifyCA} {
+			d := executeEvidence(t, e, "127.0.0.1:6379", "redis", OperationRedis, map[string]string{TLSModeKey: mode, "authenticationMode": auth})
+			if d.Policy == nil || d.Policy.ReasonCode != "TransportPolicyDenied" || d.Policy.Setting != "health.minimumTLSMode" ||
+				d.Evidence.Outcome != "Blocked" || d.Stages[stageTCP].Status != "NotExecuted" {
+				t.Fatalf("unexpected diagnostic for %s on %s: %+v", auth, mode, d)
+			}
 		}
 	}
 }
@@ -138,34 +138,6 @@ func TestExpiredCertificateStopsProtocolChecks(t *testing.T) {
 	if d.ReasonCode != "CertificateExpired" || d.Evidence.Outcome != "Failed" ||
 		d.Stages[stageProtocol].Status != "NotExecuted" || d.Evidence.Reachability != "Reachable" {
 		t.Fatalf("incorrect expired certificate diagnostics: %+v", d)
-	}
-}
-
-func TestCleartextCredentialGrantRequiresExactReferenceRevision(t *testing.T) {
-	grant := CleartextCredentialGrant{"test", "svc", "192.168.7.3", 5432, "postgres", "db-reference", 5}
-	r := &CredentialRuntime{cleartextGrants: []CleartextCredentialGrant{grant}}
-	check := &v1.HealthCheck{Type: ParseProviderType("postgres"), Metadata: map[string]string{
-		TLSModeKey: TLSDisabled, "authenticationMode": "ExternalSecretProvider",
-	}}
-	target := Target{Check: check, Address: grant.Host, Port: grant.Port, EnvironmentID: grant.EnvironmentID, ServiceID: grant.ServiceID}
-	reference := secrets.Reference{ID: grant.ReferenceID, Revision: 5, Destination: secrets.Destination{
-		Environment: grant.EnvironmentID, Service: grant.ServiceID, Host: grant.Host, Port: int(grant.Port),
-		Source: "Core", Protocol: "postgres", Operation: "PostgresSelectOne", Database: "postgres",
-	}}
-	if !grant.Valid() {
-		t.Fatal("fixture grant invalid")
-	}
-	if _, err := r.CredentialDestination(target, reference); err != nil {
-		t.Fatal(err)
-	}
-	reference.Revision++
-	if _, err := r.CredentialDestination(target, reference); err != secrets.Code("InsecureTransportDenied") {
-		t.Fatal("an edited reference must not retain its cleartext grant")
-	}
-	reference.Revision--
-	check.Metadata[TLSModeKey] = TLSRequired
-	if _, err := r.CredentialDestination(target, reference); err != secrets.Code("InsecureTransportDenied") {
-		t.Fatal("the cleartext grant must not authorize TLS without identity verification")
 	}
 }
 

@@ -1,6 +1,18 @@
 # Health Monitoring Engine
 
-Alauda runs fixed health operations from Core. A check selects a registered instance, an optional registered endpoint, a connection, a credential source where supported, an expected result and a schedule. Reported Health also accepts authenticated observations from registered applications. Agents and the standalone executor retain their installed credentialless TCP and TLS operations.
+Alauda runs fixed health operations from Core. A Health Check belongs to an Environment and selects a registered instance or a direct endpoint. Both target sources share connection settings, credential custody, verification and scheduling. Reported Health also accepts authenticated observations from registered applications. Agents and the standalone executor retain their installed credentialless TCP and TLS operations.
+
+## Direct endpoints
+
+Create a check from **Health** and choose **Direct endpoint**. Select an Environment and enter the destination, then configure the protocol as usual. HTTP accepts a hostname, IP address or URL in the editor and stores the host, port and path separately. DNS uses a query name without a port. A direct check is identified by its Health Check ID and appears as **Standalone** in Health.
+
+The registered target uses an instance and, optionally, one of its endpoints. Send either those references or a `directTarget` object containing `environmentId`, `address`, and the applicable `port` and `path`. Unscoped `ListHealthChecks` clients can receive both target kinds. Pass `targetSource: "registered"` if the caller only handles Registry-backed checks.
+
+Both target types enter centralized Network enforcement. Direct checks have no Service identity, so rules restricted to a specific Service do not apply. Evaluate the effective policy in the check's Environment and actual execution source. Direct credentials and reusable Secret Group references retain binding to the check and exact recipient. Service-bound legacy secret references require their existing Service.
+
+Changing the destination or verification configuration starts a new measurement period. The earlier results remain in Health Results with their recorded attribution. Reassociation removes existing credential bindings and requires explicit credential configuration for the new target. Detach an assigned Agent and let active execution finish before reassociating. A Registry resource with attached checks must be handled explicitly. Edit each check to move it to an authorized direct or registered target, or delete it, then retry Registry deletion.
+
+Environment and global alert policies can match incidents raised by a standalone Core check. Deployment-scoped alert policies apply to registered deployments. For direct checks, availability reports use conclusive observed evidence. The legacy incident-derived availability percentage is omitted. To publish a standalone check, approve both its Environment and the check in Service Status, and choose a public display name. Public projections apply the same sanitized history and approval boundaries as registered components.
 
 ## Provider catalogue
 
@@ -27,7 +39,9 @@ PostgreSQL, Redis and gRPC expose Disabled, Required, Verify CA and Verify full.
 
 Select None, Direct credentials or Secret Provider where the adapter supports it. Direct credentials are managed by unrestricted human administrators over native Core HTTPS. Alauda seals the values with its existing separately managed custody key and binds the envelope to the check, destination, environment, operation and Core execution context. The editor reads only whether an envelope exists. Enter a replacement or select removal explicitly. Credential settings and stored values use separate API operations. If the second operation fails, the editor identifies the saved settings and the pending credential change. A check with missing credentials stays unverified.
 
-Direct credentials require Verify full. Secret Provider checks retain their approved exact reference binding and verified TLS requirements, including the existing narrowly scoped development cleartext exception for PostgreSQL and Redis. Reusable groups contain reference definitions. A check maps those definitions to its protocol's credential and username fields. Core verifies the actual recipient and transport before resolving values and rechecks authorization before delivery. Credentialed checks stay on Core.
+PostgreSQL and Redis support Disabled, Required, Verify CA, and Verify full for each supported credential source. Verify full is the default. Core enforces `health.minimumTLSMode` alongside Network destination authorization. HTTP and HTTPS checks use the selected scheme, with full certificate and identity verification on HTTPS. Plaintext may expose traffic and authentication data. Required encrypts traffic without verifying the server certificate. Core establishes the configured transport and pins the authorized recipient before resolving values, then rechecks authorization before delivery. It never retries with weaker transport.
+
+Secret Provider checks retain their approved exact reference binding. Reusable groups contain reference definitions, and a check maps them to credential and username fields. Credential submission uses Core's protected HTTPS management listener. Secret Provider communication retains verified HTTPS. Credentialed checks stay on Core.
 
 ### HTTP result validation
 
