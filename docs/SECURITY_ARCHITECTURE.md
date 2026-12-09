@@ -33,9 +33,9 @@ Public registration serializes changes within the deployment. Material changes t
 
 | Caller | Permitted use and boundary |
 | --- | --- |
-| Core health scheduler, test and recovery | `health.Executor` applies protected restrictions, deployment CIDRs and ports, explicit Deny, destination eligibility, explicit Allow, inherited deployment grants and the application fallback in that order. Default deny remains the initial fallback. A confirmed administrator change can allow unmatched Core health destinations inside the mandatory limits. Legacy empty deployment CIDRs block service sockets. Runtime-managed CIDRs establish eligibility only, and optional external ceilings stay mandatory; see [network authorization](NETWORK_AUTHORIZATION.md). Hostnames undergo initial evaluation and every returned address is checked. The dialer receives a literal IP and verifies the actual TCP peer. TLS uses the intended name. |
+| Core health scheduler, test and recovery | `health.Executor` checks protected destinations, declared operator limits, applicable explicit Deny and Allow rules, then denies unmatched service sockets. Every hostname answer must pass before pinned dialing. The actual peer and configured TLS identity are verified. See [legacy compatibility](NETWORK_AUTHORIZATION.md). |
 | Standalone DNS probes | Only the system resolver. Deployment setting `health.allowedDnsNames` permits exact questions. Resolution uses an absolute DNS name. Answers are observations. |
-| Health protocol adapters | TCP, configurable TLS for PostgreSQL, Redis and gRPC, fixed HTTP checks and credentialless operations. Core enforces the deployment floor before dialing. Authenticated operations require a current approved binding and full verification, with an explicit development-only exception for precisely granted cleartext PostgreSQL or Redis reference revisions. |
+| Health protocol adapters | Core reuses the revisioned Network admission and pinned transport for fixed operations. Credentialed PostgreSQL, Redis and HTTPS checks share one adapter path after credential resolution. Direct envelopes require full verification. External references require a current approved binding and full verification, with the existing development-only exception for precisely granted PostgreSQL or Redis reference revisions. |
 | Infisical | Restricted Universal Auth and individual read, with exact deployment profile, pinned transport, request budgets and bounded responses. Production Core admits the protected group adapter only with native TLS and working credential custody; legacy resolution remains gated. The profile catalogue exposes deployment metadata through scoped administration. Invalid and duplicate declarations admit no adapter, and connection tests verify identity without reading secrets. Development requires three explicit settings described in [External Secret Providers](EXTERNAL_SECRET_PROVIDERS.md). |
 | Notifications | HTTPS POST to an exact URL with a deployment-pinned IP, TLS identity validation, no redirects or ambient proxy. Four concurrent connections per pin and at most five attempts per channel delivery. Unbound webhooks and legacy SMTP return an error. |
 | Storage, observability and SDK | The deployment provisions DB access separately. Core's telemetry package currently installs a tracer without an OTLP exporter. SDK calls go to its configured registry origin. SDK bearer tokens require HTTPS except local loopback. |
@@ -52,7 +52,7 @@ See the [threat model](THREAT_MODEL.md), [decisions](SECURITY_DECISIONS.md), [op
 
 ## Local execution contract
 
-Core uses `Config.CorePolicy` when constructing the shared `health.Executor`. API tests, manual checks, recovery and the scheduler use the same protocol implementations. The engine preserves the legacy deployment-managed ceiling or uses persistent runtime eligibility with an optional external ceiling. Standalone DNS still requires its separate exact-name grant. Loopback needs a prefix inside the loopback range.
+Core uses `Config.CorePolicy` when constructing the shared `health.Executor`. API tests, manual checks, recovery and the scheduler use the same protocol implementations. The engine uses persisted rules with optional operator restrictions and maintains prior semantics for legacy installations. Standalone DNS still requires its separate exact-name grant. Loopback needs a prefix inside the loopback range.
 
 `cmd/alauda-executor` is a one-shot offline host for a locally installed TCP reachability or TLS trust check. Its only inputs are two local regular JSON files, each limited to 16 KiB. The policy binds one executor ID, configuration ID, environment, service, canonical host, port, protocol, objective, CIDR ceiling and time budget of 1?30 seconds. The job contains IDs, two SHA-256 revisions and an absolute deadline. Changing the installed definition or ceiling invalidates an existing request. An unknown field, unsupported operation, expired deadline or mismatched binding stops before dialing. Stdin, HTTP listeners, queues, provider profiles, secret bindings and arbitrary protocol settings are outside this host's contract.
 
@@ -71,22 +71,9 @@ Agent certificates authenticate through proof of possession on Core's native TLS
 The local revisions are consistency checks. Anyone with OS permission to replace both files and launch the process can select a different locally reachable target. The host does not authenticate a remote issuer or persist replay history. Keep the policy directory read-only to the runtime account and control who may invoke the binary. Use the [operator runbook](SECURITY_OPERATIONS.md) to reproduce the harness.
 
 
-## Runtime network eligibility
+## Runtime network policy
 
-The existing network revision row stores the managed networks, public-hostname
-switch and management mode in the same atomic snapshot as rules and default
-behavior. The immutable process configuration supplies any independent ceiling;
-its fingerprint fences replicas with mismatched effective restrictions. No
-separate authorization cache or policy engine exists.
-
-Evaluation applies protected destinations and operator restrictions, applicable
-Deny, eligibility, applicable Allow and permitted fallback. An exact hostname
-Allow may establish eligibility for public addresses only with its separate
-switch enabled. Every DNS answer is validated before the pinned dial. Managed
-CIDRs alone never grant a connection. The application administrator now controls
-Core eligibility in runtime mode; an external ceiling remains available for
-operators requiring an independent limit. Agent-local ceilings, identities,
-capabilities and environment grants remain independently enforced.
+The existing network revision row and rules form one atomic snapshot. Fresh installations authorize service sockets with persisted rules. Managed CIDRs, public-hostname eligibility and the permissive fallback exist only in explicitly retained legacy modes. The operator-approved migration validates effective scopes under the revision lock. OS, operator and executor limits remain independent of application roles.
 
 ## Reusable definitions and presentation composition
 Migration 044 adds provider-owned secret groups and reference membership. It does not rewrite legacy destination/environment approvals. New references have no consumer scope; bindings authorize stable reference IDs, definition revisions and the exact registered service, environment, endpoint, operation, executor and configuration fingerprint. Only global human administrators can establish or modify reusable bindings. Alias renames do not change identity; location, provider, target or environment changes invalidate consumption authority.
@@ -168,4 +155,10 @@ The external Redis investigation and its measured revision chronology are retain
 in [network authorization](NETWORK_AUTHORIZATION.md#verified-external-redis-incident-evidence-2026-12-08).
 Public health CLI output now projects the same stable policy reason/phase through
 the existing visibility filter; administrative rule metadata is omitted from
-registry-facing DTOs. The Security evaluator retains the full authorized view.
+registry-facing DTOs. The Network evaluator retains the full authorized view.
+
+Runtime configuration UX uses the same revision row and evaluator. Exact hostname rules cover eligible public or ordinary private answers. Former public-only grants retain that scope after migration. Independent operator limits continue to apply. Optional
+rule justification changes validation only, preserving actor/change audits.
+CLI mutations delegate to the same handlers as the Web UI. Provider policy
+feedback opens the existing evaluator and explicit rule confirmation, without
+retrieving credentials or silently granting access. See [migration details](NETWORK_AUTHORIZATION.md).

@@ -37,7 +37,7 @@ type observationIntervals struct {
 
 func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.GetAvailabilityRequest, from, end time.Time) (observationIntervals, error) {
 	const maxSamples = 10000
-	query := `SELECT hr.health_check_id,hr.timestamp,hr.success,hr.metadata,hc.metadata,hc.interval_seconds
+	query := `SELECT hr.health_check_id,hr.timestamp,hr.success,hr.metadata,hc.metadata,hc.interval_seconds,COALESCE(hr.error_type,'')
 		FROM health_results hr
 		JOIN health_checks hc ON hc.id=hr.health_check_id
 		JOIN service_instances i ON i.id=hr.instance_id
@@ -63,10 +63,10 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 	next := map[string]time.Time{}
 	var read int
 	for rows.Next() {
-		var check, raw, resultMeta, checkMeta string
+		var check, raw, resultMeta, checkMeta, errorType string
 		var intervalSeconds int
 		var succeeded bool
-		if err := rows.Scan(&check, &raw, &succeeded, &resultMeta, &checkMeta, &intervalSeconds); err != nil {
+		if err := rows.Scan(&check, &raw, &succeeded, &resultMeta, &checkMeta, &intervalSeconds, &errorType); err != nil {
 			return spans, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, raw)
@@ -83,6 +83,9 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 			limit = following
 		}
 		next[check] = at
+		if errorType == "policy_denied" {
+			continue
+		}
 		var result, config map[string]string
 		_ = json.Unmarshal([]byte(resultMeta), &result)
 		_ = json.Unmarshal([]byte(checkMeta), &config)

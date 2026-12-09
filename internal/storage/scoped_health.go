@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 )
 
@@ -30,7 +31,7 @@ func (r *HealthRepository) SaveHealthPolicy(ctx context.Context, serviceID strin
 	if policy.Metadata == nil {
 		policy.Metadata = map[string]string{}
 	}
-	policy.Metadata["policyVersion"] = "1"
+	policy.Metadata = health.ConfigureNewCheck(parseHealthCheckType(policy.Type), policy.Metadata)
 	policy.Metadata["policyScope"] = "Service"
 	if policy.EnvironmentID != "" {
 		policy.Metadata["policyScope"] = "Environment"

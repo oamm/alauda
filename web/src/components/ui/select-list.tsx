@@ -16,6 +16,7 @@ export function SelectList({
   const valueId = `${id}-value`;
   const field = useFieldControl({ "aria-describedby": valueId });
   const [open, setOpen] = useState(false);
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const [active, setActive] = useState(0);
   const selected = Math.max(
     0,
@@ -45,6 +46,7 @@ export function SelectList({
       }}
     >
       <Popover.Trigger
+        ref={(node) => setPortalContainer(node?.closest<HTMLElement>('[role="dialog"]') ?? null)}
         {...field}
         type="button"
         disabled={options.length === 0}
@@ -95,12 +97,13 @@ export function SelectList({
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Portal container={portalContainer}>
         <Popover.Content
           role="listbox"
           aria-labelledby={field["aria-labelledby"]}
           align="start"
           sideOffset={4}
+          collisionPadding={8}
           className="alauda-options alauda-select-list"
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}

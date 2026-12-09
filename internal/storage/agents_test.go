@@ -77,7 +77,7 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if _, err := d.Exec(ctx, "UPDATE service_instances SET address=?,port=? WHERE id=?", "10.19.0.19", 443, check.InstanceId); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"verificationObjective":"SecureConnectivity"}`, check.Id); err != nil {
+	if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"operation":"check-certificate"}`, check.Id); err != nil {
 		t.Fatal(err)
 	}
 	repo := NewHealthRepository(d)
@@ -85,7 +85,7 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	c := AgentCheck{Definition: health.LocalDefinition{ID: check.Id, Environment: tgt.EnvironmentID, Service: tgt.ServiceID, Host: "10.19.0.19", Port: 443, Protocol: "tls", Objective: health.SecureObjective}, Timeout: 5, Interval: 60, Central: "1"}
+	c := AgentCheck{Definition: health.LocalDefinition{ID: check.Id, Environment: tgt.EnvironmentID, Service: tgt.ServiceID, Host: "10.19.0.19", Port: 443, Protocol: "tls", Objective: health.LocalTLSVerification}, Timeout: 5, Interval: 60, Central: "1"}
 	b := agentwire.Beat{LocalRevisions: health.LocalRevisions{Configuration: c.Definition.Revision(), Policy: strings.Repeat("a", 64)}, Executor: uuid.NewString(), Check: check.Id, Version: agentwire.Version, Readiness: "Ready", Timeout: 5}
 	newAgent := func() (AgentView, string) {
 		id := uuid.NewString()
@@ -171,6 +171,11 @@ func agentLeaseContract(t *testing.T, d *Database) {
 		t.Fatal("stale assignment accepted")
 	}
 	jobs := make(chan *agentwire.Job, 2)
+	c.grantExpiresAt = time.Now().Add(-time.Second)
+	if job, err := d.LeaseAgent(ctx, a, key, c); !errors.Is(err, ErrAgentPolicy) || job != nil {
+		t.Fatal("issued expired authorization", err)
+	}
+	c.grantExpiresAt = time.Now().Add(4 * time.Second)
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
@@ -189,6 +194,10 @@ func agentLeaseContract(t *testing.T, d *Database) {
 		t.Fatalf("lease winners: %d", len(jobs))
 	}
 	job := <-jobs
+	if !job.Request.Deadline.Equal(c.grantExpiresAt) {
+		t.Fatal("agent lease outlasted the central grant")
+	}
+	c.grantExpiresAt = time.Time{}
 	report := agentwire.Report{ID: job.Request.ID, Outcome: "Passed", Reachability: "Reachable", Level: "TLS", Code: "Verified", Capabilities: []string{"TCP", "TLS"}, TLS: "Passed", Operational: "Unknown", Protocol: "Unknown"}
 	if e = d.CompleteAgent(ctx, other, otherKey, c, report); e == nil {
 		t.Fatal("cross-agent result accepted")

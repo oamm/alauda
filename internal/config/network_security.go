@@ -46,6 +46,9 @@ func validateNetworkSecurityYAML(raw []byte) error {
 		if h.Kind != yaml.MappingNode {
 			return errors.New("health configuration requires a mapping")
 		}
+		if ports := lookup(h, "allowedPorts"); ports != nil && ports.Tag == "!!null" {
+			return errors.New("health.allowedPorts cannot be null")
+		}
 		if n := lookup(h, "allowedNetworks"); n != nil && n.Tag == "!!null" {
 			return errors.New("health.allowedNetworks cannot be null; use an explicit empty list for a restrictive boundary")
 		}
@@ -117,21 +120,14 @@ func (c *Config) loadNetworkSecurityEnvironment() error {
 // independent operator boundary requires an explicit enabled:false declaration.
 func (c *Config) NetworkDeployment() (*health.NetworkDeployment, error) {
 	mode := c.NetworkSecurity.ManagementMode
+	if mode != "" && mode != health.PolicyOnly {
+		return nil, errors.New("remove the retired networkSecurity.managementMode setting and retain the previous operator boundary for migration")
+	}
 	legacy := c.Health.AllowedNetworks != nil || c.Health.AllowedNetworksAsBoundary
-	if mode == "" {
-		if legacy {
-			mode = health.DeploymentManaged
-		} else {
-			mode = health.RuntimeManaged
-		}
-	}
-	if mode != health.DeploymentManaged && mode != health.RuntimeManaged {
-		return nil, errors.New("networkSecurity.managementMode must be deployment-managed or runtime-managed")
-	}
-	out := &health.NetworkDeployment{ManagementMode: mode, CeilingNetworks: []string{}, AutomaticMode: c.NetworkSecurity.ManagementMode == ""}
+	out := &health.NetworkDeployment{ManagementMode: health.PolicyOnly, PortsDeclared: c.Health.AllowedPorts != nil, CeilingNetworks: []string{}}
 	ceiling := c.NetworkSecurity.DeploymentCeiling
 	if ceiling == nil {
-		if legacy && mode == health.RuntimeManaged {
+		if legacy {
 			out.CeilingEnabled = true
 			out.CeilingNetworks = append(out.CeilingNetworks, c.Health.AllowedNetworks...)
 		}
@@ -153,18 +149,6 @@ func (c *Config) NetworkDeployment() (*health.NetworkDeployment, error) {
 		}
 	}
 	return out, nil
-}
-
-// Databases predating runtime management retain deployment mode even when their
-// old empty network list was omitted. Only a genuinely new database defaults to
-// runtime mode; a stored legacy installation requires an explicit transition.
-func (c *Config) ResolveNetworkManagement(s health.PolicySnapshot) {
-	if c.NetworkSecurity.ManagementMode != "" {
-		return
-	}
-	if s.Authorization != nil && s.Authorization.ManagementMode == health.DeploymentManaged || s.Authorization == nil && s.DeploymentFingerprint != "" {
-		c.NetworkSecurity.ManagementMode = health.DeploymentManaged
-	}
 }
 
 func (c *Config) CorePolicy(provider health.NetworkPolicyProvider) health.TargetPolicy {

@@ -48,7 +48,7 @@ func administrationScope(method, path string) Scope {
 		return "security.policies.evaluate"
 	case path == networkPath+"/preview":
 		return "security.policies.evaluate"
-	case (path == networkPath+"/configuration" || path == networkPath+"/allowed-networks") && method != http.MethodGet:
+	case path == networkPath+"/configuration" && method != http.MethodGet:
 		return ScopeAdmin
 	case strings.HasPrefix(path, networkPath+"/") && method == http.MethodPut:
 		return "security.policies.update"

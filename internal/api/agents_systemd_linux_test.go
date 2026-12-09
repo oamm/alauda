@@ -333,7 +333,7 @@ func agentMultiEnvironmentProcess(t *testing.T, runtimeMode bool) {
 	install()
 	execute(f.check)
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"runner","instance":{"name":"home-probe","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":%d}]}`, agentFixtureIP, port)))
-	check, err := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Home", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.ObjectiveKey: health.NetworkObjective}})
+	check, err := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Home", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.OperationKey: health.OperationConnect}})
 	if err != nil {
 		t.Fatal(err)
 	}

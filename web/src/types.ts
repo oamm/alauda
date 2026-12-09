@@ -7,6 +7,7 @@ export type ActiveView =
   | "incidents"
   | "alerts"
   | "security"
+  | "network"
   | "categories"
   | "settings"
   | "agents"

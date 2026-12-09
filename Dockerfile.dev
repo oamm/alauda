@@ -1,3 +1,17 @@
+# Build fresh frontend assets before starting the Go watcher.
+FROM node:22-alpine AS frontend
+WORKDIR /app/web
+COPY web/package*.json ./
+RUN npm ci
+COPY web ./
+COPY internal/buildinfo/VERSION internal/buildinfo/identity-cases.json /app/internal/buildinfo/
+ARG BUILD_COMMIT
+ARG BUILD_BRANCH
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
+ENV BUILD_TYPE=local
+RUN npm run build
+
 # Development Dockerfile (with hot reload capability)
 FROM golang:1.26.11-alpine
 
@@ -13,11 +27,18 @@ RUN go install github.com/air-verse/air@v1.61.7
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy source
+# Copy source and the same UI generated for this development image.
 COPY . .
+COPY --from=frontend /app/web/dist ./internal/webstatic/dist
+
+ARG BUILD_COMMIT
+ARG BUILD_BRANCH
+ARG BUILD_DATE
+ARG BUILD_MODIFIED
+ENV BUILD_COMMIT=${BUILD_COMMIT} BUILD_BRANCH=${BUILD_BRANCH} BUILD_DATE=${BUILD_DATE} BUILD_MODIFIED=${BUILD_MODIFIED}
 
 # Expose ports
 EXPOSE 9700 9090
 
 # Use air for hot reload during development
-ENTRYPOINT ["air", "-c", ".air.toml"]
+ENTRYPOINT ["air", "--build.cmd", "go build -ldflags \"-X github.com/company/service-registry/internal/buildinfo.Type=local -X github.com/company/service-registry/internal/buildinfo.Commit=$BUILD_COMMIT -X github.com/company/service-registry/internal/buildinfo.Branch=$BUILD_BRANCH -X github.com/company/service-registry/internal/buildinfo.Date=$BUILD_DATE -X github.com/company/service-registry/internal/buildinfo.Modified=$BUILD_MODIFIED\" -o ./tmp/main ./cmd/registry"]

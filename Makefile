@@ -9,7 +9,7 @@ help:
 	@echo ""
 	@echo "Development:"
 	@echo "  make setup              Install dependencies"
-	@echo "  make dev                Start development server (Go + React hot reload)"
+	@echo "  make dev                Build and start the local development server"
 	@echo "  make proto              Generate code from .proto files"
 	@echo ""
 	@echo "Building:"
@@ -40,12 +40,11 @@ setup:
 # Development
 
 dev:
-	@echo "Starting Alauda development with PostgreSQL..."
-	@if command -v pwsh >/dev/null 2>&1; then pwsh -NoProfile -File scripts/run-app.ps1; else powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-app.ps1; fi
+	@sh scripts/dev.sh
 
 dev-server:
-	@echo "Starting registry server with hot reload..."
-	@go run cmd/registry/main.go --config ./config.local.yaml
+	@echo "Starting the backend from config.local.yaml (use make dev-ui for the frontend)..."
+	@go run ./cmd/registry --config ./config.local.yaml
 
 dev-ui:
 	@echo "Starting React UI with hot reload..."

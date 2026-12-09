@@ -1,3 +1,4 @@
+import { administrationRoute } from "./components/AdministrationLayout";
 import { filterEvents, filterIncidents } from "./lib/activity-filters";
 import {
   isDiscoverySort,
@@ -189,7 +190,7 @@ function AuthenticatedApp({
   const initialPath = parseApplicationPath(window.location.pathname);
   const [activeView, setActiveView] = useState<ActiveView>(
     !canAdmin &&
-      (initialPath.view === "alerts" || initialPath.view === "security" || initialPath.view === "settings" || initialPath.view === "agents")
+      (initialPath.view === "alerts" || initialPath.view === "security" || initialPath.view === "network" || initialPath.view === "settings" || initialPath.view === "agents")
       ? "dashboard"
       : initialPath.view,
   );
@@ -851,7 +852,7 @@ function AuthenticatedApp({
     const handlePopState = () => {
       const path = parseApplicationPath(window.location.pathname);
       setActiveView(
-        !canAdmin && (path.view === "alerts" || path.view === "security" || path.view === "settings" || path.view === "agents")
+        !canAdmin && (path.view === "alerts" || path.view === "security" || path.view === "network" || path.view === "settings" || path.view === "agents")
           ? "dashboard"
           : path.view,
       );
@@ -875,8 +876,8 @@ function AuthenticatedApp({
   }, []);
 
   useEffect(() => {
-    if ((activeView === "security" || activeView === "settings") &&
-      (window.location.pathname === `/${activeView}` || window.location.pathname.startsWith(`/${activeView}/`))) return;
+    if ((activeView === "security" || activeView === "network" || activeView === "settings") &&
+      parseApplicationPath(window.location.pathname).view === activeView) return;
     const nextPath =
       activeView === "health" && healthRoute !== "overview"
         ? `/health/${healthRoute}`
@@ -930,7 +931,7 @@ function AuthenticatedApp({
     );
   }
   function navigateTo(view: ActiveView) {
-    if (!canAdmin && (view === "alerts" || view === "security" || view === "settings" || view === "agents")) return;
+    if (!canAdmin && (view === "alerts" || view === "security" || view === "network" || view === "settings" || view === "agents")) return;
     if (view==="categories" && !categoryPermissions.read) return;
     setHealthRoute("overview");
     setActiveView(view);
@@ -1885,7 +1886,7 @@ function AuthenticatedApp({
   const hideWorkspace =
     (loading || catalogUnavailable) &&
     activeView !== "services" &&
-    activeView !== "security" &&
+    activeView !== "security" && activeView !== "network" &&
     activeView !== "settings" && activeView !== "agents" &&
     activeView !== "categories" && activeView !== "service-status" &&
     !healthResultsRoute;
@@ -2232,8 +2233,8 @@ function AuthenticatedApp({
           <OperationalWorkspace {...operationalProps} view="incidents" />
         ) : activeView === "alerts" ? (
           <OperationalWorkspace {...operationalProps} view="alerts" />
-        ) : activeView === "security" ? (
-          <SecurityAdministration catalog={{environments,services}} />
+        ) : activeView === "security" || activeView === "network" ? (
+          <SecurityAdministration area={activeView} catalog={{environments,services}} />
         ) : activeView === "agents" ? (<Agents environments={environments} environmentScope={selectedEnvironmentId} refreshRevision={agentRefreshRevision} />) : activeView === "service-status" ? (
           <InternalServiceStatus environment={selectedEnvironmentId} categories={categoryCatalogue?.categories ?? []}
             onHistory={(service, check, environment) => navigateHealthResults(service, check, undefined, environment)} />
@@ -2361,7 +2362,8 @@ function parseApplicationPath(pathname: string): {
         return part;
       }
     });
-  const view = parts[0] as ActiveView | undefined;
+  const requested = parts[0] as ActiveView | undefined;
+  const view = requested === "security" ? administrationRoute("security", pathname + window.location.search).area : requested;
   if (view === "services") {
     const serviceTab =
       parts[2] === "availability"
@@ -2382,6 +2384,7 @@ function parseApplicationPath(pathname: string): {
         "incidents",
         "alerts",
         "security",
+        "network",
         "settings",
         "agents",
         "categories",

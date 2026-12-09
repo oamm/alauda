@@ -6,18 +6,9 @@ import (
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 )
 
-const (
-	ObjectiveKey         = "verificationObjective"
-	NetworkObjective     = "NetworkReachability"
-	SecureObjective      = "SecureConnectivity"
-	ProtocolObjective    = "ProtocolAvailability"
-	OperationalObjective = "OperationalHealth"
-	DNSObjective         = "DNSResolution"
-	LegacyObjective      = "Legacy"
-)
-
 type Evidence struct {
-	Objective              string   `json:"verificationObjective"`
+	Operation              string   `json:"operation,omitempty"`
+	Objective              string   `json:"verificationObjective,omitempty"` // Historical evidence only.
 	Level                  string   `json:"verificationLevel"`
 	Capabilities           []string `json:"verifiedCapabilities"`
 	Reachability           string   `json:"reachability"`
@@ -28,57 +19,6 @@ type Evidence struct {
 	AuthenticationRequired bool     `json:"authenticationRequired"`
 	TLSValidation          string   `json:"tlsValidation"`
 	TLSMode                string   `json:"tlsMode,omitempty"`
-}
-
-// Definition advertises capabilities of the actual probe, not the endpoint kind.
-func objectives(p provider) []string {
-	switch p.ID {
-	case "dns":
-		return []string{DNSObjective}
-	case "tls":
-		return []string{NetworkObjective, SecureObjective}
-	}
-	out := []string{NetworkObjective}
-	if p.ID == "http" || p.ID == "https" || configurableTLS(p.ID) {
-		out = append(out, SecureObjective)
-	}
-	if p.VerificationLevel != "Network" {
-		out = append(out, ProtocolObjective)
-	}
-	if p.VerificationLevel == "Functional" || p.ID == "redis" || p.ID == "postgres" {
-		out = append(out, OperationalObjective)
-	}
-	return out
-}
-
-func defaultObjective(p provider) string {
-	switch p.ID {
-	case "tls":
-		return SecureObjective
-	case "dns":
-		return DNSObjective
-	}
-	if p.VerificationLevel == "Network" {
-		return NetworkObjective
-	}
-	return ProtocolObjective
-}
-
-func tlsEnabled(p provider, config map[string]string) bool {
-	return effectiveTLSMode(p, config) != TLSDisabled
-}
-
-func validateObjective(p provider, data map[string]string) error {
-	objective := data[ObjectiveKey]
-	if objective == "" {
-		return nil
-	}
-	for _, allowed := range objectives(p) {
-		if objective == allowed && (objective != SecureObjective || tlsEnabled(p, data)) {
-			return nil
-		}
-	}
-	return &ConfigurationError{ObjectiveKey, "Select an objective supported by the provider and transport."}
 }
 
 func (d *diagnosticRun) tlsResult(start time.Time, err error) {
@@ -112,11 +52,7 @@ func (d *diagnosticRun) operational(status string) {
 }
 
 func (d *diagnosticRun) evidence(result *v1.HealthResult) Evidence {
-	objective := d.objective
-	if objective == "" {
-		objective = LegacyObjective
-	}
-	e := Evidence{Objective: objective, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: "Unknown", Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status, TLSMode: d.tlsMode}
+	e := Evidence{Operation: d.operation, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: d.ExecutionStatus, Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status, TLSMode: d.tlsMode}
 	add := func(level string) { e.Capabilities = append(e.Capabilities, level); e.Level = level }
 	if d.Stages[stageDNS].Status == "Passed" {
 		add("DNS")
@@ -147,58 +83,32 @@ func (d *diagnosticRun) evidence(result *v1.HealthResult) Evidence {
 		}
 	} else if d.protocolDetected && (d.ReasonCode == "AuthenticationRequired" || d.ReasonCode == "AuthorizationDenied") {
 		d.stage(stageOperational, "NotExecuted", d.ReasonCode, time.Time{})
-	} else if d.protocolDetected && d.objective == OperationalObjective && d.ReasonCode == "ProtocolTimeout" {
+	} else if d.protocolDetected && d.ReasonCode == "ProtocolTimeout" {
 		d.stage(stageOperational, "Timeout", d.ReasonCode, d.protocolStarted)
 	}
 	e.AuthenticationRequired = d.protocolDetected && d.ReasonCode == "AuthenticationRequired"
 	if d.providerID == "dns" {
 		e.Reachability, e.Protocol, e.Operational = "NotApplicable", "NotApplicable", "NotApplicable"
-	} else if d.networkOnly && e.Reachability == "Reachable" {
+	} else if d.operation == OperationConnect && e.Reachability == "Reachable" {
 		e.Protocol, e.Operational = "NotApplicable", "NotApplicable"
 	}
 	if d.ReasonCode == "PolicyDenied" {
 		e.Reachability, e.Protocol, e.Operational, e.Outcome = "Blocked", "Unknown", "Unknown", "Blocked"
 		return e
 	}
-	if d.ReasonCode == "AgentUnavailable" || d.ReasonCode == "ExecutionCapacity" {
-		e.Outcome = "Blocked"
-		return e
-	}
 	switch d.ReasonCode {
 	case "ExecutionCancelled", "InvalidConfiguration", "UnsupportedHealthProtocol":
 		e.Outcome = "NotExecuted"
-		if d.protocolDetected {
-			e.Outcome = "Unknown"
-		}
-		return e
+	case "SecretResolutionFailed", "SecretNotFound", "ProviderCredentialsUnavailable", "SecretBindingRevisionMismatch",
+		"SecretBindingDenied", "SecretAccessDenied", "AuthenticationProfileUnavailable", "AuthorizationDenied",
+		"SecretProviderUnavailable", "SecretProviderTimeout", "SecretProviderDisabled", "SecretReferenceDisabled":
+		e.Outcome = "Blocked"
 	}
 	networkFailed := d.Stages[stageDNS].Status == "Failed" || d.Stages[stageDNS].Status == "Timeout" || d.Stages[stageTCP].Status == "Failed" || d.Stages[stageTCP].Status == "Timeout"
 	if networkFailed && d.providerID != "dns" && e.Reachability != "Reachable" {
 		e.Reachability = "Unreachable"
 	}
-	if objective == LegacyObjective {
-		switch d.ExecutionStatus {
-		case "Passed", "Failed", "Blocked":
-			e.Outcome = d.ExecutionStatus
-		}
-		if e.AuthenticationRequired {
-			e.Outcome = "Unknown"
-		}
-		return e
-	}
-	switch {
-	case objective == NetworkObjective && e.Reachability == "Reachable",
-		objective == SecureObjective && e.TLSValidation == "Passed",
-		objective == ProtocolObjective && e.Protocol == "Detected",
-		objective == OperationalObjective && (e.Operational == "Healthy" || e.Operational == "Degraded"),
-		objective == DNSObjective && result.Success:
-		e.Outcome = "Passed"
-	case networkFailed || objective == DNSObjective && !result.Success,
-		e.TLSValidation == "Failed" || e.TLSValidation == "Timeout",
-		objective == ProtocolObjective && e.Protocol == "NotDetected",
-		objective == OperationalObjective && (e.Operational == "Unhealthy" || d.ReasonCode == "ProtocolTimeout" || e.Protocol == "NotDetected"):
-		e.Outcome = "Failed"
-	}
+
 	return e
 }
 
@@ -208,11 +118,8 @@ func (d *diagnosticRun) finishEvidence(result *v1.HealthResult) {
 	if e.Protocol == "Detected" {
 		d.Stages[stageProtocol].Status = "Passed"
 	}
-	if d.objective == "" {
-		return
-	}
 	d.VerificationLevel = e.Level
-	if d.networkOnly || d.objective == SecureObjective || d.objective == NetworkObjective {
+	if d.operation == OperationConnect || d.operation == OperationTLSHandshake {
 		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
 		d.stage(stageOperational, "NotApplicable", "", time.Time{})
 	}
@@ -241,19 +148,4 @@ func ResultEvidence(result *v1.HealthResult) *Evidence {
 		return d.Evidence
 	}
 	return nil
-}
-
-func ConfigureNewCheck(typ v1.HealthCheckType, data map[string]string) map[string]string {
-	p, ok := providerFor(typ)
-	if !ok {
-		return data
-	}
-	if data == nil {
-		data = map[string]string{}
-	}
-	if data[ObjectiveKey] == "" {
-		data[ObjectiveKey] = defaultObjective(p)
-	}
-	data["policyVersion"] = "1"
-	return data
 }

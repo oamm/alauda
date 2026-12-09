@@ -22,8 +22,8 @@ func TestPolicyVersionAndAuditAtomic(t *testing.T) {
 	defer db.Close()
 	actor := AdminActor{Name: "admin", CorrelationID: "network-test"}
 	executor := health.NewPolicyExecutor(health.TargetPolicy{Networks: []string{"10.1.0.1/16", "10.1.0.0/16"}, Provider: db})
-	if len(executor.BuiltinNetworkRules()) != 2 {
-		t.Fatal("duplicate deployment networks")
+	if len(executor.BuiltinNetworkRules()) != 1 {
+		t.Fatal("deployment grants are still presented as rules")
 	}
 	for i := 0; i < 2; i++ {
 		if err := db.RecordNetworkDeployment(ctx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules()); err != nil {
@@ -101,9 +101,6 @@ func TestNetworkPolicyUpgradeAndBlockedHistory(t *testing.T) {
 			if err != nil || snapshot.DefaultAction != "Deny" || snapshot.Version != "2" || len(snapshot.Rules) != 1 || snapshot.Rules[0].ID != rule.ID {
 				t.Fatalf("upgrade changed policy: %+v %v", snapshot, err)
 			}
-			if err := db.SetNetworkDefault(ctx, actor, "Allow", 2, true); err != nil {
-				t.Fatal(err)
-			}
 			if driver == "sqlite" {
 				if err := db.Close(); err != nil {
 					t.Fatal(err)
@@ -113,7 +110,7 @@ func TestNetworkPolicyUpgradeAndBlockedHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if snapshot, err = db.NetworkPolicy(ctx); err != nil || snapshot.DefaultAction != "Allow" || snapshot.Version != "3" {
+			if snapshot, err = db.NetworkPolicy(ctx); err != nil || snapshot.DefaultAction != "Deny" || snapshot.Version != "2" {
 				t.Fatalf("persisted default missing: %+v %v", snapshot, err)
 			}
 			check := createTestHealthCheck(t, ctx, db)

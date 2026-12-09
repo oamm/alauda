@@ -9,7 +9,8 @@ import {
   ArrowRight,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import { NetworkRuleDialog, PolicyAccess, PolicyEvaluatorDialog, type Connection } from "./NetworkSecurity";
 import { APIError } from "../api";
 import {
   Choice,
@@ -260,6 +261,10 @@ export function ProviderPolicyFeedback({
   runtime: boolean;
   diagnostics?: string[];
 }) {
+  const catalog = useContext(PolicyAccess);
+  const [evaluation, setEvaluation] = useState<Connection>();
+  const [draft, setDraft] = useState<Connection>();
+  const [saved, setSaved] = useState(false);
   const affected = blocked.map(
     (id) => environments.find((env) => env.id === id)?.name ?? id,
   );
@@ -276,6 +281,7 @@ export function ProviderPolicyFeedback({
       ? affected.join(", ")
       : affected.slice(0, 2).join(", ") + ` (+${affected.length - 2})`;
   return (
+    <>
     <DialogFeedback
       title="Connection blocked by network policy"
       details={
@@ -305,9 +311,14 @@ export function ProviderPolicyFeedback({
         {origin.hostname} · Port {origin.port || "443"} · Alauda Core
       </p>
       <p className="secret-policy-target">Affected environments: {summary}</p>
+      {catalog ? blocked.map((environmentId, index) => <Button key={environmentId} size="sm" variant="link" onClick={() => setEvaluation({
+        host: origin.hostname.replace(/^\[|\]$/g, ""), port: Number(origin.port || 443), protocol: "secret-provider-https",
+        environmentId, serviceId: "*", executionSource: "Core",
+      })}>Evaluate authorization for {affected[index]}</Button>) : <p>A policy administrator must review this destination's authorization.</p>}
+      {saved && <p role="status">Authorization saved. Run the provider connection test again to verify connectivity and credentials. The rule remains saved if you cancel provider editing; manage it in Network policies.</p>}
       <Button asChild size="sm" variant="link">
         <a
-          href="/security/network-policies"
+          href="/network/network-policies"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -316,6 +327,13 @@ export function ProviderPolicyFeedback({
         </a>
       </Button>
     </DialogFeedback>
+    {evaluation && catalog && <PolicyEvaluatorDialog catalog={catalog} initial={evaluation} onClose={() => setEvaluation(undefined)} actions={{create: (input) => { setEvaluation(undefined); setDraft(input); }}} />}
+    {draft && catalog && <NetworkRuleDialog catalog={catalog} mode="create" initial={{
+      name: `Provider ${draft.host}`, action: "Allow", destinationType: draft.host.includes(":") || /^\d+(\.\d+){3}$/.test(draft.host) ? "IP" : "Hostname",
+      destination: draft.host, ports: String(draft.port), protocol: draft.protocol, environmentId: draft.environmentId,
+      serviceId: "*", executionSource: "Core", enabled: true,
+    }} onClose={() => setDraft(undefined)} onSaved={() => { setDraft(undefined); setSaved(true); }} />}
+    </>
   );
 }
 

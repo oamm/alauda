@@ -208,16 +208,16 @@ export function CredentialFields({
   binding,
   mode,
   change,
-  operational,
   disabled,
-  context,
+  directAvailable,
+  externalAvailable,
 }: {
   binding: ReturnType<typeof useCheckCredentials>;
   mode: string;
   change: (s: string) => void;
-  operational: boolean;
   disabled: boolean;
-  context?: { service?: string; environment?: string };
+  directAvailable?: boolean;
+  externalAvailable?: boolean;
 }) {
   const [legacy, setLegacy] = useState(false);
   const legacyMode = legacy || (!!binding.current && !binding.current.groupId);
@@ -238,7 +238,7 @@ export function CredentialFields({
   return (
     <section className="health-form-section" aria-label="Authentication">
       <h3>Authentication</h3>
-      <FormField label="Authentication mode">
+      <FormField label="Credential source">
         <Select
           value={
             mode === "ExternalSecretProvider" && legacyMode ? "Legacy" : mode
@@ -255,15 +255,18 @@ export function CredentialFields({
           }}
         >
           <option value="None">None</option>
-          <option value="ExternalSecretProvider" disabled={!operational}>
-            Secret group
+          {(directAvailable || mode === "Direct") && (
+            <option value="Direct" disabled={!directAvailable}>Direct credentials</option>
+          )}
+          <option value="ExternalSecretProvider" disabled={!externalAvailable}>
+            Secret Provider
           </option>
-          <option value="Legacy" disabled={!operational}>
-            Legacy credential approval
-          </option>
+          {legacyMode && binding.current && (
+            <option value="Legacy" disabled={!externalAvailable}>Existing approved references</option>
+          )}
         </Select>
       </FormField>
-      {mode === "ExternalSecretProvider" && operational ? (
+      {mode === "ExternalSecretProvider" ? (
         <>
           {!legacyMode && (
             <FormField label="Secret group (required)">
@@ -342,35 +345,14 @@ export function CredentialFields({
               </Select>
             </FormField>
           )}
-          <p className="health-form-description">
-            {binding.error ||
-              (binding.loading
-                ? "Checking approved references…"
-                : !available.length
-                  ? binding.emptyMessage
+          {(binding.loading || binding.error || !available.length || binding.stale) && (
+            <p className="health-form-description" role="status">
+              {binding.error ||
+                (binding.loading
+                  ? "Checking approved references…"
                   : binding.stale
                     ? "The previous approval changed. Review the references and save again."
-                    : (binding.current
-                        ? binding.current.provider + " · Alauda Core. "
-                        : "") +
-                      "Credentials are resolved only during execution; saving authorizes only this exact operation.")}
-          </p>
-          {binding.groupId && !binding.selection.credentialId && (
-            <p className="health-form-description" role="status">
-              Select references for this group. Changing groups clears the
-              previous credential mappings.
-            </p>
-          )}
-          {binding.groupContext && (
-            <p className="health-form-description" role="status">
-              {binding.groupContext.groupName} {"\u00b7"}{" "}
-              {binding.groupContext.provider}
-              <br />
-              {context?.environment ??
-                binding.groupContext.destination.environmentId}{" "}
-              {"\u2192"} {binding.groupContext.providerEnvironment}
-              {" \u00b7 "}
-              {available.length} enabled references
+                    : binding.emptyMessage)}
             </p>
           )}
           {binding.current && !binding.valid && (
@@ -379,13 +361,7 @@ export function CredentialFields({
             </p>
           )}
         </>
-      ) : (
-        !operational && (
-          <p className="health-form-description">
-            This objective runs without retrieving secrets.
-          </p>
-        )
-      )}
+      ) : null}
     </section>
   );
 }

@@ -80,7 +80,7 @@ if ([System.Net.IPAddress]::TryParse($bindHost, [ref]$bindIP)) {
     finally { $portCheck.Stop() }
 }
 
-$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repoRoot
 
 $DatabaseProvider = $DatabaseProvider.ToLowerInvariant()
@@ -88,7 +88,7 @@ if ($DatabaseProvider -eq "postgresql") { $DatabaseProvider = "postgres" }
 if ($DatabaseProvider -notin @("postgres", "sqlite")) { throw "Unsupported database provider '$DatabaseProvider'. Supported values: postgres, sqlite." }
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    throw "Go is not available on PATH. Install Go 1.21+ or add it to PATH, then run this script again."
+    throw "Go is not available on PATH. Install the Go version specified in go.mod or add it to PATH, then run this script again."
 }
 
 function Get-DevPostgresPassword {
@@ -128,7 +128,7 @@ if ($TlsMode -eq "auto") {
     $transportEnvironment.REGISTRY_TLS_DIRECTORY = $tlsDirectory
     $managedCaPath = Join-Path $tlsDirectory "ca.crt"
 }
-Write-Host "Storage provider: $DatabaseProvider"
+Write-Host "Alauda development | Storage: $DatabaseProvider"
 
 if ($DatabaseProvider -eq "postgres" -and $env:ALAUDA_DATABASE_URL) {
     $databaseUrl = $env:ALAUDA_DATABASE_URL
@@ -217,27 +217,32 @@ if ($buildBranch) { $buildFlags += "-X $buildPackage.Branch=$buildBranch" }
 if ($buildCommit) { $buildFlags += "-X $buildPackage.Commit=$buildCommit" }
 if ($buildModified) { $buildFlags += "-X $buildPackage.Modified=$buildModified" }
 
+$webRoot = Join-Path $repoRoot "web"
+$webDist = Join-Path $webRoot "dist"
+$embeddedDist = Join-Path $repoRoot "internal/webstatic/dist"
+
 if (-not $SkipUiBuild) {
     $npmCommand = if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") { "npm.cmd" } else { "npm" }
     if (-not (Get-Command $npmCommand -ErrorAction SilentlyContinue)) {
         throw "npm is not available on PATH. Install Node.js/npm or run with -SkipUiBuild."
     }
 
-    $webRoot = Join-Path $repoRoot "web"
-    $webDist = Join-Path $webRoot "dist"
-    $embeddedDist = Join-Path $repoRoot "internal\webstatic\dist"
-
-    Write-Host "Building UI..."
-    if (-not (Test-Path (Join-Path $webRoot "node_modules"))) {
+    $lockHash = (Get-FileHash -LiteralPath (Join-Path $webRoot "package-lock.json")).Hash
+    $dependencyStamp = Join-Path $webRoot "node_modules/.alauda-package-lock"
+    if (!(Test-Path -LiteralPath $dependencyStamp) -or (Get-Content -LiteralPath $dependencyStamp -Raw).Trim() -ne $lockHash) {
+        Write-Host "Installing UI dependencies from package-lock.json..."
         Push-Location $webRoot
         try {
-            & $npmCommand install
+            & $npmCommand ci
+            if ($LASTEXITCODE -ne 0) { throw "UI dependency installation failed (exit code $LASTEXITCODE)." }
+            Set-Content -LiteralPath $dependencyStamp -Value $lockHash
         }
         finally {
             Pop-Location
         }
     }
 
+    Write-Host "Building UI..."
     $buildInputs = @{
         BUILD_VERSION = $null
         BUILD_TYPE = "local"
@@ -262,18 +267,20 @@ if (-not $SkipUiBuild) {
         }
         Pop-Location
     }
+} else {
+    Write-Host "Reusing web/dist because -SkipUiBuild was supplied."
+}
+if (!(Test-Path -LiteralPath (Join-Path $webDist "index.html") -PathType Leaf) -or
+    !(Get-ChildItem -LiteralPath (Join-Path $webDist "assets") -Filter "*.js" -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+    throw "No built UI found in web/dist. Run the launcher without -SkipUiBuild."
+}
 
-    $resolvedEmbeddedDist = [System.IO.Path]::GetFullPath($embeddedDist)
-    $resolvedRepoRoot = [System.IO.Path]::GetFullPath($repoRoot)
-    if (-not $resolvedEmbeddedDist.StartsWith($resolvedRepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to update UI assets outside the repository: $resolvedEmbeddedDist"
-    }
-
-    New-Item -ItemType Directory -Force -Path $embeddedDist | Out-Null
-    Get-ChildItem -LiteralPath $embeddedDist -Force | Remove-Item -Recurse -Force
-    Copy-Item -Path (Join-Path $webDist "*") -Destination $embeddedDist -Recurse -Force
-    Write-Host "UI assets updated: internal\webstatic\dist"
-    Write-Host ""
+# Embed this build without copying artifacts over the tracked frontend entry file.
+$overlay = @{}
+Get-ChildItem -LiteralPath $embeddedDist -Recurse -File | ForEach-Object { $overlay[$_.FullName] = "" }
+Get-ChildItem -LiteralPath $webDist -Recurse -File | ForEach-Object {
+    $relativePath = $_.FullName.Substring($webDist.Length + 1)
+    $overlay[(Join-Path $embeddedDist $relativePath)] = $_.FullName
 }
 
 $storageDirectory = Split-Path -Parent $StoragePath
@@ -303,22 +310,35 @@ $launchEnvironment = $transportEnvironment + @{
 }
 $previousLaunchEnvironment = @{}
 $registryBinary = Join-Path ([IO.Path]::GetTempPath()) ("alauda-dev-" + [guid]::NewGuid().ToString("N") + ".exe")
+$overlayPath = [IO.Path]::ChangeExtension($registryBinary, ".json")
 $registryProcess = $null
 try {
+    $overlayJson = @{ Replace = $overlay } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($overlayPath, $overlayJson, [Text.UTF8Encoding]::new($false))
     foreach ($name in $launchEnvironment.Keys) {
         $previousLaunchEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
         [Environment]::SetEnvironmentVariable($name, $launchEnvironment[$name])
     }
     Write-Host "Building and starting Alauda Core..."
-    & go build -buildvcs=false -ldflags ($buildFlags -join ' ') -o $registryBinary ./cmd/registry
+    & go build -overlay $overlayPath -buildvcs=false -ldflags ($buildFlags -join ' ') -o $registryBinary ./cmd/registry
     if ($LASTEXITCODE -ne 0) { throw "Core build failed (exit code $LASTEXITCODE)." }
+    & $registryBinary version
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the development build identity (exit code $LASTEXITCODE)." }
     $registryProcess = Start-Process -FilePath $registryBinary -NoNewWindow -PassThru
+    # Keep the process handle open so Windows can report the exit code after a fast failure.
+    $null = $registryProcess.Handle
 
     $deadline = [DateTime]::UtcNow.AddSeconds(40)
     $url = $null
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($registryProcess.HasExited) {
-            throw "Core stopped before the listener became ready (exit code $($registryProcess.ExitCode)). See the startup diagnostic above."
+            $registryProcess.WaitForExit()
+            $exitCode = $registryProcess.ExitCode
+            $exitDetail = if ($null -eq $exitCode) { "" } else { " (exit code $exitCode)" }
+            throw ("Core stopped before readiness$exitDetail. See the startup diagnostic above. " +
+                   "If Network names a legacy Allow, review and disable it through the previous release before retrying this database. " +
+                   "Use -StoragePath with a new SQLite file for a separate development instance. " +
+                   "See docs/NETWORK_AUTHORIZATION.md#existing-installations.")
         }
         $ErrorActionPreference = "Continue"
         try {
@@ -336,8 +356,7 @@ try {
     Write-Host "UI:      $url"
     Write-Host "Health:  $url/healthz"
     Write-Host "DB:      $DatabaseProvider"
-    Write-Host "Network: Security > Network policies (new databases start fail-closed; legacy boundaries remain deployment-managed)."
-    Write-Host "Network environment overrides are inherited unchanged; see docs/NETWORK_AUTHORIZATION.md."
+    Write-Host "Network: Administration > Network > Network policies. Fresh databases deny outbound monitoring until a rule allows it."
     if ($managedCaPath) {
         Write-Host "TLS CA:  $managedCaPath"
         Write-Host "Trust this public CA in your browser's trust store before signing in."
@@ -371,6 +390,9 @@ finally {
     }
     foreach ($name in $previousLaunchEnvironment.Keys) {
         [Environment]::SetEnvironmentVariable($name, $previousLaunchEnvironment[$name])
+    }
+    if (Test-Path -LiteralPath $overlayPath) {
+        Remove-Item -LiteralPath $overlayPath -Force
     }
     if (Test-Path -LiteralPath $registryBinary) {
         Remove-Item -LiteralPath $registryBinary -Force

@@ -8,6 +8,7 @@ import {
   Building2,
   Clock3,
   LayoutDashboard,
+  Network,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -77,6 +78,7 @@ const groups: Array<{
     items: [
       { icon: Shapes, label: "Categories", view: "categories" },
       { icon: Shield, label: "Security", view: "security", admin: true },
+      { icon: Network, label: "Network", view: "network", admin: true },
       { icon: Settings, label: "Settings", view: "settings", admin: true },
     ],
   },
@@ -249,7 +251,7 @@ export function AppShell({
       <div className="alauda-workspace">
         <UnifiedContextualHeader
           breadcrumb={
-            activeView === "security" || activeView === "settings"
+            activeView === "security" || activeView === "network" || activeView === "settings"
               ? [{ label: "Administration" }, { label: viewLabel }, { label: administrationRoute(activeView, adminLocation).title }]
               : activeView === "categories" ? [{ label: "Administration" },{ label: viewLabel }] : context
               ? [

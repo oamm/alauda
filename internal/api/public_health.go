@@ -11,7 +11,7 @@ import (
 )
 
 type publicHealthCheck struct {
-	VerificationObjective   string            `json:"verificationObjective,omitempty"`
+	ID                      string            `json:"id,omitempty"`
 	Name                    string            `json:"name"`
 	Endpoint                string            `json:"endpoint"`
 	Type                    string            `json:"type"`
@@ -96,18 +96,11 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 		}
 		typ := healthsvc.ParseProviderType(input.Type)
 		fields := map[string][]string{}
+		if input.ID != "" {
+			fields["id"] = []string{"The server assigns the check identifier."}
+		}
 		if !validPublicKey(input.Name) {
 			fields["name"] = []string{"Use a valid Check name."}
-		}
-		if input.VerificationObjective != "" {
-			if input.Metadata == nil {
-				input.Metadata = map[string]string{}
-			}
-			if existing := input.Metadata[healthsvc.ObjectiveKey]; existing != "" && existing != input.VerificationObjective {
-				publicError(w, 400, "validation_failed", "Use one verification objective.", nil)
-				return
-			}
-			input.Metadata[healthsvc.ObjectiveKey] = input.VerificationObjective
 		}
 		if err := healthsvc.ValidateConfiguration(typ, input.Metadata); err != nil {
 			fields["metadata"] = []string{err.Error()}
@@ -141,16 +134,10 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicLookupError(w, err, "endpoint_not_found", "Endpoint does not exist.")
 			return
 		}
-		if input.Type == "http" {
-			if kind != int32(v1.EndpointKind_ENDPOINT_KIND_HTTP) && kind != int32(v1.EndpointKind_ENDPOINT_KIND_HTTPS) {
-				publicError(w, 400, "validation_failed", "HTTP checks require an HTTP or HTTPS Endpoint.", map[string][]string{"endpoint": {"Choose an HTTP or HTTPS Endpoint."}})
-				return
-			}
-			if input.Metadata == nil {
-				input.Metadata = map[string]string{}
-			}
-			input.Metadata["scheme"] = strings.ToLower(strings.TrimPrefix(v1.EndpointKind(kind).String(), "ENDPOINT_KIND_"))
+		if input.Type == "http" && (kind == int32(v1.EndpointKind_ENDPOINT_KIND_HTTPS) || input.Metadata["scheme"] == "https") {
+			typ, input.Type = healthsvc.ParseProviderType("https"), "https"
 		}
+		delete(input.Metadata, "scheme")
 		enabled := true
 		if input.Enabled != nil {
 			enabled = *input.Enabled
@@ -161,12 +148,13 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
 			return
 		}
-		_, err = repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
+		item, err := repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
 		if err != nil {
 			publicStorageError(w, err)
 			return
 		}
 		input.Enabled = &enabled
+		input.ID = item.GetId()
 		writeJSON(w, 201, input)
 		return
 	}
@@ -193,7 +181,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		enabled := check.Enabled
-		items = append(items, publicHealthCheck{VerificationObjective: check.Metadata[healthsvc.ObjectiveKey], Name: check.Name, Endpoint: endpoint, Type: strings.ToLower(strings.TrimPrefix(check.Type.String(), "HEALTH_CHECK_TYPE_")), Enabled: &enabled, IntervalSeconds: check.IntervalSeconds, TimeoutSeconds: check.TimeoutSeconds, FailuresBeforeUnhealthy: check.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: check.SuccessesBeforeHealthy, Description: check.Description, Tags: check.Tags, Metadata: check.Metadata})
+		items = append(items, publicHealthCheck{ID: check.Id, Name: check.Name, Endpoint: endpoint, Type: strings.ToLower(strings.TrimPrefix(check.Type.String(), "HEALTH_CHECK_TYPE_")), Enabled: &enabled, IntervalSeconds: check.IntervalSeconds, TimeoutSeconds: check.TimeoutSeconds, FailuresBeforeUnhealthy: check.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: check.SuccessesBeforeHealthy, Description: check.Description, Tags: check.Tags, Metadata: check.Metadata})
 	}
 	writeJSON(w, 200, map[string]any{"checks": items, "nextPageToken": next})
 }

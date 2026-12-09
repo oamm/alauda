@@ -22,15 +22,16 @@ type credentialMapping struct {
 }
 
 type healthPreviewInput struct {
-	CredentialMapping *credentialMapping `json:"credentialMapping,omitempty"`
-	CheckID           string             `json:"checkId,omitempty"`
-	InstanceID        string             `json:"instanceId"`
-	EndpointID        string             `json:"endpointId,omitempty"`
-	Type              string             `json:"type"`
-	TimeoutSeconds    int32              `json:"timeoutSeconds"`
-	IntervalSeconds   int32              `json:"intervalSeconds,omitempty"`
-	ExecutionSource   string             `json:"executionSource,omitempty"`
-	Metadata          map[string]string  `json:"metadata,omitempty"`
+	CredentialMapping *credentialMapping     `json:"credentialMapping,omitempty"`
+	DirectCredentials *directCredentialInput `json:"directCredentials,omitempty"`
+	CheckID           string                 `json:"checkId,omitempty"`
+	InstanceID        string                 `json:"instanceId"`
+	EndpointID        string                 `json:"endpointId,omitempty"`
+	Type              string                 `json:"type"`
+	TimeoutSeconds    int32                  `json:"timeoutSeconds"`
+	IntervalSeconds   int32                  `json:"intervalSeconds,omitempty"`
+	ExecutionSource   string                 `json:"executionSource,omitempty"`
+	Metadata          map[string]string      `json:"metadata,omitempty"`
 }
 
 func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor *health.Executor, agentsEnabled bool) {
@@ -50,7 +51,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				}
 			}
 		}
-		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "minimumTLSMode": executor.MinimumTLSMode(), "cleartextAuthenticationProtocols": executor.CleartextAuthenticationProtocols(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute})
+		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "minimumTLSMode": executor.MinimumTLSMode(), "cleartextAuthenticationProtocols": executor.CleartextAuthenticationProtocols(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute, "directAuthenticationAvailable": executor.SupportsDirectCredentials() && r.TLS != nil && directCredentialAuthority(r)})
 	})
 	mux.HandleFunc("/api/v1/health/test/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -60,6 +61,14 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 		var input healthPreviewInput
 		if !decodePublic(w, r, &input) {
+			return
+		}
+		if input.DirectCredentials != nil && (r.TLS == nil || !directCredentialAuthority(r) || !executor.SupportsDirectCredentials()) {
+			publicError(w, 403, "permission_denied", "Direct credential tests require authorized HTTPS administration and custody.", nil)
+			return
+		}
+		if input.DirectCredentials != nil && (input.CredentialMapping != nil || input.Metadata["authenticationMode"] != "Direct") {
+			publicError(w, 400, "validation_failed", "Choose one credential source.", nil)
 			return
 		}
 		fields := map[string][]string{}
@@ -107,7 +116,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 		target.Check.Type, target.Check.Metadata, target.Check.TimeoutSeconds = typ, input.Metadata, input.TimeoutSeconds
 		target.Check.IntervalSeconds = input.IntervalSeconds
 		if input.CheckID != "" {
-			saved, err := repo.GetHealthCheckTarget(r.Context(), input.CheckID)
+			saved, err := repo.CredentialConfigurationTarget(r.Context(), input.CheckID)
 			if err != nil || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID {
 				publicError(w, 400, "invalid_check", "Select the registered check in this scope.", nil)
 				return
@@ -125,6 +134,11 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			target.Check.Id = input.CheckID
 		}
 		t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: serviceID, EnvironmentID: target.EnvironmentID, Source: input.ExecutionSource}
+		if input.DirectCredentials != nil {
+			t.DraftDirect = &health.DirectCredentials{Username: []byte(input.DirectCredentials.Username), Secret: []byte(input.DirectCredentials.Secret)}
+			defer clear(t.DraftDirect.Username)
+			defer clear(t.DraftDirect.Secret)
+		}
 		if input.CredentialMapping != nil {
 			if !secrets.ExecutionAuthority(r.Context()).Execute {
 				publicError(w, 403, "permission_denied", "Authenticated checks require credential use and execution permission.", nil)

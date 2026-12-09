@@ -13,7 +13,7 @@ import (
 )
 
 func canRunCheck(ctx context.Context, c *v1.HealthCheck) bool {
-	return c.Metadata["authenticationMode"] != "ExternalSecretProvider" || c.Metadata[health.ObjectiveKey] != health.OperationalObjective || secrets.ExecutionAuthority(ctx).Execute
+	return !health.UsesCredentials(c) || secrets.ExecutionAuthority(ctx).Execute
 }
 
 type referenceChoice struct {

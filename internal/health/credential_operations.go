@@ -67,7 +67,7 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 	case "redis":
 		reader := bufio.NewReaderSize(c, 2048)
 		parts := [][]byte{[]byte("AUTH")}
-		if user != nil {
+		if len(user) != 0 {
 			parts = append(parts, user)
 		}
 		parts = append(parts, key)
@@ -169,7 +169,7 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		return nil
 	case "https":
 		u := url.URL{Scheme: "https", Host: net.JoinHostPort(d.Host, fmt.Sprint(d.Port)), Path: d.Path}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, setting(x.Check.Metadata, "httpMethod", http.MethodGet), u.String(), nil)
 		if err != nil {
 			return secrets.Code("SecretBindingDenied")
 		}
@@ -194,11 +194,13 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		if err = req.Write(c); err != nil {
 			return secrets.Code("OperationalCheckUnavailable")
 		}
-		res, err := http.ReadResponse(bufio.NewReader(io.LimitReader(c, 32768)), req)
+		wire := &io.LimitedReader{R: c, N: 32 << 10}
+		res, err := http.ReadResponse(bufio.NewReader(wire), req)
 		if err != nil {
 			return secrets.Code("InvalidProtocolResponse")
 		}
 		defer res.Body.Close()
+		wire.N = maxHTTPAssertionBody + 1
 		x.diag.detected()
 		switch {
 		case res.StatusCode == 401:
@@ -210,7 +212,7 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 && matchHTTPStatus(setting(x.Check.Metadata, "expectedStatus", "200-299"), res.StatusCode) {
 			authenticated()
-			return nil
+			return evaluateHTTPBody(x.Check.Metadata, res.Body)
 		}
 		x.diag.operational("Unhealthy")
 		return secrets.Code("OperationalCheckFailed")

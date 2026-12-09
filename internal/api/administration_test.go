@@ -104,56 +104,6 @@ func TestAdministrativePolicyREST(t *testing.T) {
 	request(403, "GET", networkAPI, nil)
 }
 
-func TestNetworkDefaultRequiresAdminConfirmationAndPersists(t *testing.T) {
-	f := newPublicFixture(t)
-	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}, Health: config.HealthConfig{
-		AllowedNetworks: []string{"192.0.2.0/24"}, AllowedNetworksAsBoundary: true}}
-	start := func() {
-		f.mux = http.NewServeMux()
-		RegisterRoutesWithConfig(f.mux, f.db, cfg)
-	}
-	start()
-	path := networkAPI + "/configuration"
-	var state networkConfigurationView
-	adminCall(t, f, "GET", path, nil, 200, &state)
-	if state.DefaultAction != "Deny" || !state.CanConfigure || len(state.DeploymentBoundary.Networks) != 1 {
-		t.Fatalf("unexpected default or network limits: %+v", state)
-	}
-	input := networkDefaultInput{Action: "Allow", Version: state.PolicyVersion}
-	adminCall(t, f, "PUT", path, input, 400, nil)
-	input.Confirmed = true
-	adminToken := f.token
-	operator, err := auth.NewRepository(f.db).CreateApplicationKey(t.Context(), auth.CreateApplicationKeyInput{
-		Name: "network-rule-operator", Scopes: []auth.Scope{"security.policies.read", "security.policies.update"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.token = operator.Secret
-	var readOnly networkConfigurationView
-	adminCall(t, f, "GET", path, nil, 200, &readOnly)
-	if readOnly.CanConfigure {
-		t.Fatal("rule management granted control over default policy")
-	}
-	adminCall(t, f, "PUT", path, input, 403, nil)
-	f.token = adminToken
-	adminCall(t, f, "PUT", path, input, 200, &state)
-	if state.DefaultAction != "Allow" || state.PolicyVersion == input.Version {
-		t.Fatal("saved default did not advance the revision")
-	}
-	adminCall(t, f, "PUT", path, input, 409, nil)
-	start()
-	var decision health.NetworkDecision
-	scope := health.ConnectionScope{DiagnosticTarget: health.DiagnosticTarget{Host: "192.0.2.10", Port: 443, Protocol: "https"}, EnvironmentID: f.environmentID, ServiceID: f.serviceID, Source: "Core"}
-	adminCall(t, f, "POST", networkAPI+"/evaluate", scope, 200, &decision)
-	if decision.ReasonCode != "DefaultAllow" || len(decision.Trace) == 0 {
-		t.Fatalf("persisted default was not applied: %+v", decision)
-	}
-	var events int
-	if err := f.db.QueryRow(t.Context(), "SELECT COUNT(*) FROM audit_logs WHERE resource_id='default' AND action='default.update'").Scan(&events); err != nil || events != 1 {
-		t.Fatalf("expected one successful policy change audit, got %d, %v", events, err)
-	}
-}
-
 func TestPostgresHealthPolicyEndToEnd(t *testing.T) {
 	dsn := os.Getenv("ALAUDA_TEST_POSTGRES_URL")
 	if dsn == "" {
@@ -181,7 +131,7 @@ func TestPostgresHealthPolicyEndToEnd(t *testing.T) {
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(
 		`{"environment":"stg","instance":{"name":"policy-contract","address":%q},"endpoints":[{"name":"postgres","kind":"postgres","port":%d}]}`,
 		ip.String(), port)))
-	input := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":4}`, reg.Instance.ID, reg.Endpoints[0].ID)
+	input := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":4,"metadata":{"operation":"postgres-connect","tlsMode":"disable"}}`, reg.Instance.ID, reg.Endpoints[0].ID)
 	check := func() health.Diagnostic {
 		t.Helper()
 		res := f.request("POST", "/api/v1/health/test/run", input)

@@ -58,12 +58,12 @@ PostgreSQL, Redis and gRPC accept `metadata.tlsMode` in the same four modes. HTT
 
 Examples for a registered and network-authorized target:
 
-| Type                  | Metadata                                                                   | Evidence                                                         |
-| --------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| PostgreSQL, cleartext | `{"tlsMode":"disable","verificationObjective":"ProtocolAvailability"}`     | Fixed credentialless startup exchange                            |
-| PostgreSQL, TLS       | `{"tlsMode":"verify-full","verificationObjective":"ProtocolAvailability"}` | PostgreSQL SSL negotiation and verified handshake                |
-| Redis, cleartext      | `{"tlsMode":"disable","verificationObjective":"ProtocolAvailability"}`     | PING response or a valid authentication challenge                |
-| Redis, TLS            | `{"tlsMode":"verify-full","verificationObjective":"OperationalHealth"}`    | Verified transport and successful PING for an unprotected server |
+| Type                  | Metadata                                                   | Evidence                                                         |
+| --------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| PostgreSQL, cleartext | `{"tlsMode":"disable","operation":"postgres-connect"}`     | Fixed credentialless startup exchange                            |
+| PostgreSQL, TLS       | `{"tlsMode":"verify-full","operation":"postgres-connect"}` | PostgreSQL SSL negotiation and verified handshake                |
+| Redis, cleartext      | `{"tlsMode":"disable","operation":"redis-ping"}`           | Bounded PING response, with a challenge reported as blocked      |
+| Redis, TLS            | `{"tlsMode":"verify-full","operation":"redis-ping"}`       | Verified transport and successful PING for an unprotected server |
 
 Core uses its OS trust by default. An operator can mount a PEM trust bundle and set `health.tlsRootCAFile` for Health Checks. This bundle replaces the system roots for those checks. The form shows the trust source category and the registered identity. It accepts neither arbitrary paths nor a user-supplied server-name override.
 

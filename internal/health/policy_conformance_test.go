@@ -42,7 +42,7 @@ func TestSharedPolicyConformance(t *testing.T) {
 			}
 			snap := PolicySnapshot{Version: "conformance-1", DefaultAction: v.DefaultAction, Rules: v.Rules, Authorization: &v.Authorization}
 			provider := &runtimePolicyFixture{snapshot: snap}
-			deployment := &NetworkDeployment{ManagementMode: RuntimeManaged, CeilingEnabled: v.Ceiling != nil, CeilingNetworks: v.Ceiling}
+			deployment := &NetworkDeployment{ManagementMode: PolicyOnly, CeilingEnabled: v.Ceiling != nil, CeilingNetworks: v.Ceiling}
 			e := NewPolicyExecutor(TargetPolicy{Provider: provider, NetworkSecurity: deployment, DNSNames: v.DNSNames})
 			dns := &staticResolver{}
 			e.resolver = dns
@@ -91,7 +91,7 @@ func TestCoreAndInstalledExecutorConformance(t *testing.T) {
 			if v.tls {
 				policy.Definition.Host = "127.0.0.1"
 				policy.Definition.Protocol = "tls"
-				policy.Definition.Objective = SecureObjective
+				policy.Definition.Objective = LocalTLSVerification
 			}
 			local, err := NewLocalExecution(policy)
 			if err != nil {
@@ -195,7 +195,7 @@ func TestHealthContextKeepsApplicationProtocol(t *testing.T) {
 		provider, protocol string
 		config             map[string]string
 	}{
-		{"redis", "redis", map[string]string{"tls": "true"}}, {"postgres", "postgres", map[string]string{TLSModeKey: TLSVerifyFull}}, {"mysql", "mysql", nil},
+		{"redis", "redis", map[string]string{TLSModeKey: TLSVerifyFull}}, {"postgres", "postgres", map[string]string{TLSModeKey: TLSVerifyFull}}, {"mysql", "mysql", nil},
 		{"http", "https", map[string]string{"scheme": "https"}}, {"https", "https", nil}, {"tcp", "tcp", nil}, {"tls", "tls", nil},
 		{"sql-server", "tcp", nil}, {"mongodb", "tcp", nil}, {"rabbitmq", "tcp", nil},
 	} {
@@ -264,7 +264,7 @@ func TestScopeMatchingDifferential(t *testing.T) {
 
 func TestSavedAndRuntimeTransportConformance(t *testing.T) {
 	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.0/24"}, MinimumTLSMode: TLSVerifyFull})
-	target := Target{Address: "redis.example.test", Port: 6379, ServiceID: "svc", EnvironmentID: "env", Source: "Core", Check: &v1.HealthCheck{Type: ParseProviderType("redis"), TimeoutSeconds: 1, Metadata: map[string]string{"tls": "false"}}}
+	target := Target{Address: "redis.example.test", Port: 6379, ServiceID: "svc", EnvironmentID: "env", Source: "Core", Check: &v1.HealthCheck{Type: ParseProviderType("redis"), TimeoutSeconds: 1, Metadata: map[string]string{TLSModeKey: TLSDisabled}}}
 	e.resolver = &staticResolver{}
 	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
 		t.Fatal("transport restriction reached socket")

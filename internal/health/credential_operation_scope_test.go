@@ -19,13 +19,13 @@ func TestCredentialUseIsBoundToTheOperation(t *testing.T) {
 		{"unapproved response processing", "https", "https", "HttpsBearer", "", "/health", map[string]string{"expectedBody": "test"}, "SecretBindingDenied"},
 		{"unencrypted HTTP", "http", "https", "HttpsBasic", "", "/health", nil, "InsecureTransportDenied"},
 		{"wrong application protocol", "https", "redis", "RedisPing", "", "", nil, "InsecureTransportDenied"},
-		{"unencrypted Redis", "redis", "redis", "RedisPing", "", "", map[string]string{"tls": "false"}, "InsecureTransportDenied"},
+		{"unencrypted Redis", "redis", "redis", "RedisPing", "", "", map[string]string{TLSModeKey: TLSDisabled}, "InsecureTransportDenied"},
 		{"pinned PostgreSQL database", "postgres", "postgres", "PostgresSelectOne", "monitor", "", nil, ""},
 		{"wrong PostgreSQL operation", "postgres", "redis", "RedisPing", "", "", nil, "SecretBindingDenied"},
 		{"generic TCP", "tcp", "redis", "RedisPing", "", "", nil, "SecretBindingDenied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			metadata := map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider"}
+			metadata := map[string]string{"authenticationMode": "ExternalSecretProvider"}
 			for k, v := range tc.settings {
 				metadata[k] = v
 			}

@@ -41,7 +41,7 @@ func TestProviderRejectsUntrustedTLSAndMixedResolution(t *testing.T) {
 	var requests, dials atomic.Int32
 	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
 	defer endpoint.Close()
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}})
 	profile := secrets.Profile{ID: "probe", Type: "Infisical", Method: "UniversalAuth", Endpoint: endpoint.URL, ClientIDEnv: "ALAUDA_INFISICAL_PROBE_ID", ClientSecretEnv: "ALAUDA_INFISICAL_PROBE_SECRET"}
 	t.Setenv(profile.ClientIDEnv, "test-only")
 	t.Setenv(profile.ClientSecretEnv, "fixture-bootstrap")
@@ -73,7 +73,7 @@ func TestProviderDoesNotFollowRedirects(t *testing.T) {
 	defer fixture.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(fixture.Certificate())
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}, TrustedRoots: roots})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: &testPolicyProvider{}, TrustedRoots: roots})
 	profile := secrets.Profile{ID: "probe", Type: "Infisical", Method: "UniversalAuth",
 		Endpoint: fixture.URL, ClientIDEnv: "ALAUDA_INFISICAL_REDIRECT_ID", ClientSecretEnv: "ALAUDA_INFISICAL_REDIRECT_SECRET"}
 	t.Setenv(profile.ClientIDEnv, "client-canary")
@@ -160,13 +160,13 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 	host, port, _ := net.SplitHostPort(addr)
 	n, _ := strconv.Atoi(port)
 	policy := &testPolicyProvider{}
-	e := NewPolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: policy})
+	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, Provider: policy})
 	e.tlsRoots = x509.NewCertPool()
 	e.tlsRoots.AddCert(inf.Certificate())
 	p := secrets.Profile{ID: "profile", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_TEST_ID", ClientSecretEnv: "ALAUDA_INFISICAL_TEST_SECRET"}
 	t.Setenv(p.ClientIDEnv, "fixture-id")
 	t.Setenv(p.ClientSecretEnv, "fixture-bootstrap")
-	target := Target{Check: &v1.HealthCheck{Id: "check", InstanceId: "instance", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, Address: host, Port: int32(n), EnvironmentID: "environment", ServiceID: "service"}
+	target := Target{Check: &v1.HealthCheck{Id: "check", InstanceId: "instance", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}}, Address: host, Port: int32(n), EnvironmentID: "environment", ServiceID: "service"}
 	entry := secrets.Entry{Provider: secrets.Provider{ID: "provider", Name: "Fixture", Profile: p.ID, Endpoint: inf.URL, Environment: "environment", Project: "project", ProviderEnvironment: "prod", Path: "/checks", Source: "Core", Enabled: true, Timeout: 2, Revision: 1}, Reference: secrets.Reference{ID: "ref", Name: "Redis", Role: "credential", ProviderID: "provider", Key: "MONITOR", Path: "/checks", ProviderEnvironment: "prod", Project: "project", Enabled: true, Revision: 1, Destination: secrets.Destination{Host: host, Port: n, Service: "service", Environment: "environment", Protocol: "redis", Source: "Core", Operation: "RedisPing"}}}
 	entry.Reference.Approval = entry.Stamp(p)
 	store := &credentialFixtureStore{entry: entry, binding: secrets.Binding{CheckID: "check", Revision: "approval", Configuration: CredentialFingerprint(target), CredentialID: "ref", CredentialStamp: entry.Reference.Approval}}
@@ -263,11 +263,12 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 		}
 	})
 	before = reads.Load()
-	target.Check.Metadata[ObjectiveKey] = NetworkObjective
+	target.Check.Metadata[OperationKey] = OperationConnect
 	result := e.Execute(ctx, target)
-	if !result.Success || reads.Load() != before {
-		t.Fatal("network objective used credentials")
+	if result.Success || result.Metadata["reasonCode"] != "InvalidConfiguration" || reads.Load() != before {
+		t.Fatal("contradictory objective did not fail closed")
 	}
+	target.Check.Metadata[OperationKey] = OperationRedis
 	target.Source = "Agent"
 	result = e.Execute(ctx, target)
 	if result.Metadata["reasonCode"] != "AgentUnavailable" || reads.Load() != before {

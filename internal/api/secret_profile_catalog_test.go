@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"github.com/company/service-registry/internal/health"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -102,9 +104,14 @@ func TestProviderRegistrationChecksScopeAndNetworkWithoutConnecting(t *testing.T
 	cfg.Server.DevMode = true
 	cfg.SecretProviders.EnableDevelopmentResolution = true
 	cfg.SecretProviders.AuthenticationProfiles = []secrets.Profile{p}
-	cfg.Health.AllowedNetworks = []string{"192.0.2.12/32"}
+
 	f.mux = http.NewServeMux()
 	RegisterRoutesWithConfig(f.mux, f.db, cfg)
+	policy := fmt.Sprintf(`{"name":"Fixture provider","action":"Allow","destinationType":"IP","destination":"192.0.2.12","ports":"443","protocol":"secret-provider-https","environmentId":"%s","serviceId":"*","executionSource":"Core","enabled":true}`, f.environmentID)
+	var grant health.NetworkRule
+	if w := f.request(http.MethodPost, networkAPI, policy); w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &grant) != nil {
+		t.Fatalf("fixture policy: %d %s", w.Code, w.Body.String())
+	}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*secrets.Provider)
@@ -133,7 +140,7 @@ func TestProviderRegistrationChecksScopeAndNetworkWithoutConnecting(t *testing.T
 		registered.ProviderEnvironment != "lab" {
 		t.Fatalf("valid provider registration failed %d", w.Code)
 	}
-	cfg.Health.AllowedNetworks = nil
+
 	cfg.SecretProviders.AuthenticationProfiles = nil
 	f.mux = http.NewServeMux()
 	RegisterRoutesWithConfig(f.mux, f.db, cfg)
@@ -151,6 +158,10 @@ func TestProviderRegistrationChecksScopeAndNetworkWithoutConnecting(t *testing.T
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &registered) != nil ||
 		registered.Enabled || registered.Endpoint != p.Endpoint {
 		t.Fatal("cannot safely disable an orphaned provider")
+	}
+	obsolete, _ := json.Marshal(map[string]int64{"version": grant.Version})
+	if w := f.request(http.MethodDelete, networkAPI+"/"+grant.ID, string(obsolete)); w.Code != 200 {
+		t.Fatal(w.Body.String())
 	}
 	cfg.SecretProviders.AuthenticationProfiles = []secrets.Profile{p}
 	f.mux = http.NewServeMux()

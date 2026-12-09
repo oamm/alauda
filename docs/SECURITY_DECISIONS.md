@@ -10,7 +10,7 @@
 | ADR-05 Independent executor policy | Treat an authenticated controller as a potentially compromised issuer. Local environment, egress and credential-use limits belong to the executor deployment. | Trusting the controller's job payload would simplify rollout but remove the independent boundary. | The offline host rejects changed revisions, unsupported operations and destinations outside its local policy. An explicit Agent-source grant and a matching local revision are required for remote dispatch. |
 | ADR-06 Evidence-based health | Keep check outcome, verified stages, operational health, source and freshness independent. | A single health badge loses uncertainty. History and aggregation keep more fields. | Redis authentication challenge, evidence freshness and application-source tests. |
 | ADR-07 Production secret isolation | Production Core can register and verify provider authentication over native HTTPS. The health executor and reference test have no resolving adapter in production. | Encrypted custody protects the database. Core still processes credentials for verification, so an operator must use least-privilege identities and independently controlled egress. | Test the production execution gate separately from registration. Production secret resolution requires process, network and identity separation. |
-| ADR-08 Layered network policy | Deployment sets a ceiling, runtime applies protected and managed restrictions, adapters select fixed operations. Recheck resolved and connected addresses. | Registered endpoints alone cannot grant egress. Existing installations relying on empty CIDRs must provision allowed networks explicitly. | No-dial, revocation, mixed DNS, TLS and peer tests. |
+| ADR-08 Layered network policy | Persisted rules authorize fixed monitoring operations. Mandatory destination checks and explicitly retained operator ceilings constrain them. Validate every resolved address and verify the connected peer. | Registered endpoints alone cannot grant egress. Existing installations relying on empty CIDRs must provision allowed networks explicitly. | No-dial, revocation, mixed DNS, TLS and peer tests. |
 | ADR-12 Independent transport policies | PostgreSQL storage delegates explicit non-opportunistic modes to pgx under an operator-set minimum. Monitoring applies its own minimum and fixed operations. Agent and secret-provider control channels retain verified HTTPS. | Private fixtures can use approved cleartext while production storage retains verified identity by default. A credentialed exception must bind the private address and reference revision and is limited by the existing development resolver. | Verify the driver transport against local database servers, enforce no-dial on denied probes, and test stale reference revisions. |
 | ADR-09 Registry integrity | Restrict machine registrations to deployment-owned service and environment grants. Audit transactionally. Expose an optional ETag precondition for endpoint updates. | A general ownership or approval service would change the product model. Human write roles and unconditional legacy callers remain privileged. | Writer binding, stale revision, environment matrix and registration tests. |
 | ADR-10 SDK failure isolation | Bound token retrieval, response size, cumulative time and retries. Cache discovery briefly in the consuming adapter. | Resolving each business request increases coupling. Unbounded last-known-good data keeps revoked endpoints alive. Existing consumers gain typed failures at the new limits. | SDK origin, oversize, Retry-After, cancellation and compatibility tests. |
@@ -18,23 +18,7 @@
 
 ## Runtime network authorization consolidation
 
-ADR-14: use the existing policy revision row and atomic snapshot for runtime
-destination eligibility. Legacy deployment-managed installations keep their
-mandatory CIDRs and inherited grants. A deployment operator explicitly selects
-runtime-managed mode; an omitted ceiling retains any legacy ceiling until the
-operator explicitly disables it. New installations start with no eligible
-networks, Default deny, and public hostname eligibility disabled.
-
-Evaluation order is mandatory destination protections, immutable external
-restrictions, applicable explicit Deny, destination eligibility, applicable
-Allow, then the permitted default. Managed CIDRs establish eligibility only.
-Exact, active, purpose/protocol/port/source/scope-matching hostname Allow rules
-may establish public eligibility only after its separate switch is enabled.
-All DNS answers must pass. Agent-local restrictions remain independently owned.
-Static evaluation identifies candidate rules but never resolves DNS or confirms
-connectivity. A read/configuration failure denies new authorization. Restrictive
-updates apply to each subsequent admission and pinned-dial revalidation; sockets
-already executing may finish within their existing bounded operation deadline.
+ADR-14 uses the existing revisioned policy snapshot for service sockets. On fresh installations an exact public hostname, IP or CIDR is a rule destination. Protected destinations, operator and installed executor limits, explicit Deny, all-answer validation, pinned peers and verified TLS remain independent safeguards. Default deny applies to unmatched connections. Legacy eligibility and deployment grants remain active only for installations awaiting an operator-reviewed transition. See [migration semantics](NETWORK_AUTHORIZATION.md).
 
 ## Reusable secret definitions and explicit consumption
 Secret groups intentionally extend protected authenticated execution beyond the former development-only legacy reference workflow. Native TLS and valid custody are required; groups alone confer no consumption permission. Global human security administrators authorize exact stable consumer bindings, while monitoring editors cannot attach arbitrary reusable credentials. Group verification is a distinct administrative read and does not authorize a destination. Legacy restrictions migrate unchanged. No agent receives retrieved values.
@@ -94,3 +78,7 @@ saved-check evaluation resolves authoritative attributes on the server. No
 schema migration or permission expansion is required. Legacy response rendering,
 legacy network deployment mode and fixed-operation adapters remain compatibility
 adapters, not second authorization engines.
+
+### Exact hostname defaults and optional justification
+
+Fresh policy-only installations start with Default deny. Exact public hostname Allows use the shared evaluator without a separate eligibility switch. Removing previous eligibility predicates requires an operator-reviewed migration that preserves effective permissions. Rule mutations remain audited with or without justification.

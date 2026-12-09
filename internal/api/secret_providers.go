@@ -41,6 +41,9 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 		})
 	}
 	a.registerGroups(route)
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		route(method+" /api/v1/security/health-credentials/{id}", a.healthCredentials)
+	}
 	route("GET "+providersPath+"/profiles", a.profiles)
 	route("POST "+providersPath+"/test", a.testDraft)
 	route("POST "+bindingsPath+"/choices", a.choices)

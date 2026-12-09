@@ -32,7 +32,7 @@ func adminCall(t *testing.T, f *publicFixture, method, path string, input any, w
 
 func TestPolicyAdministrationLifecycle(t *testing.T) {
 	f := newPublicFixture(t)
-	rule := health.NetworkRule{Name: "Scoped approval", Justification: "Readiness test", Action: "Allow", Destination: "10.52.0.12", DestinationType: "IP", Ports: "5432", Protocol: "postgres", Source: "Core", ServiceID: f.serviceID, EnvironmentID: f.environmentID, Enabled: true}
+	rule := health.NetworkRule{Name: "Scoped approval", Action: "Allow", Destination: "10.52.0.12", DestinationType: "IP", Ports: "5432", Protocol: "postgres", Source: "Core", ServiceID: f.serviceID, EnvironmentID: f.environmentID, Enabled: true}
 	adminCall(t, f, "POST", networkAPI, rule, 201, &rule)
 	if rule.ID == "" || rule.Origin != "Custom" || rule.Version != 1 {
 		t.Fatalf("unexpected saved rule: %+v", rule)

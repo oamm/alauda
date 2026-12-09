@@ -182,7 +182,7 @@ describe("Health check dialog", () => {
         onCancel={close}
       />,
     );
-    expect(screen.getByText("No test executed")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Test diagnostics" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Test check" }));
     expect(
       await screen.findByText("Connection blocked by security policy"),
@@ -502,15 +502,16 @@ describe("Canonical health-check editor", () => {
       if (input.toString().endsWith("/health/providers")) return response({
         externalAuthenticationAvailable: true,
         providers: [{ id, name: id, type: `HEALTH_CHECK_TYPE_${id.toUpperCase()}`, fields: [],
-          defaultVerificationObjective: "OperationalHealth", verificationObjectives: ["OperationalHealth"] }],
+          defaultOperation: id === "redis" ? "redis-ping" : id === "postgres" ? "postgres-connect" : "http-request" }],
       });
       return response({ binding: {}, items: [], configurationRevision: "revision", checkUpdatedAt: "now" });
     });
     render(<HealthCheckForm {...context} check={{ ...check, type: `HEALTH_CHECK_TYPE_${id.toUpperCase()}`,
-      metadata: { verificationObjective: "OperationalHealth", authenticationMode: "ExternalSecretProvider", tlsMode: "verify-full" } }}
+      metadata: { operation: id === "redis" ? "redis-ping" : id === "postgres" ? "postgres-readiness" : "http-request",
+        authenticationMode: "ExternalSecretProvider", tlsMode: "verify-full" } }}
       onSaved={vi.fn()} onCancel={vi.fn()} />);
     expect(await screen.findByLabelText("Secret group (required)")).toBeVisible();
-    expect(screen.getByLabelText("Authentication mode")).toHaveValue("ExternalSecretProvider");
+    expect(screen.getByLabelText("Credential source")).toHaveValue("ExternalSecretProvider");
   });
 
   it("shows the TLS floor, restricts weak modes, and reveals trust only for verification modes", async () => {
@@ -522,8 +523,8 @@ describe("Canonical health-check editor", () => {
         name: "PostgreSQL",
         category: "Databases",
         verificationLevel: "Protocol",
-        defaultVerificationObjective: "ProtocolAvailability",
-        verificationObjectives: ["NetworkReachability", "SecureConnectivity", "ProtocolAvailability"],
+        defaultOperation: "postgres-connect",
+        operations: ["connect", "tls-handshake", "postgres-connect", "postgres-readiness"],
         fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }],
       }],
     }));
@@ -532,12 +533,11 @@ describe("Canonical health-check editor", () => {
     fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
     const mode = await screen.findByLabelText("TLS mode");
     expect(mode).toHaveValue("verify-full");
-    expect(screen.getByRole("option", { name: "Disabled (restricted)" })).toBeDisabled();
-    expect(screen.getByText("Effective policy: Required minimum")).toBeVisible();
-    expect(screen.getByText("Certificate authority")).toBeVisible();
+    expect(screen.getByRole("option", { name: "Disabled (deployment minimum)" })).toBeDisabled();
+    expect(screen.getByText(/uses executor trust roots/)).toBeVisible();
     fireEvent.change(mode, { target: { value: "require" } });
-    expect(screen.queryByText("Certificate authority")).not.toBeInTheDocument();
-    expect(screen.getByText(/Full server identity verification is not guaranteed/)).toBeVisible();
+    expect(screen.queryByText(/uses executor trust roots/)).not.toBeInTheDocument();
+    expect(screen.getByText(/server certificate and identity remain unverified/)).toBeVisible();
   });
 
   it("renders provider-specific controls and tests settings without saving a check", async () => {
@@ -578,10 +578,10 @@ describe("Canonical health-check editor", () => {
               suggestedName: "redis-ready",
               fields: [
                 {
-                  key: "tls",
-                  label: "Transport security",
-                  options: ["true", "false"],
-                  default: "true",
+                  key: "tlsMode",
+                  label: "TLS mode",
+                  options: ["disable", "require", "verify-ca", "verify-full"],
+                  default: "verify-full",
                 },
               ],
             },
@@ -612,7 +612,7 @@ describe("Canonical health-check editor", () => {
     expect(screen.queryByLabelText("Path")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Expected status")).not.toBeInTheDocument();
     fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_REDIS" } });
-    expect(screen.getByLabelText("Transport security")).toHaveValue("true");
+    expect(screen.getByLabelText("TLS mode")).toHaveValue("verify-full");
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Test check" }));
     await screen.findByText(/Unknown · AuthenticationRequired/);

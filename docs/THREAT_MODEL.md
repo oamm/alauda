@@ -62,38 +62,9 @@ The outbound controls, secret lifecycle, audit design, client lifetime and provi
 Application provider traffic uses the existing Secret provider HTTPS purpose, exact host and port, Core source and an explicit Global or effective environment grant. Global grants carry no service association and do not bypass reference bindings or provider mappings. Generic HTTPS and historical protocol/source wildcard Allow rules retain their prior permissions. Generic HTTPS Deny rules continue to cover provider HTTPS. The shared evaluator checks protected destinations, deployment boundaries and Deny rules before the explicit provider grant. Deployment profiles retain their existing deployment authorization path through an internal context flag, which cannot be submitted through the evaluation API. Policy-only hostname results remain indeterminate pending validation of every resolved address. Residual uncertainty includes external DNS changes and upstream availability, which require the existing pinned dial and TLS identity checks.
 
 
-## Runtime network authorization boundary
+## Retired deployment authorization
 
-A global security administrator in runtime-managed mode can expand destination
-eligibility and explicitly opt matching public hostname rules into public
-egress. A stolen administrator session can therefore expand Core egress within
-any operator ceiling. New databases start empty and Default deny, and public
-hostname eligibility is disabled. An eligibility expansion requires server-side
-confirmation, optimistic revision checking and an atomic audit record. CIDR
-membership is not permission. Protected destinations, purpose-specific provider
-grants, explicit Deny, DNS answer validation, pinned sockets, peer checks and TLS
-identity verification still apply. Hostname eligibility excludes private,
-shared, loopback, transition, documentation and protected addresses.
-
-Legacy boundaries remain authoritative until an explicit operator transition.
-An omitted ceiling retains legacy limits; removing a recorded operator ceiling
-requires an explicit enabled:false declaration. The initialization marker
-distinguishes empty persisted state from uninitialized state, preventing restart
-from restoring revoked bootstrap ranges. Database or configuration failures
-fail closed. A superseded deployment fingerprint blocks mismatched replicas.
-All instances must be upgraded and configured consistently before migration.
-
-Core does not remotely edit an Agent's installed local ceiling. Central
-eligibility and Agent-specific rules are preflight gates; the existing policy
-revision and lease checks reject stale assignments, and local execution still
-checks the installed identity, environment, capabilities and networks. A network
-operation already admitted may finish within its bounded timeout or lease;
-subsequent admissions and provider reconnects use the current snapshot. These
-application controls do not replace independent OS/container egress containment.
-
-| ZT-25 Credential disclosure | Reusable definitions could be mistaken for global consumption authority, or mutable aliases could retarget bindings. | A credential could reach an unapproved service or environment. High with a malicious check editor. | Group definitions carry no consumer authority. Only global human administrators bind stable reference IDs and definition stamps to server-derived registered targets and fixed operations. Runtime, manual tests and scheduled paths share revalidation; TLS, peer pinning and Core-only execution remain required. Secret-group/Redis HTTP integration tests and definition migration tests cover fail-closed changes. | A privileged administrator can intentionally approve a malicious destination; independent network limits and provider scope remain necessary. Core memory necessarily contains transient values. |
-| ZT-26 Retrieval preview | Verification could leak complete or short values through responses, history or diagnostics. | Partial credential disclosure. High for weak values. | Global human administrator only; no-store; fixed mask; opt-in last four ASCII characters only for safe values of at least twelve characters. No persisted previews, logs or provider exception bodies. | Authorized suffix disclosure is still information disclosure; administrators should leave previews masked. |
-| ZT-27 Public aggregation | Drafts, internal selected checks or global composition labels could leak through anonymous output or scoped fallback. | Internal infrastructure disclosure. High with publication mistakes. | Explicit environments, public component approval, current per-check publication and a separate allowlisted DTO; public whole component hides after any selected approval is lost. Internal compositions constrain metadata by repository environment access. Draft routes require global administrators. | Approved public labels and availability are intentionally public. Client screenshots/caches outside Alauda cannot be revoked. |
+Network Policies authorize service sockets. Startup rejects ambiguous permissions during migration and materializes only the effective legacy grants. Existing public-only hostname Allows retain their scope. New exact health-check hostname Allows can authorize normal private peers. Core validates every DNS answer, rejects mixed public and private hostname-only authorization, dials a pinned numeric address and verifies the connected peer. TLS validation and protected destinations still apply. Independent operator ceilings and executor-local bounds constrain the rules. The remaining trust assumption is that an operator who authorizes a hostname delegates its eligible address selection to DNS within these bounds.
 
 ### Inbound HTTP compatibility trust boundary
 
@@ -164,12 +135,16 @@ rollback and history isolation. SQLite and an isolated PostgreSQL cluster exerci
 reassignment. Operators still own deployment configuration and external executor
 limits; removing an environment never provisions or moves infrastructure.
 
+### Policy freshness at dial and dispatch
+
+A snapshot read can wait behind another transaction while a grant expires. Core checks time after retrieving the snapshot at each physical dial. Agent lease creation verifies the central revision under the transaction lock and caps the job deadline at the matched Allow expiry. A connected peer mismatch closes the socket and yields a system denial. Negative tests exercise expiry during a snapshot read, mixed DNS answers, mismatched peers and expired Agent leases. Committed revocations govern subsequent admissions. A connection already admitted or an unexpired lease already issued can finish within its original budget.
+
 ### Offline network diagnostics refinement
 
 Diagnostics reuse the execution snapshot and matching predicates; they are not
 an authorization engine. Global administrator admission protects rule metadata.
 Only fixed scope/target fields are returned, never check metadata or credentials.
-The legacy source wildcard still cannot activate public hostname eligibility;
+Agent authorization still requires an explicit Agent source;
 the editor now labels that limitation and offers explicit Core. No persisted
 wildcard is silently expanded. Negative tests cover mismatched protocol/scopes,
 expired/disabled grants, wildcard source, protected answers and unchanged ceilings.
@@ -196,3 +171,45 @@ negative tests remain separate proof of independent boundaries. Source/AST
 ownership tests supplement, and do not replace, behavioral tests. OS egress,
 production provider credentials and actual Linux daemon deployment require
 separate deployment evidence; an offline policy match cannot establish them.
+
+### Health check direct credentials and response assertions
+
+Core accepts direct monitoring credentials over its native TLS management
+listener from an unrestricted human administrator with credential use and
+execution authority. Stored AES-GCM envelopes use a check-specific context
+that includes the registered instance, service, environment, endpoint,
+transport, fixed operation and recipient. The database stores the envelope
+separately from read and export projections. Credential writes compare the
+current check revision and commit with sanitized audit records. Switching
+sources or changing recipient settings removes obsolete credential authority.
+Draft values remain request-local.
+
+Core authorizes the destination through the existing Network snapshot, pins
+the peer and verifies the TLS identity before opening a direct envelope.
+It rechecks the live registered target, the policy and the stored envelope
+before delivery. Agents retain their credentialless admission. No client
+follows HTTP redirects during credential submission or authenticated probes.
+HTTP assertions evaluate one bounded response and record an outcome instead
+of the body or the selected JSON value. Missing and null fields have distinct
+semantics. Existing development cleartext grants remain scoped to approved
+external references.
+
+Negative coverage includes plaintext management, missing Network authorization,
+credential replacement or removal, recipient changes, bad credentials and
+diagnostic redaction. A compromised Core with database and custody-key
+access can still decrypt credentials. An admitted bounded request can finish
+after concurrent revocation. HTTP acceptance is evidence from the configured
+endpoint and depends on that endpoint enforcing its authentication policy.
+
+Migration 046 changes the configuration representation. It carries a provider
+binding forward only when its revision and fingerprint match the old registered
+recipient and operation. Stale approvals remain stale. Direct envelopes keep
+their authenticated context. The installed executor revisions remain wire
+compatible and admit the same two fixed operations. Results and audit history
+remain in their original formats.
+
+### Consolidated outbound authorization
+
+A compromised rule-management account can create explicit egress grants within independently installed ceilings. Consolidated mode requires a matching Allow for each service socket, applies IP/CIDR Denys to DNS answers and rejects private or special-use answers authorized only by hostname. An independent IP or CIDR rule can authorize permitted private peers. Tests cover mixed DNS, pinned TLS and a changed policy revision. Administrative access and transactional audit remain required even when justification is empty.
+
+Removing a managed eligibility predicate can widen an existing grant. Migration checks the old intersection and deployment fingerprint under the revision write lock. A conflict rolls back the transaction. Disabled or expired rules confer no current authority. Legacy modes preserve restrictions pending review. Already leased jobs may finish within their existing deadline; an independently installed offline executor has no live Core synchronization channel.

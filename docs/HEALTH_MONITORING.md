@@ -1,6 +1,6 @@
 # Health Monitoring Engine
 
-Alauda runs credential-free health checks from Core and accepts bounded, authenticated observations from registered application instances. An active check uses a registered instance address and its registered endpoint or instance port. Reported Health lets applications run authenticated checks using their own configuration and submit structured observations.
+Alauda runs fixed health operations from Core. A check selects a registered instance, an optional registered endpoint, a connection, a credential source where supported, an expected result and a schedule. Reported Health also accepts authenticated observations from registered applications. Agents and the standalone executor retain their installed credentialless TCP and TLS operations.
 
 ## Provider catalogue
 
@@ -8,18 +8,30 @@ The provider catalogue at `GET /api/v1/health/providers` publishes categories, l
 
 | Provider | Level | What is verified |
 | --- | --- | --- |
-| HTTP / HTTPS | Functional | A GET or HEAD status and, for GET, an optional bounded response marker |
+| HTTP / HTTPS | Functional | A GET or HEAD status, with optional text and JSON field assertions for GET. HTTPS supports bearer, Basic and X-API-Key authentication. |
 | TCP, SQL Server, MongoDB, RabbitMQ | Network | A TCP connection to the registered port |
 | gRPC Service | Functional | The standard gRPC Health Check replies SERVING |
-| Redis | Protocol | PING receives PONG. An authentication challenge yields Unknown with AuthenticationRequired |
-| PostgreSQL | Protocol | The server responds to the native SSLRequest negotiation packet |
+| Redis | Protocol | PING receives PONG. When credentials are configured, AUTH must succeed before PING. |
+| PostgreSQL | Protocol | Establishes PostgreSQL connectivity using the configured transport. With credentials it opens a database session and runs the fixed query `SELECT 1`. |
 | MySQL / MariaDB | Protocol | The server sends a supported initial greeting |
-| DNS | Protocol | Core's configured resolver returns an A, AAAA or CNAME record and, optionally, the expected value |
+| DNS | Protocol | Core's configured resolver returns an A, AAAA or CNAME record. Provide a comma-separated set of up to 16 expected values to require a match. |
 | TLS Certificate | Security | Certificate trust, endpoint identity and configured expiration thresholds |
 
-Network checks assess connectivity. PostgreSQL and MySQL checks end before authentication. Clients can use Reported Health to record the result of authenticating and executing their own readiness checks.
+MySQL observes the server's initial protocol greeting. SQL Server, MongoDB and RabbitMQ currently assess TCP connectivity. Applications can publish readiness observations through Reported Health.
 
-Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and databases, 60 seconds for DNS, and 3,600 seconds for certificate checks. Defaults are a five-second timeout, three failures and two successful recoveries. Targets use the registered port by default. An explicit port override remains subject to the Core allowlist. Certificate warning and critical thresholds are specified in days.
+Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and databases, 60 seconds for DNS, and 3,600 seconds for certificate checks. Defaults are a five-second timeout, three failures and two successful recoveries. Targets use the registered port by default. The Network policy applies to the actual port, including overrides. Certificate warning and critical thresholds are specified in days.
+
+### Connection and credentials
+
+PostgreSQL, Redis and gRPC expose Disabled, Required, Verify CA and Verify full. Required encrypts the stream without validating the peer. Verify CA checks the chain. Verify full also verifies the hostname or IP address. New checks default to Verify full and use system or deployment trust roots. HTTPS always uses full verification. Connections use the selected transport through their deadline. TLS failure ends the attempt.
+
+Select None, Direct credentials or Secret Provider where the adapter supports it. Direct credentials are managed by unrestricted human administrators over native Core HTTPS. Alauda seals the values with its existing separately managed custody key and binds the envelope to the check, destination, environment, operation and Core execution context. The editor reads only whether an envelope exists. Enter a replacement or select removal explicitly. Credential settings and stored values use separate API operations. If the second operation fails, the editor identifies the saved settings and the pending credential change. A check with missing credentials stays unverified.
+
+Direct credentials require Verify full. Secret Provider checks retain their approved exact reference binding and verified TLS requirements, including the existing narrowly scoped development cleartext exception for PostgreSQL and Redis. Reusable groups contain reference definitions. A check maps those definitions to its protocol's credential and username fields. Core verifies the actual recipient and transport before resolving values and rechecks authorization before delivery. Credentialed checks stay on Core.
+
+### HTTP result validation
+
+Configure `httpMethod`, `path` and `expectedStatus` in check metadata. Status accepts individual codes and ranges. GET supports `expectedBody` and a JSON field assertion in the same response. For a JSON object field such as `$.status`, use `jsonField`, `jsonOperator` and `jsonValue`. Encode the value as a JSON scalar, for example `"Healthy"` or `42`. Operators are `equals`, `not-equals`, `exists`, `contains`, `gt`, `gte`, `lt` and `lte`. `exists` accepts explicit null and omits `jsonValue`. Missing fields and mismatched types fail comparison. Body validation reads at most 64 KiB plus one byte to detect overflow. Configure a dedicated monitoring endpoint whose GET or HEAD behavior is appropriate for repeated calls.
 
 ## Targets, scopes and test execution
 
@@ -33,29 +45,32 @@ Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and
 
 Core uses the managed outbound evaluator for actual Health Check connections. System protections and the deployment CIDR and port restrictions take precedence over custom rules. The default policy requires explicit authorization. See [Network security and data retention](ADMINISTRATION.md) for deployment transition details, the PostgreSQL authorization workflow and offline policy evaluation.
 
-## Verification objectives and evidence
+## Operations and evidence
 
-New checks default to Protocol availability when the adapter validates application framing. TCP-only providers default to Network reachability. The TLS certificate and DNS record adapters default to Secure connectivity and DNS resolution respectively. Existing checks without an explicit objective retain their legacy execution and aggregate status behavior. Edit an existing check and choose an objective to migrate it.
+The provider catalogue publishes the supported operations and the default. Check configuration uses the `operation` metadata key. Omit it to use the protocol default. Credentialed PostgreSQL uses `postgres-readiness`. Redis uses `redis-ping` and HTTPS uses `http-request` with or without credentials. HTTP status and body requirements apply to the HTTP request operation.
 
-| Objective | Evidence required |
+| Operation | What a pass confirms |
 | --- | --- |
-| Network reachability | A successful TCP connection from the selected executor |
-| Secure connectivity | A trusted TLS handshake with certificate identity and validity checks |
-| Protocol availability | A recognized response from the configured protocol, including a valid authentication challenge |
-| Operational health | A confirmed application-level operation using the endpoint criteria |
-| DNS resolution | The configured DNS record validated from the Core resolver |
+| `connect` | TCP connection to the authorized destination |
+| `tls-handshake` | TLS handshake under the selected transport settings |
+| `check-certificate` | Certificate trust, identity and configured expiration thresholds |
+| `http-request` | HTTP status and configured response assertions |
+| `grpc-health` | The gRPC health service reports SERVING |
+| `redis-ping` | Redis returns PONG after any required authentication |
+| `postgres-connect` | PostgreSQL TLS negotiation or a credentialless startup response using explicit plaintext |
+| `postgres-readiness` | An authenticated PostgreSQL session returns the expected result from SELECT 1 |
+| `mysql-handshake` | A recognized MySQL greeting |
+| `dns-lookup` | The configured DNS record resolves and meets the expected result |
 
-Set `verificationObjective` through the editor or in health check metadata. REST create also accepts it as a top-level field. Use `NetworkReachability`, `SecureConnectivity`, `ProtocolAvailability`, `OperationalHealth` or `DNSResolution`. The provider catalogue describes compatible objectives. Where TLS is configurable, Secure connectivity requires an enabled TLS transport. Core applies outbound policy and DNS address validation before opening the socket. Network and Secure objectives stop at their respective layers. HTTP redirect following stays disabled.
+Results record the operation, its outcome, reachability, protocol evidence and operational health separately. An HTTP or Redis authentication challenge can confirm protocol availability while leaving readiness blocked and operational health unknown. TCP, TLS and DNS measurements have independent outcomes. Confirmed application failures can affect availability and incidents. Historical observations retain their original result and recorded verification objective.
 
-Results separate `reachability`, `protocolAvailability`, `operationalHealth` and `checkOutcome`. An explicit objective makes legacy `success` equivalent to `checkOutcome == Passed`. The existing `status` and `healthStatus` fields describe operational health for explicit objectives. Checks that use legacy behavior keep these fields' historical meaning. The nested `evidence` object gives the achieved `verificationLevel` and ordered `verifiedCapabilities`. TCP latency and per-stage timing appear in diagnostics with null timing for unmeasured operations.
+### Upgrade to operations
 
-The Redis adapter sends PING. A RESP PONG can verify basic operational health. A valid RESP NOAUTH confirms the protocol and leaves operational health unknown. HTTP 401 confirms HTTP and indicates an authentication challenge. HTTP 403 confirms HTTP and indicates authorization denial. A configured health operation must meet its response criteria to establish operational health. The PostgreSQL probe verifies the SSLRequest response, while MySQL interprets its initial handshake. SQL Server, MongoDB, RabbitMQ and legacy gRPC transport checks support network reachability. These checks use credentialless operations.
+Migration 046 converts saved instance and inherited check definitions, clears the old verification objective, Boolean TLS flag and check policy-version marker, and converts former gRPC transport checks to TCP with the same Network scope. An explicit TCP or TLS handshake check keeps its operation and authorization scope. The old implicit plaintext PostgreSQL negotiation is retired. Its checks are paused until an operator selects the transport and reviews the operation. Migration 046 also flags credentialed checks that would previously have skipped authentication.
 
-## Aggregation and history
+Existing matching Secret Provider bindings receive the converted configuration fingerprint and keep their original approval revision, destination, group and reference revisions. Stale approvals stay stale. Direct credential envelopes retain their custody format and destination binding. To resume a flagged check, review its configuration and existing mapping in the editor, then explicitly enable it. Historical results, availability observations and incidents are preserved.
 
-The administrator sees the check outcome in Health Checks and Health Results. Operational health drives service and instance status and topology node colors. Failed DNS, TCP and TLS observations are evidence about the monitoring path. Confirmed application-level failures can change operational health and open incidents. A successful network objective leaves operational health unknown. Verified incident recovery requires operational evidence for evidence-based checks.
-
-Explicit objective results preserve independently verified capabilities, the diagnostic code and outcome in result metadata. Historical rows without that evidence keep their original interpretation. Availability calculations use operational observations. Retention aggregates use explicit check outcomes when present, with older rows retaining their previous classification.
+Clients that submit the former `verificationObjective` field must switch to the default operation or provide a supported `metadata.operation` value. The installed Agent/standalone policy retains its v1 wire field and revision contract, then runs its fixed operation in the shared executor.
 
 ## Application reports
 

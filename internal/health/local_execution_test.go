@@ -10,7 +10,7 @@ import (
 )
 
 func localTestPolicy(port int) LocalPolicy {
-	return LocalPolicy{Identity: uuid.NewString(), Networks: []string{"127.0.0.1/32"}, TimeoutSeconds: 2, Definition: LocalDefinition{ID: uuid.NewString(), Environment: uuid.NewString(), Service: uuid.NewString(), Host: "127.0.0.1", Port: port, Protocol: "tcp", Objective: NetworkObjective}}
+	return LocalPolicy{Identity: uuid.NewString(), Networks: []string{"127.0.0.1/32"}, TimeoutSeconds: 2, Definition: LocalDefinition{ID: uuid.NewString(), Environment: uuid.NewString(), Service: uuid.NewString(), Host: "127.0.0.1", Port: port, Protocol: "tcp", Objective: LocalTCPVerification}}
 }
 func localJob(e *LocalExecution) LocalRequest {
 	return LocalRequest{LocalRevisions: e.Revisions(), ID: uuid.NewString(), ExecutorID: e.identity, ConfigurationID: e.target.Check.Id, Deadline: time.Now().Add(time.Second)}
@@ -20,7 +20,7 @@ func TestLocalExecutionRejectsBeforeDial(t *testing.T) {
 	policy := localTestPolicy(443)
 	for _, change := range []func(*LocalPolicy){
 		func(p *LocalPolicy) { p.Networks = nil }, func(p *LocalPolicy) { p.Networks = []string{"::/0"} }, func(p *LocalPolicy) { p.Definition.Protocol = "redis" },
-		func(p *LocalPolicy) { p.Definition.Objective = OperationalObjective }, func(p *LocalPolicy) { p.Identity = "" }, func(p *LocalPolicy) { p.Definition.Host = "metadata.google.internal" },
+		func(p *LocalPolicy) { p.Definition.Objective = "OperationalHealth" }, func(p *LocalPolicy) { p.Identity = "" }, func(p *LocalPolicy) { p.Definition.Host = "metadata.google.internal" },
 	} {
 		p := policy
 		change(&p)
@@ -78,7 +78,7 @@ func TestLocalTLSCancellationAndDeadlineReleaseCapacity(t *testing.T) {
 			defer ln.Close()
 			p := localTestPolicy(ln.Addr().(*net.TCPAddr).Port)
 			p.Definition.Protocol = "tls"
-			p.Definition.Objective = SecureObjective
+			p.Definition.Objective = LocalTLSVerification
 			e, err := NewLocalExecution(p)
 			if err != nil {
 				t.Fatal(err)

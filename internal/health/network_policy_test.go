@@ -46,10 +46,10 @@ func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
 			{"explicit allow", scope.Host, "Core", "postgres", "Allowed", "DestinationAllowed", 5432, []NetworkRule{allow}, traceAllow, "Passed"},
 			{"deny before allow", scope.Host, "Core", "postgres", "Denied", "ExplicitDenyRule", 5432, []NetworkRule{allow, deny}, traceDeny, "Denied"},
 			{"protected", "169.254.169.254", "Core", "postgres", "Denied", "ExplicitDenyRule", 5432, nil, traceProtected, "Denied"},
-			{"outside ceiling", "192.168.1.109", "Core", "postgres", "Denied", "DeploymentNetworkDenied", 5432,
+			{"outside ceiling", "192.168.1.109", "Core", "postgres", "Denied", "ExternalDeploymentDenied", 5432,
 				[]NetworkRule{{ID: "wide", Action: "Allow", DestinationType: "CIDR", Destination: "192.168.0.0/16", Ports: "*", Protocol: "*", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}}, traceDeployment, "Denied"},
 			{"port boundary", scope.Host, "Core", "postgres", "Denied", "PortNotAllowed", 5000, nil, traceDeployment, "Denied"},
-			{"agent stays explicit", scope.Host, "Agent", "tcp", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Not applicable"},
+			{"agent stays explicit", scope.Host, "Agent", "tcp", "Denied", "NoMatchingAllowRule", 5432, nil, traceDefault, "Denied"},
 			{"provider grant stays explicit", scope.Host, "Core", "secret-provider-https", "Denied", "NoMatchingAllowRule", 5432, nil, traceAllow, "Denied"},
 			{"hostname requires evidence", "db.example", "Core", "postgres", "Indeterminate", "ResolutionRequired", 5432, []NetworkRule{allow}, traceDeployment, "Indeterminate"},
 		} {
@@ -80,7 +80,7 @@ func TestNetworkDefaultsAndEvaluationTrace(t *testing.T) {
 		}
 		e := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{mode: mode}, BoundaryOnly: true, Networks: []string{"192.168.0.0/24"}})
 		result, err := e.ExplainPolicy(t.Context(), scope)
-		if err != nil || mode == "Allow" && result.ReasonCode != "DefaultAllow" || mode == "Deny" && result.ReasonCode != "NoMatchingAllowRule" {
+		if err != nil || mode == "Allow" && result.ReasonCode != "NoMatchingAllowRule" || mode == "Deny" && result.ReasonCode != "NoMatchingAllowRule" {
 			t.Fatalf("mode %s: %+v %v", mode, result, err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestManagedPolicyPrecedenceAndDimensions(t *testing.T) {
 		adjust                 func(*ConnectionScope, *NetworkRule, *TargetPolicy)
 	}{
 		{"explicit allow", "Allowed", "DestinationAllowed", nil},
-		{"empty deployment ceiling", "Denied", "DeploymentNetworkDenied", func(_ *ConnectionScope, _ *NetworkRule, p *TargetPolicy) { p.Networks = nil }},
+		{"no local ceiling", "Allowed", "DestinationAllowed", func(_ *ConnectionScope, _ *NetworkRule, p *TargetPolicy) { p.Networks = nil }},
 		{"default deny", "Denied", "NoMatchingAllowRule", func(c *ConnectionScope, _ *NetworkRule, _ *TargetPolicy) { c.Host = "1.1.1.1" }},
 		{"mapped IPv4", "Allowed", "DestinationAllowed", func(c *ConnectionScope, _ *NetworkRule, _ *TargetPolicy) { c.Host = "::ffff:192.168.0.109" }},
 		{"IPv6", "Allowed", "DestinationAllowed", func(c *ConnectionScope, r *NetworkRule, _ *TargetPolicy) {
@@ -117,7 +117,7 @@ func TestManagedPolicyPrecedenceAndDimensions(t *testing.T) {
 			c.Host = "::ffff:169.254.169.254"
 			r.Destination = "169.254.0.0/16"
 		}},
-		{"deployment network", "Denied", "DeploymentNetworkDenied", func(_ *ConnectionScope, _ *NetworkRule, p *TargetPolicy) { p.Networks = []string{"10.0.0.0/8"} }},
+		{"deployment network", "Denied", "ExternalDeploymentDenied", func(_ *ConnectionScope, _ *NetworkRule, p *TargetPolicy) { p.Networks = []string{"10.0.0.0/8"} }},
 		{"deployment port", "Denied", "PortNotAllowed", func(_ *ConnectionScope, _ *NetworkRule, p *TargetPolicy) { p.Ports = []int{443} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,11 +182,12 @@ func TestManagedPolicyDNSAndRevocation(t *testing.T) {
 	}
 }
 
-func TestNetworkDefaultChangeIsRecheckedBeforeDial(t *testing.T) {
-	provider := &testPolicyProvider{mode: "Allow"}
+func TestAbsentAllowIsRecheckedBeforeDial(t *testing.T) {
+	provider := &testPolicyProvider{mode: "Deny"}
+	rule := NetworkRule{ID: "temporary", Action: "Allow", DestinationType: "Hostname", Destination: "fixture.example", Protocol: "tcp", Ports: "443", EnvironmentID: "dev", ServiceID: "fixture", Source: "Core", Enabled: true}
 	provider.onRead = func(read int) []NetworkRule {
-		if read == 2 {
-			provider.mode = "Deny"
+		if read == 1 {
+			return []NetworkRule{rule}
 		}
 		return nil
 	}
@@ -194,14 +195,14 @@ func TestNetworkDefaultChangeIsRecheckedBeforeDial(t *testing.T) {
 	resolver := &staticResolver{addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}
 	e.resolver = resolver
 	e.dialContext = func(context.Context, string, string) (net.Conn, error) {
-		t.Fatal("execution dialed after the default authorization was revoked")
+		t.Fatal("execution dialed after the rule was revoked")
 		return nil, nil
 	}
 	check := &v1.HealthCheck{Type: ParseProviderType("tcp"), TimeoutSeconds: 2}
 	s := Target{Check: check, Address: "FIXTURE.EXAMPLE.", Port: 443, EnvironmentID: "dev", ServiceID: "fixture", Source: "Core"}
 	result := ResultDiagnostic(e.Execute(t.Context(), s))
 	if resolver.calls != 1 || result.Policy == nil || result.Policy.ReasonCode != "NoMatchingAllowRule" {
-		t.Fatalf("did not recheck the default after DNS: %+v", result)
+		t.Fatalf("did not recheck the rule after DNS: %+v", result)
 	}
 	if result.Target.Host != "fixture.example" {
 		t.Fatalf("blocked observation did not record the normalized policy host: %+v", result.Target)

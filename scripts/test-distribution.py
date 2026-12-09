@@ -62,16 +62,17 @@ def exercise(image, database, transport, previous_image):
             containers.append(redis)
             redis_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", redis)
             config = root / "config.yaml"
+            legacy_boundary = (
+                f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
+                if previous_image else ""
+            )
             config.write_text(f"""server:
   tlsMode: {'auto' if transport == 'https' else 'disabled'}
   tlsHosts: [localhost, 127.0.0.1]
   httpPort: 0
   logLevel: error
 health:
-  allowedNetworks: ['{redis_ip}/32']
-  allowedNetworksAsBoundary: true
-  allowedPorts: [6379]
-  checkInterval: 1s
+{legacy_boundary}  checkInterval: 1s
   workerCount: 2
 agents:
   enabled: false
@@ -194,29 +195,45 @@ agents:
             cli("services", "resolve", "SmokeRedis", "--environment", "source", "--health", "healthy", expected=7)
 
             if previous_image:
+                retained = api("/api/v1/security/network-policies", {
+                    "name": "Retained denial", "justification": "Upgrade persistence fixture",
+                    "action": "Deny", "destinationType": "IP", "destination": redis_ip,
+                    "ports": "6380", "protocol": "redis", "environmentId": source["id"],
+                    "serviceId": service["id"], "executionSource": "Core", "enabled": False,
+                }, expected=201)
                 docker("stop", "--time", "15", core)
                 docker("rm", core)
                 containers.remove(core)
                 create(image)
+                restored = cli("security", "network-policies", "show", retained["id"])
+                assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
+                assert restored["action"] == "Deny" and not restored["enabled"]
+                api("/api/v1/security/network-policies/" + restored["id"], {"version": restored["version"]}, method="DELETE", expected=200)
                 assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
 
-            # The CLI has no metadata flag. Use the existing API for this explicit
-            # unauthenticated, private fixture transport; never change production policy.
-            api("/api/v1/services/SmokeRedis/instances/redis/health-checks?environment=source", {
-                "name": "ping", "endpoint": "default", "type": "redis", "intervalSeconds": 86400,
-                "verificationObjective": "OperationalHealth", "metadata": {"tlsMode": "disable"}}, expected=201)
+            cli("health", "checks", "create", *check_args, "--name", "ping", "--endpoint", "default",
+                "--type", "redis", "--interval-seconds", "86400", "--set", "operation=redis-ping", "--set", "tlsMode=disable")
             denied = cli("health", "checks", "run", *check_args, "--name", "ping")
             assert not denied["success"] and denied["evidence"]["diagnosticCode"] == "PolicyDenied"
-            policy_path = "/api/v1/security/network-policies"
-            rule_input = {"name": "Smoke Redis", "justification": "Disposable CLI distribution fixture",
+            def rule_command(operation, rule, *ids):
+                request = root / "rule.json"
+                request.write_text(json.dumps(rule), encoding="utf-8")
+                docker("cp", str(request), core + ":/tmp/rule.json")
+                return cli("security", "network-policies", operation, *ids, "--file", "/tmp/rule.json")
+
+            rule_input = {"name": "Smoke Redis", "justification": "",
                 "action": "Allow", "destinationType": "IP", "destination": redis_ip, "ports": "6379",
                 "protocol": "redis", "environmentId": source["id"], "serviceId": service["id"],
                 "executionSource": "Core", "enabled": True}
-            allow = api(policy_path, rule_input, expected=201)
+            allow = rule_command("create", rule_input)
             # Diagnostics use the exact shipped CLI and the authoritative saved scope.
             docker("exec", core, "alauda", "security", "network-policies", "evaluate", "--help")
             configuration = cli("security", "network-policies", "configuration")
             assert configuration["policyVersion"]
+            if not previous_image:
+                assert configuration["defaultAction"] == "Deny"
+                assert not configuration["deploymentBoundary"]["allowedPorts"]
+            assert cli("security", "network-policies", "show", allow["id"])["enabled"]
             policies = cli("security", "network-policies", "list", "--page-size", "100")
             assert any(item["id"] == allow["id"] for item in policies["items"])
             checks = api("/api/v1/health/checks?serviceId=" + service["id"] + "&environmentId=" + source["id"])["items"]
@@ -236,15 +253,22 @@ agents:
             results = cli("health", "results", "list", "--service", "SmokeRedis", "--environment", "source")
             assert results["results"] and results["results"][0]["success"], "Redis PING/PONG failed"
             rule_input["action"] = "Deny"
-            deny = api(policy_path, rule_input, expected=201)
+            deny = rule_command("create", rule_input)
             explanation = cli("security", "network-policies", "evaluate", "--file", "/tmp/evaluation.json")
             assert explanation["decision"] == "Denied" and explanation["reasonCode"] == "ExplicitDenyRule"
             blocked = cli("health", "checks", "run", *check_args, "--name", "ping")
             assert not blocked["success"], "Deny precedence lost"
             assert blocked["policy"]["reasonCode"] == explanation["reasonCode"] == "ExplicitDenyRule"
-            api(policy_path + "/" + deny["id"], deny, method="DELETE")
+            assert cli("security", "network-policies", "blocked")["items"]
+            rule_command("delete", {"version": deny["version"]}, deny["id"])
+            allow["enabled"] = False
+            allow = rule_command("update", allow, allow["id"])
+            assert cli("security", "network-policies", "evaluate", "--file", "/tmp/evaluation.json")["decision"] == "Denied"
+            allow["enabled"] = True
+            allow = rule_command("update", allow, allow["id"])
+            assert cli("security", "network-policies", "evaluate", "--file", "/tmp/evaluation.json")["decision"] == "Allowed"
             # Source-scoped authority must be resolved explicitly before transfer.
-            api(policy_path + "/" + allow["id"], allow, method="DELETE")
+            rule_command("delete", {"version": allow["version"]}, allow["id"])
 
             # Administrative restrictions affect discovery independently of monitoring.
             cli("services", "register", "--name", "SmokeRedis", "--environment", "source", "--instance", "redis", "--enabled=false")
@@ -263,11 +287,20 @@ agents:
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=5)
             instances = cli("services", "instances", "SmokeRedis", "--environment", "destination")
+            attempts = cli("security", "network-policies", "blocked")["items"]
+            assert any(row["matchedRuleId"] == deny["id"] and row["environmentId"] == source["id"]
+                       for row in attempts), "Historical denial lost its original environment"
             assert instances["instances"][0]["id"] == registration["instance"]["id"], "Instance identity changed"
+            restart_rule = rule_command("create", {**rule_input, "environmentId": dest["id"], "enabled": False})
+            restart_revision = cli("security", "network-policies", "configuration")["policyVersion"]
             docker("stop", "--time", "15", core)
             assert docker("inspect", "-f", "{{.State.ExitCode}}", core) == "0", "Core did not shut down gracefully"
             docker("start", core)
             wait_for(lambda: ready(core), "Alauda restart")
+            saved_after_restart = cli("security", "network-policies", "show", restart_rule["id"])
+            assert saved_after_restart["version"] == restart_rule["version"] and not saved_after_restart["enabled"]
+            assert cli("security", "network-policies", "configuration")["policyVersion"] == restart_revision
+            assert all(row["id"] != allow["id"] for row in cli("security", "network-policies", "list", "--page-size", "100")["items"])
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             if transport == "https":
                 try:

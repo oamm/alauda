@@ -1,5 +1,5 @@
 $kind: http-request
-name: Redis authentication challenge satisfies protocol availability
+name: TCP connection to Redis stops before the application operation
 method: POST
 order: 1000
 url: '{{baseUrl}}/api/v1/health/test/run'
@@ -8,12 +8,12 @@ headers:
 body:
   type: json
   content: |
-    {"instanceId":"{{instanceId}}","endpointId":"{{endpointId}}","type":"redis","timeoutSeconds":3,"metadata":{"tls":"false","verificationObjective":"ProtocolAvailability"}}
+    {"instanceId":"{{instanceId}}","endpointId":"{{endpointId}}","type":"redis","timeoutSeconds":3,"metadata":{"operation":"connect"}}
 scripts:
   - type: afterResponse
     language: text/javascript
     code: |
-      pm.test("The objective passes without an operational assertion", () => {
+      pm.test("Connection succeeds while operational health stays unknown", () => {
         pm.response.to.have.status(200);
         const e = pm.response.json().evidence;
         pm.expect(e.checkOutcome).to.equal("Passed");
@@ -22,7 +22,7 @@ scripts:
       pm.test("Verified capabilities reflect the real connection", () => {
         const e = pm.response.json().evidence;
         pm.expect(e.reachability).to.equal("Reachable");
-        pm.expect(e.protocolAvailability).to.equal("Detected");
-        pm.expect(e.verifiedCapabilities).to.eql(["TCP", "Protocol"]);
-        pm.expect(e.diagnosticCode).to.equal("AuthenticationRequired");
+        pm.expect(e.operation).to.equal("connect");
+        pm.expect(e.protocolAvailability).to.equal("NotApplicable");
+        pm.expect(e.verifiedCapabilities).to.eql(["TCP"]);
       });

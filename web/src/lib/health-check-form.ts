@@ -1,9 +1,20 @@
+export const healthOperationLabels: Record<string, string> = {
+  connect: "Successful TCP connection",
+  "tls-handshake": "TLS handshake",
+  "check-certificate": "Certificate trust, identity and expiration",
+  "http-request": "HTTP response validation",
+  "grpc-health": "Health Check / SERVING",
+  "redis-ping": "PING / PONG",
+  "postgres-connect": "PostgreSQL connection",
+  "postgres-readiness": "Built-in readiness query (SELECT 1)",
+  "mysql-handshake": "Server handshake",
+  "dns-lookup": "Resolve a DNS record",
+};
 import { object, string, number, boolean, type infer as Infer } from "zod";
 export const healthTypes = [
   "HTTP",
   "HTTPS",
   "TCP",
-  "GRPC",
   "GRPC_HEALTH",
   "REDIS",
   "POSTGRES",

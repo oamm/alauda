@@ -75,8 +75,8 @@ func TestProviderScopeAndSharedEvaluator(t *testing.T) {
 		reason     string
 	}{
 		{"deny precedence", "192.168.0.109", []string{"192.168.0.0/24"}, nil, true, "ExplicitDenyRule"},
-		{"no deployment networks", "192.168.0.109", nil, nil, false, "DeploymentNetworkDenied"},
-		{"outside deployment", "192.168.0.109", []string{"10.0.0.0/8"}, nil, false, "DeploymentNetworkDenied"},
+		{"explicit rule without boundary", "192.168.0.109", nil, nil, false, "DestinationAllowed"},
+		{"outside deployment", "192.168.0.109", []string{"10.0.0.0/8"}, nil, false, "ExternalDeploymentDenied"},
 		{"deployment ports", "192.168.0.109", []string{"192.168.0.0/24"}, []int{8443}, false, "PortNotAllowed"},
 		{"protected", "169.254.169.254", []string{"0.0.0.0/0"}, nil, false, "ExplicitDenyRule"},
 	} {
@@ -93,7 +93,7 @@ func TestProviderScopeAndSharedEvaluator(t *testing.T) {
 			}
 			e := NewPolicyExecutor(TargetPolicy{Provider: &testPolicyProvider{rules: rules}, Networks: tc.networks, Ports: tc.ports})
 			d, err := e.ExplainProviderPolicy(t.Context(), secrets.Provider{Profile: secrets.RuntimeProfileID, Endpoint: "https://" + tc.host, Environment: "dev"})
-			if err != nil || d.Decision != "Denied" || d.ReasonCode != tc.reason {
+			if err != nil || (d.Decision == "Allowed") != (tc.reason == "DestinationAllowed") || d.ReasonCode != tc.reason {
 				t.Fatalf("%+v %v", d, err)
 			}
 		})
@@ -123,7 +123,7 @@ func TestProviderResolvedAddressDiagnostic(t *testing.T) {
 		t.Fatal("deployment-denied address connected")
 	}
 	d := trace.ProviderPolicy()
-	if d == nil || d.Reason != "DeploymentNetworkDenied" || d.Setting != "health.allowedNetworks" || d.Environment != "dev" {
+	if d == nil || d.Reason != "ExternalDeploymentDenied" || d.Setting != "installed executor boundary" || d.Environment != "dev" {
 		t.Fatalf("missing actual resolved-address denial: %+v", d)
 	}
 }

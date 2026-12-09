@@ -1,25 +1,25 @@
 $kind: http-request
-name: Read runtime destination eligibility
+name: Read outbound policy configuration
 method: GET
 url: '{{baseUrl}}/api/v1/security/network-policies/configuration'
 scripts:
   - type: afterResponse
     language: text/javascript
     code: |
-      pm.test("Runtime eligibility shares the existing policy revision", () => {
+      pm.test("Outbound rules share the active policy revision", () => {
         pm.response.to.have.status(200);
         const result = pm.response.json();
-        pm.expect(result.managementMode).to.equal("runtime-managed");
         pm.expect(result.policyVersion).to.match(/^[1-9][0-9]*$/);
-        pm.expect(result.networkAuthorization.managementMode).to.equal("runtime-managed");
         pm.expect(result.networkAuthorization.networks).to.be.an("array");
         pm.expect(result.networkAuthorization.allowPublicHostnames).to.be.a("boolean");
-        pm.expect(result.canManageNetworks).to.equal(true);
+          pm.expect(result.defaultAction).to.equal("Deny");
+          pm.expect(result.networkAuthorization.networks).to.be.empty;
+        }
       });
       pm.test("Operator limits and mandatory protections remain distinct", () => {
         const result = pm.response.json();
         pm.expect(result.protectedDestinations).to.equal("Enforced");
-        pm.expect(result.deploymentBoundary.key).to.equal("networkSecurity.deploymentCeiling");
+        pm.expect(result.deploymentBoundary.key).to.be.oneOf(["networkSecurity.deploymentCeiling"]);
         pm.expect(result.deploymentBoundary.ceilingConfigured).to.be.a("boolean");
         pm.expect(pm.response.headers.get("Cache-Control")).to.include("no-store");
       });

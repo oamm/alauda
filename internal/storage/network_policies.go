@@ -45,7 +45,11 @@ func adminAudit(ctx context.Context, tx *Tx, actor AdminActor, action, resource,
 }
 
 func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, error) {
-	rows, err := d.Query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,p.authorization_document,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
+	return readNetworkPolicy(ctx, d.QueryContext)
+}
+
+func readNetworkPolicy(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error)) (health.PolicySnapshot, error) {
+	rows, err := query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,p.authorization_document,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
 	if err != nil {
 		return health.PolicySnapshot{}, err
 	}
@@ -81,45 +85,6 @@ func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, er
 		return out, errors.New("missing network policy revision")
 	}
 	return out, nil
-}
-
-func (d *Database) SetNetworkDefault(ctx context.Context, actor AdminActor, action string, version int64, confirmed bool) error {
-	if (action != "Deny" && action != "Allow") || version < 1 {
-		return ErrAdminInvalid
-	}
-	tx, err := d.BeginTx(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Lock the same revision row used by rule edits and deployment sync.
-	result, err := tx.ExecContext(ctx, "UPDATE network_policy_revision SET version=version WHERE id=1 AND version=?", version)
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return errors.Join(ErrAdminConflict, err)
-	}
-	var before string
-	if err = tx.QueryRowContext(ctx, "SELECT default_action FROM network_policy_revision WHERE id=1").Scan(&before); err != nil {
-		return err
-	}
-	if before == action {
-		return tx.Commit()
-	}
-	if action == "Allow" && !confirmed {
-		return fmt.Errorf("%w Confirm the transition to Default allow.", ErrAdminInvalid)
-	}
-	if _, err = tx.ExecContext(ctx, "UPDATE network_policy_revision SET default_action=?,version=version+1 WHERE id=1", action); err != nil {
-		return err
-	}
-	if err = adminAudit(ctx, tx, actor, "default.update", "network_policy", "default",
-		"Default outbound network policy changed.", "success",
-		map[string]string{"mode": before, "scope": "Core health checks"},
-		map[string]string{"mode": action, "scope": "Core health checks"}); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint string, rules []health.NetworkRule, bootstrap ...health.NetworkBootstrap) error {
@@ -162,6 +127,11 @@ func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint stri
 			return err
 		}
 	}
+	// Older versions recorded the effective port boundary in deployment audits,
+	// before the authorization document carried its explicit removal marker.
+	if len(bootstrap) > 0 && priorFingerprint != "" && priorFingerprint != fingerprint && !bootstrap[0].OperatorPorts && !bootstrap[0].Deployment.PortsDeclared && !previouslyUnrestrictedPorts(prior.After) {
+		return fmt.Errorf("%w Restore the previous health.allowedPorts or explicitly declare an empty port list after operator review.", ErrAdminProtected)
+	}
 	var after any = rules
 	if len(bootstrap) > 0 {
 		after = map[string]any{"rules": rules, "networkSecurity": bootstrap[0].Deployment}
@@ -170,6 +140,27 @@ func (d *Database) RecordNetworkDeployment(ctx context.Context, fingerprint stri
 		return err
 	}
 	return tx.Commit()
+}
+
+func previouslyUnrestrictedPorts(after json.RawMessage) bool {
+	var published struct {
+		Rules []health.NetworkRule `json:"rules"`
+	}
+	if err := json.Unmarshal(after, &published); err != nil {
+		// Before management modes, deployment.sync stored the rule array directly.
+		if err = json.Unmarshal(after, &published.Rules); err != nil {
+			return false
+		}
+	}
+	if published.Rules == nil {
+		return false
+	}
+	for _, rule := range published.Rules {
+		if rule.ID == "deployment:ports" {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Database) NetworkRule(ctx context.Context, id string) (health.NetworkRule, error) {
@@ -202,6 +193,7 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 	}
 	var before *health.NetworkRule
 	var after any
+	rule.LegacyPublicOnly = false
 	action := "create"
 	now := time.Now().UTC()
 	if id != "" {
@@ -217,6 +209,7 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 		if err = json.Unmarshal([]byte(raw), before); err != nil {
 			return rule, err
 		}
+		rule.LegacyPublicOnly = before.LegacyPublicOnly
 		action = "update"
 		if rule.Enabled != before.Enabled {
 			if rule.Enabled {
@@ -238,7 +231,7 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 		rule.CreatedAt, rule.CreatedBy, rule.Version = now, actor.Name, 1
 	}
 	if remove {
-		if len(rule.Justification) > 1000 || rule.Justification == "" {
+		if len(rule.Justification) > 1000 {
 			return rule, ErrAdminInvalid
 		}
 		action = "delete"

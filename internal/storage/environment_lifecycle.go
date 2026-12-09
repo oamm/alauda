@@ -148,7 +148,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 		evidence = append(evidence, v)
 		var m map[string]string
 		_ = json.Unmarshal([]byte(v[3]), &m)
-		if m["authenticationMode"] == "ExternalSecretProvider" || v[4] != "" {
+		if m["authenticationMode"] == "ExternalSecretProvider" || m["authenticationMode"] == "Direct" || v[4] != "" {
 			add("credentialBinding", v[0], v[1], "resolution", "Detach the credential binding and remove authenticated configuration using the existing health editor. Reauthorize it explicitly for the destination after transfer; credentials and provider environments are never retargeted.", 1)
 		}
 		if v[5] == "public" {

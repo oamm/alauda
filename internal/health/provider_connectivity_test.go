@@ -123,16 +123,16 @@ func TestProviderHostnameStaticAndRuntimeEvidence(t *testing.T) {
 		allowed               bool
 	}{
 		{name: "runtime exact public hostname", runtimeMode: true, publicHostnames: true, ips: []string{"100.61.160.33"}, static: "Indeterminate", allowed: true},
-		{name: "runtime public hostname disabled", runtimeMode: true, static: "Denied", reason: "PublicHostnameAuthorizationDisabled", stage: "Security policy"},
+
 		{name: "runtime mixed protected DNS", runtimeMode: true, publicHostnames: true, ips: []string{"100.61.160.33", "169.254.169.254"}, static: "Indeterminate", reason: "ExplicitDenyRule", stage: "Security policy"},
-		{name: "runtime unauthorized private DNS", runtimeMode: true, publicHostnames: true, ips: []string{"192.168.0.109"}, static: "Indeterminate", reason: "ManagedNetworkDenied", stage: "Security policy"},
-		{name: "runtime shared DNS", runtimeMode: true, publicHostnames: true, ips: []string{"100.64.0.0"}, static: "Indeterminate", reason: "ManagedNetworkDenied", stage: "Security policy"},
+		{name: "runtime unauthorized private DNS", runtimeMode: true, publicHostnames: true, ips: []string{"192.168.0.109"}, static: "Indeterminate", reason: "ResolvedAddressDenied", stage: "Security policy"},
+		{name: "runtime shared DNS", runtimeMode: true, publicHostnames: true, ips: []string{"100.64.0.0"}, static: "Indeterminate", reason: "ResolvedAddressDenied", stage: "Security policy"},
 		{name: "Global rule in unscoped context", environment: All, ips: []string{"44.213.29.96"}, networks: public, static: "Indeterminate", allowed: true},
 		{name: "environment rule in unscoped context", environment: All, networks: public, modify: func(r *NetworkRule) { r.EnvironmentID = "dev" }, static: "Denied", reason: "NoMatchingAllowRule", stage: "Security policy"},
 		{name: "explicit generic HTTPS Deny", deny: true, networks: public, static: "Denied", reason: "ExplicitDenyRule", stage: "Security policy"},
 		{name: "one public IP", ips: []string{"100.61.160.33"}, networks: public, static: "Indeterminate", allowed: true},
 		{name: "multiple public IPs", ips: []string{"44.213.29.96", "100.61.160.33"}, networks: public, static: "Indeterminate", allowed: true},
-		{name: "production ceiling", ips: []string{"44.213.29.96", "100.61.160.33"}, networks: []string{"192.168.0.109/32"}, static: "Indeterminate", reason: "DeploymentNetworkDenied", stage: "Security policy"},
+		{name: "production ceiling", ips: []string{"44.213.29.96", "100.61.160.33"}, networks: []string{"192.168.0.109/32"}, static: "Indeterminate", reason: "ExternalDeploymentDenied", stage: "Security policy"},
 		{name: "mixed protected answer", ips: []string{"44.213.29.96", "169.254.169.254"}, networks: public, static: "Indeterminate", reason: "ExplicitDenyRule", stage: "Security policy"},
 		{name: "mapped protected answer", ips: []string{"::ffff:169.254.169.254"}, networks: public, static: "Indeterminate", reason: "ExplicitDenyRule", stage: "Security policy"},
 		{name: "DNS failure", networks: public, static: "Indeterminate", dnsError: true, stage: "DNS resolution"},
@@ -161,8 +161,9 @@ func TestProviderHostnameStaticAndRuntimeEvidence(t *testing.T) {
 			}
 			policy := TargetPolicy{Provider: policies, Networks: tc.networks, TrustedRoots: roots}
 			if tc.runtimeMode {
-				policy.NetworkSecurity = &NetworkDeployment{ManagementMode: RuntimeManaged}
-				policies.authorization = &NetworkAuthorization{ManagementMode: RuntimeManaged, Networks: []ManagedNetwork{}, AllowPublicHostnames: tc.publicHostnames}
+				policy.NetworkSecurity = &NetworkDeployment{ManagementMode: PolicyOnly}
+				policies.mode = "Deny"
+				policies.authorization = &NetworkAuthorization{ManagementMode: PolicyOnly}
 			}
 			e := NewPolicyExecutor(policy)
 			resolver := &connectivityResolver{}
@@ -206,7 +207,7 @@ func TestProviderHostnameStaticAndRuntimeEvidence(t *testing.T) {
 				if err != nil || response.StatusCode != 204 || dials != 1 {
 					t.Fatalf("authorized pinned HTTPS failed: %v", err)
 				}
-				resolved := e.evaluate(secretProviderScope(p, request.URL), resolver.addresses[0], PolicySnapshot{Version: "42", Rules: policies.rules, Authorization: policies.authorization}, time.Now())
+				resolved := e.evaluate(secretProviderScope(p, request.URL), resolver.addresses[0], PolicySnapshot{Version: "42", DefaultAction: policies.mode, Rules: policies.rules, Authorization: policies.authorization}, time.Now())
 				if resolved.Decision != "Allowed" || resolved.MatchedRuleID != base.ID {
 					t.Fatalf("resolved decision: %+v", resolved)
 				}
@@ -239,18 +240,6 @@ func TestProviderHostnameStaticAndRuntimeEvidence(t *testing.T) {
 			}{before, trace.ProviderPolicy(), trace.Stages()})
 			t.Logf("evidence %s", data)
 			if tc.allowed {
-				// Disabling public eligibility revokes a reused client before the next dial.
-				if tc.runtimeMode {
-					policies.authorization.AllowPublicHostnames = false
-					response, err = client.Do(request)
-					if response != nil {
-						response.Body.Close()
-					}
-					if err == nil || dials != 1 {
-						t.Fatal("disabled public eligibility retained authorization")
-					}
-					policies.authorization.AllowPublicHostnames = true
-				}
 				// A policy update must invalidate authorization even on a reused client.
 				policies.rules = nil
 				response, err = client.Do(request)

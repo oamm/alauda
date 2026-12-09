@@ -2,11 +2,9 @@ package health
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/company/service-registry/internal/address"
@@ -15,28 +13,36 @@ import (
 const (
 	DeploymentManaged = "deployment-managed"
 	RuntimeManaged    = "runtime-managed"
+	PolicyOnly        = "policy-only"
 )
 
 // NetworkDeployment is immutable process configuration. It is never populated
 // from an administrator's HTTP request or a distributed execution request.
 type NetworkDeployment struct {
+	PortsDeclared   bool     `json:"-"`
 	CeilingDeclared bool     `json:"-"`
-	AutomaticMode   bool     `json:"-"`
 	ManagementMode  string   `json:"managementMode"`
 	CeilingEnabled  bool     `json:"ceilingEnabled"`
 	CeilingNetworks []string `json:"ceilingNetworks"`
 }
 
 type NetworkBootstrap struct {
-	Deployment      NetworkDeployment
-	LegacyNetworks  []string
-	LegacyInherited bool
+	Deployment                    NetworkDeployment
+	LegacyNetworks                []string
+	LegacyInherited               bool
+	PreviousRuntimeFingerprint    string
+	PreviousDeploymentFingerprint string
+	PreModeFingerprint            string
+	OperatorPorts                 bool
 }
 
 func (e *Executor) NetworkBootstrap() NetworkBootstrap {
-	b := NetworkBootstrap{LegacyNetworks: []string{}, LegacyInherited: !e.boundaryOnly}
+	b := NetworkBootstrap{OperatorPorts: len(e.ports) > 0, LegacyNetworks: []string{}, LegacyInherited: !e.boundaryOnly}
 	if e.networkDeployment != nil {
 		b.Deployment = *e.networkDeployment
+		b.PreviousRuntimeFingerprint = e.fingerprintForMode(RuntimeManaged)
+		b.PreviousDeploymentFingerprint = e.fingerprintForMode(DeploymentManaged)
+		b.PreModeFingerprint = e.fingerprintForMode("")
 	} else {
 		b.Deployment.ManagementMode = DeploymentManaged
 	}
@@ -61,91 +67,13 @@ type ManagedNetwork struct {
 // An absent document is uninitialized; a present empty Networks list is an
 // intentional empty configuration, never an invitation to bootstrap again.
 type NetworkAuthorization struct {
+	OperatorPortsRecorded   bool             `json:"operatorPortsRecorded,omitempty"`
 	OperatorCeilingRecorded bool             `json:"operatorCeilingRecorded"`
 	ManagementMode          string           `json:"managementMode"`
 	Networks                []ManagedNetwork `json:"networks"`
 	AllowPublicHostnames    bool             `json:"allowPublicHostnames"`
+	HostnameScopesMigrated  bool             `json:"hostnameScopesMigrated,omitempty"`
 	LegacyImported          bool             `json:"legacyImported"`
-}
-
-func NormalizeManagedNetworks(networks []ManagedNetwork) error {
-	if len(networks) > 256 {
-		return errors.New("Up to 256 managed networks are supported.")
-	}
-	seen := map[string]bool{}
-	ids := map[string]bool{}
-	for i := range networks {
-		n := &networks[i]
-		raw := strings.TrimSpace(n.Network)
-		p, err := netip.ParsePrefix(raw)
-		if err != nil {
-			ip, e := netip.ParseAddr(raw)
-			if e != nil || ip.Zone() != "" || ip.Is4In6() {
-				return fmt.Errorf("Network %d: enter an IPv4/IPv6 CIDR or individual address.", i+1)
-			}
-			p = netip.PrefixFrom(ip, ip.BitLen())
-		}
-		if p.Addr().Is4In6() {
-			return fmt.Errorf("Network %d: use the native IPv4 representation.", i+1)
-		}
-		n.Network = p.Masked().String()
-		n.Description = strings.TrimSpace(n.Description)
-		if len(n.Description) > 1000 || seen[n.Network] || n.ID != "" && ids[n.ID] {
-			return fmt.Errorf("Network %d: descriptions must be within 1,000 characters and networks and identifiers must be unique.", i+1)
-		}
-		seen[n.Network] = true
-		if n.ID != "" {
-			ids[n.ID] = true
-		}
-	}
-	return nil
-}
-
-func ManagedNetworkWarnings(networks []ManagedNetwork) []string {
-	warnings := []string{}
-	for i, n := range networks {
-		p, err := netip.ParsePrefix(n.Network)
-		if err != nil || !n.Enabled {
-			continue
-		}
-		if p.Addr().Is4() && p.Bits() < 24 || p.Addr().Is6() && p.Bits() < 64 {
-			warnings = append(warnings, fmt.Sprintf("%s is a broad eligibility range. Explicit policies and mandatory restrictions still apply.", n.Network))
-		}
-		for _, other := range networks[:i] {
-			q, e := netip.ParsePrefix(other.Network)
-			if e == nil && other.Enabled && p.Overlaps(q) {
-				warnings = append(warnings, fmt.Sprintf("%s overlaps %s. Both entries retain their configured meaning.", n.Network, other.Network))
-			}
-		}
-	}
-	return warnings
-}
-
-func (a NetworkAuthorization) Contains(ip netip.Addr) bool {
-	return slices.ContainsFunc(a.Networks, func(n ManagedNetwork) bool {
-		p, err := netip.ParsePrefix(n.Network)
-		return err == nil && n.Enabled && p.Contains(ip.Unmap())
-	})
-}
-
-func AuthorizationExpands(before, after NetworkAuthorization) bool {
-	if after.AllowPublicHostnames && !before.AllowPublicHostnames {
-		return true
-	}
-	for _, n := range after.Networks {
-		if !n.Enabled {
-			continue
-		}
-		p, _ := netip.ParsePrefix(n.Network)
-		covered := slices.ContainsFunc(before.Networks, func(old ManagedNetwork) bool {
-			q, err := netip.ParsePrefix(old.Network)
-			return err == nil && old.Enabled && q.Bits() <= p.Bits() && q.Contains(p.Addr())
-		})
-		if !covered {
-			return true
-		}
-	}
-	return false
 }
 
 // A global-unicast bit alone is insufficient: shared space, documentation,
@@ -164,26 +92,6 @@ func publicHostnameAddress(ip netip.Addr) bool {
 	return ip.IsValid() && (!ip.Is6() || netip.MustParsePrefix("2000::/3").Contains(ip)) && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && address.ProtectedAddressReason(ip) == "" && !slices.ContainsFunc(nonPublicHostnameRanges, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
-func exactHostnameGrant(c ConnectionScope, r NetworkRule, now time.Time) bool {
-	if _, err := netip.ParseAddr(c.Host); err == nil {
-		return false
-	}
-	if r.Action != "Allow" || r.DestinationType != "Hostname" || r.Destination != c.Host || r.Protocol != c.Protocol || r.Source != c.Source || !r.scopeMatches(c, now) {
-		return false
-	}
-	if _, err := normalizeHost(r.Destination); err != nil {
-		return false
-	}
-	if c.Protocol == "secret-provider-https" {
-		return providerRuleMatches(c, r, now)
-	}
-	return true
-}
-
-func (e *Executor) runtimeManaged(s PolicySnapshot) bool {
-	return e.networkDeployment != nil && e.networkDeployment.ManagementMode == RuntimeManaged && s.Authorization != nil && s.Authorization.ManagementMode == RuntimeManaged
-}
-
 // Administration and execution observe the same validated, revisioned snapshot.
 // The public error does not include persistence or deployment internals.
 func (e *Executor) CurrentNetworkPolicy(ctx context.Context) (PolicySnapshot, error) {
@@ -200,24 +108,82 @@ func (e *Executor) CurrentNetworkPolicy(ctx context.Context) (PolicySnapshot, er
 func (e *Executor) validateAuthorization(s PolicySnapshot) error {
 	if e.networkDeployment == nil {
 		return nil
-	} // Installed/offline executors keep their local contract.
-	if s.Authorization == nil {
-		if e.networkDeployment.ManagementMode == RuntimeManaged {
-			return ErrNetworkPolicyUnavailable
-		}
-		return nil
 	}
-	if s.Authorization.ManagementMode != e.networkDeployment.ManagementMode {
+	if s.Authorization == nil || s.Authorization.ManagementMode != PolicyOnly || len(s.Authorization.Networks) != 0 || s.Authorization.AllowPublicHostnames || s.DefaultAction != "Deny" {
 		return ErrNetworkPolicyUnavailable
-	}
-	copy := append([]ManagedNetwork{}, s.Authorization.Networks...)
-	if err := NormalizeManagedNetworks(copy); err != nil {
-		return ErrNetworkPolicyUnavailable
-	}
-	for i, n := range copy {
-		if n.Network != s.Authorization.Networks[i].Network {
-			return ErrNetworkPolicyUnavailable
-		}
 	}
 	return nil
+}
+
+// ConsolidatedDestinations returns exact, narrower CIDRs for existing rules.
+// A hostname/address conjunction or disjoint union cannot fit in one rule.
+// Repeat the plan inside the revision transaction before writing anything.
+func (s PolicySnapshot) ConsolidatedDestinations() (map[string]string, string) {
+	if s.DefaultAction != "Deny" {
+		return nil, "Review the inherited fallback and select Default deny before consolidation."
+	}
+	changes := make(map[string]string)
+	old := s.Authorization
+	if old == nil {
+		old = &NetworkAuthorization{}
+	}
+	var enabled []netip.Prefix
+	for _, network := range old.Networks {
+		if !network.Enabled {
+			continue
+		}
+		p, err := netip.ParsePrefix(network.Network)
+		if err != nil {
+			return nil, "Invalid legacy network configuration."
+		}
+		enabled = append(enabled, p)
+	}
+	now := time.Now()
+	for _, r := range s.Rules {
+		if r.Action == "Deny" || !r.Enabled || r.ExpiresAt != nil && !r.ExpiresAt.After(now) {
+			continue
+		}
+		if r.DestinationType == "Hostname" {
+			if old.AllowPublicHostnames && len(enabled) == 0 && r.Protocol != All && r.Source != All {
+				continue
+			}
+		} else if dest, ok := singleNetworkIntersection(r, enabled); ok {
+			if r.DestinationType == "CIDR" && dest.String() != r.Destination {
+				changes[r.ID] = dest.String()
+			}
+			continue
+		}
+		return nil, fmt.Sprintf("Rule %s (%s) depends on legacy destination eligibility. Review its effective scope before consolidation.", r.Name, r.ID)
+	}
+	return changes, ""
+}
+
+func singleNetworkIntersection(rule NetworkRule, enabled []netip.Prefix) (netip.Prefix, bool) {
+	dest, err := netip.ParsePrefix(rule.Destination)
+	if ip, e := netip.ParseAddr(rule.Destination); e == nil {
+		dest = netip.PrefixFrom(ip, ip.BitLen())
+		err = nil
+	}
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	var widest netip.Prefix
+	for _, p := range enabled {
+		if !p.Overlaps(dest) {
+			continue
+		}
+		if p.Bits() <= dest.Bits() {
+			return dest, true
+		}
+		if !widest.IsValid() || p.Bits() < widest.Bits() {
+			widest = p
+		}
+	}
+	// A single CIDR can represent the intersection if it covers every overlap.
+	for _, p := range enabled {
+		if p.Overlaps(dest) && !widest.Contains(p.Addr()) {
+			return netip.Prefix{}, false
+		}
+	}
+	return widest, widest.IsValid()
 }

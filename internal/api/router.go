@@ -29,19 +29,21 @@ func RegisterRoutesWithConfig(mux *http.ServeMux, db *storage.Database, cfg *con
 
 // RegisterRoutesWithDiscovery mounts the routes with the server-owned collector.
 func RegisterRoutesWithDiscovery(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, executors ...*health.Executor) {
-	registerRoutes(mux, db, cfg, tracker, nil, nil, nil, executors...)
+	if err := registerRoutes(mux, db, cfg, tracker, nil, nil, nil, executors...); err != nil {
+		slog.Error("Network authorization initialization failed", "error", err)
+	}
 }
 
 // RegisterServerRoutes installs API routes with the listener's certificate manager.
-func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor, access *HTTPAPIListener, settings ...*storage.OperationalSettings) {
+func RegisterServerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, executor *health.Executor, access *HTTPAPIListener, settings ...*storage.OperationalSettings) error {
 	var operational *storage.OperationalSettings
 	if len(settings) > 0 {
 		operational = settings[0]
 	}
-	registerRoutes(mux, db, cfg, tracker, manager, operational, access, executor)
+	return registerRoutes(mux, db, cfg, tracker, manager, operational, access, executor)
 }
 
-func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, operational *storage.OperationalSettings, access *HTTPAPIListener, executors ...*health.Executor) {
+func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config, tracker *discovery.Tracker, manager *servertls.Manager, operational *storage.OperationalSettings, access *HTTPAPIListener, executors ...*health.Executor) error {
 	insights := config.DefaultDiscoveryInsights()
 	if cfg != nil && cfg.DiscoveryInsights.FlushInterval != 0 {
 		insights = cfg.DiscoveryInsights
@@ -69,25 +71,23 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	if len(executors) > 0 {
 		executor = executors[0]
 	}
+	ctx, cancelNetwork := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelNetwork()
 	if executor == nil {
-		effective := *cfg
-		if prior, err := db.NetworkPolicy(context.Background()); err == nil {
-			effective.ResolveNetworkManagement(prior)
-		}
-		cfg = &effective
 		executor = health.NewPolicyExecutor(cfg.CorePolicy(db))
 	}
-	ctx, cancelNetwork := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := db.RecordNetworkDeployment(ctx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules(), executor.NetworkBootstrap()); err != nil {
-		slog.Error("Network authorization initialization failed")
+		return err
 	}
-	cancelNetwork()
 	resolution := cfg.Server.DevMode && cfg.Auth.Enabled && cfg.SecretProviders.EnableDevelopmentResolution
 	declarations := append(cfg.SecretProviders.ApplicationCredentials.Profiles(), cfg.SecretProviders.AuthenticationProfiles...)
 	protection := loadProviderCustody(db, cfg, declarations, resolution)
 	custody := protection.key
 	catalog, profiles := deploymentProfiles(declarations, resolution, custody != nil)
 	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
+	if !protection.restricted {
+		credentials.DirectCustody, credentials.DirectEnvelope = custody, db.DirectHealthEnvelope
+	}
 	for id, profile := range profiles {
 		credentials.Adapters[id] = secrets.NewInfisical(profile, executor.ProviderClient).UseCustody(custody)
 	}
@@ -148,4 +148,5 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 
 	mux.Handle("/api/v1/", secure(apiMux))
 	RegisterOpenAPI(mux, secure)
+	return nil
 }

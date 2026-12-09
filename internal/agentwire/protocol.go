@@ -112,7 +112,7 @@ func (r Report) Valid(objective string) bool {
 	}
 	switch r.Outcome {
 	case "Passed":
-		return r.Code == "Verified" && r.Reachability == "Reachable" && (r.Level == "TCP" && objective == health.NetworkObjective || r.Level == "TLS" && objective == health.SecureObjective)
+		return r.Code == "Verified" && r.Reachability == "Reachable" && (r.Level == "TCP" && objective == health.LocalTCPVerification || r.Level == "TLS" && objective == health.LocalTLSVerification)
 	case "Blocked":
 		return (r.Code == "SecurityPolicyDenied" || r.Code == "AgentLocalPolicyDenied" || r.Code == "ConfigurationRevisionMismatch") && r.Level == "None" && r.Reachability == "Blocked"
 	case "Failed", "Unknown":

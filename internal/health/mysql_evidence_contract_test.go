@@ -29,7 +29,7 @@ func TestMySQLGreetingEvidenceRequiresValidFraming(t *testing.T) {
 				buffer := append([]byte{byte(len(tc.packet)), 0, 0, tc.sequence}, tc.packet...)
 				_, _ = conn.Write(buffer)
 			})
-			d := executeEvidence(t, NewExecutor(nil), addr, "mysql", ProtocolObjective, nil)
+			d := executeEvidence(t, NewExecutor(nil), addr, "mysql", OperationMySQL, nil)
 			if d.Evidence.Protocol != tc.protocol || d.Evidence.Operational != "Unknown" || d.Evidence.AuthenticationRequired != tc.authentication {
 				t.Fatalf("incorrect protocol evidence: %+v", d.Evidence)
 			}

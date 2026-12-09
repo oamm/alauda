@@ -29,3 +29,22 @@ func TestDNSQuestionsNeedExactDeploymentNamesAndRespectManagedDeny(t *testing.T)
 		t.Fatal("standalone DNS probe was not blocked at policy stage")
 	}
 }
+
+func TestDNSQuestionHonorsRevocationBeforeResolver(t *testing.T) {
+	const host = "fixture.example"
+	p := &testPolicyProvider{mode: "Deny", authorization: &NetworkAuthorization{ManagementMode: PolicyOnly}}
+	p.onRead = func(read int) []NetworkRule {
+		if read == 1 {
+			return nil
+		}
+		return []NetworkRule{{ID: "stop-question", Action: "Deny", DestinationType: "Hostname", Destination: host, Ports: All, Protocol: All, EnvironmentID: All, ServiceID: All, Source: "Core", Enabled: true}}
+	}
+	e := NewPolicyExecutor(TargetPolicy{Provider: p, DNSNames: []string{host}, NetworkSecurity: &NetworkDeployment{ManagementMode: PolicyOnly}})
+	resolver := &staticResolver{}
+	e.resolver = resolver
+	result := e.Execute(t.Context(), Target{Check: &v1.HealthCheck{Type: ParseProviderType("dns"), Metadata: map[string]string{"recordName": host, "recordType": "A"}}, Address: host})
+	d := ResultDiagnostic(result)
+	if resolver.calls != 0 || d.Policy == nil || d.Policy.MatchedRuleID != "stop-question" || d.Evidence.Outcome != "Blocked" {
+		t.Fatal("revoked DNS question reached resolver or lost denial evidence", d)
+	}
+}

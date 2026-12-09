@@ -151,38 +151,26 @@ func TestExecutorTCPCheckConnectionFailure(t *testing.T) {
 	}
 }
 
-func TestExecutorGRPCCheckUsesTransportReachability(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+func TestExecutorRejectsRetiredGRPCTransportType(t *testing.T) {
+	executor := NewExecutor(nil)
+	executor.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("retired transport opened a socket")
+		return nil, nil
 	}
-	defer listener.Close()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		conn, err := listener.Accept()
-		if err == nil {
-			conn.Close()
-		}
-	}()
-
-	host, port := splitListenerAddress(t, listener)
-	result := NewExecutor(nil).Execute(context.Background(), Target{
+	result := executor.Execute(context.Background(), Target{
 		Check: &registryv1.HealthCheck{
 			Id:             "hc-grpc",
 			InstanceId:     "inst-grpc",
 			Type:           registryv1.HealthCheckType_HEALTH_CHECK_TYPE_GRPC,
 			TimeoutSeconds: 2,
 		},
-		Address: host,
-		Port:    port,
+		Address: "127.0.0.1",
+		Port:    9700,
 	})
 
-	if !result.GetSuccess() {
-		t.Fatalf("expected gRPC transport success, got %q %q", result.GetErrorType(), result.GetErrorMessage())
+	if result.GetSuccess() || result.GetMetadata()["reasonCode"] != "UnsupportedHealthProtocol" {
+		t.Fatalf("expected unsupported protocol, got %q %q", result.GetErrorType(), result.GetErrorMessage())
 	}
-	<-done
 }
 
 func TestExecutorRejectsInvalidTarget(t *testing.T) {

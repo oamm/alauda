@@ -42,6 +42,13 @@ func TestProviderCredentialPolicyUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			check := createTestHealthCheck(t, ctx, db)
+			if _, err := db.Exec(ctx, "UPDATE service_instances SET address='redis.example',port=6379 WHERE id=?", check.InstanceId); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "UPDATE health_checks SET type=?,metadata=? WHERE id=?",
+				"HEALTH_CHECK_TYPE_REDIS", `{"verificationObjective":"OperationalHealth","authenticationMode":"ExternalSecretProvider"}`, check.Id); err != nil {
+				t.Fatal(err)
+			}
 			target, err := NewHealthRepository(db).GetHealthCheckTarget(ctx, check.Id)
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +78,8 @@ func TestProviderCredentialPolicyUpgrade(t *testing.T) {
 			if _, err = db.Exec(ctx, "INSERT INTO secret_references(id,provider_id,revision,document,name,service_id,environment_id,enabled) VALUES(?,?,?,?,?,?,?,?)", ref.ID, legacy.ID, ref.Revision, string(refJSON), ref.Name, target.ServiceID, target.EnvironmentID, 1); err != nil {
 				t.Fatal(err)
 			}
-			if err = db.SaveSecretBinding(ctx, AdminActor{Name: "upgrade"}, secrets.Binding{CheckID: check.Id, CredentialID: ref.ID, CredentialStamp: ref.Approval}, "", false); err != nil {
+			if err = db.SaveSecretBinding(ctx, AdminActor{Name: "upgrade"}, secrets.Binding{CheckID: check.Id, CredentialID: ref.ID, CredentialStamp: ref.Approval,
+				Configuration: migrationFixtureFingerprint(target)}, "", false); err != nil {
 				t.Fatal(err)
 			}
 			// Older deployment credentials allowed each reference to name its upstream environment.

@@ -95,7 +95,7 @@ func (d *Database) OpenAutomaticProviderKey(ctx context.Context, path string, in
 		return nil, err
 	}
 	var encrypted bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM secret_providers WHERE document LIKE ?)", encryptedProviderFilter).Scan(&encrypted); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM secret_providers WHERE document LIKE ?) OR EXISTS(SELECT 1 FROM health_checks WHERE direct_credential_envelope<>'')", encryptedProviderFilter).Scan(&encrypted); err != nil {
 		return nil, err
 	}
 	key, err := secrets.AutomaticCustody(path, initialize && !encrypted && marker == "")

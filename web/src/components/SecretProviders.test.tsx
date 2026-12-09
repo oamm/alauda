@@ -9,7 +9,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { APIError, restRequest } from "../api";
 import { SecretProviders } from "./SecretProviders";
-import { ProviderEditor, newProvider } from "./SecretProviderEditor";
+import { ProviderEditor, ProviderPolicyFeedback, newProvider } from "./SecretProviderEditor";
+import { PolicyAccess } from "./NetworkSecurity";
 import { ProviderSetupGuide } from "./SecretProviderSetup";
 
 vi.mock("../api", async (original) => ({
@@ -18,6 +19,23 @@ vi.mock("../api", async (original) => ({
 }));
 
 const api = vi.mocked(restRequest);
+
+it("reviews a provider authorization in context and requires explicit rule creation", async () => {
+  api.mockResolvedValue({decision:"Denied", reasonCode:"NoMatchingAllowRule", policyOrigin:"Custom", message:"No matching policy", destination:{host:"provider.example.test",port:443,protocol:"secret-provider-https"}});
+  render(<PolicyAccess.Provider value={{environments:[{id:"dev",key:"dev",name:"Development",enabled:true}],services:[]}}><ProviderPolicyFeedback blocked={["dev"]} environments={[{id:"dev",name:"Development"}]} endpoint="https://provider.example.test" runtime /></PolicyAccess.Provider>);
+  fireEvent.click(screen.getByRole("button",{name:"Evaluate authorization for Development"}));
+  const dialog=within(await screen.findByRole("dialog",{name:"Evaluate network policy"}));
+  expect(dialog.getByLabelText("Destination")).toHaveValue("provider.example.test");
+  fireEvent.click(dialog.getByRole("button",{name:"Evaluate policy"}));
+  fireEvent.click(await dialog.findByRole("button",{name:"Create Allow rule"}));
+  const editor=within(await screen.findByRole("dialog",{name:"Create network policy"}));
+  expect(editor.getByLabelText("Environment")).toHaveValue("dev");
+  expect(editor.getByLabelText("Execution source")).toHaveValue("Core");
+  expect(api.mock.calls.every(([path])=>path.endsWith("/evaluate"))).toBe(true);
+  fireEvent.click(editor.getByRole("button",{name:"Create rule"}));
+  await waitFor(()=>expect(api.mock.calls.some(([path])=>path.endsWith("/network-policies"))).toBe(true));
+  expect(await screen.findByText(/The rule remains saved if you cancel/)).toBeVisible();
+});
 const profile = {
   id: "lab",
   name: "Lab monitoring",

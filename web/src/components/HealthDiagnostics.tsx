@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { healthOperationLabels } from "../lib/health-check-form";
 import { Activity } from "lucide-react";
 import type { HealthDiagnostic, HealthPreview } from "../api";
 import { NetworkRuleDialog, PolicyAccess, PolicyEvaluatorDialog, type Connection, type Decision } from "./NetworkSecurity";
@@ -24,6 +25,7 @@ const stageLabels: Record<string, string> = {
   TcpConnectivity: "TCP connectivity",
   TlsValidation: "TLS validation",
   ProtocolValidation: "Protocol validation",
+  ResultValidation: "Result validation",
   OperationalValidation: "Operational validation",
   FinalHealthEvaluation: "Health evaluation",
 };
@@ -47,11 +49,13 @@ const actions: Record<string, string> = {
 
 const policyReasons: Record<string, string> = {
   NoMatchingAllowRule: "No active outbound policy allows this destination.",
-  DeploymentNetworkDenied: "The deployment network allowlist excludes this address.",
+  DeploymentNetworkDenied: "A historical deployment restriction denied this address.",
   PolicyUnavailable: "The current network policy could not be obtained.",
   ExplicitDenyRule:
     "An explicit policy denies this destination.",
   AddressRangeDenied: "A built-in restriction denies this address range.",
+  ConnectedPeerMismatch: "The connected peer differed from the authorized endpoint. Alauda closed the connection.",
+  ResolvedAddressDenied: "A DNS answer fell outside the address space authorized by the matching rule.",
   PortNotAllowed: "The port is outside the configured port allowlist.",
   PolicyConfigurationError:
     "The outbound policy could not be applied. Review the Core configuration.",
@@ -205,6 +209,7 @@ export function HealthDiagnosticDetails({
           <dt>Diagnostic code</dt>
           <dd>{diagnostic.reasonCode}</dd>
         </div>
+        {diagnostic.policy?.connectedPeerVerification && <div><dt>Connected peer verification</dt><dd>{diagnostic.policy.connectedPeerVerification}</dd></div>}
         {diagnostic.message && (
           <div>
             <dt>Message</dt>
@@ -453,7 +458,7 @@ function HealthPolicyActions({diagnostic}: {diagnostic:HealthDiagnostic}){
     </dl>
     {canEvaluate && catalog && <>
       <div className="admin-actions flex-wrap">
-        <Button asChild size="sm" variant="link"><a target="_blank" rel="noopener noreferrer" href={"/security?tab=network&destination="+encodeURIComponent(connection.host)}>Review network policies</a></Button>
+        <Button asChild size="sm" variant="link"><a target="_blank" rel="noopener noreferrer" href={"/network/network-policies?destination="+encodeURIComponent(connection.host)}>Review network policies</a></Button>
         {policy?.reasonCode==="NoMatchingAllowRule" && policy.policyOrigin!=="Deployment" && !evaluation && <Button size="sm" onClick={()=>setShow("rule")}>Create authorization rule</Button>}
         <Button size="sm" onClick={()=>setShow("evaluate")}>Evaluate policy</Button>
       </div>
@@ -507,7 +512,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
       <StatusIndicator domain="evidence" status={evidence.checkOutcome}/>
     </div>
     <code>{target}</code>
-    <p>Executed from {diagnostic.executionSource.name} {"\u00b7"} Objective {objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective}</p>
+    <p>Executed from {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
     <TransportEvidence evidence={evidence} />
     <dl className="health-evidence-grid" aria-label="Observed evidence">
       <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>
@@ -531,9 +536,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
     {auth ? <div className="health-evidence-notice">
       <h4>Authentication required</h4>
       <p>The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.</p>
-      <p>{evidence.verificationObjective==="ProtocolAvailability"
-        ? "Report operational health from the application that owns the credentials."
-        : "Use Protocol availability to monitor without credentials, or report operational health from the application that owns the credentials."}</p>
+      <p>Configure credentials for this check or report health from the application.</p>
     </div>: diagnostic.message && <div><h4>{resolveStatus("diagnostic",evidence.diagnosticCode).label}</h4><p>{diagnostic.message}</p></div>}
     {diagnostic.credentialDiagnostic?.recommendedAction&&<p>{diagnostic.credentialDiagnostic.recommendedAction}</p>}
     {evidence.diagnosticCode==="PolicyDenied"&&diagnostic.policy?.reasonCode!=="TransportPolicyDenied"&&<HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic}/>}

@@ -47,10 +47,11 @@ func TestDirectProviderRequiresTrustedIngressAndPersistsOnlyCiphertext(t *testin
 		f.mux = http.NewServeMux()
 		roots := x509.NewCertPool()
 		roots.AddCert(inf.Certificate())
-		executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
+		executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, NetworkSecurity: &health.NetworkDeployment{ManagementMode: health.PolicyOnly}, TrustedRoots: roots})
 		RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
 	}
 	restart()
+	allowFixtureConnection(t, f, "secret-provider-https", strings.TrimPrefix(inf.URL, "https://127.0.0.1:"))
 	const marker = "synthetic-client-secret-do-not-log"
 	p := secrets.Provider{CredentialSource: "Direct", Method: profile.Method, Profile: profile.ID, Endpoint: profile.Endpoint,
 		Name: "Direct fixture", Environment: f.environmentID, Project: "project", ProviderEnvironment: "lab", Path: "/monitoring",
@@ -184,7 +185,7 @@ func TestRuntimeProviderRegistrationWithoutProfiles(t *testing.T) {
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}}
 	cfg.Health.AllowedNetworks = []string{"127.0.0.1/32"}
 	disabledCeiling := false
-	cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabledCeiling}}
+	cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.PolicyOnly, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabledCeiling}}
 	cfg.Server.TLSModeSetting = "auto"
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "registry.db")
 	t.Setenv("ALAUDA_INFISICAL_CUSTODY_KEY", "")

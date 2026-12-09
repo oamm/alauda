@@ -128,6 +128,10 @@ func printProto(msg proto.Message) {
 }
 
 func doJSON(method, path string, body io.Reader, out any) error {
+	return doJSONWithClient(newHTTPClient(), method, path, body, out)
+}
+
+func doJSONWithClient(client *http.Client, method, path string, body io.Reader, out any) error {
 	req, err := http.NewRequest(method, strings.TrimRight(cliConfig.ServerURL, "/")+path, body)
 	if err != nil {
 		return err
@@ -135,7 +139,7 @@ func doJSON(method, path string, body io.Reader, out any) error {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := newHTTPClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

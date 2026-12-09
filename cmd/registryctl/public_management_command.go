@@ -71,6 +71,7 @@ func newPublicHealthCommand() *cobra.Command {
 	for _, action := range []string{"list", "create", "run"} {
 		checks.AddCommand(newPublicHealthAction(action))
 	}
+	checks.AddCommand(newHealthConfigureCommand(), newHealthCredentialCommand(), newHealthPreviewCommand(), newHealthReferenceCommand())
 	c.AddCommand(checks)
 	results := &cobra.Command{Use: "results", Short: "Query Health results"}
 	results.AddCommand(newPublicHealthResultsCommand())
@@ -114,6 +115,7 @@ func newPublicHealthAction(action string) *cobra.Command {
 	var service, env, instance, endpoint, name, typ, token string
 	var enabled bool
 	var interval, timeout, size int32
+	var options []string
 	c := &cobra.Command{Use: action, Short: action + " Health Checks by public names", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		environment := publicEnvironment(cmd, env)
 		if service == "" || environment == "" || instance == "" {
@@ -128,7 +130,11 @@ func newPublicHealthAction(action string) *cobra.Command {
 				return fmt.Errorf("--name and --endpoint are required")
 			}
 			method = http.MethodPost
-			body = strings.NewReader(mustJSON(map[string]any{"name": name, "endpoint": endpoint, "type": typ, "enabled": enabled, "intervalSeconds": interval, "timeoutSeconds": timeout}))
+			metadata := map[string]string{}
+			if err := healthCheckOptions(metadata, options); err != nil {
+				return err
+			}
+			body = strings.NewReader(mustJSON(map[string]any{"name": name, "endpoint": endpoint, "type": typ, "enabled": enabled, "intervalSeconds": interval, "timeoutSeconds": timeout, "metadata": metadata}))
 		}
 		if action == "run" {
 			if name == "" {
@@ -156,7 +162,8 @@ func newPublicHealthAction(action string) *cobra.Command {
 	c.Flags().StringVar(&name, "name", "", "Health Check name")
 	if action == "create" {
 		c.Flags().StringVar(&endpoint, "endpoint", "", "Endpoint name")
-		c.Flags().StringVar(&typ, "type", "http", "http|tcp|dns")
+		c.Flags().StringVar(&typ, "type", "http", "Monitoring protocol")
+		c.Flags().StringArrayVar(&options, "set", nil, "Non-secret check setting (key=value; repeatable)")
 		c.Flags().BoolVar(&enabled, "enabled", true, "Enabled")
 		c.Flags().Int32Var(&interval, "interval-seconds", 30, "Check interval")
 		c.Flags().Int32Var(&timeout, "timeout-seconds", 5, "Execution timeout")

@@ -93,34 +93,54 @@ func (c *Custody) Seal(p Provider, profile Profile, input Credentials) (string, 
 		return "", Code("SecretProviderConfigurationInvalid")
 	}
 	defer clear(plain)
+	return c.SealBound(CredentialContext(p, profile), plain)
+}
+
+// SealBound protects credentials using an application-specific recipient binding.
+func (c *Custody) SealBound(binding string, plain []byte) (string, error) {
+	if c == nil || binding == "" {
+		return "", Code("ProviderCredentialsUnavailable")
+	}
 	nonce := make([]byte, c.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", Code("ProviderCredentialsUnavailable")
 	}
-	ciphertext := c.aead.Seal(nonce, nonce, plain, []byte(CredentialContext(p, profile)))
+	ciphertext := c.aead.Seal(nonce, nonce, plain, []byte(binding))
 	return c.prefix + base64.RawStdEncoding.EncodeToString(ciphertext), nil
 }
 
 func (c *Custody) Open(p Provider, profile Profile) (Credentials, error) {
 	var out Credentials
 	unavailable := Code("ProviderCredentialsUnavailable")
-	if c != nil && c.previous != nil && strings.HasPrefix(p.CredentialEnvelope, c.previous.prefix) {
-		return c.previous.Open(p, profile)
-	}
-	if c == nil || !profile.Direct || !p.Valid(profile) || !strings.HasPrefix(p.CredentialEnvelope, c.prefix) {
+	if !profile.Direct || !p.Valid(profile) {
 		return out, unavailable
 	}
-	data, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(p.CredentialEnvelope, c.prefix))
-	size := c.aead.NonceSize()
-	if err != nil || len(data) < size {
-		return out, unavailable
-	}
-	plain, err := c.aead.Open(nil, data[:size], data[size:], []byte(CredentialContext(p, profile)))
+	plain, err := c.OpenBound(CredentialContext(p, profile), p.CredentialEnvelope)
 	defer clear(plain)
 	if err != nil || json.Unmarshal(plain, &out) != nil || !out.Valid(profile.Method) {
 		return Credentials{}, unavailable
 	}
 	return out, nil
+}
+
+func (c *Custody) OpenBound(binding, envelope string) ([]byte, error) {
+	unavailable := Code("ProviderCredentialsUnavailable")
+	if c != nil && c.previous != nil && strings.HasPrefix(envelope, c.previous.prefix) {
+		return c.previous.OpenBound(binding, envelope)
+	}
+	if c == nil || binding == "" || !strings.HasPrefix(envelope, c.prefix) {
+		return nil, unavailable
+	}
+	data, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(envelope, c.prefix))
+	size := c.aead.NonceSize()
+	if err != nil || len(data) < size {
+		return nil, unavailable
+	}
+	plain, err := c.aead.Open(nil, data[:size], data[size:], []byte(binding))
+	if err != nil {
+		return nil, unavailable
+	}
+	return plain, nil
 }
 
 type draftCredentialsKey struct{}

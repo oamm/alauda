@@ -157,15 +157,7 @@ func (s *Server) Start() error {
 	}
 
 	// API routes.
-	priorNetwork, err := s.db.NetworkPolicy(initCtx)
-	if err != nil {
-		return fmt.Errorf("read network policy: %w", err)
-	}
-	cfg.ResolveNetworkManagement(priorNetwork)
 	executor := health.NewPolicyExecutor(cfg.CorePolicy(s.db))
-	if err := s.db.RecordNetworkDeployment(initCtx, executor.DeploymentFingerprint(), executor.BuiltinNetworkRules(), executor.NetworkBootstrap()); err != nil {
-		return fmt.Errorf("initialize network policy: %w", err)
-	}
 	legacyHours := 0
 	if s.cfg.Health.ResultRetentionExplicit {
 		legacyHours = s.cfg.Health.ResultRetentionHours
@@ -173,7 +165,9 @@ func (s *Server) Start() error {
 	if err := s.db.InitializeRetention(initCtx, legacyHours); err != nil {
 		return fmt.Errorf("initialize retention: %w", err)
 	}
-	api.RegisterServerRoutes(mux, s.db, &cfg, s.discoveryTracker, tlsManager, executor, &capability, operational)
+	if err := api.RegisterServerRoutes(mux, s.db, &cfg, s.discoveryTracker, tlsManager, executor, &capability, operational); err != nil {
+		return fmt.Errorf("initialize network policy: %w", err)
+	}
 
 	// Create HTTP server
 	s.server = &http.Server{

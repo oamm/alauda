@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.16.0](docs/releases/v0.16.0.md) (2026-12-08)
+
+- Use protocol-specific health operations with explicit TLS modes and bounded HTTP status, text, and JSON assertions.
+- Manage encrypted direct credentials and Secret Provider bindings through the existing Core credential runtime. Use the same check configuration and diagnostics in the Web Console and CLI.
+- Consolidate outbound authorization around centralized Allow and Deny rules while preserving protected destinations, deployment boundaries, and installed executor limits.
+- Migrate saved health checks and their valid credential bindings. Preserve historical evidence and pause checks that require an explicit transport or authentication decision.
+- Report startup failures in the Windows launcher with the Core exit code and actionable Network migration guidance.
+
+Review the upgrade notes before replacing a running Core. Remove the retired Network mode selector and resolve incompatible legacy rules on the previous release. The Agent wire protocol remains at version 1.
+
 ## [0.15.0](docs/releases/v0.15.0.md) (2026-12-08)
 
 - Consolidate outbound scope derivation, rule predicates, transport-floor diagnostics and complete DNS-address validation through the existing health executor; preserve independent identity, credential, deployment and executor boundaries.

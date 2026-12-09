@@ -6,9 +6,64 @@ import (
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/testutil"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestBlockedExecutionDoesNotMeasureDowntime(t *testing.T) {
+	db := newTestDatabase(t)
+	defer db.Close()
+	ctx := t.Context()
+	alerts := &recordingAlertDispatcher{}
+	repo := NewHealthRepositoryWithAlerts(db, alerts)
+	check := createTestHealthCheck(t, ctx, db)
+	target, err := repo.GetHealthCheckTarget(ctx, check.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := health.NewPolicyExecutor(health.TargetPolicy{Provider: db, NetworkSecurity: &health.NetworkDeployment{ManagementMode: health.PolicyOnly}})
+	if err = db.RecordNetworkDeployment(ctx, e.DeploymentFingerprint(), e.BuiltinNetworkRules(), e.NetworkBootstrap()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Add(-time.Minute)
+	run := func(at time.Time) {
+		result := e.Execute(ctx, health.Target{Check: check, Address: target.Address, Port: target.Port, EnvironmentID: target.EnvironmentID, ServiceID: target.ServiceID})
+		result.Timestamp = timestamppb.New(at)
+		if result.ErrorType != "policy_denied" || health.ResultEvidence(result).Outcome != "Blocked" {
+			t.Fatal(result)
+		}
+		view, err := repo.RecordHealthResult(ctx, check, result)
+		if err != nil || view.GetCurrentState() != registryv1.HealthState_HEALTH_STATE_UNKNOWN || view.GetConsecutiveFailures() != 0 {
+			t.Fatal(view, err)
+		}
+	}
+	run(start)
+	day, err := NewAvailabilityRepository(db).GetAvailability(ctx, &registryv1.GetAvailabilityRequest{ServiceId: target.ServiceID})
+	if err != nil || day.GetAvailability_24H().ObservedAvailabilityPercent != nil || day.GetAvailability_24H().GetIncidentCount() != 0 || len(alerts.calls) != 0 {
+		t.Fatal(day, alerts.calls, err)
+	}
+	items, err := db.BlockedDestinations(ctx, BlockedFilters{Since: start.Add(-time.Second)}, 10, 0)
+	if err != nil || len(items) != 1 || items[0].CheckID != check.Id || items[0].EnvironmentID != target.EnvironmentID {
+		t.Fatal(items, err)
+	}
+	if _, err = repo.RecordHealthResult(ctx, check, resultAt(false, start.Add(time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts.calls) != 1 {
+		t.Fatal("missing measured outage alert", alerts.calls)
+	}
+	run(start.Add(2 * time.Second))
+	if len(alerts.calls) != 1 {
+		t.Fatal("blocked attempt triggered an alert")
+	}
+	if _, err = repo.RecordHealthResult(ctx, check, resultAt(true, start.Add(3*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts.calls) != 2 || alerts.calls[1].notificationType != "recovered" {
+		t.Fatal("blocked interval prevented measured recovery", alerts.calls)
+	}
+}
 
 func TestRecordHealthResultUsesLatestCompletedResult(t *testing.T) {
 	ctx := context.Background()

@@ -9,10 +9,10 @@ export const tlsLabels: Record<string, string> = {
 
 export const tlsDescriptions: Record<string, string> = {
   disable:
-    "This connection does not use TLS encryption. Traffic may be exposed to other systems on the network.",
+    "Traffic is sent in plaintext and may be visible to other systems on the network.",
   require:
-    "An encrypted connection is required. Full server identity verification is not guaranteed by this mode.",
+    "Traffic is encrypted. The server certificate and identity remain unverified.",
   "verify-ca":
-    "The server certificate must be signed by a trusted certificate authority.",
+    "The certificate chain must be trusted. The server identity remains unverified.",
   "verify-full": "The server certificate and server identity must be verified.",
 };

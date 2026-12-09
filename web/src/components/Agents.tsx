@@ -152,7 +152,7 @@ export async function testAgent(
     if (run && ev) {
       const evidence = {
         ...ev,
-        verificationObjective: run.objective,
+        operation: run.objective === "SecureConnectivity" ? "check-certificate" : "connect",
         authenticationRequired: false,
         verifiedCapabilities: ev.verifiedCapabilities ?? [],
       };

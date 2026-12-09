@@ -121,6 +121,7 @@ export function MultiSelect({
   "aria-label"?: string;
 }) {
   const [filter, setFilter] = useState("");
+  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const field = useFieldControl(props);
   const optionsId = useId();
   return (
@@ -130,6 +131,7 @@ export function MultiSelect({
       }}
     >
       <Popover.Trigger
+        ref={(node) => setPortalContainer(node?.closest<HTMLElement>('[role="dialog"]') ?? null)}
         {...props}
         {...field}
         disabled={disabled}
@@ -146,7 +148,7 @@ export function MultiSelect({
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </Popover.Trigger>
-      <Popover.Portal>
+      <Popover.Portal container={portalContainer}>
         <Popover.Content
           align="start"
           sideOffset={4}

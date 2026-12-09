@@ -298,6 +298,23 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	}
 	tx := &Tx{tx: sqlTx, provider: d.provider}
 	defer tx.Rollback()
+	if name == "046_health_operations.sql" {
+		// Serialize the one-time conversion and its recipient snapshot with
+		// other startup attempts and existing definition/credential mutations.
+		if d.provider == "postgres" {
+			if _, err := tx.ExecContext(ctx, `LOCK TABLE migrations,environments,services,service_deployments,
+				service_instances,endpoints,health_checks,health_secret_bindings,scoped_health_policies IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+				return err
+			}
+		}
+		var applied bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM migrations WHERE name=?)", name).Scan(&applied); err != nil {
+			return err
+		}
+		if applied {
+			return nil
+		}
+	}
 	if d.provider == "sqlite" && name == "025_endpoint_kind.sql" {
 		if err := migrateSQLiteEndpointKind(ctx, tx); err != nil {
 			return err
@@ -308,6 +325,11 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	}
 	if name == "041_secret_environment_mappings.sql" {
 		if err := migrateSecretMappings(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if name == "046_health_operations.sql" {
+		if err := migrateHealthOperations(ctx, tx); err != nil {
 			return err
 		}
 	}

@@ -38,7 +38,7 @@ func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	f := newPublicFixture(t)
 	ctx := context.Background()
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"agent-fixture","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":%d}]}`, agentFixtureIP, port)))
-	check, e := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Agent reachability", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.ObjectiveKey: health.NetworkObjective}})
+	check, e := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Agent reachability", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.OperationKey: health.OperationConnect}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -48,7 +48,7 @@ func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	cfg := &config.Config{Auth: config.AuthConfig{Enabled: true}, Health: config.HealthConfig{AllowedNetworks: []string{agentFixtureIP + "/32"}, AllowedPorts: []int{port}}}
 	if len(runtimeMode) > 0 && runtimeMode[0] {
 		disabled := false
-		cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.RuntimeManaged, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabled}}
+		cfg.NetworkSecurity = config.NetworkSecurityConfig{ManagementMode: health.PolicyOnly, DeploymentCeiling: &config.NetworkCeilingConfig{Enabled: &disabled}}
 	}
 	cfg.Agents.Enabled = true
 	cfg.Agents.CoreURL = s.URL
@@ -57,7 +57,7 @@ func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	if r := f.request("POST", networkAPI, string(rule)); r.Code != 201 {
 		t.Fatalf("fixture policy %d", r.Code)
 	}
-	return &agentFixture{f, s, check.Id, health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{agentFixtureIP + "/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: check.Id, Environment: f.environmentID, Service: f.serviceID, Host: agentFixtureIP, Port: port, Protocol: "tcp", Objective: health.NetworkObjective}}}
+	return &agentFixture{f, s, check.Id, health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{agentFixtureIP + "/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: check.Id, Environment: f.environmentID, Service: f.serviceID, Host: agentFixtureIP, Port: port, Protocol: "tcp", Objective: health.LocalTCPVerification}}}
 }
 func (f *agentFixture) call(method, path, token string, seq int, body any) (int, []byte, error) {
 	raw, e := json.Marshal(body)
@@ -191,7 +191,7 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	}
 	// The same identity cannot reuse staging's allow rule in another mapped environment.
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"agent-home","instance":{"name":"second-fixture","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":16379}]}`, agentFixtureIP)))
-	second, e := repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Second check", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.ObjectiveKey: health.NetworkObjective}})
+	second, e := repo.CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Second check", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.OperationKey: health.OperationConnect}})
 	if e != nil {
 		t.Fatal(e)
 	}

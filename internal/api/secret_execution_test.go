@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -181,9 +182,13 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(inf.Certificate())
-	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, TrustedRoots: roots})
+	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: f.db, Networks: []string{"127.0.0.1/32"}, NetworkSecurity: &health.NetworkDeployment{ManagementMode: health.PolicyOnly}, TrustedRoots: roots})
 	f.mux = http.NewServeMux()
 	RegisterRoutesWithDiscovery(f.mux, f.db, cfg, nil, executor)
+	if !runtimeRegistration {
+		allowFixtureConnection(t, f, "secret-provider-https", strings.TrimPrefix(inf.URL, "https://127.0.0.1:"))
+	}
+	allowFixtureConnection(t, f, "redis", strconv.Itoa(port))
 	req := func(method, path string, input any, code int, out any) {
 		t.Helper()
 		var body string
@@ -259,7 +264,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		reference.Approval = entry.DefinitionStamp()
 		beforeListing := gets.Load()
 		var unverified struct{ Items []referenceChoice }
-		req("POST", bindingsPath+"/choices", map[string]any{"type": "redis", "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, 200, &unverified)
+		req("POST", bindingsPath+"/choices", map[string]any{"type": "redis", "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}}, 200, &unverified)
 		if len(unverified.Items) == 0 || gets.Load() != beforeListing {
 			t.Fatal("listing required secret verification")
 		}
@@ -299,7 +304,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
 	}
 	checks := registerRoute + "/redis/health-checks"
-	req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, 201, nil)
+	req("POST", checks+"?environment=stg", map[string]any{"name": "probe", "type": "redis", "endpoint": "redis", "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}}, 201, nil)
 	var id string
 	if err = f.db.QueryRow(context.Background(), "SELECT id FROM health_checks WHERE instance_id=?", reg.Instance.ID).Scan(&id); err != nil {
 		t.Fatal(err)
@@ -310,11 +315,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		Choices       []referenceChoice `json:"choices"`
 	}
 	req("GET", bindingsPath+"/"+id, nil, 200, &state)
-	choicesInput := map[string]any{"type": "redis", "metadata": map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
+	choicesInput := map[string]any{"type": "redis", "metadata": map[string]string{"authenticationMode": "ExternalSecretProvider"}, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
 	if groupMode {
 		for _, protocol := range []string{"redis", "https", "http", "postgres"} {
 			for _, mode := range []string{"verify-full", "require"} {
-				metadata := map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}
+				metadata := map[string]string{"authenticationMode": "ExternalSecretProvider"}
 				if protocol == "redis" || protocol == "postgres" {
 					metadata[health.TLSModeKey] = mode
 				}
@@ -337,7 +342,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	var choices struct{ Items []referenceChoice }
 	req("POST", bindingsPath+"/choices", choicesInput, 200, &choices)
-	invalidDraft := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 1, Metadata: map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: "not-a-reference"}}
+	invalidDraft := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 1, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: "not-a-reference"}}
 	req("POST", "/api/v1/health/test/run", invalidDraft, 400, nil)
 	invalidDraft.CredentialMapping.CredentialID = reference.ID
 	invalidDraft.CredentialMapping.UsernameID = "unregistered"
@@ -382,7 +387,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		Evidence health.Evidence `json:"evidence"`
 	}
 	if groupMode {
-		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{health.ObjectiveKey: health.OperationalObjective, "authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
+		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
 		req("POST", "/api/v1/health/test/run", preview, 200, &result)
 		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 			t.Fatal("draft authentication did not complete PING/PONG", result.Evidence)
