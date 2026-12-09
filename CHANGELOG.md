@@ -1,9 +1,14 @@
 # Alauda changelog
 
+## [0.16.3](docs/releases/v0.16.3.md) (2026-12-08)
+
+- Fix the Markdown formatting in the CLI and storage guides that blocked publication of 0.16.2.
+- Publish the monitoring changes and migration fix staged in 0.16.1 and 0.16.2.
+
 ## [0.16.2](docs/releases/v0.16.2.md) (2026-12-08)
 
 - Serialize the Service Status default-range migration so concurrent Core startups apply migration 047 exactly once on PostgreSQL and SQLite.
-- Ship the Health Check, Network evaluation, and Service Status changes staged for 0.16.1. The 0.16.1 tag was retained after its publishing workflow detected the migration race.
+- Stage the Health Check, Network evaluation, and Service Status changes from 0.16.1. The formatting gate stopped publication of 0.16.2. Both tags are retained.
 
 ## [0.16.1](docs/releases/v0.16.1.md) (2026-12-08)
 
