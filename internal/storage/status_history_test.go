@@ -261,6 +261,7 @@ func statusHistoryContract(t *testing.T, db *Database) {
 	add(at.Add(time.Minute+2*time.Second), "{\"checkOutcome\":\"NotExecuted\",\"reasonCode\":\"AgentUnavailable\"}", "agent_unavailable")
 	add(at.Add(time.Minute+3*time.Second), "{\"checkOutcome\":\"Unknown\"}", "")
 	add(at.Add(time.Minute+4*time.Second), `{"checkOutcome":"Failed","operationalHealth":"Unhealthy","reasonCode":"CredentialRejected"}`, "authentication_failed")
+	add(at.Add(time.Minute+5*time.Second), `[{"checkOutcome":"Passed","operationalHealth":"Healthy"}]`, "")
 	add(now.Add(-500*time.Millisecond), "{\"checkOutcome\":\"Running\"}", "")
 	add(now.Add(-250*time.Millisecond), "{\"checkOutcome\":\"NotExecuted\",\"reasonCode\":\"ExecutionCancelled\"}", "canceled")
 
@@ -281,9 +282,9 @@ func statusHistoryContract(t *testing.T, db *Database) {
 	}
 	bucket := private.Days[len(private.Days)-2]
 	if bucket.Start != at || bucket.End != at.Add(5*time.Minute) || bucket.Status != StatusOperational ||
-		bucket.Passed != 22 || bucket.Unknown != 5 || private.ConclusiveResults != 22 || private.RecordedResults != 27 ||
+		bucket.Passed != 22 || bucket.Unknown != 6 || private.ConclusiveResults != 22 || private.RecordedResults != 28 ||
 		private.CheckSuccessRate == nil || *private.CheckSuccessRate != 100 ||
-		private.ConclusiveRate == nil || math.Abs(*private.ConclusiveRate-81.48148) > .001 {
+		private.ConclusiveRate == nil || math.Abs(*private.ConclusiveRate-78.57143) > .001 {
 		t.Fatalf("incorrect metrics: bucket=%+v success=%v conclusive=%v", bucket, private.CheckSuccessRate, private.ConclusiveRate)
 	}
 	if private.Days[len(private.Days)-1].Status != StatusNoData || private.Status != StatusUnknown || private.CurrentReason != "StaleObservations" {
