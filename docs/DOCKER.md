@@ -48,7 +48,7 @@ For v0.18.0 to v0.18.1, the updater expects exactly migrations 050 and 051. It c
 
 ## Enable Agent enrollment
 
-On the existing Core container, add `REGISTRY_AGENTS_ENABLED=true` and set `REGISTRY_AGENTS_CORE_URL` to the actual HTTPS origin reachable by the Linux Agents. Include that name or IP in the server certificate and distribute the public server CA to the Agent hosts. Deployments issuing managed Agent client certificates also configure `agents.certificates.managed: true` and supply the independently provisioned `ALAUDA_AGENT_CA_KEY` through their deployment secret mechanism. Initialize the Agent CA from **Settings â†’ Agent identity** on a trusted HTTPS connection. [Agent identity and certificate custody](AGENT_IDENTITY.md#deploy-core)
+On the existing Core container, add `REGISTRY_AGENTS_ENABLED=true` and set `REGISTRY_AGENTS_CORE_URL` to the actual HTTPS origin reachable by the Linux Agents. Include that name or IP in the server certificate and distribute the public server CA to the Agent hosts. Deployments issuing managed Agent client certificates also configure `agents.certificates.managed: true` and supply the independently provisioned `ALAUDA_AGENT_CA_KEY` through their deployment secret mechanism. Initialize the Agent CA from **Settings → Agent identity** on a trusted HTTPS connection. [Agent identity and certificate custody](AGENT_IDENTITY.md#deploy-core)
 
 ## First sign-in
 
