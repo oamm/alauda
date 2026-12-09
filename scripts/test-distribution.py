@@ -211,11 +211,8 @@ agents:
                 api("/api/v1/security/network-policies/" + restored["id"], {"version": restored["version"]}, method="DELETE", expected=200)
                 assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
 
-            # The CLI has no metadata flag. Use the existing API for this explicit
-            # unauthenticated, private fixture transport; never change production policy.
-            api("/api/v1/services/SmokeRedis/instances/redis/health-checks?environment=source", {
-                "name": "ping", "endpoint": "default", "type": "redis", "intervalSeconds": 86400,
-                "verificationObjective": "OperationalHealth", "metadata": {"tlsMode": "disable"}}, expected=201)
+            cli("health", "checks", "create", *check_args, "--name", "ping", "--endpoint", "default",
+                "--type", "redis", "--interval-seconds", "86400", "--set", "operation=redis-ping", "--set", "tlsMode=disable")
             denied = cli("health", "checks", "run", *check_args, "--name", "ping")
             assert not denied["success"] and denied["evidence"]["diagnosticCode"] == "PolicyDenied"
             def rule_command(operation, rule, *ids):

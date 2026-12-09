@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/company/service-registry/internal/secrets"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/health"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -40,7 +40,7 @@ func NewHealthRepositoryWithAlerts(db *Database, dispatcher AlertDispatcher) *He
 }
 
 func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv1.CreateHealthCheckRequest) (*registryv1.HealthCheck, error) {
-	if req.GetMetadata()["authenticationMode"] == "ExternalSecretProvider" && !secrets.ExecutionAuthority(ctx).Execute {
+	if health.UsesCredentials(&registryv1.HealthCheck{Metadata: req.GetMetadata()}) && !secrets.ExecutionAuthority(ctx).Execute {
 		return nil, ErrAdminPermission
 	}
 	if req.GetEndpointId() != "" {
@@ -117,7 +117,7 @@ func (r *HealthRepository) restoreDeletedHealthCheck(ctx context.Context, req *r
 		UPDATE health_checks
 		SET endpoint_id = ?, type = ?, enabled = ?, interval_seconds = ?, timeout_seconds = ?,
 		    failures_before_unhealthy = ?, successes_before_healthy = ?, description = ?,
-		    tags = ?, metadata = ?, deleted_at = NULL, updated_at = ?,
+		    tags = ?, metadata = ?, direct_credential_envelope='', deleted_at = NULL, updated_at = ?,
 		    status_visibility='hidden', status_name='', status_description='', status_public_category='',
 		    status_affects_overall=TRUE, status_revision=status_revision+1, status_published_at=NULL, status_published_revision=NULL
 		WHERE id = ?
@@ -208,14 +208,28 @@ func (r *HealthRepository) ListHealthChecks(ctx context.Context, instanceID stri
 
 func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv1.UpdateHealthCheckRequest) (*registryv1.HealthCheck, error) {
 	var configuration any
-	current, err := r.GetHealthCheck(ctx, req.GetId())
+	tx, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if (current.GetMetadata()["authenticationMode"] == "ExternalSecretProvider" || req.GetMetadata()["authenticationMode"] == "ExternalSecretProvider") && !secrets.ExecutionAuthority(ctx).Execute {
+	defer tx.Rollback()
+	// Serialize changes with credential replacement/removal on both stores.
+	if err := lockCheckSource(ctx, tx, req.GetId()); err != nil {
+		return nil, err
+	}
+	current, err := scanHealthCheck(tx.QueryRowContext(ctx, `SELECT id,instance_id,endpoint_id,name,type,enabled,
+		interval_seconds,timeout_seconds,failures_before_unhealthy,successes_before_healthy,description,tags,metadata
+		FROM health_checks WHERE id=? AND deleted_at IS NULL`, req.GetId()))
+	if err != nil {
+		return nil, err
+	}
+	if (health.UsesCredentials(current) || health.UsesCredentials(&registryv1.HealthCheck{Metadata: req.GetMetadata()})) && !secrets.ExecutionAuthority(ctx).Execute {
 		return nil, ErrAdminPermission
 	}
 	options := current.GetMetadata()
+	if options["reconfigurationRequired"] != "" && req.GetEnabled() && !req.GetReplaceConfiguration() {
+		return nil, ErrAdminConflict
+	}
 	if req.GetReplaceConfiguration() {
 		options = req.GetMetadata()
 		if err := health.ValidateConfiguration(current.GetType(), options); err != nil {
@@ -231,12 +245,15 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 		configuration = string(metadata)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = r.db.Exec(ctx, `
+	clearDirect := current.Metadata["authenticationMode"] == "Direct" && health.DirectCredentialSettings(current.Metadata) != health.DirectCredentialSettings(options)
+	_, err = tx.ExecContext(ctx, `
 		UPDATE health_checks
-		SET enabled = ?, interval_seconds = ?, timeout_seconds = ?, failures_before_unhealthy = ?,
+		SET direct_credential_envelope=CASE WHEN CAST(? AS BOOLEAN) THEN '' ELSE direct_credential_envelope END,
+		    enabled = ?, interval_seconds = ?, timeout_seconds = ?, failures_before_unhealthy = ?,
 		    successes_before_healthy = ?, description = ?, updated_at = ?, metadata = COALESCE(CAST(? AS TEXT), metadata), inherited_policy_id = NULL
 		WHERE id = ? AND deleted_at IS NULL
 	`,
+		clearDirect,
 		req.GetEnabled(),
 		req.GetIntervalSeconds(),
 		req.GetTimeoutSeconds(),
@@ -250,6 +267,29 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	if err != nil {
 		return nil, err
 	}
+	if clearDirect {
+		if err = adminAudit(ctx, tx, AdminActor{Name: secrets.ExecutionAuthority(ctx).Actor}, "health.direct.remove", "health_check", req.GetId(), "", "success", nil, nil); err != nil {
+			return nil, err
+		}
+	}
+	if current.Metadata["authenticationMode"] == "ExternalSecretProvider" && options["authenticationMode"] != "ExternalSecretProvider" {
+		res, err := tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=?", req.GetId())
+		if err != nil {
+			return nil, err
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			if err = adminAudit(ctx, tx, AdminActor{Name: secrets.ExecutionAuthority(ctx).Actor}, "credential_binding.detach", "health_check", req.GetId(), "Credential source changed.", "success", nil, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return r.GetHealthCheck(ctx, req.GetId())
 }
 
@@ -260,7 +300,18 @@ func (r *HealthRepository) DeleteHealthCheck(ctx context.Context, id string) err
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE health_checks SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
+	if err := lockCheckSource(ctx, tx, id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var direct string
+	err = tx.QueryRowContext(ctx, "SELECT direct_credential_envelope FROM health_checks WHERE id=? AND deleted_at IS NULL", id).Scan(&direct)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if direct != "" && !secrets.ExecutionAuthority(ctx).Execute {
+		return ErrAdminPermission
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE health_checks SET direct_credential_envelope='',deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
 		return err
 	}
 	removed, err := tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=?", id)

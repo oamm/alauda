@@ -35,7 +35,11 @@ func TestDiagnosticPolicyStopsBeforeSocket(t *testing.T) {
 			}
 			check := &v1.HealthCheck{Type: ParseProviderType("postgres"), TimeoutSeconds: 5}
 			got := ResultDiagnostic(e.Execute(context.Background(), Target{Check: check, Address: test.host, Port: 5432}))
-			if got == nil || got.HealthStatus != "Unknown" || got.ExecutionStatus != "Blocked" || got.Policy == nil || got.Policy.ReasonCode != test.reason || got.NetworkLatencyMS != nil || got.VerificationLevel != "None" || got.NetworkReachability != "NotVerified" {
+			level := "None"
+			if test.dns == "Passed" {
+				level = "DNS"
+			}
+			if got == nil || got.HealthStatus != "Unknown" || got.ExecutionStatus != "Blocked" || got.Policy == nil || got.Policy.ReasonCode != test.reason || got.NetworkLatencyMS != nil || got.VerificationLevel != level || got.NetworkReachability != "NotVerified" {
 				t.Fatalf("unexpected diagnostic: %+v", got)
 			}
 			if got.Stages[stageDNS].Status != test.dns || got.Stages[stageTCP].Status != "NotExecuted" || got.Stages[stageProtocol].Status != "NotExecuted" || (resolver.calls > 0) != (test.dns == "Passed") {
@@ -47,12 +51,12 @@ func TestDiagnosticPolicyStopsBeforeSocket(t *testing.T) {
 
 func TestDiagnosticSeparatesNetworkAndProtocol(t *testing.T) {
 	for _, test := range []struct{ response, execution, reason, verify string }{
-		{"N", "Passed", "Success", "Protocol"},
-		{"x", "Failed", "ProtocolMismatch", "TCP"},
+		{"+PONG\r\n", "Passed", "Success", "Operational"},
+		{"+unexpected\r\n", "Failed", "ProtocolMismatch", "TCP"},
 	} {
 		t.Run(test.reason, func(t *testing.T) {
-			result := testProtocol(t, "postgres", nil, func(conn net.Conn) {
-				if _, err := io.ReadFull(conn, make([]byte, 8)); err != nil {
+			result := testProtocol(t, "redis", map[string]string{TLSModeKey: TLSDisabled}, func(conn net.Conn) {
+				if _, err := io.ReadFull(conn, make([]byte, len("*1\r\n$4\r\nPING\r\n"))); err != nil {
 					t.Error(err)
 					return
 				}

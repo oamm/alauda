@@ -161,6 +161,15 @@ func TestCatalogCommandExecutionPaths(t *testing.T) {
 	if err := doJSON(http.MethodPost, "/api/v1/security/network-policies", strings.NewReader(input), &policy); err != nil {
 		t.Fatal(err)
 	}
+	runCommand(t, newHealthConfigureCommand(), checkID, "--enabled=false", "--set", "httpMethod=HEAD")
+	paused, err := storage.NewHealthRepository(db).GetHealthCheck(ctx, checkID)
+	if err != nil || paused.Enabled || paused.Metadata["httpMethod"] != "HEAD" {
+		t.Fatal("health check configuration did not go through the server")
+	}
+	runCommand(t, newHealthConfigureCommand(), checkID, "--enabled=true")
+	preview := newHealthPreviewCommand()
+	preview.SetIn(strings.NewReader(fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"http","timeoutSeconds":2,"metadata":{"httpMethod":"HEAD","expectedStatus":"503"}}`, instanceID, endpointID)))
+	runCommand(t, preview)
 	runCommand(t, newHealthCheckRunCommand(), checkID)
 
 	incidents, _, err := storage.NewIncidentRepository(db).List(ctx, envID, serviceID, deploymentID, instanceID, registryv1.IncidentState_INCIDENT_STATE_OPEN, 10, "")

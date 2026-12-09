@@ -26,6 +26,7 @@ import (
 type Target struct {
 	// DraftBinding is set only by the permission-checked manual test handler.
 	DraftBinding  *secrets.Binding
+	DraftDirect   *DirectCredentials
 	Check         *v1.HealthCheck
 	Address       string
 	Port          int32
@@ -248,7 +249,10 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			result.Metadata["expiresAt"] = start.Add(max(5*time.Minute, 3*time.Duration(check.IntervalSeconds)*time.Second)).Format(time.RFC3339Nano)
 		}
 		if result.Success && result.Metadata["status"] == "" {
-			result.Metadata["status"], result.Metadata["reasonCode"] = "Healthy", "Success"
+			result.Metadata["status"] = "Healthy"
+			if result.Metadata["reasonCode"] == "" {
+				result.Metadata["reasonCode"] = "Success"
+			}
 			if warn := settingInt(check.Metadata, "latencyWarningMs", 0); warn > 0 && result.LatencyMs >= int32(warn) {
 				fail(result, "latency_warning", "LatencyWarning", "Response exceeded the latency warning threshold.", "Degraded")
 			}
@@ -271,12 +275,11 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		return invalid("unsupported_type", "UnsupportedHealthProtocol", "This provider is unavailable.")
 	}
 	config := effectiveConfiguration(p, check.Metadata)
-	d.objective, d.providerID = config[ObjectiveKey], p.ID
-	if config["authenticationMode"] == "ExternalSecretProvider" {
+	d.operation, d.providerID = operationFor(p, config), p.ID
+	if usesCredentials(config) {
 		d.AuthenticationMode = config["authenticationMode"]
 		result.Metadata["authenticationMode"] = d.AuthenticationMode
 	}
-	d.networkOnly = p.VerificationLevel == "Network"
 	if err := ValidateConfiguration(check.Type, config); err != nil {
 		return invalid("invalid_target", "InvalidConfiguration", err.Error())
 	}
@@ -313,7 +316,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	d.stage(stageConfig, "Passed", "", start)
 	if p.ID != "dns" {
 		d.tlsMode = effectiveTLSMode(p, config)
-		if d.objective == NetworkObjective {
+		if d.operation == OperationConnect {
 			d.tlsMode = TLSDisabled
 		}
 	}
@@ -367,6 +370,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 	if p.ID == "dns" {
 		d.stage(stageAddress, "NotApplicable", "", time.Time{})
 		d.stage(stageTCP, "NotApplicable", "", time.Time{})
+		d.stage(stageTLS, "NotApplicable", "", time.Time{})
 		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
 		d.Policy = &decision.DiagnosticPolicy
 		slot, acquired := e.acquire(ctx, "lookup:"+host)
@@ -384,7 +388,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			return deny(stageDestination, decision, started)
 		}
 		d.Policy = &decision.DiagnosticPolicy
-		p.run(ctx, execution{Target: target, resolver: e.resolver}, result)
+		p.run(ctx, execution{Target: target, resolver: e.resolver, diag: d}, result)
 		d.recordDNS(started, result)
 		return result
 	}
@@ -432,11 +436,22 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		return e.evaluateAddresses(scope, candidates, current, time.Now())
 	}
 	d.Policy = &decision.DiagnosticPolicy
-	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && (e.credentials == nil || check.Id == "") {
+	roots := e.monitoringRoots
+	if roots == nil {
+		roots = e.tlsRoots
+	}
+	x := execution{Target: target, ip: ip, diag: d, ctx: ctx, authorizeDial: authorizeDial, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}
+	original := target
+	original.Port = registeredPort
+	if config["authenticationMode"] == directAuthentication {
+		e.authenticateDirect(ctx, x, original, result)
+		return result
+	}
+	if config["authenticationMode"] == "ExternalSecretProvider" && (e.credentials == nil || check.Id == "") {
 		credentialFail(result, secrets.Code("SecretBindingDenied"))
 		return result
 	}
-	if d.objective == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" && e.credentials != nil && check.Id != "" {
+	if config["authenticationMode"] == "ExternalSecretProvider" && e.credentials != nil && check.Id != "" {
 		var binding secrets.Binding
 		var loadErr error
 		if target.DraftBinding != nil {
@@ -456,14 +471,6 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		}
 		if binding.CheckID != "" {
 			result.Metadata["authenticationMode"] = "ExternalSecretProvider"
-			original := target
-			// Preserve the configured port for revision comparison when a check overrides it.
-			original.Port = registeredPort
-			roots := e.monitoringRoots
-			if roots == nil {
-				roots = e.tlsRoots
-			}
-			x := execution{Target: target, ip: ip, diag: d, ctx: ctx, authorizeDial: authorizeDial, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}
 			secrets.Metrics.Checks.Add(1)
 			e.authenticated(ctx, x, original, scope, candidates, binding, result)
 			if d.protocolDetected {
@@ -486,24 +493,18 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 		}
 	}
 	run := p.run
-	switch d.objective {
-	case NetworkObjective:
+	switch d.operation {
+	case OperationConnect:
 		run = probeTCP
 		d.stage(stageTLS, "NotApplicable", "", time.Time{})
-	case SecureObjective:
-		if p.ID != "tls" {
-			run = probeSecureConnectivity
-		}
+	case OperationTLSHandshake:
+		run = probeSecureConnectivity
 	default:
-		if !tlsEnabled(p, config) {
+		if effectiveTLSMode(p, config) == TLSDisabled {
 			d.stage(stageTLS, "NotApplicable", "", time.Time{})
 		}
 	}
-	roots := e.monitoringRoots
-	if roots == nil {
-		roots = e.tlsRoots
-	}
-	run(ctx, execution{Target: target, ip: ip, diag: d, ctx: ctx, authorizeDial: authorizeDial, dialContext: e.dialContext, tlsRoots: roots, tlsMode: d.tlsMode}, result)
+	run(ctx, x, result)
 	d.protocolResult(p, result, started)
 	return result
 }

@@ -122,8 +122,10 @@ func buildPublicOpenAPI() schemaMap {
 	checkProps["timeoutSeconds"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 300, "default": 5}
 	checkProps["failuresBeforeUnhealthy"] = schemaMap{"type": "integer", "minimum": 1, "default": 3, "deprecated": true, "description": "Compatibility field; current health follows the latest completed result."}
 	checkProps["successesBeforeHealthy"] = schemaMap{"type": "integer", "minimum": 1, "default": 2, "deprecated": true, "description": "Compatibility field; current health follows the latest completed result."}
-	checkProps["verificationObjective"] = schemaMap{"type": "string", "enum": []string{health.NetworkObjective, health.SecureObjective, health.ProtocolObjective, health.OperationalObjective, health.DNSObjective}}
-	schemas["HealthCheckCreate"] = objectSchema(checkProps, "name", "endpoint", "type")
+	checkProps["id"] = schemaMap{"type": "string", "readOnly": true}
+	createProps := maps.Clone(checkProps)
+	delete(createProps, "id")
+	schemas["HealthCheckCreate"] = objectSchema(createProps, "name", "endpoint", "type")
 	schemas["Instance"].(schemaMap)["properties"].(schemaMap)["healthState"] = schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}
 	registration["required"] = []string{"environment", "instance"}
 	rp := registration["properties"].(schemaMap)
@@ -382,6 +384,13 @@ func buildPublicOpenAPI() schemaMap {
 		"durationMs": schemaMap{"type": "integer"}, "executionSource": stringSchema(), "verificationLevel": stringSchema(), "checkedAt": dateTime, "diagnostics": schemaRef("HealthDiagnostic"), "evidence": schemaRef("HealthEvidence")},
 		"status", "reasonCode", "message", "durationMs", "executionSource", "verificationLevel", "checkedAt")
 	schemas["HealthPreviewInput"] = dtoSchema(reflect.TypeOf(healthPreviewInput{}))
+	directInput := objectSchema(schemaMap{
+		"username": schemaMap{"type": "string", "writeOnly": true, "maxLength": 256},
+		"secret":   schemaMap{"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 4096},
+	}, "secret")
+	schemas["HealthDirectCredentialInput"] = directInput
+	schemas["HealthPreviewInput"].(schemaMap)["properties"].(schemaMap)["directCredentials"] = schemaRef("HealthDirectCredentialInput")
+	schemas["HealthCredentialStatus"] = objectSchema(schemaMap{"configured": schemaMap{"type": "boolean"}}, "configured")
 	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key, "targetServiceIds": arraySchema(key), "evidenceTtlSeconds": schemaMap{"type": "integer", "minimum": 60, "maximum": 3600}}, "applicationKeyId", "instanceId")
 	observation := dtoSchema(reflect.TypeOf(storage.Observation{}))
 	schemas["HealthReport"] = objectSchema(schemaMap{"reporterService": key, "reporterInstance": key, "environment": key, "observedAt": dateTime, "checks": arraySchema(observation)},
@@ -405,6 +414,9 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["HealthPolicyReceipt"] = objectSchema(schemaMap{"policy": dtoSchema(reflect.TypeOf(storage.HealthPolicy{})), "healthCheck": schemaMap{"type": "object", "description": "Materialized health check in the Connect JSON representation."}}, "policy", "healthCheck")
 	add("/api/v1/health/providers", "get", "List configured health provider definitions", "health.read", "HealthProviderCatalogue", "200", "", false, false)
 	add("/api/v1/health/test/run", "post", "Test a registered target without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
+	add("/api/v1/security/health-credentials/{id}", "get", "Read direct health credential configuration status over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)
+	add("/api/v1/security/health-credentials/{id}", "put", "Replace direct health credentials for the current destination over native HTTPS", "admin", "HealthCredentialStatus", "200", "HealthDirectCredentialInput", false, false)
+	add("/api/v1/security/health-credentials/{id}", "delete", "Remove direct health credentials over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)
 	add("/api/v1/health/reporter-bindings", "post", "Bind an application key to its reporting instance", "admin", "", "204", "HealthReporterBinding", false, false)
 	add("/api/v1/health/reports", "post", "Submit sanitized reported health observations", "health.report", "HealthReportReceipt", "202", "HealthReport", false, false)
 	paths["/api/v1/services"].(schemaMap)["get"].(schemaMap)["parameters"] = append(paths["/api/v1/services"].(schemaMap)["get"].(schemaMap)["parameters"].([]any), queryParameter("environment", false, key))

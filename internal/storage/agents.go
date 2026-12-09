@@ -402,15 +402,15 @@ func definitionForAgent(t HealthCheckTarget, env, check string) (out AgentCheck,
 		return out, ErrAdminInvalid
 	}
 	protocol := "tcp"
-	objective := health.NetworkObjective
+	objective, operation := health.LocalTCPVerification, health.OperationConnect
 	if t.Check.Type == health.ParseProviderType("tls") {
 		protocol = "tls"
-		objective = health.SecureObjective
+		objective, operation = health.LocalTLSVerification, health.OperationCertificate
 	}
 	if t.Check.TimeoutSeconds <= 0 || m["warningDays"] != "" && m["warningDays"] != "30" || m["criticalDays"] != "" && m["criticalDays"] != "7" {
 		return out, ErrAdminInvalid
 	}
-	if t.Check.Type != health.ParseProviderType(protocol) || m[health.ObjectiveKey] != objective {
+	if t.Check.Type != health.ParseProviderType(protocol) || health.CheckOperation(t.Check) != operation {
 		return out, ErrAdminInvalid
 	}
 	scope, err := health.HealthConnectionScope(health.Target{Check: t.Check, Address: t.Address, Port: t.Port, Path: t.Path, ServiceID: t.ServiceID, EnvironmentID: t.EnvironmentID, Source: "Agent"})

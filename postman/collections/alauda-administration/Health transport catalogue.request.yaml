@@ -12,6 +12,7 @@ scripts:
         const data = pm.response.json();
         pm.expect(["disable", "require", "verify-ca", "verify-full"]).to.include(data.minimumTLSMode);
         pm.expect(data.cleartextAuthenticationProtocols).to.be.an("array");
+        pm.expect(data.directAuthenticationAvailable).to.be.a("boolean");
       });
       pm.test("Advertises modes only for adaptable protocols", () => {
         const providers = pm.response.json().providers;
@@ -20,4 +21,5 @@ scripts:
         pm.expect(modes("postgres").options).to.eql(modes("redis").options);
         pm.expect(modes("https")).to.be.undefined;
         pm.expect(modes("tcp")).to.be.undefined;
+        pm.expect(providers.find(provider => provider.id === "redis").fields.some(field => field.key === "tls")).to.be.false;
       });

@@ -231,3 +231,19 @@ image; the default final target remains `core`. Systemd lifecycle still requires
 the explicitly provisioned `deploy/agent/test-systemd.sh` fixture. DNS tests inject
 finite answers through the same private resolver seam; no production resolver or
 network policy is relaxed to accommodate a container test.
+
+## Health check credential rollout
+
+Back up the registry database and the separately managed custody key before
+applying migrations 045 and 046. Upgrade Core replicas together. Review checks flagged
+for reconfiguration, confirm their fixed readiness operation and reference
+mapping, and explicitly enable them. Preserve the custody key and configured
+previous key during rotation until administrators have replaced envelopes
+that depend on the previous key.
+
+Verify administrative operations over Core's native HTTPS listener. Use an
+isolated registered HTTPS target and scoped Network rule to test replacement,
+manual and scheduled execution, removal, and rejection after revocation.
+Inspect the configured flag and audit outcome. Preserve encrypted backups as
+sensitive material. Agents and the standalone executor have no credential
+delivery capability.

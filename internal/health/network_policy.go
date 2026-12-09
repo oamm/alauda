@@ -791,7 +791,7 @@ func HealthConnectionScope(t Target) (ConnectionScope, error) {
 }
 func connectionProtocol(p provider, config map[string]string) string {
 	switch p.ID {
-	case "sql-server", "mongodb", "rabbitmq", "grpc-transport":
+	case "sql-server", "mongodb", "rabbitmq":
 		return "tcp"
 	case "http":
 		if config["scheme"] == "https" {

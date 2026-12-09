@@ -166,7 +166,7 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 	p := secrets.Profile{ID: "profile", Type: "Infisical", Method: "UniversalAuth", Endpoint: inf.URL, ClientIDEnv: "ALAUDA_INFISICAL_TEST_ID", ClientSecretEnv: "ALAUDA_INFISICAL_TEST_SECRET"}
 	t.Setenv(p.ClientIDEnv, "fixture-id")
 	t.Setenv(p.ClientSecretEnv, "fixture-bootstrap")
-	target := Target{Check: &v1.HealthCheck{Id: "check", InstanceId: "instance", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider"}}, Address: host, Port: int32(n), EnvironmentID: "environment", ServiceID: "service"}
+	target := Target{Check: &v1.HealthCheck{Id: "check", InstanceId: "instance", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}}, Address: host, Port: int32(n), EnvironmentID: "environment", ServiceID: "service"}
 	entry := secrets.Entry{Provider: secrets.Provider{ID: "provider", Name: "Fixture", Profile: p.ID, Endpoint: inf.URL, Environment: "environment", Project: "project", ProviderEnvironment: "prod", Path: "/checks", Source: "Core", Enabled: true, Timeout: 2, Revision: 1}, Reference: secrets.Reference{ID: "ref", Name: "Redis", Role: "credential", ProviderID: "provider", Key: "MONITOR", Path: "/checks", ProviderEnvironment: "prod", Project: "project", Enabled: true, Revision: 1, Destination: secrets.Destination{Host: host, Port: n, Service: "service", Environment: "environment", Protocol: "redis", Source: "Core", Operation: "RedisPing"}}}
 	entry.Reference.Approval = entry.Stamp(p)
 	store := &credentialFixtureStore{entry: entry, binding: secrets.Binding{CheckID: "check", Revision: "approval", Configuration: CredentialFingerprint(target), CredentialID: "ref", CredentialStamp: entry.Reference.Approval}}
@@ -263,11 +263,12 @@ func TestAuthenticatedRedisWithExternalProvider(t *testing.T) {
 		}
 	})
 	before = reads.Load()
-	target.Check.Metadata[ObjectiveKey] = NetworkObjective
+	target.Check.Metadata[OperationKey] = OperationConnect
 	result := e.Execute(ctx, target)
-	if !result.Success || reads.Load() != before {
-		t.Fatal("network objective used credentials")
+	if result.Success || result.Metadata["reasonCode"] != "InvalidConfiguration" || reads.Load() != before {
+		t.Fatal("contradictory objective did not fail closed")
 	}
+	target.Check.Metadata[OperationKey] = OperationRedis
 	target.Source = "Agent"
 	result = e.Execute(ctx, target)
 	if result.Metadata["reasonCode"] != "AgentUnavailable" || reads.Load() != before {

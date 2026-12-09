@@ -14,7 +14,7 @@ func TestSavedEvaluationUsesRegisteredContext(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"healthCheck"`
 	}
-	adminCall(t, f, "POST", "/registry.v1.HealthService/CreateHealthCheck", map[string]any{"instanceId": registration.Instance.ID, "endpointId": registration.Endpoints[0].ID, "name": "Redis TLS", "type": "HEALTH_CHECK_TYPE_REDIS", "enabled": false, "timeoutSeconds": 2, "metadata": map[string]string{"tls": "true", "portOverride": "6380"}}, 200, &created)
+	adminCall(t, f, "POST", "/registry.v1.HealthService/CreateHealthCheck", map[string]any{"instanceId": registration.Instance.ID, "endpointId": registration.Endpoints[0].ID, "name": "Redis TLS", "type": "HEALTH_CHECK_TYPE_REDIS", "enabled": false, "timeoutSeconds": 2, "metadata": map[string]string{health.TLSModeKey: health.TLSVerifyFull, "portOverride": "6380"}}, 200, &created)
 	if created.Check.ID == "" {
 		t.Fatal("fixture check missing")
 	}

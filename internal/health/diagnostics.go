@@ -78,15 +78,18 @@ const (
 	stageAddress
 	stageTCP
 	stageTLS
+	stageCredential
+	stageAuthentication
 	stageProtocol
+	stageResult
 	stageOperational
 	stageHealth
 )
 
 type diagnosticRun struct {
 	tlsMode                                 string
-	objective, providerID, operationalState string
-	protocolDetected, networkOnly           bool
+	operation, providerID, operationalState string
+	protocolDetected                        bool
 	Diagnostic
 	mu              sync.Mutex
 	finished        bool
@@ -100,7 +103,7 @@ func newDiagnostic(result *v1.HealthResult) *diagnosticRun {
 		ExecutionSource:     DiagnosticSource{Type: "Core", Name: "Alauda Core"},
 		NetworkReachability: "NotVerified", VerificationLevel: "None",
 	}}
-	for _, name := range []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "ProtocolValidation", "OperationalValidation", "FinalHealthEvaluation"} {
+	for _, name := range []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "SecretResolution", "ServiceAuthentication", "ProtocolValidation", "ResultValidation", "OperationalValidation", "FinalHealthEvaluation"} {
 		d.Stages = append(d.Stages, DiagnosticStage{Name: name, Status: "NotExecuted"})
 	}
 	return d
@@ -164,7 +167,7 @@ func (d *diagnosticRun) attemptedTCP(start time.Time, err error) {
 }
 
 func (d *diagnosticRun) recordDNS(start time.Time, result *v1.HealthResult) {
-	if result.Success {
+	if result.Success || result.Metadata["reasonCode"] == "AssertionFailed" {
 		d.stage(stageDNS, "Passed", "", start)
 		d.VerificationLevel = "Protocol"
 		return
@@ -176,7 +179,7 @@ func (d *diagnosticRun) recordDNS(start time.Time, result *v1.HealthResult) {
 func (d *diagnosticRun) protocolResult(p provider, result *v1.HealthResult, start time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if p.VerificationLevel == "Network" || d.objective == NetworkObjective || d.objective == SecureObjective {
+	if p.VerificationLevel == "Network" || d.operation == OperationConnect || d.operation == OperationTLSHandshake {
 		d.stage(stageProtocol, "NotApplicable", "", time.Time{})
 		return
 	}
@@ -238,7 +241,7 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 		d.ReasonCode = reason
 	}
 	switch {
-	case result.Success || d.ReasonCode == "LatencyWarning":
+	case result.Success || d.ReasonCode == "LatencyWarning" || d.ReasonCode == "CertificateExpiring" && d.HealthStatus == "Degraded":
 		d.ExecutionStatus = "Passed"
 	case d.ReasonCode == "PolicyDenied" || d.ReasonCode == "AgentUnavailable" || d.ReasonCode == "ExecutionCapacity" || d.ReasonCode == "AuthenticationRequired":
 		d.ExecutionStatus = "Blocked"
@@ -263,7 +266,7 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 	case "AgentUnavailable", "ExecutionCapacity":
 		d.RecommendedActionCode = "ReviewExecutor"
 	}
-	if d.objective != "" && d.Stages[stageTLS].ReasonCode != "" {
+	if d.Stages[stageTLS].ReasonCode != "" {
 		d.ReasonCode = d.Stages[stageTLS].ReasonCode
 	}
 	if d.ReasonCode == "LatencyWarning" && d.operationalState == "Healthy" {
@@ -271,10 +274,13 @@ func (d *diagnosticRun) finish(result *v1.HealthResult) {
 	}
 	d.finishEvidence(result)
 	d.stage(stageHealth, "Passed", d.HealthStatus, time.Now())
-	if d.AuthenticationMode == "ExternalSecretProvider" {
+	if d.AuthenticationMode != "" {
 		d.CredentialDiagnostic = secrets.Explain(d.ReasonCode)
-		order := []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DestinationAuthorization", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "SecretResolution", "ServiceAuthentication", "ProtocolValidation", "OperationalValidation", "FinalHealthEvaluation"}
+		order := []string{"ConfigurationValidation", "ExecutionSourceValidation", "SecurityPolicy", "DestinationAuthorization", "DnsResolution", "ResolvedAddressPolicy", "TcpConnectivity", "TlsValidation", "SecretResolution", "ServiceAuthentication", "ProtocolValidation", "ResultValidation", "OperationalValidation", "FinalHealthEvaluation"}
 		slices.SortStableFunc(d.Stages, func(a, b DiagnosticStage) int { return slices.Index(order, a.Name) - slices.Index(order, b.Name) })
+	} else {
+		d.stage(stageCredential, "NotApplicable", "", time.Time{})
+		d.stage(stageAuthentication, "NotApplicable", "", time.Time{})
 	}
 	encoded, _ := json.Marshal(d.Diagnostic)
 	result.Metadata["diagnostics"] = string(encoded)

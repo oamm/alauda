@@ -140,7 +140,7 @@ func TestRedisTLSHostnameUsesRedisPolicyForPublicAndPrivatePeers(t *testing.T) {
 	for _, raw := range []string{"44.213.29.96", "192.168.0.109", "fd00::12"} {
 		peer = netip.MustParseAddr(raw)
 		resolver.addresses = []netip.Addr{peer}
-		result := e.Execute(t.Context(), Target{Address: rule.Destination, Port: 6379, EnvironmentID: "dev", ServiceID: "redis", Check: &v1.HealthCheck{Id: "redis", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{"tls": "true"}}})
+		result := e.Execute(t.Context(), Target{Address: rule.Destination, Port: 6379, EnvironmentID: "dev", ServiceID: "redis", Check: &v1.HealthCheck{Id: "redis", Type: ParseProviderType("redis"), TimeoutSeconds: 2, Metadata: map[string]string{TLSModeKey: TLSVerifyFull}}})
 		if !result.Success {
 			t.Fatalf("Redis TLS failed for %s: %s (%s)", raw, result.ErrorMessage, result.ErrorType)
 		}

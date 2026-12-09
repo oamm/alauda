@@ -85,6 +85,9 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	custody := protection.key
 	catalog, profiles := deploymentProfiles(declarations, resolution, custody != nil)
 	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
+	if !protection.restricted {
+		credentials.DirectCustody, credentials.DirectEnvelope = custody, db.DirectHealthEnvelope
+	}
 	for id, profile := range profiles {
 		credentials.Adapters[id] = secrets.NewInfisical(profile, executor.ProviderClient).UseCustody(custody)
 	}

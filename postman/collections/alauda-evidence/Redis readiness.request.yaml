@@ -1,5 +1,5 @@
 $kind: http-request
-name: Redis authentication challenge leaves operational outcome unknown
+name: Redis authentication challenge blocks readiness
 method: POST
 order: 2000
 url: '{{baseUrl}}/api/v1/health/test/run'
@@ -8,15 +8,16 @@ headers:
 body:
   type: json
   content: |
-    {"instanceId":"{{instanceId}}","endpointId":"{{endpointId}}","type":"redis","timeoutSeconds":3,"metadata":{"tls":"false","verificationObjective":"OperationalHealth"}}
+    {"instanceId":"{{instanceId}}","endpointId":"{{endpointId}}","type":"redis","timeoutSeconds":3,"metadata":{"tlsMode":"disable","operation":"redis-ping"}}
 scripts:
   - type: afterResponse
     language: text/javascript
     code: |
-      pm.test("The operational objective preserves confirmed protocol evidence", () => {
+      pm.test("The Redis operation requires PONG and preserves protocol evidence", () => {
         pm.response.to.have.status(200);
         const e = pm.response.json().evidence;
-        pm.expect(e.checkOutcome).to.equal("Unknown");
+        pm.expect(e.operation).to.equal("redis-ping");
+        pm.expect(e.checkOutcome).to.equal("Blocked");
         pm.expect(e.protocolAvailability).to.equal("Detected");
         pm.expect(e.operationalHealth).to.equal("Unknown");
         pm.expect(e.authenticationRequired).to.be.true;

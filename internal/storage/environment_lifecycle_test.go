@@ -213,7 +213,7 @@ func runEnvironmentDeletionSecurityDependencies(t *testing.T, open func(*testing
 			}
 			switch kind {
 			case "credentialBinding":
-				_, err = db.Exec(ctx, `UPDATE health_checks SET metadata='{"authenticationMode":"ExternalSecretProvider","verificationObjective":"OperationalHealth"}' WHERE id=?`, check.Id)
+				_, err = db.Exec(ctx, `UPDATE health_checks SET metadata='{"authenticationMode":"ExternalSecretProvider"}' WHERE id=?`, check.Id)
 			case "secretProvider":
 				_, err = db.Exec(ctx, `INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled) VALUES('provider',1,?,'Provider','',1)`, `{"enabled":true,"environmentMappings":[{"environmentId":"`+source.Id+`","providerEnvironment":"dev"}]}`)
 			case "networkPolicy":

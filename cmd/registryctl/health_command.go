@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
+	"github.com/company/service-registry/internal/health"
 	"github.com/spf13/cobra"
 )
 
@@ -81,7 +82,7 @@ func newHealthCheckCreateCommand() *cobra.Command {
 	c.Flags().StringVar(&instanceID, "instance-id", "", "Instance ID")
 	c.Flags().StringVar(&endpointID, "endpoint-id", "", "Optional endpoint ID")
 	c.Flags().StringVar(&name, "name", "", "Health check name")
-	c.Flags().StringVar(&typeName, "type", "", "Health check type: http|https|grpc|tcp|udp|heartbeat")
+	c.Flags().StringVar(&typeName, "type", "", "Monitoring protocol")
 	c.Flags().BoolVar(&enabled, "enabled", true, "Enable health check")
 	c.Flags().Int32Var(&intervalSeconds, "interval-seconds", 10, "Interval in seconds")
 	c.Flags().Int32Var(&timeoutSeconds, "timeout-seconds", 3, "Timeout in seconds")
@@ -140,22 +141,10 @@ func newHealthCheckRunCommand() *cobra.Command {
 }
 
 func parseHealthCheckTypeFlag(value string) (registryv1.HealthCheckType, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED, nil
-	case "http":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTP, nil
-	case "https":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTPS, nil
-	case "grpc":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_GRPC, nil
-	case "tcp":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_TCP, nil
-	case "udp":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UDP, nil
-	case "heartbeat":
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HEARTBEAT, nil
-	default:
-		return registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED, fmt.Errorf("unsupported --type %q; use http, https, grpc, tcp, udp, or heartbeat", value)
+	value = strings.ToLower(strings.TrimSpace(value))
+	typ := health.ParseProviderType(value)
+	if value != "" && typ == registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED {
+		return typ, fmt.Errorf("unsupported monitoring protocol %q", value)
 	}
+	return typ, nil
 }

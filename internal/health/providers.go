@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,8 +34,8 @@ type Definition struct {
 	FailureThreshold  int      `json:"failureThreshold"`
 	RecoveryThreshold int      `json:"recoveryThreshold"`
 	SchemaVersion     int      `json:"schemaVersion"`
-	Objectives        []string `json:"verificationObjectives"`
-	DefaultObjective  string   `json:"defaultVerificationObjective"`
+	Operations        []string `json:"operations"`
+	DefaultOperation  string   `json:"defaultOperation"`
 	SuggestedName     string   `json:"suggestedName"`
 }
 
@@ -48,9 +49,11 @@ var httpFields = []Field{
 	{Key: "path", Label: "Path", Default: "/healthz"},
 	{Key: "expectedStatus", Label: "Expected status", Default: "200-299"},
 	{Key: "expectedBody", Label: "Expected body fragment"},
+	{Key: "jsonField", Label: "JSON field"},
+	{Key: "jsonOperator", Label: "JSON comparison", Options: []string{"equals", "not-equals", "exists", "contains", "gt", "gte", "lt", "lte"}},
+	{Key: "jsonValue", Label: "Expected JSON value"},
 }
 var tlsModeField = Field{Key: TLSModeKey, Label: "TLS mode", Options: tlsModes, Default: TLSVerifyFull}
-var tlsField = Field{Key: "tls", Label: "Transport security", Options: []string{"true", "false"}, Default: "true"}
 
 func definition(id, typ, name, category, level, description string, interval int, run func(context.Context, execution, *v1.HealthResult), fields ...Field) provider {
 	return provider{Definition: Definition{
@@ -63,9 +66,9 @@ func definition(id, typ, name, category, level, description string, interval int
 var providers = []provider{
 	definition("http", "HTTP", "REST API (HTTP)", "Applications", "Functional", "Checks an HTTP health endpoint and optional response marker.", 15, probeHTTP, httpFields...),
 	definition("https", "HTTPS", "REST API (HTTPS)", "Applications", "Functional", "Checks an HTTPS health endpoint with verified TLS.", 15, probeHTTP, httpFields...),
-	definition("grpc", "GRPC_HEALTH", "gRPC Service", "Applications", "Functional", "Calls the standard gRPC Health Check and expects SERVING.", 15, probeGRPC, Field{Key: "serviceName", Label: "Health service name"}, tlsField, tlsModeField),
-	definition("redis", "REDIS", "Redis", "Databases", "Protocol", "Sends PING and expects PONG. An authentication challenge confirms a response, without validating PING.", 30, probeRedis, tlsField, tlsModeField),
-	definition("postgres", "POSTGRES", "PostgreSQL", "Databases", "Protocol", "Validates the PostgreSQL protocol or TLS without sending credentials.", 30, probePostgres, tlsModeField),
+	definition("grpc", "GRPC_HEALTH", "gRPC Service", "Applications", "Functional", "Calls the standard gRPC Health Check and expects SERVING.", 15, probeGRPC, Field{Key: "serviceName", Label: "Health service name"}, tlsModeField),
+	definition("redis", "REDIS", "Redis", "Databases", "Protocol", "Sends PING and expects PONG. An authentication challenge confirms a response, without validating PING.", 30, probeRedis, tlsModeField),
+	definition("postgres", "POSTGRES", "PostgreSQL", "Databases", "Protocol", "Checks PostgreSQL connectivity or runs the built-in readiness query with credentials.", 30, probePostgres, tlsModeField, Field{Key: "database", Label: "Database", Default: "postgres"}),
 	definition("sql-server", "SQL_SERVER", "SQL Server", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
 	definition("mysql", "MYSQL", "MySQL / MariaDB", "Databases", "Protocol", "Inspects the initial server handshake. No credentials or queries are sent.", 30, probeMySQL),
 	definition("mongodb", "MONGODB", "MongoDB", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
@@ -75,12 +78,7 @@ var providers = []provider{
 	definition("tcp", "TCP", "Custom TCP", "Network & Security", "Network", "Checks whether the target accepts a TCP connection.", 30, probeTCP),
 }
 
-var legacyGRPC = definition("grpc-transport", "GRPC", "gRPC transport (legacy)", "Applications", "Network", "Checks TCP reachability for checks created before gRPC protocol support.", 30, probeTCP)
-
 func providerFor(typ v1.HealthCheckType) (provider, bool) {
-	if typ == v1.HealthCheckType_HEALTH_CHECK_TYPE_GRPC {
-		return legacyGRPC, true
-	}
 	for _, p := range providers {
 		if p.Type == typ.String() {
 			return p, true
@@ -92,7 +90,7 @@ func providerFor(typ v1.HealthCheckType) (provider, bool) {
 func Definitions() []Definition {
 	items := make([]Definition, 0, len(providers))
 	for _, p := range providers {
-		p.Objectives, p.DefaultObjective = objectives(p), defaultObjective(p)
+		p.Operations, p.DefaultOperation = supportedOperations(p), defaultOperation(p, nil)
 		items = append(items, p.Definition)
 	}
 	return items
@@ -134,19 +132,22 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	if !ok {
 		return &ConfigurationError{"type", "unsupported health check provider"}
 	}
+	if _, retired := data["tls"]; retired {
+		return &ConfigurationError{TLSModeKey, "Use tlsMode to select a transport."}
+	}
 	if mode, present := data[TLSModeKey]; present &&
-		(!configurableTLS(p.ID) || TLSModeRank(mode) < 0 || data["tls"] != "") {
+		(!configurableTLS(p.ID) || TLSModeRank(mode) < 0) {
 		return &ConfigurationError{TLSModeKey, "Select one supported TLS mode."}
 	}
-	if err := validateObjective(p, data); err != nil {
+	if err := validateOperation(p, data); err != nil {
 		return err
 	}
-	allowed := map[string]Field{ObjectiveKey: {}, "impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}, "policyVersion": {Options: []string{"1"}}}
+	allowed := map[string]Field{OperationKey: {}, "impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}}
 	if p.ID != "dns" {
 		allowed["portOverride"] = Field{}
 	}
 	if p.ID == "redis" || p.ID == "postgres" || p.ID == "https" || p.ID == "http" {
-		allowed["authenticationMode"] = Field{Options: []string{"None", "ExternalSecretProvider"}}
+		allowed["authenticationMode"] = Field{Options: []string{"None", directAuthentication, "ExternalSecretProvider"}}
 		operations := []string{"HttpsBearer", "HttpsBasic", "HttpsApiKey"}
 		if p.ID == "redis" {
 			operations = []string{"RedisPing"}
@@ -154,6 +155,9 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 			operations = []string{"PostgresSelectOne"}
 		}
 		allowed["credentialOperation"] = Field{Options: operations}
+	}
+	if data["credentialOperation"] != "" && !usesCredentials(data) {
+		return &ConfigurationError{"credentialOperation", "Select a credential source for this authentication method."}
 	}
 	for _, f := range p.Fields {
 		allowed[f.Key] = f
@@ -200,8 +204,25 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 				return &ConfigurationError{key, "invalid DNS record name"}
 			}
 		case "expectedValue":
-			if address.ValidateHost(value) != nil {
-				return &ConfigurationError{key, "expected DNS value must be a hostname or IP address"}
+			expected := strings.Split(value, ",")
+			if len(expected) > 16 {
+				return &ConfigurationError{key, "Use up to 16 expected DNS values."}
+			}
+			for _, entry := range expected {
+				entry = strings.TrimSpace(entry)
+				ip, err := netip.ParseAddr(entry)
+				var compatible bool
+				switch setting(data, "recordType", "A") {
+				case "A":
+					compatible = err == nil && ip.Unmap().Is4()
+				case "AAAA":
+					compatible = err == nil && ip.Is6() && !ip.Is4In6() && ip.Zone() == ""
+				case "CNAME":
+					compatible = err != nil && address.ValidateHost(entry) == nil
+				}
+				if !compatible {
+					return &ConfigurationError{key, "Expected DNS values must match the selected record type."}
+				}
 			}
 		case "warningDays", "criticalDays", "latencyWarningMs", "jitterSeconds":
 			n, err := strconv.Atoi(value)
@@ -229,13 +250,13 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	if p.ID == "tls" && settingInt(data, "criticalDays", 7) > settingInt(data, "warningDays", 30) {
 		return &ConfigurationError{"criticalDays", "critical expiration must not exceed the warning threshold"}
 	}
-	return nil
+	return validateJSONAssertion(data)
 }
 
 // Stored legacy checks can contain fields from other providers and internal
 // inheritance metadata. Validate the settings used by the current provider.
 func effectiveConfiguration(p provider, data map[string]string) map[string]string {
-	keys := []string{ObjectiveKey, "impact", "latencyWarningMs", "jitterSeconds", "policyVersion", "authenticationMode", "credentialOperation"}
+	keys := []string{OperationKey, "impact", "latencyWarningMs", "jitterSeconds", "authenticationMode", "credentialOperation"}
 	if p.ID != "dns" {
 		keys = append(keys, "portOverride")
 	}

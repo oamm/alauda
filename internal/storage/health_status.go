@@ -160,30 +160,25 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		var observation map[string]string
 		_ = json.Unmarshal([]byte(resultMeta.String), &observation)
 		state := observation["status"]
-		if explicit := observation["operationalHealth"]; explicit != "" {
+		explicit := observation["operationalHealth"]
+		if explicit != "" {
 			state = explicit
 		}
-		evidenceMode := config["verificationObjective"] != ""
-		if evaluation.Valid && (config["policyVersion"] == "1" || evidenceMode) && (!evidenceMode || observation["operationalHealth"] != "") {
+		evaluated := evaluation.Valid && state != ""
+		if evaluated {
 			state = evaluation.String
 		}
-		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor || state == "Unknown" || evidenceMode && observation["operationalHealth"] == "" {
+		if at.After(now.Add(time.Minute)) || now.Sub(at) > freshFor || state == "Unknown" {
 			counts.unknown++
 		} else if state == "Degraded" {
 			counts.warning++
-		} else if state == "Unhealthy" && (config["policyVersion"] == "1" || evidenceMode) {
+		} else if state == "Unhealthy" && (explicit != "" || evaluated) {
 			counts.critical++
 		} else if state == "Healthy" {
-			if evidenceMode {
-				counts.healthy++
-				continue
-			}
-			switch observation["verificationLevel"] {
-			case "Network", "Protocol", "Security":
-				if config["policyVersion"] != "1" {
-					counts.healthy++
-				}
-			default:
+			level := observation["verificationLevel"]
+			if explicit == "" && evaluated && (level == "Network" || level == "Protocol" || level == "Security") {
+				counts.unknown++
+			} else {
 				counts.healthy++
 			}
 		} else if success.Bool {

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -89,10 +91,10 @@ func TestNativeAvailabilityProviders(t *testing.T) {
 	for _, response := range []struct{ wire, reason, state string }{
 		{"+PONG\r\n", "Success", "Healthy"},
 		{"-NOAUTH Authentication required.\r\n", "AuthenticationRequired", "Unknown"},
-		{"+NOT_PONG\r\n", "ProtocolError", "Unhealthy"},
+		{"+NOT_PONG\r\n", "ProtocolError", "Unknown"},
 	} {
 		t.Run(response.reason, func(t *testing.T) {
-			got := testProtocol(t, "redis", map[string]string{"tls": "false"}, func(conn net.Conn) {
+			got := testProtocol(t, "redis", map[string]string{TLSModeKey: TLSDisabled}, func(conn net.Conn) {
 				req := make([]byte, len("*1\r\n$4\r\nPING\r\n"))
 				if _, err := io.ReadFull(conn, req); err != nil || string(req) != "*1\r\n$4\r\nPING\r\n" {
 					t.Errorf("unexpected redis command %q %v", req, err)
@@ -104,12 +106,15 @@ func TestNativeAvailabilityProviders(t *testing.T) {
 			}
 		})
 	}
-	postgres := testProtocol(t, "postgres", nil, func(conn net.Conn) {
-		req := make([]byte, 8)
-		if _, err := io.ReadFull(conn, req); err != nil || string(req) != "\x00\x00\x00\x08\x04\xd2\x16\x2f" {
-			t.Errorf("unexpected PostgreSQL probe %x %v", req, err)
+	postgres := testProtocol(t, "postgres", map[string]string{TLSModeKey: TLSDisabled}, func(conn net.Conn) {
+		peer := pgproto3.NewBackend(conn, conn)
+		message, err := peer.ReceiveStartupMessage()
+		if startup, ok := message.(*pgproto3.StartupMessage); err != nil || !ok || startup.Parameters["database"] != "postgres" {
+			t.Errorf("unexpected PostgreSQL startup: %T %v", message, err)
+			return
 		}
-		_, _ = io.WriteString(conn, "S")
+		peer.Send(&pgproto3.AuthenticationCleartextPassword{})
+		_ = peer.Flush()
 	})
 	if !postgres.Success || postgres.Metadata["verificationLevel"] != "Protocol" {
 		t.Fatal(postgres)
@@ -122,7 +127,7 @@ func TestNativeAvailabilityProviders(t *testing.T) {
 		t.Fatal(mysql)
 	}
 	network := testProtocol(t, "mongodb", nil, func(net.Conn) {})
-	if !network.Success || network.Metadata["verificationLevel"] != "Network" {
+	if !network.Success || network.Metadata["verificationLevel"] != "TCP" {
 		t.Fatal(network)
 	}
 }
@@ -184,8 +189,8 @@ func TestGRPCProtocolAndCanceledExecution(t *testing.T) {
 	server.Config.Protocols.SetUnencryptedHTTP2(true)
 	server.Start()
 	defer server.Close()
-	got := executeFixture(t, NewExecutor(nil), "grpc", server.Listener.Addr().String(), map[string]string{"tls": "false", "serviceName": "readiness"})
-	if !got.Success || got.Metadata["verificationLevel"] != "Functional" {
+	got := executeFixture(t, NewExecutor(nil), "grpc", server.Listener.Addr().String(), map[string]string{TLSModeKey: TLSDisabled, "serviceName": "readiness"})
+	if !got.Success || got.Metadata["verificationLevel"] != "Operational" {
 		t.Fatal(got)
 	}
 	canceled, cancel := context.WithCancel(context.Background())
@@ -197,7 +202,7 @@ func TestGRPCProtocolAndCanceledExecution(t *testing.T) {
 }
 
 func TestNativeReadDeadline(t *testing.T) {
-	result := testProtocol(t, "redis", map[string]string{"tls": "false"}, func(conn net.Conn) {
+	result := testProtocol(t, "redis", map[string]string{TLSModeKey: TLSDisabled}, func(conn net.Conn) {
 		// Block until the timeout closes the socket.
 		_, _ = io.Copy(io.Discard, bufio.NewReader(conn))
 	})
@@ -216,7 +221,7 @@ func TestDNSProviderReturnsExpectedLocalAddress(t *testing.T) {
 			"recordName": "localhost", "recordType": "A", "expectedValue": "127.0.0.1",
 		}},
 	})
-	if !got.Success || got.Metadata["verificationLevel"] != "Protocol" || resolver.calls != 1 {
+	if !got.Success || got.Metadata["verificationLevel"] != "DNS" || resolver.calls != 1 {
 		t.Fatal(got)
 	}
 }

@@ -75,16 +75,9 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 }
 
 func updateHealthEvaluation(ctx context.Context, tx transaction, check *v1.HealthCheck, result *v1.HealthResult) error {
-	if check.Metadata["policyVersion"] != "1" && check.Metadata["verificationObjective"] == "" {
-		return nil
-	}
-	status := result.Metadata["status"]
+	status := result.Metadata["operationalHealth"]
 	if status == "" {
-		if result.Success {
-			status = "Healthy"
-		} else {
-			status = "Unhealthy"
-		}
+		return nil
 	}
 	prior := "Unknown"
 	var failures, successes int32

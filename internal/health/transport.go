@@ -65,15 +65,8 @@ func effectiveTLSMode(p provider, config map[string]string) string {
 		if config["scheme"] == "https" {
 			return TLSVerifyFull
 		}
-	case "redis", "grpc":
-		if config["tls"] != "false" {
-			return TLSVerifyFull
-		}
-	case "postgres":
-		if config["authenticationMode"] == "ExternalSecretProvider" &&
-			config[ObjectiveKey] == OperationalObjective {
-			return TLSVerifyFull
-		}
+	case "redis", "grpc", "postgres":
+		return TLSVerifyFull
 	}
 	return TLSDisabled
 }
@@ -81,19 +74,27 @@ func effectiveTLSMode(p provider, config map[string]string) string {
 // The deployment floor applies to application and certificate probes.
 // Explicit network reachability (TCP) and DNS measure different capabilities.
 func (e *Executor) ValidateTransport(pType v1.HealthCheckType, config map[string]string) error {
+	_, err := e.transportRestriction(pType, config)
+	return err
+}
+
+func (e *Executor) transportRestriction(pType v1.HealthCheckType, config map[string]string) (string, error) {
 	p, ok := providerFor(pType)
-	if !ok || p.ID == "dns" || p.VerificationLevel == "Network" || config[ObjectiveKey] == NetworkObjective {
-		return nil
+	if !ok || p.ID == "dns" || p.VerificationLevel == "Network" || operationFor(p, config) == OperationConnect {
+		return "", nil
 	}
 	mode := effectiveTLSMode(p, config)
 	if TLSModeRank(mode) < TLSModeRank(e.minimumTLSMode) {
-		return &ConfigurationError{TLSModeKey, "The requested transport security mode is not permitted by the deployment policy."}
+		return "health.minimumTLSMode", &ConfigurationError{TLSModeKey, "The deployment minimum prohibits this TLS mode."}
 	}
-	if config["authenticationMode"] == "ExternalSecretProvider" && config[ObjectiveKey] == OperationalObjective && mode != TLSVerifyFull &&
+	if config["authenticationMode"] == directAuthentication && mode != TLSVerifyFull {
+		return "Direct credentials", &ConfigurationError{TLSModeKey, "Direct credentials require full TLS verification."}
+	}
+	if config["authenticationMode"] == "ExternalSecretProvider" && mode != TLSVerifyFull &&
 		(mode != TLSDisabled || config[TLSModeKey] != TLSDisabled || !slices.ContainsFunc(e.cleartextGrants, func(g CleartextCredentialGrant) bool { return g.Protocol == p.ID })) {
-		return &ConfigurationError{TLSModeKey, "Authenticated checks require full TLS verification unless the deployment authorizes the exact cleartext binding."}
+		return "health.cleartextCredentialGrants", &ConfigurationError{TLSModeKey, "Secret Provider credentials require full TLS verification or an exact deployment cleartext grant."}
 	}
-	return nil
+	return "", nil
 }
 
 func (e *Executor) MinimumTLSMode() string {
@@ -157,13 +158,13 @@ func (e *Executor) transportDenial(t Target) *NetworkDecision {
 	denied := func(setting string, err error) *NetworkDecision {
 		return &NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Phase: "Runtime", Decision: "Denied", ReasonCode: "TransportPolicyDenied", Origin: "Deployment", Setting: setting}, Message: err.Error()}
 	}
-	if effectiveTLSMode(p, config) == TLSDisabled && config[ObjectiveKey] == OperationalObjective && config["authenticationMode"] == "ExternalSecretProvider" {
+	if setting, err := e.transportRestriction(t.Check.GetType(), config); err != nil {
+		return denied(setting, err)
+	}
+	if effectiveTLSMode(p, config) == TLSDisabled && config["authenticationMode"] == "ExternalSecretProvider" {
 		if err := e.ValidateCleartextCredentialTarget(t); err != nil {
 			return denied("health.cleartextCredentialGrants", err)
 		}
-	}
-	if err := e.ValidateTransport(t.Check.GetType(), config); err != nil {
-		return denied("health.minimumTLSMode", err)
 	}
 	return nil
 }

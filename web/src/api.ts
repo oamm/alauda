@@ -1233,7 +1233,7 @@ export async function queryHealthChecks(
 }
 
 export type HealthProvider = {
-  verificationObjectives?: string[]; defaultVerificationObjective?: string;
+  operations?: string[]; defaultOperation?: string;
   id: string; type: string; name: string; category: string; description: string;
   verificationLevel: string; suggestedName: string; intervalSeconds: number; timeoutSeconds: number;
   failureThreshold: number; recoveryThreshold: number;
@@ -1241,11 +1241,12 @@ export type HealthProvider = {
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string;cleartextAuthenticationProtocols?:string[]}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string;cleartextAuthenticationProtocols?:string[]}>("/api/v1/health/providers", {signal});
 }
 
 export type HealthEvidence = {
-  verificationObjective: string;
+  operation?: string;
+  verificationObjective?: string;
   verificationLevel: string;
   verifiedCapabilities: string[];
   reachability: string;
@@ -1289,10 +1290,23 @@ export type HealthPreview = {
 };
 
 export function testHealthCheck(input: {
+  directCredentials?: {username?: string; secret: string};
   credentialMapping?: {credentialId:string;credentialRevision:string;usernameId:string;usernameRevision:string};
   instanceId: string; endpointId: string; type: string; timeoutSeconds: number; intervalSeconds?: number; metadata: Record<string, string>;
 }, signal?: AbortSignal) {
-  return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input), signal});
+  return restRequest<HealthPreview>("/api/v1/health/test/run", {method:"POST", body:JSON.stringify(input), signal, redirect:"error"});
+}
+
+export function changeDirectHealthCredentials(
+  path: string,
+  input?: { username?: string; secret: string },
+) {
+  return restRequest<{ configured: boolean }>(path, {
+    method: input ? "PUT" : "DELETE",
+    body: input ? JSON.stringify(input) : undefined,
+    redirect: "error",
+    cache: "no-store",
+  });
 }
 
 export type HealthObservation = {

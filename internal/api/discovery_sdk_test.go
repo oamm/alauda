@@ -46,6 +46,7 @@ func TestDiscoveryDotNetSDK(t *testing.T) {
 		"Program.cs": `using Alauda.Client;
 using Alauda.Configuration;
 using Alauda.Exceptions;
+using Alauda.Models.Health;
 var origin = new Uri(Environment.GetEnvironmentVariable("FIXTURE_ORIGIN")!);
 using var transport = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = origin };
 using var client = new AlaudaClient(transport, new AlaudaClientOptions { BaseAddress = origin, AccessToken = Environment.GetEnvironmentVariable("FIXTURE_TOKEN"), Environment = "stg", ConsumerName = "sdk-fixture", ConsumerNamespace = "Staging", ConsumerTransportDisablesRedirects = true, MaxRetries = 0 });
@@ -59,7 +60,15 @@ try { await client.Discovery.ResolveAsync("Authentication.Grpc", "stg", health: 
 catch (AlaudaApiException ex) when (ex.StatusCode == 404) { }
 try { await client.Discovery.ResolveAsync("Authentication.Grpc", "Staging"); throw new Exception("Display name aliased environment key"); }
 catch (AlaudaApiException ex) when (ex.StatusCode == 404) { }
-Console.WriteLine("SDK resolved unmonitored TCP endpoint; healthy-only and exact environment isolation preserved.");`,
+var check = await client.Health.CreateCheckAsync("Authentication.Grpc", "cache", "stg",
+    new AlaudaHealthCheckCreate { Name = "monitor", Endpoint = "default", Type = "redis",
+        Metadata = new Dictionary<string, string> { ["tlsMode"] = "disable" } });
+if (check.Metadata?["tlsMode"] != "disable" || check.Type != "redis") throw new Exception("Health check configuration did not round-trip");
+var checks = await client.Health.ListChecksPageAsync("Authentication.Grpc", "cache", "stg");
+if (checks.Checks.Count != 1 || checks.Checks[0].Name != "monitor") throw new Exception("Health check missing from list");
+var result = await client.Health.RunCheckAsync("Authentication.Grpc", "cache", "monitor", "stg");
+if (result.Success || result.HealthState != "Unknown") throw new Exception("Blocked check was not reported as Unknown");
+Console.WriteLine("SDK discovery and named health check create, list and blocked execution passed.");`,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
@@ -96,7 +105,7 @@ func TestDiscoveryWithoutMonitoringAndValidation(t *testing.T) {
 	}
 	assertUnknown()
 	// Invalid/missing monitoring credentials must not trigger secret resolution.
-	if _, err := f.db.Exec(t.Context(), `UPDATE health_checks SET metadata='{"verificationObjective":"OperationalHealth","authenticationMode":"ExternalSecretProvider"}'`); err != nil {
+	if _, err := f.db.Exec(t.Context(), `UPDATE health_checks SET metadata='{"authenticationMode":"ExternalSecretProvider"}'`); err != nil {
 		t.Fatal(err)
 	}
 	assertUnknown()

@@ -7,7 +7,7 @@ The executable is `alauda`; `registryctl` remains a compatibility name. Stable r
 ```text
 alauda environments list | create
 alauda services create | list | register | deregister | instances | endpoints | resolve
-alauda health checks list | create | run
+alauda health checks list | create | configure | test | run | credential | references
 alauda health results list
 ```
 
@@ -49,6 +49,37 @@ alauda health results list --service Authentication.Grpc --environment stg --fro
 ```
 
 Management lists use registry routes, not discovery; disabled/unhealthy resources remain manageable. Deregistration is idempotent and retains history, endpoints and checks. Re-registration restores identity while preserving omitted state.
+
+## Health check configuration
+
+Use repeatable `--set` flags for non-secret settings. Health check configuration
+and preview requests are validated by Core. Read the check ID in the create
+response or in the JSON output of `health checks list`.
+
+```sh
+alauda health checks create --service Web --environment stg --instance web-1 --endpoint readiness --name ready --type https --set path=/health --set expectedStatus=200
+alauda health checks configure CHECK_ID --enabled=false
+alauda health checks configure CHECK_ID --set authenticationMode=Direct
+alauda health checks credential status CHECK_ID
+alauda health checks credential replace CHECK_ID < /path/to/protected-input.json
+alauda health checks credential remove CHECK_ID
+alauda health checks configure CHECK_ID --enabled=true
+alauda health checks test < /path/to/preview-input.json
+```
+
+Credential replacement reads a JSON object with `secret` and an optional
+`username` from stdin. Supply the input from a protected source. The command
+requires verified HTTPS to Core and prints a configured flag. An empty or
+omitted secret is a validation error. Removal is a separate command. Preview
+accepts the `HealthPreviewInput` REST schema and requires HTTPS for transient
+direct credentials. Both commands reject redirects.
+
+For references, select `authenticationMode=ExternalSecretProvider` and use
+`health checks references list CHECK_ID` to obtain approved choices and
+revisions. Use `references bind CHECK_ID --credential-id ID --credential-revision REV`
+with `--username-id ID --username-revision REV` where required. The check's
+operation determines how each reference is used. `references remove CHECK_ID`
+detaches the binding. Change the check's source explicitly to select None.
 
 ## Files and precedence
 

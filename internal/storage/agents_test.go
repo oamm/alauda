@@ -77,7 +77,7 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if _, err := d.Exec(ctx, "UPDATE service_instances SET address=?,port=? WHERE id=?", "10.19.0.19", 443, check.InstanceId); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"verificationObjective":"SecureConnectivity"}`, check.Id); err != nil {
+	if _, err := d.Exec(ctx, "UPDATE health_checks SET type=?,metadata=?,timeout_seconds=5,interval_seconds=60 WHERE id=?", health.ParseProviderType("tls").String(), `{"operation":"check-certificate"}`, check.Id); err != nil {
 		t.Fatal(err)
 	}
 	repo := NewHealthRepository(d)
@@ -85,7 +85,7 @@ func agentLeaseContract(t *testing.T, d *Database) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	c := AgentCheck{Definition: health.LocalDefinition{ID: check.Id, Environment: tgt.EnvironmentID, Service: tgt.ServiceID, Host: "10.19.0.19", Port: 443, Protocol: "tls", Objective: health.SecureObjective}, Timeout: 5, Interval: 60, Central: "1"}
+	c := AgentCheck{Definition: health.LocalDefinition{ID: check.Id, Environment: tgt.EnvironmentID, Service: tgt.ServiceID, Host: "10.19.0.19", Port: 443, Protocol: "tls", Objective: health.LocalTLSVerification}, Timeout: 5, Interval: 60, Central: "1"}
 	b := agentwire.Beat{LocalRevisions: health.LocalRevisions{Configuration: c.Definition.Revision(), Policy: strings.Repeat("a", 64)}, Executor: uuid.NewString(), Check: check.Id, Version: agentwire.Version, Readiness: "Ready", Timeout: 5}
 	newAgent := func() (AgentView, string) {
 		id := uuid.NewString()

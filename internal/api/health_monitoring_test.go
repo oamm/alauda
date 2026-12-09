@@ -45,7 +45,7 @@ func TestMonitoringPreviewAndInheritance(t *testing.T) {
 	body := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"http","timeoutSeconds":2,"metadata":{"httpMethod":"HEAD"}}`, first.Instance.ID, first.Endpoints[0].ID)
 	out := assertStatus(200, "POST", path, body)
 	var preview map[string]any
-	if err := json.Unmarshal(out.Body.Bytes(), &preview); err != nil || preview["status"] != "Healthy" || preview["verificationLevel"] != "Functional" {
+	if err := json.Unmarshal(out.Body.Bytes(), &preview); err != nil || preview["status"] != "Healthy" || preview["verificationLevel"] != "Operational" {
 		t.Fatalf("preview %s", out.Body.String())
 	}
 	assertStatus(400, "POST", path, fmt.Sprintf(`{"instanceId":%q,"type":"tcp","timeoutSeconds":2,"metadata":{"token":"must-not-be-accepted"}}`, first.Instance.ID))

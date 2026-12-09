@@ -26,6 +26,8 @@ type CredentialRuntime struct {
 	Adapters           map[string]secrets.Adapter
 	ApplicationAdapter secrets.Adapter
 	GroupAdapter       secrets.Adapter
+	DirectCustody      *secrets.Custody
+	DirectEnvelope     func(context.Context, string) (string, error)
 }
 
 func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
@@ -38,6 +40,8 @@ func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
 func (e *Executor) SupportsCredentials() bool {
 	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil || e.credentials.GroupAdapter != nil)
 }
+
+func (e *Executor) SupportsDirectCredentials() bool { return e.credentials.CanManageDirect() }
 
 func (r *CredentialRuntime) Profile(p secrets.Provider) secrets.Profile {
 	if (r.ApplicationAdapter != nil || r.GroupAdapter != nil) && p.Profile == secrets.RuntimeProfileID {
@@ -185,6 +189,16 @@ func markProviderDenial(ctx context.Context, d NetworkDecision, resolved ...neti
 	})
 }
 
+const directAuthentication = "Direct"
+
+func usesCredentials(config map[string]string) bool {
+	return config["authenticationMode"] == "ExternalSecretProvider" || config["authenticationMode"] == directAuthentication
+}
+
+func UsesCredentials(check *v1.HealthCheck) bool {
+	return usesCredentials(check.GetMetadata())
+}
+
 func CredentialFingerprint(t Target) string {
 	metadata := map[string]string{}
 	for k, v := range t.Check.GetMetadata() {
@@ -200,7 +214,7 @@ func CredentialFingerprint(t Target) string {
 func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Reference) (secrets.Destination, error) {
 	d := ref.Destination
 	p, ok := providerFor(t.Check.GetType())
-	if !ok || (p.ID != "redis" && p.ID != "postgres" && p.ID != "http" && p.ID != "https") || t.Check.Metadata[ObjectiveKey] != OperationalObjective || t.Check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
+	if !ok || (p.ID != "redis" && p.ID != "postgres" && p.ID != "http" && p.ID != "https") || validateOperation(p, t.Check.Metadata) != nil || t.Check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
 		return d, secrets.Code("SecretBindingDenied")
 	}
 	source := t.Source
@@ -209,6 +223,9 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 	}
 	port := settingInt(t.Check.Metadata, "portOverride", int(t.Port))
 	if source != "Core" || source != d.Source || t.ServiceID != d.Service || t.EnvironmentID != d.Environment || strings.ToLower(t.Address) != d.Host || port != d.Port || !d.Valid() {
+		return d, secrets.Code("SecretBindingDenied")
+	}
+	if operation := t.Check.Metadata["credentialOperation"]; operation != "" && operation != d.Operation {
 		return d, secrets.Code("SecretBindingDenied")
 	}
 	mode := effectiveTLSMode(p, t.Check.Metadata)
@@ -224,18 +241,20 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 			return d, secrets.Code("InsecureTransportDenied")
 		}
 	case "postgres":
-		if d.Protocol != "postgres" {
+		if d.Protocol != "postgres" || t.Check.Metadata["database"] != "" && t.Check.Metadata["database"] != d.Database {
 			return d, secrets.Code("SecretBindingDenied")
 		}
 	case "http", "https":
-		if !tlsEnabled(p, t.Check.Metadata) || d.Protocol != "https" {
+		if effectiveTLSMode(p, t.Check.Metadata) == TLSDisabled || d.Protocol != "https" {
 			return d, secrets.Code("InsecureTransportDenied")
 		}
 		endpointPath := t.Path
 		if endpointPath == "" {
 			endpointPath = "/"
 		}
-		if setting(t.Check.Metadata, "httpMethod", "GET") != "GET" || setting(t.Check.Metadata, "path", endpointPath) != d.Path || t.Check.Metadata["expectedBody"] != "" {
+		if setting(t.Check.Metadata, "path", endpointPath) != d.Path ||
+			!ref.Reusable && (setting(t.Check.Metadata, "httpMethod", "GET") != "GET" ||
+				t.Check.Metadata["expectedBody"] != "" || t.Check.Metadata["jsonField"] != "") {
 			return d, secrets.Code("SecretBindingDenied")
 		}
 	default:
@@ -250,7 +269,7 @@ func (r *CredentialRuntime) ConsumptionDestination(t Target) (secrets.Destinatio
 	if err != nil {
 		return d, err
 	}
-	return r.CredentialDestination(t, secrets.Reference{Destination: d})
+	return r.CredentialDestination(t, secrets.Reference{Destination: d, Reusable: true})
 }
 
 // CredentialChoiceDestination supplies listing context, never execution authority.
@@ -458,6 +477,28 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		return v, err
 	}
 	d := entries.credential.Reference.Destination
+	x.runAuthenticated(ctx, d, func() (user, key []byte, err error) {
+		key, err = resolve(entries.credential)
+		if err == nil && b.UsernameID != "" {
+			user, err = resolve(entries.username)
+		}
+		if err == nil {
+			_, err = verify()
+		}
+		return user, key, err
+	}, result)
+}
+
+func (x execution) runAuthenticated(ctx context.Context, d secrets.Destination, resolve func() ([]byte, []byte, error), result *v1.HealthResult) {
+	stage := func(name, status, code string, at time.Time) {
+		if name == "SecretResolution" {
+			x.diag.stage(stageCredential, status, code, at)
+			result.Metadata["secretResolutionStatus"] = status
+		} else {
+			x.diag.stage(stageAuthentication, status, code, at)
+			result.Metadata["authenticationStatus"] = status
+		}
+	}
 	conn, err := x.dial(ctx)
 	if err != nil {
 		networkFailure(result, err)
@@ -476,17 +517,10 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 	} else {
 		x.diag.stage(stageTLS, "NotApplicable", "", time.Time{})
 	}
-	started = time.Now()
-	key, err := resolve(entries.credential)
+	started := time.Now()
+	user, key, err := resolve()
 	defer clear(key)
-	var user []byte
-	if err == nil && b.UsernameID != "" {
-		user, err = resolve(entries.username)
-		defer clear(user)
-	}
-	if err == nil {
-		_, err = verify()
-	}
+	defer clear(user)
 	if err != nil {
 		stage("SecretResolution", "Failed", string(secrets.Diagnostic(err)), started)
 		credentialFail(result, err)
@@ -506,11 +540,18 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 	}
 	err = runCredentialOperation(ctx, x, stream, d, user, key, authenticated)
 	if err != nil {
+		if errors.Is(err, errHTTPAssertion) {
+			x.diag.operational("Unhealthy")
+			x.diag.stage(stageResult, "Failed", "AssertionFailed", time.Time{})
+			fail(result, "unexpected_body", "AssertionFailed", "The expected result was not confirmed within the response size limit.", "Unhealthy")
+			return
+		}
 		if errors.Is(err, secrets.Code("CredentialRejected")) {
 			stage("ServiceAuthentication", "Failed", "CredentialRejected", started)
 		}
 		credentialFail(result, err)
 	} else {
+		x.diag.stage(stageResult, "Passed", "", time.Time{})
 		result.Success = true
 		result.Metadata["reasonCode"] = authCode
 		result.Metadata["status"] = "Healthy"

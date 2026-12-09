@@ -50,7 +50,7 @@ func runMonitoringStorageContract(t *testing.T, ctx context.Context, db *Databas
 		{"Unknown", "HEALTH_STATE_UNKNOWN"},
 	} {
 		observed := now.Add(time.Duration(i) * time.Second)
-		metadata := map[string]string{"status": sample.result}
+		metadata := map[string]string{"status": sample.result, "operationalHealth": sample.result}
 		if sample.result == "Unknown" {
 			metadata["reasonCode"] = "PolicyDenied"
 		}

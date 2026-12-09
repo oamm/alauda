@@ -554,6 +554,9 @@ func (d *Database) SaveSecretBinding(ctx context.Context, actor AdminActor, b se
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockCheckSource(ctx, tx, b.CheckID); err != nil {
+		return err
+	}
 	var res sql.Result
 	expectedUpdated := b.Updated
 	if err = tx.QueryRowContext(ctx, "SELECT updated_at FROM health_checks WHERE id=? AND deleted_at IS NULL", b.CheckID).Scan(&b.Updated); err != nil {

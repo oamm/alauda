@@ -592,7 +592,7 @@ export function HealthWorkspace(props: Props) {
 }
 
 function LatestCheckStatus({ item }: { item: HealthCheckRecord }) {
-  if (item.latestEvidence?.verificationObjective && item.latestEvidence.verificationObjective !== "Legacy")
+  if (item.latestEvidence && item.latestEvidence.verificationObjective !== "Legacy")
     return <StatusIndicator domain="evidence" status={item.latestEvidence.checkOutcome} />;
   if (item.latestReasonCode && item.latestStatus !== "healthy" && item.latestStatus !== "degraded") {
     return <DiagnosticStatus diagnostic={{ reasonCode: item.latestReasonCode, executionStatus: item.latestStatus === "unknown" ? "Unknown" : "Failed", message: item.latestError }} />;

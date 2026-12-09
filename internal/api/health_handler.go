@@ -38,8 +38,7 @@ func validateHealthTransport(ctx context.Context, repo *storage.HealthRepository
 		return err
 	}
 	if check.Metadata[healthsvc.TLSModeKey] != healthsvc.TLSDisabled ||
-		check.Metadata["authenticationMode"] != "ExternalSecretProvider" ||
-		check.Metadata[healthsvc.ObjectiveKey] != healthsvc.OperationalObjective {
+		check.Metadata["authenticationMode"] != "ExternalSecretProvider" {
 		return nil
 	}
 	target, serviceID, err := repo.PreviewHealthTarget(ctx, check.GetInstanceId(), check.GetEndpointId())
@@ -101,6 +100,7 @@ func (h *healthHandler) UpdateHealthCheck(ctx context.Context, req *connect.Requ
 		if err := healthsvc.ValidateConfiguration(current.GetType(), req.Msg.GetMetadata()); err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, err)
 		}
+		req.Msg.Metadata = healthsvc.ConfigureNewCheck(current.GetType(), req.Msg.GetMetadata())
 		current.Metadata = req.Msg.GetMetadata()
 		if err := validateHealthTransport(ctx, h.repo, h.executor, current); err != nil {
 			return nil, connect.NewError(connect.CodePermissionDenied, err)
@@ -111,7 +111,7 @@ func (h *healthHandler) UpdateHealthCheck(ctx context.Context, req *connect.Requ
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, safeConnectError(connect.CodeNotFound, err)
 		}
-		return nil, safeConnectError(connect.CodeInternal, err)
+		return nil, safeConnectError(codeForStorageError(err), err)
 	}
 	return connect.NewResponse(&registryv1.UpdateHealthCheckResponse{HealthCheck: item}), nil
 }

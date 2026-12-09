@@ -47,7 +47,7 @@ func TestMonitoringTLSModesVerifyOnlyWhatTheyPromise(t *testing.T) {
 		{TLSVerifyCA, "Passed"},
 		{TLSRequired, "Passed"},
 	} {
-		d := executeEvidence(t, executor, "wrong-name.example:"+port, "redis", ProtocolObjective, map[string]string{TLSModeKey: tc.mode})
+		d := executeEvidence(t, executor, "wrong-name.example:"+port, "redis", OperationRedis, map[string]string{TLSModeKey: tc.mode})
 		if d.Evidence.Outcome != tc.want || d.Evidence.TLSMode != tc.mode || d.Evidence.Reachability != "Reachable" {
 			t.Fatalf("unexpected result for %s: %+v", tc.mode, d.Evidence)
 		}
@@ -82,11 +82,11 @@ func TestPostgresCredentiallessTransportDoesNotFallBack(t *testing.T) {
 		}
 	})
 	e := NewExecutor(nil)
-	clear := executeEvidence(t, e, addr, "postgres", ProtocolObjective, map[string]string{TLSModeKey: TLSDisabled})
+	clear := executeEvidence(t, e, addr, "postgres", OperationPostgres, map[string]string{TLSModeKey: TLSDisabled})
 	if clear.Evidence.Outcome != "Passed" || !clear.Evidence.AuthenticationRequired || clear.Evidence.Operational != "Unknown" {
 		t.Fatal(clear.Evidence)
 	}
-	required := executeEvidence(t, e, addr, "postgres", SecureObjective, map[string]string{TLSModeKey: TLSRequired})
+	required := executeEvidence(t, e, addr, "postgres", OperationTLSHandshake, map[string]string{TLSModeKey: TLSRequired})
 	if required.ReasonCode != "TlsNotSupported" || required.Evidence.Reachability != "Reachable" ||
 		required.Evidence.Outcome != "Failed" || required.Evidence.Operational != "Unknown" || attempts.Load() != 2 {
 		t.Fatalf("unexpected fallback or TLS diagnostic: %+v", required.Evidence)
@@ -100,7 +100,7 @@ func TestMonitoringTransportDeniedBeforeDial(t *testing.T) {
 		return nil, nil
 	}
 	for _, mode := range []string{TLSDisabled, TLSRequired, TLSVerifyCA} {
-		d := executeEvidence(t, e, "127.0.0.1:6379", "redis", ProtocolObjective, map[string]string{TLSModeKey: mode})
+		d := executeEvidence(t, e, "127.0.0.1:6379", "redis", OperationRedis, map[string]string{TLSModeKey: mode})
 		if d.Policy == nil || d.Policy.ReasonCode != "TransportPolicyDenied" || d.Evidence.Outcome != "Blocked" ||
 			d.Stages[stageTCP].Status != "NotExecuted" {
 			t.Fatalf("unexpected diagnostic: %+v", d)
@@ -134,7 +134,7 @@ func TestExpiredCertificateStopsProtocolChecks(t *testing.T) {
 		}
 	})
 	e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
-	d := executeEvidence(t, e, addr, "redis", ProtocolObjective, map[string]string{TLSModeKey: TLSVerifyCA})
+	d := executeEvidence(t, e, addr, "redis", OperationRedis, map[string]string{TLSModeKey: TLSVerifyCA})
 	if d.ReasonCode != "CertificateExpired" || d.Evidence.Outcome != "Failed" ||
 		d.Stages[stageProtocol].Status != "NotExecuted" || d.Evidence.Reachability != "Reachable" {
 		t.Fatalf("incorrect expired certificate diagnostics: %+v", d)
@@ -145,7 +145,7 @@ func TestCleartextCredentialGrantRequiresExactReferenceRevision(t *testing.T) {
 	grant := CleartextCredentialGrant{"test", "svc", "192.168.7.3", 5432, "postgres", "db-reference", 5}
 	r := &CredentialRuntime{cleartextGrants: []CleartextCredentialGrant{grant}}
 	check := &v1.HealthCheck{Type: ParseProviderType("postgres"), Metadata: map[string]string{
-		TLSModeKey: TLSDisabled, ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider",
+		TLSModeKey: TLSDisabled, "authenticationMode": "ExternalSecretProvider",
 	}}
 	target := Target{Check: check, Address: grant.Host, Port: grant.Port, EnvironmentID: grant.EnvironmentID, ServiceID: grant.ServiceID}
 	reference := secrets.Reference{ID: grant.ReferenceID, Revision: 5, Destination: secrets.Destination{
@@ -191,7 +191,7 @@ func TestLiveMonitoringTransports(t *testing.T) {
 				t.Skip("isolated listener not configured")
 			}
 			e := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: roots})
-			d := executeEvidence(t, e, addr, tc.provider, ProtocolObjective, map[string]string{TLSModeKey: tc.mode})
+			d := executeEvidence(t, e, addr, tc.provider, "", map[string]string{TLSModeKey: tc.mode})
 			if d.Evidence.Outcome != "Passed" || d.Evidence.Protocol != "Detected" || d.Evidence.TLSMode != tc.mode {
 				t.Fatalf("expected protocol evidence: %+v, %s", d.Evidence, d.Message)
 			}

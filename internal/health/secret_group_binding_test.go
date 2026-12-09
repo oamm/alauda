@@ -10,12 +10,12 @@ import (
 func TestReusableGroupBindingRequiresExactAuthorizedConsumer(t *testing.T) {
 	profile := secrets.Profile{ID: "fixture", Type: "Infisical", Method: "TokenAuth", Endpoint: "https://provider.example", AccessTokenEnv: "ALAUDA_INFISICAL_TEST_TOKEN"}
 	provider := secrets.Provider{ID: "provider", Name: "Fixture", Type: "Infisical", Method: "TokenAuth", Profile: profile.ID, Endpoint: profile.Endpoint, Project: "project", Path: "/", Source: "Core", Enabled: true, Revision: 1, Timeout: 2, Mappings: []secrets.EnvironmentMapping{{Environment: "development", Remote: "dev"}, {Environment: "production", Remote: "prod"}}}
-	target := Target{Check: &v1.HealthCheck{Id: "check", Type: v1.HealthCheckType_HEALTH_CHECK_TYPE_REDIS, Metadata: map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}, Address: "redis.example", Port: 6379, ServiceID: "service", EnvironmentID: "development", Source: "Core"}
+	target := Target{Check: &v1.HealthCheck{Id: "check", Type: v1.HealthCheckType_HEALTH_CHECK_TYPE_REDIS, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}, Address: "redis.example", Port: 6379, ServiceID: "service", EnvironmentID: "development", Source: "Core"}
 	entry := secrets.Entry{Provider: provider, Reference: secrets.Reference{ID: "reference", ProviderID: provider.ID, GroupID: "group", Reusable: true, Name: "password", Alias: "password", Path: "/redis", Key: "PASSWORD", Enabled: true, Revision: 1}}
 	for _, scenario := range []string{"valid", "alias rename", "destination changed", "environment changed", "unmapped environment", "Agent", "unverified TLS", "reference location changed", "provider changed", "reference disabled", "group mismatch", "missing stamp"} {
 		t.Run(scenario, func(t *testing.T) {
 			current := target
-			current.Check = &v1.HealthCheck{Id: target.Check.Id, Type: target.Check.Type, Metadata: map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}
+			current.Check = &v1.HealthCheck{Id: target.Check.Id, Type: target.Check.Type, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider", TLSModeKey: TLSVerifyFull}}
 			store := &credentialFixtureStore{entry: entry}
 			runtime := &CredentialRuntime{Store: store, Profiles: map[string]secrets.Profile{profile.ID: profile}}
 			dest, err := runtime.ConsumptionDestination(current)
@@ -74,7 +74,7 @@ func TestCredentialOperationsRemainProtocolSpecific(t *testing.T) {
 		{v1.HealthCheckType_HEALTH_CHECK_TYPE_HTTPS, "HttpsBasic", true},
 		{v1.HealthCheckType_HEALTH_CHECK_TYPE_HTTPS, "PostgresSelectOne", false},
 	} {
-		err := ValidateConfiguration(tc.typ, map[string]string{ObjectiveKey: OperationalObjective, "authenticationMode": "ExternalSecretProvider", "credentialOperation": tc.operation})
+		err := ValidateConfiguration(tc.typ, map[string]string{"authenticationMode": "ExternalSecretProvider", "credentialOperation": tc.operation})
 		if (err == nil) != tc.valid {
 			t.Fatal("operation crossed protocol boundary", tc.operation, err)
 		}

@@ -131,7 +131,7 @@ func TestPostgresHealthPolicyEndToEnd(t *testing.T) {
 	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(
 		`{"environment":"stg","instance":{"name":"policy-contract","address":%q},"endpoints":[{"name":"postgres","kind":"postgres","port":%d}]}`,
 		ip.String(), port)))
-	input := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":4}`, reg.Instance.ID, reg.Endpoints[0].ID)
+	input := fmt.Sprintf(`{"instanceId":%q,"endpointId":%q,"type":"postgres","timeoutSeconds":4,"metadata":{"operation":"postgres-connect","tlsMode":"disable"}}`, reg.Instance.ID, reg.Endpoints[0].ID)
 	check := func() health.Diagnostic {
 		t.Helper()
 		res := f.request("POST", "/api/v1/health/test/run", input)

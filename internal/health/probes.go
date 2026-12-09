@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -72,47 +73,32 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	result.StatusCode = int32(resp.StatusCode)
 	x.diag.detected()
 	// Access challenges prove HTTP framing but provide no application health signal.
-	if x.diag.objective != "" {
-		switch resp.StatusCode {
-		case 401:
-			fail(result, "unexpected_status", "AuthenticationRequired", "The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.", "Unknown")
-			return
-		case 403, 407:
-			fail(result, "unexpected_status", "AuthorizationDenied", "The HTTP endpoint denied access to the health operation.", "Unknown")
-			return
-		}
+	switch resp.StatusCode {
+	case 401:
+		fail(result, "unexpected_status", "AuthenticationRequired", "The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.", "Unknown")
+		return
+	case 403, 407:
+		fail(result, "unexpected_status", "AuthorizationDenied", "The HTTP endpoint denied access to the health operation.", "Unknown")
+		return
 	}
 	if !matchHTTPStatus(setting(settings, "expectedStatus", "200-299"), resp.StatusCode) {
-		if resp.StatusCode == 401 || resp.StatusCode == 407 {
-			fail(result, "unexpected_status", "AuthenticationRequired", "The HTTP endpoint requires authentication.", "Unknown")
+		x.diag.stage(stageResult, "Failed", "UnexpectedHttpStatus", time.Time{})
+		x.diag.operational("Unhealthy")
+		fail(result, "unexpected_status", "UnexpectedHttpStatus", fmt.Sprintf("Received HTTP status %d.", resp.StatusCode), "Unhealthy")
+		return
+	}
+	if err := evaluateHTTPBody(settings, resp.Body); err != nil {
+		if errors.Is(err, errHTTPAssertion) {
+			x.diag.stage(stageResult, "Failed", "AssertionFailed", time.Time{})
+			x.diag.operational("Unhealthy")
+			fail(result, "unexpected_body", "AssertionFailed", "The expected result was not confirmed within the response size limit.", "Unhealthy")
 		} else {
-			if resp.StatusCode != 403 {
-				x.diag.operational("Unhealthy")
-			}
-			fail(result, "unexpected_status", "UnexpectedHttpStatus", fmt.Sprintf("Received HTTP status %d.", resp.StatusCode), "Unhealthy")
+			httpNetworkFailure(ctx, result, err)
 		}
 		return
 	}
-	if marker := settings["expectedBody"]; marker != "" {
-		if !shortMarker.MatchString(marker) || method != http.MethodGet {
-			fail(result, "invalid_request", "InvalidConfiguration", "The HTTP response marker is invalid.", "Unknown")
-			return
-		}
-		const maxBody = 64 << 10
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-		if err != nil {
-			httpNetworkFailure(ctx, result, err)
-			return
-		}
-		if len(body) > maxBody || !bytes.Contains(body, []byte(marker)) {
-			x.diag.operational("Unhealthy")
-			fail(result, "unexpected_body", "UnexpectedBody", "The expected marker was not confirmed within the response size limit.", "Unhealthy")
-			return
-		}
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 || x.diag.objective != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		x.diag.operational("Healthy")
-	}
+	x.diag.operational("Healthy")
+	x.diag.stage(stageResult, "Passed", "", time.Time{})
 	result.Success = true
 }
 
@@ -173,7 +159,7 @@ func probeGRPC(ctx context.Context, x execution, result *v1.HealthResult) {
 			fail(result, "unsupported_type", "UnsupportedHealthProtocol", "The gRPC health service or requested health name is unavailable.", "Unknown")
 		case connect.CodeUnauthenticated, connect.CodePermissionDenied:
 			reason := "AuthenticationRequired"
-			if x.diag.objective != "" && (!wire || connect.CodeOf(err) == connect.CodePermissionDenied) {
+			if !wire || connect.CodeOf(err) == connect.CodePermissionDenied {
 				reason = "AuthorizationDenied"
 			}
 			fail(result, "authorization", reason, "The gRPC health service requires authorization.", "Unknown")
@@ -221,11 +207,7 @@ func readProtocol(ctx context.Context, x execution, result *v1.HealthResult, use
 			fail(result, "protocol_error", "ProtocolError", "The response did not match the expected protocol.", "Unhealthy")
 		} else if errors.Is(err, errAuthentication) {
 			x.diag.detected()
-			message := "The server responded and requires authentication."
-			if x.diag.objective != "" {
-				message = "The service is reachable and responds using the expected protocol. Authentication is required to verify operational health."
-			}
-			fail(result, "authentication_required", "AuthenticationRequired", message, "Unknown")
+			fail(result, "authentication_required", "AuthenticationRequired", "The service is reachable and requires authentication for readiness.", "Unknown")
 		} else if ctx.Err() != nil {
 			networkFailure(result, ctx.Err())
 		} else {
@@ -272,37 +254,26 @@ func probePostgres(ctx context.Context, x execution, result *v1.HealthResult) {
 		})
 		return
 	}
-	if x.Check.Metadata[TLSModeKey] == TLSDisabled {
-		readProtocol(ctx, x, result, false, probePostgresStartup)
-		return
-	}
-	// Preserve the legacy PostgreSQL SSL capability check when no mode exists.
-	readProtocol(ctx, x, result, false, func(conn net.Conn) error {
-		var request [8]byte
-		binary.BigEndian.PutUint32(request[:4], 8)
-		binary.BigEndian.PutUint32(request[4:], 80877103)
-		if _, err := conn.Write(request[:]); err != nil {
-			return err
+	readProtocol(ctx, x, result, false, func(c net.Conn) error {
+		err := probePostgresStartup(c, setting(x.Check.Metadata, "database", "postgres"))
+		if err == nil || errors.Is(err, errAuthentication) {
+			x.diag.detected()
+			if err != nil {
+				result.Metadata["reasonCode"] = "AuthenticationRequired"
+			}
+			return nil
 		}
-		var response [1]byte
-		if _, err := io.ReadFull(conn, response[:]); err != nil {
-			return err
-		}
-		if response[0] != 'S' && response[0] != 'N' {
-			return errProtocol
-		}
-		x.diag.detected()
-		return nil
+		return err
 	})
 }
 
-func probePostgresStartup(conn net.Conn) error {
+func probePostgresStartup(conn net.Conn, database string) error {
 	client := pgproto3.NewFrontend(conn, conn)
 	client.SetMaxBodyLen(4096)
 	// This fixed identifier is never a credential. Stop at the first startup
 	// response and never send a password or execute a query.
 	client.Send(&pgproto3.StartupMessage{ProtocolVersion: pgproto3.ProtocolVersionNumber,
-		Parameters: map[string]string{"user": "alauda_health_probe", "database": "postgres"}})
+		Parameters: map[string]string{"user": "alauda_health_probe", "database": database}})
 	if err := client.Flush(); err != nil {
 		return err
 	}
@@ -372,7 +343,14 @@ func probeMySQL(ctx context.Context, x execution, result *v1.HealthResult) {
 func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 	name := setting(x.Check.Metadata, "recordName", x.Address)
 	typ := setting(x.Check.Metadata, "recordType", "A")
-	expected := strings.TrimSuffix(x.Check.Metadata["expectedValue"], ".")
+	expected := strings.Split(x.Check.Metadata["expectedValue"], ",")
+	for i, candidate := range expected {
+		candidate = strings.TrimSuffix(strings.TrimSpace(candidate), ".")
+		if ip, err := netip.ParseAddr(candidate); err == nil {
+			candidate = ip.Unmap().String()
+		}
+		expected[i] = candidate
+	}
 	if address.ValidateHost(name) != nil || net.ParseIP(name) != nil {
 		fail(result, "invalid_target", "InvalidConfiguration", "A valid DNS record name is required.", "Unknown")
 		return
@@ -391,6 +369,10 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		}
 		ips, lookupErr := resolver.LookupNetIP(ctx, family, strings.TrimSuffix(name, ".")+".")
 		err = lookupErr
+		if len(ips) > 256 {
+			fail(result, "dns_error", "DnsAnswerLimit", "The DNS answer exceeded the observation limit.", "Unknown")
+			return
+		}
 		for _, ip := range ips {
 			if typ == "A" {
 				// Some resolvers return A records as IPv4-mapped IPv6 addresses.
@@ -413,10 +395,18 @@ func probeDNS(ctx context.Context, x execution, result *v1.HealthResult) {
 		return
 	}
 	for _, value := range values {
-		if expected == "" || strings.EqualFold(strings.TrimSuffix(value, "."), expected) {
-			result.Success = true
-			return
+		for _, candidate := range expected {
+			if candidate == "" || strings.EqualFold(strings.TrimSuffix(value, "."), candidate) {
+				x.diag.stage(stageResult, "Passed", "", time.Time{})
+				result.Success = true
+				return
+			}
 		}
+	}
+	if len(values) > 0 {
+		x.diag.stage(stageResult, "Failed", "AssertionFailed", time.Time{})
+		fail(result, "unexpected_dns_answer", "AssertionFailed", "No answer matched the expected DNS records.", "Unhealthy")
+		return
 	}
 	fail(result, "dns_error", "DnsResolutionFailed", "The expected DNS record was not found.", "Unhealthy")
 }
@@ -440,10 +430,12 @@ func probeCertificate(ctx context.Context, x execution, result *v1.HealthResult)
 	}
 	remaining := time.Until(certificates[0].NotAfter)
 	if remaining <= time.Duration(settingInt(x.Check.Metadata, "criticalDays", 7))*24*time.Hour {
+		x.diag.operationalState = "Unhealthy"
 		fail(result, "tls_expiry", "CertificateExpiring", "The TLS certificate has reached its critical expiration threshold.", "Unhealthy")
 		return
 	}
 	if remaining <= time.Duration(settingInt(x.Check.Metadata, "warningDays", 30))*24*time.Hour {
+		x.diag.operationalState = "Degraded"
 		fail(result, "tls_expiry", "CertificateExpiring", "The TLS certificate is approaching expiry.", "Degraded")
 		return
 	}

@@ -40,7 +40,7 @@ func TestExecuteHonorsLocalAuthorizationAndSanitizesEvidence(t *testing.T) {
 		Identity: uuid.NewString(), Networks: []string{"10.20.30.40/32"}, TimeoutSeconds: 5,
 		Definition: health.LocalDefinition{
 			ID: uuid.NewString(), Environment: id.Environment, Service: uuid.NewString(),
-			Host: "10.20.30.40", Port: 443, Protocol: "tls", Objective: health.SecureObjective,
+			Host: "10.20.30.40", Port: 443, Protocol: "tls", Objective: health.LocalTLSVerification,
 		},
 	}
 	b := policyReadiness(p)

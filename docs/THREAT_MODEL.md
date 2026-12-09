@@ -172,6 +172,42 @@ ownership tests supplement, and do not replace, behavioral tests. OS egress,
 production provider credentials and actual Linux daemon deployment require
 separate deployment evidence; an offline policy match cannot establish them.
 
+### Health check direct credentials and response assertions
+
+Core accepts direct monitoring credentials over its native TLS management
+listener from an unrestricted human administrator with credential use and
+execution authority. Stored AES-GCM envelopes use a check-specific context
+that includes the registered instance, service, environment, endpoint,
+transport, fixed operation and recipient. The database stores the envelope
+separately from read and export projections. Credential writes compare the
+current check revision and commit with sanitized audit records. Switching
+sources or changing recipient settings removes obsolete credential authority.
+Draft values remain request-local.
+
+Core authorizes the destination through the existing Network snapshot, pins
+the peer and verifies the TLS identity before opening a direct envelope.
+It rechecks the live registered target, the policy and the stored envelope
+before delivery. Agents retain their credentialless admission. No client
+follows HTTP redirects during credential submission or authenticated probes.
+HTTP assertions evaluate one bounded response and record an outcome instead
+of the body or the selected JSON value. Missing and null fields have distinct
+semantics. Existing development cleartext grants remain scoped to approved
+external references.
+
+Negative coverage includes plaintext management, missing Network authorization,
+credential replacement or removal, recipient changes, bad credentials and
+diagnostic redaction. A compromised Core with database and custody-key
+access can still decrypt credentials. An admitted bounded request can finish
+after concurrent revocation. HTTP acceptance is evidence from the configured
+endpoint and depends on that endpoint enforcing its authentication policy.
+
+Migration 046 changes the configuration representation. It carries a provider
+binding forward only when its revision and fingerprint match the old registered
+recipient and operation. Stale approvals remain stale. Direct envelopes keep
+their authenticated context. The installed executor revisions remain wire
+compatible and admit the same two fixed operations. Results and audit history
+remain in their original formats.
+
 ### Consolidated outbound authorization
 
 A compromised rule-management account can create explicit egress grants within independently installed ceilings. Consolidated mode requires a matching Allow for each service socket, applies IP/CIDR Denys to DNS answers and rejects private or special-use answers authorized only by hostname. An independent IP or CIDR rule can authorize permitted private peers. Tests cover mixed DNS, pinned TLS and a changed policy revision. Administrative access and transactional audit remain required even when justification is empty.

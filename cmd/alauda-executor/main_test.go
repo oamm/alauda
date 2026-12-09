@@ -21,7 +21,7 @@ func TestOperatorInstalledDefinitionIsTheOnlyExecutableInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	policy := health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{"127.0.0.1/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: uuid.NewString(), Service: uuid.NewString(), Environment: uuid.NewString(), Protocol: "tcp", Objective: health.NetworkObjective, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}}
+	policy := health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{"127.0.0.1/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: uuid.NewString(), Service: uuid.NewString(), Environment: uuid.NewString(), Protocol: "tcp", Objective: health.LocalTCPVerification, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port}}
 	dir := t.TempDir()
 	policyFile := filepath.Join(dir, "policy.json")
 	jobFile := filepath.Join(dir, "job.json")

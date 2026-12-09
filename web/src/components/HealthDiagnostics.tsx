@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { healthOperationLabels } from "../lib/health-check-form";
 import { Activity } from "lucide-react";
 import type { HealthDiagnostic, HealthPreview } from "../api";
 import { NetworkRuleDialog, PolicyAccess, PolicyEvaluatorDialog, type Connection, type Decision } from "./NetworkSecurity";
@@ -24,6 +25,7 @@ const stageLabels: Record<string, string> = {
   TcpConnectivity: "TCP connectivity",
   TlsValidation: "TLS validation",
   ProtocolValidation: "Protocol validation",
+  ResultValidation: "Result validation",
   OperationalValidation: "Operational validation",
   FinalHealthEvaluation: "Health evaluation",
 };
@@ -510,7 +512,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
       <StatusIndicator domain="evidence" status={evidence.checkOutcome}/>
     </div>
     <code>{target}</code>
-    <p>Executed from {diagnostic.executionSource.name} {"\u00b7"} Objective {objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective}</p>
+    <p>Executed from {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
     <TransportEvidence evidence={evidence} />
     <dl className="health-evidence-grid" aria-label="Observed evidence">
       <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>
@@ -534,9 +536,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
     {auth ? <div className="health-evidence-notice">
       <h4>Authentication required</h4>
       <p>The service is reachable and responds using the expected protocol. Authentication is required to verify operational health.</p>
-      <p>{evidence.verificationObjective==="ProtocolAvailability"
-        ? "Report operational health from the application that owns the credentials."
-        : "Use Protocol availability to monitor without credentials, or report operational health from the application that owns the credentials."}</p>
+      <p>Configure credentials for this check or report health from the application.</p>
     </div>: diagnostic.message && <div><h4>{resolveStatus("diagnostic",evidence.diagnosticCode).label}</h4><p>{diagnostic.message}</p></div>}
     {diagnostic.credentialDiagnostic?.recommendedAction&&<p>{diagnostic.credentialDiagnostic.recommendedAction}</p>}
     {evidence.diagnosticCode==="PolicyDenied"&&diagnostic.policy?.reasonCode!=="TransportPolicyDenied"&&<HealthPolicyActions key={diagnostic.executionId} diagnostic={diagnostic}/>}

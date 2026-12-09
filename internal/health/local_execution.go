@@ -16,6 +16,12 @@ import (
 
 const localSource = "IsolatedExecutor"
 
+// These values are part of the installed v1 policy and job revision wire format.
+const (
+	LocalTCPVerification = "NetworkReachability"
+	LocalTLSVerification = "SecureConnectivity"
+)
+
 // LocalDefinition is installed by the host owner. Jobs can only identify it by revision.
 type LocalDefinition struct {
 	ID          string `json:"configurationId"`
@@ -82,7 +88,7 @@ func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
 		}
 	}
 	// The offline host has two fixed credentialless operations. Neither accepts payloads.
-	if !(def.Protocol == "tcp" && def.Objective == NetworkObjective || def.Protocol == "tls" && def.Objective == SecureObjective) {
+	if !(def.Protocol == "tcp" && def.Objective == LocalTCPVerification || def.Protocol == "tls" && def.Objective == LocalTLSVerification) {
 		return nil, invalid
 	}
 	host, err := normalizeHost(def.Host)
@@ -98,7 +104,7 @@ func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
 	snapshot := localSnapshot{PolicySnapshot{Version: rev.Policy, Rules: []NetworkRule{rule}}}
 	engine := NewPolicyExecutor(TargetPolicy{Networks: policy.Networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
 	engine.source, engine.observer = localSource, policy.Identity
-	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), Metadata: map[string]string{ObjectiveKey: def.Objective}, TimeoutSeconds: int32(policy.TimeoutSeconds)}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
+	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), TimeoutSeconds: int32(policy.TimeoutSeconds)}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
 	return &LocalExecution{engine: engine, target: target, identity: policy.Identity, revisions: rev, timeout: time.Duration(policy.TimeoutSeconds) * time.Second}, nil
 }
 
