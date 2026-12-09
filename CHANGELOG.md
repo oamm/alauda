@@ -1,5 +1,9 @@
 # Alauda changelog
 
+## [0.18.2](docs/releases/v0.18.2.md) (2026-12-09)
+
+- Fix Service Status timeouts on PostgreSQL by resolving current monitoring evidence once per monitor and bounding history reads by the snapshot time. Availability rules and stored history are unchanged.
+
 ## [0.18.1](docs/releases/v0.18.1.md) (2026-12-09)
 
 - Reuse authorized external secrets through a bounded Core memory cache. Configure absolute TTL globally or per secret, invalidate cached values, and test providers directly from Secrets or the CLI.

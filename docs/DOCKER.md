@@ -35,7 +35,7 @@ Check readiness with `docker exec alauda registry probe`. Export the public `ca.
 Use `scripts/update-production.py` for a standalone Core with managed HTTPS, PostgreSQL, a named `/data` volume, and read-only configuration files on Docker's default bridge. Run it on the Linux Docker host or supply an existing SSH target. Use an installed PostgreSQL image matching the database major version and a root-owned GPG passphrase file with mode `0600`.
 
 ```sh
-python scripts/update-production.py v0.18.1 --ssh-target root@registry.example \
+python scripts/update-production.py v0.18.2 --ssh-target root@registry.example \
   --origin https://registry.example:9700 --postgres-image postgres:17-alpine \
   --backup-directory /root/alauda-upgrades --backup-key /root/.config/alauda/backup-key
 ```
