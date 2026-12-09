@@ -4,6 +4,7 @@ import "context"
 
 type Binding struct {
 	GroupID         string      `json:"groupId,omitempty"`
+	UsernameGroupID string      `json:"usernameGroupId,omitempty"`
 	Destination     Destination `json:"destination,omitempty"`
 	CheckID         string      `json:"checkId"`
 	CredentialID    string      `json:"credentialId"`
@@ -23,7 +24,7 @@ type ExecutionTarget struct {
 type Store interface {
 	ValidateCredentialTarget(context.Context, ExecutionTarget) error
 	SecretBinding(context.Context, string) (Binding, error)
-	SecretEntry(context.Context, string) (Entry, error)
+	SecretEntry(context.Context, string, ...string) (Entry, error)
 	SecretEvent(context.Context, Event) error
 }
 type Event struct {

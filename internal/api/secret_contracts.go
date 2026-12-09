@@ -38,6 +38,14 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		credentialFields[field] = schemaMap{"type": "string", "writeOnly": true}
 	}
 	providerInput["credentials"] = objectSchema(credentialFields)
+	referenceInput := schemas["SecretReferenceInput"].(schemaMap)["properties"].(schemaMap)
+	referenceInput["value"] = schemaMap{"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 8192,
+		"description": "Local value on creation or explicit replacement over native Core HTTPS."}
+	referenceInput["source"] = schemaMap{"type": "string", "enum": []string{"Local", "External"}}
+	schemas["SecretReference"].(schemaMap)["properties"].(schemaMap)["providerName"] = stringSchema()
+	schemas["SecretReferencePage"].(schemaMap)["properties"].(schemaMap)["summary"] = objectSchema(schemaMap{
+		"total": schemaMap{"type": "integer"}, "local": schemaMap{"type": "integer"}, "external": schemaMap{"type": "integer"},
+	}, "total", "local", "external")
 	providerProps := dtoSchema(reflect.TypeOf(providerView{}))["properties"].(schemaMap)
 	for _, property := range providerProps {
 		property.(schemaMap)["readOnly"] = true
@@ -57,6 +65,7 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 	schemas["CredentialBindingState"] = objectSchema(schemaMap{"binding": schemaRef("CredentialBinding"), "stale": schemaMap{"type": "boolean"}, "choices": arraySchema(schemaRef("CredentialChoice")), "configurationRevision": stringSchema(), "checkUpdatedAt": stringSchema()}, "binding", "stale", "choices", "configurationRevision", "checkUpdatedAt")
 	schemas["SecretTestResult"] = objectSchema(schemaMap{"result": stringSchema()}, "result")
 	schemas["SecretRevision"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}}, "revision")
+	schemas["SecretTestInput"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}, "environmentId": stringSchema()}, "revision")
 	schemas["BindingRevision"] = objectSchema(schemaMap{"revision": stringSchema()}, "revision")
 	schemas["CredentialMode"] = objectSchema(schemaMap{"authenticationMode": stringSchema()}, "authenticationMode")
 	schemas["SecretUsages"] = objectSchema(schemaMap{"items": arraySchema(stringSchema())}, "items")
@@ -69,13 +78,13 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 		add(s.path, "post", summary, s.manage, s.name, "200", s.name+"Input", false, false)
 		add(s.path+"/{id}", "put", "Replace metadata at the supplied revision", s.manage, s.name, "200", s.name+"Input", false, false)
 		add(s.path+"/{id}", "delete", "Remove unused metadata", s.manage, s.name, "200", "SecretRevision", false, false)
-		testScope := s.manage
+		testScope, testInput := s.manage, "SecretRevision"
 		testResult := "ProviderConnectionTest"
 		if s.path == referencesPath {
-			testScope += " and secrets.use"
+			testScope, testInput = "secrets.references.manage and secrets.use", "SecretTestInput"
 			testResult = "SecretTestResult"
 		}
-		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, testResult, "200", "SecretRevision", false, false)
+		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, testResult, "200", testInput, false, false)
 	}
 	add(providersPath+"/profiles", "get", "List deployment profiles and runtime registration capabilities", "secrets.read", "CredentialProfiles", "200", "", false, false)
 	add(providersPath+"/test", "post", "Verify a proposed provider connection", "secrets.providers.manage", "ProviderConnectionTest", "200", "SecretProviderInput", false, false)

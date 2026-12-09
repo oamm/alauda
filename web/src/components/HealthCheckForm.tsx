@@ -7,7 +7,6 @@ import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { tlsLabels, tlsDescriptions, tlsModes } from "./health-transport";
 import { diagnosticTarget, TestDiagnostics } from "./HealthDiagnostics";
 import "./health-check-dialog.css";
-import "./secret-groups.css";
 import { ServiceIdentityPicker } from "./ServiceCategoryPicker";
 import {
   APIError,
@@ -374,7 +373,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     setDirectUser("");
     setDirectSecret("");
     setRemoveDirect(false);
-    credentials.selectGroup("");
+    credentials.reset();
     setPreview(undefined);
   }
   function applyHTTPAddress() {

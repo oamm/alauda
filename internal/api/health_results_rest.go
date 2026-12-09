@@ -19,6 +19,11 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 		}
 		v := r.URL.Query()
 		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), Outcome: v.Get("outcome"), PageSize: 25}
+		q.ExecutionSource = v.Get("executionSource")
+		if q.ExecutionSource != "" && q.ExecutionSource != "Core" && q.ExecutionSource != "Agent" {
+			writeAPIError(w, 400, "Invalid execution source")
+			return
+		}
 		var from, to time.Time
 		for _, bound := range []struct {
 			raw    string

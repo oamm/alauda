@@ -358,7 +358,7 @@ try {
     await page
       .getByRole("textbox", { name: "Public page title" })
       .fill("Unsaved title");
-    await page.getByRole("button", { name: "Preview saved page" }).click();
+    await page.getByRole("tab", { name: "Public preview" }).click();
     await page.waitForURL("**/service-status/public-preview");
     await page.getByRole("heading", { name: settings.title }).waitFor();
     assert.equal(

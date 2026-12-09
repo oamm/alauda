@@ -82,8 +82,20 @@ export function diagnosticFromMetadata(
 
 export function diagnosticTarget(host?: string, port?: string | number) {
   if (!host) return "";
-  if (!port) return host;
-  return `${host.includes(":") ? `[${host}]` : host}:${port}`;
+  let address = host.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) {
+    try {
+      const url = new URL(address);
+      address = url.hostname;
+    } catch {
+      return "";
+    }
+  } else {
+    address = address.split(/[/?#]/, 1)[0].split("@").pop() ?? "";
+    if (/\s|=/.test(address)) return "";
+  }
+  if (!address || !port) return address;
+  return `${address.includes(":") && !address.startsWith("[") ? `[${address}]` : address}:${port}`;
 }
 
 export function DiagnosticStatus({
@@ -114,19 +126,29 @@ export function DiagnosticStatus({
 export function HealthExecutionStatus({
   result,
 }: {
-  result: { success: boolean; metadata?: Record<string, string> };
+  result: { success: boolean; errorType?: string; metadata?: Record<string, string> };
 }) {
   const diagnostic = diagnosticFromMetadata(result.metadata);
+  const reason = diagnostic?.reasonCode || result.metadata?.reasonCode || result.errorType || "";
+  const code = reason.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (code === "policydenied") return <StatusIndicator domain="diagnostic" status="policydenied" />;
+  if (/^secret|^providercredentials|^authenticationprofileunavailable/.test(code)) {
+    return <StatusIndicator domain="diagnostic" status="blocked" label="Credential resolution failed" />;
+  }
+  if (code === "credentialrejected" || code === "authenticationfailed" || code === "authorizationdenied") {
+    return <StatusIndicator domain="diagnostic" status="failed" label="Authentication failed" />;
+  }
+  if (code.startsWith("tls") && code !== "tlsavailable") {
+    return <StatusIndicator domain="diagnostic" status="failed" label="TLS validation failed" />;
+  }
+  if (code && resolveStatus("diagnostic", code).label !== code && !result.success) {
+    return <StatusIndicator domain="diagnostic" status={code} />;
+  }
   if (diagnostic?.evidence && diagnostic.evidence.verificationObjective !== "Legacy")
     return <StatusIndicator domain="evidence" status={diagnostic.evidence.checkOutcome} />;
   if (diagnostic && diagnostic.executionStatus !== "Passed")
     return <DiagnosticStatus diagnostic={diagnostic} />;
-  return (
-    <ExecutionStatus
-      success={result.success}
-      normalizedStatus={result.metadata?.status}
-    />
-  );
+  return <ExecutionStatus success={result.success} normalizedStatus={result.metadata?.status} />;
 }
 
 const summaryStages = new Set([

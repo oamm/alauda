@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/company/service-registry/internal/health"
-	"strings"
 )
 
 type HealthChecksQuery struct {
@@ -19,6 +19,11 @@ type HealthChecksQuery struct {
 	Enabled               *bool
 	LatestStatus          string
 	TargetSource          string
+	CheckID               string
+	Type                  string
+	ExecutionSource       string
+	MonitorStatus         string
+	Summarize             bool
 	Page                  int
 	PageSize              int
 	AllowedEnvironmentIDs []string
@@ -56,6 +61,9 @@ type HealthCheckRecord struct {
 	LatestReasonCode        string           `json:"latestReasonCode,omitempty"`
 	TargetSource            string           `json:"targetSource"`
 	ExecutionSource         string           `json:"executionSource"`
+	MonitorStatus           string           `json:"monitorStatus"`
+	LatestNetworkLatencyMs  *int64           `json:"latestNetworkLatencyMs,omitempty"`
+	AgentName               string           `json:"agentName,omitempty"`
 }
 
 type HealthChecksQueryResult struct {
@@ -63,6 +71,7 @@ type HealthChecksQueryResult struct {
 	Total    int                 `json:"total"`
 	Page     int                 `json:"page"`
 	PageSize int                 `json:"pageSize"`
+	Summary  map[string]int      `json:"summary,omitempty"`
 }
 
 func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecksQuery) (HealthChecksQueryResult, error) {
@@ -77,11 +86,43 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 		return HealthChecksQueryResult{}, err
 	}
 	var total int
-	if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM ("+base+")", args...).Scan(&total); err != nil {
-		return HealthChecksQueryResult{}, err
+	var summary map[string]int
+	if q.Summarize {
+		summary = map[string]int{"healthy": 0, "degraded": 0, "unhealthy": 0, "unknown": 0, "pending": 0, "disabled": 0}
+		rows, err := r.db.QueryContext(ctx, "SELECT monitor_status,COUNT(*) FROM ("+base+") scoped GROUP BY monitor_status", args...)
+		if err != nil {
+			return HealthChecksQueryResult{}, err
+		}
+		for rows.Next() {
+			var status string
+			var count int
+			if err = rows.Scan(&status, &count); err != nil {
+				rows.Close()
+				return HealthChecksQueryResult{}, err
+			}
+			summary[status] = count
+			if q.MonitorStatus == "" || q.MonitorStatus == status {
+				total += count
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return HealthChecksQueryResult{}, err
+		}
+	}
+	base = "SELECT * FROM (" + base + ") scoped"
+	if q.MonitorStatus != "" {
+		base += " WHERE monitor_status=?"
+		args = append(args, q.MonitorStatus)
+	}
+	if !q.Summarize {
+		if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM ("+base+") scoped_count", args...).Scan(&total); err != nil {
+			return HealthChecksQueryResult{}, err
+		}
 	}
 	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
-	rows, err := r.db.QueryContext(ctx, base+" ORDER BY hc.name COLLATE NOCASE ASC, hc.id ASC LIMIT ? OFFSET ?", args...)
+	rows, err := r.db.QueryContext(ctx, base+" ORDER BY LOWER(name), id LIMIT ? OFFSET ?", args...)
 	if err != nil {
 		return HealthChecksQueryResult{}, err
 	}
@@ -96,12 +137,18 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 			&item.FailuresBeforeUnhealthy, &item.SuccessesBeforeHealthy, &item.Description, &item.Path, &item.ExpectedStatus,
 			&item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.Address,
 			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode, &rawMetadata,
-			&item.TargetSource, &item.ExecutionSource); err != nil {
+			&item.TargetSource, &item.ExecutionSource, &item.MonitorStatus, &item.AgentName); err != nil {
 			return HealthChecksQueryResult{}, err
 		}
 		var metadata map[string]string
 		if rawMetadata.Valid && json.Unmarshal([]byte(rawMetadata.String), &metadata) == nil {
 			item.LatestEvidence = health.EvidenceFromMetadata(metadata)
+			if raw := metadata["diagnostics"]; raw != "" {
+				var diagnostic health.Diagnostic
+				if json.Unmarshal([]byte(raw), &diagnostic) == nil {
+					item.LatestNetworkLatencyMs = diagnostic.NetworkLatencyMS
+				}
+			}
 		}
 		item.Enabled = enabled
 		item.LatestStatus = "unknown"
@@ -127,12 +174,27 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 	if err := rows.Err(); err != nil {
 		return HealthChecksQueryResult{}, err
 	}
-	return HealthChecksQueryResult{Items: items, Total: total, Page: q.Page, PageSize: q.PageSize}, nil
+	return HealthChecksQueryResult{Items: items, Total: total, Page: q.Page, PageSize: q.PageSize, Summary: summary}, nil
 }
 
 const healthResultStatusSQL = `CASE WHEN hr.error_type='policy_denied' THEN 'unknown' ELSE COALESCE(NULLIF(LOWER(json_extract(hr.metadata, '$.status')), ''), CASE WHEN hr.success = 1 THEN 'healthy' WHEN hr.success = 0 THEN 'unhealthy' ELSE 'unknown' END) END`
 
 func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
+	const source = "CASE WHEN agent.id IS NOT NULL THEN 'Agent' ELSE 'Core' END"
+	const monitorStatus = `CASE
+		WHEN NOT hc.enabled OR NOT scope.target_enabled OR NOT scope.scheduling_enabled THEN 'disabled'
+		WHEN hr.id IS NULL THEN 'pending'
+		WHEN hr.error_type='policy_denied'
+		 OR COALESCE(json_extract(hr.metadata,'$.checkOutcome'),'') IN ('Blocked','Unknown','NotExecuted')
+		 OR CAST(strftime('%s',hr.timestamp) AS BIGINT) +
+			CASE WHEN scope.direct THEN 3*hc.interval_seconds + hc.timeout_seconds +
+				COALESCE(CAST(NULLIF(json_extract(hc.metadata,'$.jitterSeconds'),'') AS INTEGER),0)
+			WHEN 3*hc.interval_seconds<300 THEN 300 ELSE 3*hc.interval_seconds END
+			< CAST(strftime('%s','now') AS BIGINT) THEN 'unknown'
+		WHEN json_extract(hr.metadata,'$.operationalHealth') IN ('Healthy','Degraded','Unhealthy')
+			THEN CASE WHEN evaluation.status IN ('Healthy','Degraded','Unhealthy','Unknown') THEN LOWER(evaluation.status)
+				ELSE LOWER(json_extract(hr.metadata,'$.operationalHealth')) END
+		ELSE 'unknown' END`
 	const status = `CASE WHEN hr.id IS NULL THEN 'unknown' WHEN scope.direct THEN
 		CASE WHEN NOT hc.enabled OR NOT scope.target_enabled OR CAST(strftime('%s',hr.timestamp) AS BIGINT) +
 			3*hc.interval_seconds + hc.timeout_seconds +
@@ -142,15 +204,16 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 	const effectivePort = `COALESCE(CAST(NULLIF(json_extract(hc.metadata, '$.portOverride'),'') AS INTEGER),scope.port)`
 	query := `SELECT hc.id, hc.name, hc.enabled, hc.type, hc.interval_seconds, hc.timeout_seconds,
 		hc.failures_before_unhealthy, hc.successes_before_healthy, COALESCE(hc.description, ''),
-		COALESCE(NULLIF(json_extract(hc.metadata, '$.path'), ''),scope.path), COALESCE(json_extract(hc.metadata, '$.expectedStatus'), ''),
+		COALESCE(NULLIF(json_extract(hc.metadata, '$.path'), ''),scope.path) AS path, COALESCE(json_extract(hc.metadata, '$.expectedStatus'), '') AS expected_status,
 		scope.service_id,scope.service_name,scope.environment_id,scope.environment_name,scope.instance_id,scope.instance_name,scope.address,
 		scope.endpoint_id,scope.endpoint_name,scope.endpoint_kind,` + effectivePort + `,
-		` + status + `, hr.timestamp, hr.latency_ms, hr.status_code,
-		COALESCE(NULLIF(hr.error_message, ''), hr.error_type), COALESCE(json_extract(hr.metadata, '$.reasonCode'), ''),hr.metadata,
-		CASE WHEN scope.direct THEN 'direct' ELSE 'registered' END,
-		CASE WHEN EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id) THEN 'Agent' ELSE 'Core' END
+		` + status + ` AS latest_status, hr.timestamp, hr.latency_ms, hr.status_code,
+		COALESCE(NULLIF(hr.error_message, ''), hr.error_type) AS latest_error, COALESCE(json_extract(hr.metadata, '$.reasonCode'), '') AS reason_code,hr.metadata,
+		CASE WHEN scope.direct THEN 'direct' ELSE 'registered' END AS target_source,
+		` + source + ` AS execution_source, ` + monitorStatus + ` AS monitor_status, COALESCE(NULLIF(agent.display_name,''),agent.name,'') AS agent_name
 		FROM health_checks hc
 		JOIN health_check_scope scope ON scope.check_id=hc.id
+		LEFT JOIN monitoring_agents agent ON agent.id=(SELECT ma.id FROM monitoring_agents ma WHERE ma.assigned_check=hc.id ORDER BY ma.id LIMIT 1)
 		LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
 			WHERE latest.health_check_id=hc.id AND COALESCE(latest.instance_id,'')=scope.instance_id
@@ -159,6 +222,14 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 			ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 		WHERE hc.deleted_at IS NULL`
 	args := make([]any, 0, 8)
+	for _, filter := range []struct{ column, value string }{
+		{"hc.id", q.CheckID}, {"hc.type", q.Type}, {source, q.ExecutionSource},
+	} {
+		if filter.value != "" {
+			query += " AND " + filter.column + " = ?"
+			args = append(args, filter.value)
+		}
+	}
 	if q.Search != "" {
 		term := "%" + strings.ToLower(q.Search) + "%"
 		query += ` AND (LOWER(hc.name) LIKE ? OR LOWER(scope.service_name) LIKE ? OR LOWER(scope.environment_name) LIKE ? OR LOWER(scope.instance_name) LIKE ? OR LOWER(scope.address) LIKE ? OR LOWER(scope.endpoint_name) LIKE ? OR CAST(` + effectivePort + ` AS TEXT) LIKE ?)`

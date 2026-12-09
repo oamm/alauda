@@ -162,7 +162,7 @@ it("stages additional filters and preserves explicit all-source scope when apply
     expect(getQueries().slice(-1)[0]?.searchParams.has("source")).toBe(false),
   );
   expect(
-    screen.queryByRole("button", { name: "Clear all" }),
+    screen.queryByRole("button", { name: "Clear filters" }),
   ).not.toBeInTheDocument();
 });
 

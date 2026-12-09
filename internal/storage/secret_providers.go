@@ -132,29 +132,46 @@ func (d *Database) SecretProvider(ctx context.Context, id string) (secrets.Provi
 	}
 	return p, err
 }
-func (d *Database) SecretEntry(ctx context.Context, id string) (secrets.Entry, error) {
+func (d *Database) SecretEntry(ctx context.Context, id string, groups ...string) (secrets.Entry, error) {
 	var e secrets.Entry
-	var p, r string
-	var group sql.NullString
-	var active sql.NullInt64
-	err := d.QueryRow(ctx, "SELECT p.document,r.document,r.group_id,g.enabled FROM secret_references r JOIN secret_providers p ON r.provider_id=p.id LEFT JOIN secret_groups g ON g.id=r.group_id WHERE r.id=?", id).Scan(&p, &r, &group, &active)
-	if err == nil {
-		err = decodeProvider(p, &e.Provider)
+	var p sql.NullString
+	var raw string
+	if err := d.QueryRow(ctx, "SELECT p.document,r.document,r.envelope FROM secret_references r LEFT JOIN secret_providers p ON r.provider_id=p.id WHERE r.id=?", id).Scan(&p, &raw, &e.Envelope); err != nil {
+		return e, err
 	}
-	if err == nil {
-		err = json.Unmarshal([]byte(r), &e.Reference)
+	if p.Valid {
+		if err := decodeProvider(p.String, &e.Provider); err != nil {
+			return e, err
+		}
 	}
-	e.Reference.GroupID = group.String
-	if active.Valid && active.Int64 == 0 {
-		e.Reference.Enabled = false
+	if err := json.Unmarshal([]byte(raw), &e.Reference); err != nil {
+		return e, err
+	}
+	e.Reference.GroupID, e.Reference.Alias = "", ""
+	if len(groups) > 0 && groups[0] != "" {
+		var active int
+		var scope string
+		if err := d.QueryRow(ctx, "SELECT g.enabled,g.environment_id,m.alias FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.group_id=? AND m.secret_id=?", groups[0], id).Scan(&active, &scope, &e.Reference.Alias); err != nil {
+			return e, err
+		}
+		e.Reference.GroupID = groups[0]
+		e.GroupEnvironment = scope
+		e.Reference.Enabled = e.Reference.Enabled && active != 0
+	} else if !e.Reference.Reusable {
+		var disabled bool
+		if err := d.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.secret_id=? AND g.enabled<1)", id).Scan(&disabled); err != nil {
+			return e, err
+		}
+		e.Reference.Enabled = e.Reference.Enabled && !disabled
 	}
 	e.Provider.ExecutionEnvironment = e.Reference.Destination.Environment
-	return e, err
+	return e, nil
 }
 func (d *Database) SecretBinding(ctx context.Context, id string) (secrets.Binding, error) {
 	var b secrets.Binding
 	var raw, updated string
-	err := d.QueryRow(ctx, "SELECT b.document,h.updated_at FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id WHERE b.check_id=? AND h.deleted_at IS NULL", id).Scan(&raw, &updated)
+	var group, usernameGroup sql.NullString
+	err := d.QueryRow(ctx, "SELECT b.document,h.updated_at,b.group_id,b.username_group_id FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id WHERE b.check_id=? AND h.deleted_at IS NULL", id).Scan(&raw, &updated, &group, &usernameGroup)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
 	}
@@ -164,6 +181,7 @@ func (d *Database) SecretBinding(ctx context.Context, id string) (secrets.Bindin
 	if err = json.Unmarshal([]byte(raw), &b); err != nil {
 		return b, err
 	}
+	b.GroupID, b.UsernameGroupID = group.String, usernameGroup.String
 	if b.Updated != updated {
 		return b, secrets.Code("SecretBindingRevisionMismatch")
 	}
@@ -176,7 +194,7 @@ func secretEnabled(v bool) int {
 	return 0
 }
 func (d *Database) CandidateSecretEntries(ctx context.Context, environment, service string) ([]secrets.Entry, error) {
-	rows, err := d.Query(ctx, "SELECT id FROM secret_references WHERE (environment_id=? AND service_id=?) OR group_id IS NOT NULL ORDER BY name,id", environment, service)
+	rows, err := d.Query(ctx, "SELECT id FROM secret_references WHERE enabled>0 AND (environment_id='' OR environment_id=?) AND (service_id='' OR service_id=?) ORDER BY name,id", environment, service)
 	if err != nil {
 		return nil, err
 	}
@@ -194,14 +212,14 @@ func (d *Database) CandidateSecretEntries(ctx context.Context, environment, serv
 			return nil, err
 		}
 		_, mapped := e.Provider.Mapping(environment)
-		if e.Reference.Enabled && e.Provider.Enabled && mapped && (e.Reference.Reusable || e.Reference.Destination.Environment == environment && e.Reference.Destination.Service == service) {
+		if e.Reference.Enabled && (e.Reference.Source == "Local" || e.Provider.Enabled && mapped) && (e.Reference.Reusable || e.Reference.Destination.Environment == environment && e.Reference.Destination.Service == service) {
 			out = append(out, e)
 		}
 	}
 	return out, nil
 }
 
-func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, search, environment, status, provider string) ([]string, error) {
+func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, search, environment, status, provider string, sources ...string) ([]string, error) {
 	q := "SELECT id FROM secret_providers WHERE 1=1"
 	if refs {
 		q = "SELECT id FROM secret_references WHERE 1=1"
@@ -214,7 +232,7 @@ func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, 
 	if environment != "" {
 		switch {
 		case refs:
-			q += " AND environment_id=?"
+			q += " AND (environment_id=? OR environment_id='')"
 		case d.provider == "postgres":
 			q += " AND EXISTS (SELECT 1 FROM jsonb_array_elements(document::jsonb->'environmentMappings') m WHERE m->>'environmentId'=?)"
 		default:
@@ -229,6 +247,14 @@ func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, 
 	if provider != "" && refs {
 		q += " AND provider_id=?"
 		args = append(args, provider)
+	}
+	if refs && len(sources) > 0 {
+		switch sources[0] {
+		case "Local":
+			q += " AND provider_id IS NULL"
+		case "External":
+			q += " AND provider_id IS NOT NULL"
+		}
 	}
 	q += " ORDER BY name,id LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
@@ -378,7 +404,7 @@ func (d *Database) SaveSecretProviderWithCredentials(ctx context.Context, actor 
 	switch {
 	case remove:
 		action = "delete"
-		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?) AND NOT EXISTS (SELECT 1 FROM secret_groups WHERE provider_id=?)", p.ID, prior, p.ID, p.ID)
+		result, err = tx.ExecContext(ctx, "DELETE FROM secret_providers WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM secret_references WHERE provider_id=?)", p.ID, prior, p.ID)
 	case create:
 		if seal == nil {
 			action = "create"
@@ -457,7 +483,7 @@ func (d *Database) SaveSecretReference(ctx context.Context, actor AdminActor, r 
 	prior := r.Revision
 	var result sql.Result
 	if action == "delete" {
-		result, err = tx.ExecContext(ctx, "DELETE FROM secret_references WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM health_secret_bindings WHERE credential_id=? OR username_id=?)", r.ID, prior, r.ID, r.ID)
+		result, err = tx.ExecContext(ctx, "DELETE FROM secret_references WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM health_secret_bindings WHERE credential_id=? OR username_id=?) AND NOT EXISTS (SELECT 1 FROM secret_group_members WHERE secret_id=?)", r.ID, prior, r.ID, r.ID, r.ID)
 	} else {
 		if action == "approve" {
 			var raw string
@@ -584,9 +610,9 @@ func (d *Database) SaveSecretBinding(ctx context.Context, actor AdminActor, b se
 	case remove:
 		res, err = tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=? AND document=?", b.CheckID, rawBefore)
 	case previous == "":
-		res, err = tx.ExecContext(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,username_id,document) VALUES(?,?,?,?)", b.CheckID, b.CredentialID, nullIfEmpty(b.UsernameID), string(raw))
+		res, err = tx.ExecContext(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,username_id,group_id,username_group_id,document) VALUES(?,?,?,?,?,?)", b.CheckID, b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), string(raw))
 	default:
-		res, err = tx.ExecContext(ctx, "UPDATE health_secret_bindings SET credential_id=?,username_id=?,document=? WHERE check_id=? AND document=?", b.CredentialID, nullIfEmpty(b.UsernameID), string(raw), b.CheckID, rawBefore)
+		res, err = tx.ExecContext(ctx, "UPDATE health_secret_bindings SET credential_id=?,username_id=?,group_id=?,username_group_id=?,document=? WHERE check_id=? AND document=?", b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), string(raw), b.CheckID, rawBefore)
 	}
 	return finishSecretMutation(ctx, tx, actor, res, err, "bind", "health_check", b.CheckID, b.Revision)
 }
@@ -597,7 +623,7 @@ func (d *Database) SecretEvent(ctx context.Context, e secrets.Event) error {
 	}
 	defer tx.Rollback()
 	status := "success"
-	if e.Outcome != "Passed" && e.Outcome != "Attempted" && e.Outcome != "ProviderAuthenticationNotVerified" && e.Outcome != "Retrieved" {
+	if e.Outcome != "Passed" && e.Outcome != "Attempted" && e.Outcome != "ProviderAuthenticationNotVerified" && e.Outcome != "Retrieved" && e.Outcome != "Available" {
 		status = "denied"
 	}
 	description := "Authenticated monitoring."

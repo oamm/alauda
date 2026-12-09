@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Activity, Plus } from "lucide-react";
 import { DiagnosticStatus, HealthDiagnosticDetails, HealthExecutionStatus, diagnosticFromMetadata } from "./HealthDiagnostics";
 import {
   HealthCheck,
@@ -65,7 +66,7 @@ type Props = {
   saving: boolean;
   onRun: (id: string) => Promise<void>;
   onSaved: () => Promise<void>;
-  onConfigure: (instance: ServiceInstance) => void;
+  onConfigure?: (instance: ServiceInstance) => void;
   onEdit: (check: HealthCheck) => void;
   onDelete: (check: HealthCheck) => void;
   onInstances: () => void;
@@ -198,6 +199,8 @@ function ReportedHealth({
 }
 
 export function ServiceHealthView(props: Props) {
+  const { onConfigure } = props;
+  const [firstInstance] = props.instances;
   const [selection, setSelection] = useState("");
 
   const [results, setResults] = useState<HealthResult[]>([]);
@@ -448,29 +451,28 @@ export function ServiceHealthView(props: Props) {
       <Section
         title="Health checks"
         action={
-          <Inline>
-            {props.checks.length > 5 && props.onChecks ? (
-              <Button size="sm" variant="link" onClick={props.onChecks}>
-                View all {props.checks.length} checks
-              </Button>
-            ) : null}
-            {props.instances[0] ? (
-              <Button
-                size="sm"
-                onClick={() => props.onConfigure(props.instances[0])}
-              >
-                Create health check
-              </Button>
-            ) : undefined}
-          </Inline>
+          firstInstance && onConfigure ? (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onConfigure(firstInstance)}
+            >
+              <Plus size={16} aria-hidden="true" />
+              Create health check
+            </Button>
+          ) : !firstInstance && !props.checks.length ? (
+            <Button size="sm" variant="link" onClick={props.onInstances}>
+              Go to Instances
+            </Button>
+          ) : null
         }
       >
         {props.checks.length ? (
           <>
-            <Table aria-label="Health checks">
+            <Table aria-label="Health checks" className="min-w-[48rem]">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
+                  <TableHead className="min-w-40">Name</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Verification level</TableHead>
                   <TableHead>Scope</TableHead>
@@ -518,17 +520,17 @@ export function ServiceHealthView(props: Props) {
                           )?.name || "Instance unavailable"}
                         </div>
                       </TableCell>
-                      <TableCell>{checkType(check)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{checkType(check)}</TableCell>
                       <TableCell>
                         {diagnostic?.evidence?.verificationLevel ?? diagnostic?.verificationLevel ?? latest?.metadata?.verificationLevel ?? "—"}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         {check.metadata?.policyScope
                           ? "Inherited from " +
                             check.metadata.policyScope.toLowerCase()
                           : "Instance"}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap">
                         {latest?.metadata?.executionSource ?? "Core"}
                       </TableCell>
                       <TableCell>
@@ -565,25 +567,20 @@ export function ServiceHealthView(props: Props) {
               </TableBody>
             </Table>
             {props.checks.length > 5 && props.onChecks ? (
-              <div className="px-4 py-2 text-xs text-[var(--text-muted)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs text-[var(--text-muted)]">
                 Showing 5 of {props.checks.length} checks.
+                <Button size="sm" variant="link" onClick={props.onChecks}>
+                  View all {props.checks.length} checks
+                </Button>
               </div>
             ) : null}
           </>
         ) : (
           <EmptyState
             variant="section"
+            icon={Activity}
             title="No health checks configured"
-            description="Configure monitoring to track this service's health and availability."
-            action={
-              props.instances[0] ? (
-                <Button onClick={() => props.onConfigure(props.instances[0])}>
-                  Configure monitoring
-                </Button>
-              ) : (
-                <Button onClick={props.onInstances}>Go to Instances</Button>
-              )
-            }
+            description="Create a health check to monitor this service's health and availability."
           />
         )}
       </Section>

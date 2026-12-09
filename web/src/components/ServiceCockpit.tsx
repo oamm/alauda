@@ -505,7 +505,6 @@ function MonitoringCard({
   resource,
   status,
   now,
-  onHealth,
   onConfigure,
   onRetry,
   expanded,
@@ -513,7 +512,6 @@ function MonitoringCard({
   resource: Resource<ServiceMonitoringOverview>;
   status: string;
   now: number;
-  onHealth: () => void;
   onConfigure?: () => void;
   onRetry: () => void;
   expanded: boolean;
@@ -529,10 +527,8 @@ function MonitoringCard({
       title="Monitoring"
       action={
         data && total === 0 && onConfigure ? (
-          <ArrowLink onClick={onConfigure}>Configure health checks</ArrowLink>
-        ) : (
-          <ArrowLink onClick={onHealth}>View health</ArrowLink>
-        )
+          <ArrowLink onClick={onConfigure}>Create health check</ArrowLink>
+        ) : undefined
       }
     >
       {error ? (
@@ -963,7 +959,6 @@ export function ServiceCockpit({
           resource={monitoring}
           status={service.healthStatus ?? "Unknown"}
           now={now}
-          onHealth={onHealth}
           onConfigure={expanded ? onConfigure : undefined}
           onRetry={retryLoad}
           expanded={expanded}

@@ -8,6 +8,37 @@ import (
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 )
 
+func TestServiceMonitoringProjection(t *testing.T) {
+	db := newTestDatabase(t)
+	defer db.Close()
+	ctx := t.Context()
+	check := createTestHealthCheck(t, ctx, db)
+	repo := NewHealthRepository(db)
+	target, err := repo.GetHealthCheckTarget(ctx, check.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(state string, monitored bool) {
+		t.Helper()
+		snapshot, err := repo.MonitoringHealth(ctx, target.EnvironmentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot.ServiceMonitoring[target.ServiceID]; got != (ServiceMonitoringState{State: state, Monitored: monitored}) {
+			t.Fatalf("monitoring = %+v, want %s/%t", got, state, monitored)
+		}
+	}
+	expect("Unknown", true)
+	if _, err := db.Exec(ctx, "UPDATE health_checks SET enabled=0 WHERE id=?", check.Id); err != nil {
+		t.Fatal(err)
+	}
+	expect("Disabled", false)
+	if _, err := db.Exec(ctx, "UPDATE health_checks SET deleted_at=? WHERE id=?", time.Now().UTC().Format(time.RFC3339Nano), check.Id); err != nil {
+		t.Fatal(err)
+	}
+	expect("Not monitored", false)
+}
+
 func TestAggregateHealthMatrix(t *testing.T) {
 	for _, test := range []struct {
 		healthy, unhealthy, unknown int

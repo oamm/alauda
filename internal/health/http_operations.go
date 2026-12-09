@@ -19,7 +19,7 @@ var httpAuthentication = []string{"HttpsBearer", "HttpsBasic", "HttpsApiKey"}
 
 var fixedHTTPOperations = []fixedHTTPOperation{
 	{OperationDefinition{ID: "clickhouse-http-ping", Name: "ClickHouse HTTP ping", Category: "Protocol",
-		Description: "Expects HTTP 200 and the ClickHouse Ok. response.", Path: "/ping", HTTPPort: 8123, HTTPSPort: 8443}, "clickhouse",
+		Description: "Expects HTTP 200 and the ClickHouse Ok. response.", Path: "/ping", HTTPPort: 8123, HTTPSPort: 8443, Authentication: []string{"HttpsBasic"}}, "clickhouse",
 		func(_ map[string]string, body []byte) bool { return bytes.Equal(bytes.TrimSpace(body), []byte("Ok.")) }},
 	{OperationDefinition{ID: "rabbitmq-management-readiness", Name: "RabbitMQ management readiness", Category: "Readiness",
 		Description: "Checks whether the management API reports that the node can serve clients.", Path: "/api/health/checks/ready-to-serve-clients",

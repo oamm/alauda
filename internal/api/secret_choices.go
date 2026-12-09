@@ -55,24 +55,7 @@ func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
 	t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: in.ExecutionSource}
 	items, err := a.matchingChoices(r, t)
 	if !adminError(w, err) {
-		response := map[string]any{"items": items}
-		if canListSecretGroups(r.Context()) {
-			groups, err := a.db.SecretGroups(r.Context())
-			if adminError(w, err) {
-				return
-			}
-			enabled := 0
-			for _, group := range groups {
-				for _, ref := range group.References {
-					if group.Enabled && ref.Enabled {
-						enabled++
-					}
-				}
-			}
-			response["groupCount"] = len(groups)
-			response["enabledReferenceCount"] = enabled
-		}
-		writeJSON(w, 200, response)
+		writeJSON(w, 200, map[string]any{"items": items})
 	}
 }
 func canListSecretGroups(ctx context.Context) bool {
@@ -86,6 +69,13 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 		return nil, err
 	}
 	items := []referenceChoice{}
+	var groups []storage.SecretGroup
+	if canListSecretGroups(r.Context()) {
+		groups, err = a.db.SecretGroups(r.Context())
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, entry := range entries {
 		if entry.Reference.Reusable {
 			if !canListSecretGroups(r.Context()) {
@@ -97,22 +87,36 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 			}
 			profile := a.providerProfile(entry.Provider)
 			projected, e := entry.ForConsumption(dest, "credential", profile)
-			if e != nil || projected.Authorize(profile, dest) != nil {
-				continue
-			}
-			g, e := a.db.SecretGroup(r.Context(), entry.Reference.GroupID)
-			if e != nil {
-				return nil, e
-			}
-			if !g.Enabled {
+			if e != nil || entry.Reference.Source != "Local" && projected.Authorize(profile, dest) != nil ||
+				entry.Reference.Source == "Local" && a.runtime.DirectCustody == nil {
 				continue
 			}
 			remote, _ := entry.Provider.Mapping(dest.Environment)
-			for _, role := range []string{"credential", "username"} {
-				if role == "username" && !(dest.Operation == "RedisPing" || dest.Operation == "PostgresSelectOne" || dest.Operation == "HttpsBasic") {
+			provider := entry.Provider.Name
+			if entry.Reference.Source == "Local" {
+				provider = "Local"
+			}
+			add := func(candidate secrets.Entry, groupName, name string) {
+				for _, role := range []string{"credential", "username"} {
+					if role == "username" && !(dest.Operation == "RedisPing" || dest.Operation == "PostgresSelectOne" || dest.Operation == "HttpsBasic") {
+						continue
+					}
+					items = append(items, referenceChoice{GroupID: candidate.Reference.GroupID, GroupName: groupName, ProviderEnvironment: remote, ID: candidate.Reference.ID, Name: name, Role: role, Stamp: candidate.DefinitionStamp(), Operation: dest.Operation, Provider: provider, Destination: dest})
+				}
+			}
+			add(entry, "", entry.Reference.Name)
+			for _, group := range groups {
+				if !group.Enabled || group.Environment != "" && group.Environment != dest.Environment {
 					continue
 				}
-				items = append(items, referenceChoice{GroupID: g.ID, GroupName: g.Name, ProviderEnvironment: remote, ID: entry.Reference.ID, Name: entry.Reference.Alias, Role: role, Stamp: entry.DefinitionStamp(), Operation: dest.Operation, Provider: entry.Provider.Name, Destination: dest})
+				for _, member := range group.References {
+					if member.ID == entry.Reference.ID {
+						candidate := entry
+						candidate.Reference.GroupID = group.ID
+						add(candidate, group.Name, member.Alias)
+						break
+					}
+				}
 			}
 			continue
 		}

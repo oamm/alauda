@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { DiagnosticStages, HealthDiagnosticDetails, HealthExecutionStatus, diagnosticFromMetadata, diagnosticTarget } from "./HealthDiagnostics";
+import { HealthExecutionStatus, diagnosticFromMetadata } from "./HealthDiagnostics";
+import { ResultDetail, TargetSummary, duration, typeName } from "./HealthResultDetail";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
   listHealthProviders,
@@ -42,33 +43,14 @@ import {
   TableBody,
   TableRow,
   TableCell,
-  Drawer,
-  DrawerContent,
   StatusIndicator,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogBody,
-  DialogFooter,
-  DefinitionList,
   resolveStatus,
   FilterChip,
   ResourceList,
   ResourceRow,
-  Section,
-  Inline,
   Pagination,
 } from "./ui";
 
-function kindName(kind: number) {
-  return ["", "HTTP", "HTTPS", "gRPC", "TCP", "UDP"][kind] || "";
-}
-function typeName(type: string) {
-  return type.replace("HEALTH_CHECK_TYPE_", "");
-}
-function duration(value: number | null) {
-  return value == null ? "—" : `${value} ms`;
-}
 function relativeTime(value: string) {
   const delta = Math.round((Date.now() - Date.parse(value)) / 60000);
   return delta >= 0 && delta < 60 ? `${Math.max(1, delta)} min ago` : "";
@@ -97,6 +79,7 @@ export function HealthResultsPage(props: Props) {
   }>({ results: [], nextPageToken: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadedScope, setLoadedScope] = useState("");
   const [selection, setSelection] = useState<HealthResultRecord>();
   const [retry, setRetry] = useState(0);
   const [providerTypes, setProviderTypes] = useState<string[]>([]);
@@ -108,7 +91,9 @@ export function HealthResultsPage(props: Props) {
   }>();
   const refresh = props.refreshRevision ?? 0;
   const environmentId = props.environmentId ?? "";
+  const requestScope = environmentId + "|" + search;
   const params = new URLSearchParams(search);
+  const backToMonitor = typeof window.history.state?.returnTo === "string";
   const range = readTimeRange(params);
   const zone = readTimeZone(params.get("timeZone"));
   const displayZone = timeZoneName(zone);
@@ -130,7 +115,7 @@ export function HealthResultsPage(props: Props) {
   function go(next: URLSearchParams) {
     if (next.toString() === params.toString()) return;
     window.history.pushState(
-      {},
+      window.history.state,
       "",
       `/health/results${next.size ? `?${next}` : ""}`,
     );
@@ -214,7 +199,10 @@ export function HealthResultsPage(props: Props) {
     query.delete("timeZone");
     queryHealthResults(query, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (!controller.signal.aborted) {
+          setData(value);
+          setLoadedScope(requestScope);
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted)
@@ -224,7 +212,7 @@ export function HealthResultsPage(props: Props) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [search, retry, refresh, environmentId]);
+  }, [search, retry, refresh, environmentId, requestScope]);
   useEffect(() => {
     const controller = new AbortController();
     listHealthProviders(controller.signal).then(({ providers }) => {
@@ -253,6 +241,8 @@ export function HealthResultsPage(props: Props) {
   );
   const scopedChecks = props.checks.filter(
     (check) =>
+      check.directTarget ? !get("serviceId") && !get("instanceId") && !get("endpointId") &&
+        (!get("environmentId") || check.directTarget.environmentId === get("environmentId")) :
       scopedInstances.some((instance) => instance.id === check.instanceId) &&
       (!get("instanceId") || check.instanceId === get("instanceId")) &&
       (!get("endpointId") || check.endpointId === get("endpointId")),
@@ -266,6 +256,7 @@ export function HealthResultsPage(props: Props) {
     "checkId",
     "sort",
     "outcome",
+    "executionSource",
   ].filter((key) => params.get(key));
   const token = Number(get("pageToken") || 0);
   const size = Number(get("pageSize") || 25);
@@ -327,21 +318,22 @@ export function HealthResultsPage(props: Props) {
   chip("type", "Type", typeName(get("type")));
   chip(
     "checkId",
-    "Health check",
+    "Monitor",
     props.checks.find((item) => item.id === get("checkId"))?.name ||
       get("checkId"),
   );
   chip("status", "Result", get("status"));
+  chip("executionSource", "Source", get("executionSource"));
   chip("search", "Search", get("search"));
   return (
     <div className="grid min-w-0 gap-4">
-      <ContextualAction
-        label="Back to Health"
+      {(backToMonitor || params.get("serviceId")) && <ContextualAction
+        label={backToMonitor ? "Back to monitor" : "Back to service health"}
         icon={ArrowLeft}
         variant="ghost"
         onClick={props.onBack}
-      />
-      <div className="health-results-surface">
+      />}
+      <div className="health-results-surface" aria-busy={loading || undefined}>
         <FilterBar
           collapseAfter={4}
           persistentDisclosure
@@ -396,13 +388,15 @@ export function HealthResultsPage(props: Props) {
           </FormField>
           {select(
             "type",
-            "Check type",
+            "Monitor type",
             checkTypes.map((type) => ({
               id: type,
               name: typeName(type),
             })),
           )}
-          {select("checkId", "Health check", scopedChecks)}
+          {select("checkId", "Monitor", scopedChecks.some(({ id }) => id === get("checkId")) || !get("checkId") ? scopedChecks :
+            [{ id: get("checkId"), name: data.results.find((row) => row.checkId === get("checkId"))?.check || "Selected monitor" }, ...scopedChecks])}
+          {select("executionSource", "Execution source", [{ id: "Core", name: "Core" }, { id: "Agent", name: "Agent" }])}
           <FormField label="Order">
             <Select
               value={get("sort") || "newest"}
@@ -438,7 +432,7 @@ export function HealthResultsPage(props: Props) {
             </Button>
           </div>
         ) : null}
-        {loading ? (
+        {loading && loadedScope !== requestScope ? (
           <>
             <TableSkeleton />
             <div className="sr-only" role="status">
@@ -479,8 +473,8 @@ export function HealthResultsPage(props: Props) {
                 <TableHeader>
                   <TableRow>
                     <TableHead>{zone === "utc" ? "Timestamp (UTC)" : "Timestamp"}</TableHead>
-                    <TableHead>Target</TableHead>
-                    <TableHead>Check</TableHead>
+                    <TableHead>Monitor / Target</TableHead>
+                    <TableHead>Source</TableHead>
                     <TableHead>Result</TableHead>
                     <TableHead numeric>Duration</TableHead>
                     <TableHead>
@@ -502,14 +496,10 @@ export function HealthResultsPage(props: Props) {
                         ) : null}
                       </TableCell>
                       <TableCell>
+                        <div className="font-medium">{result.check}</div>
                         <TargetSummary result={result} />
                       </TableCell>
-                      <TableCell>
-                        <div>{result.check}</div>
-                        <div className="text-xs text-[var(--text-muted)]">
-                          {typeName(result.type)}
-                        </div>
-                      </TableCell>
+                      <TableCell>{result.executionSource || diagnosticFromMetadata(result.metadata)?.executionSource.type || "—"}</TableCell>
                       <TableCell>
                         <HealthExecutionStatus result={result} />
                       </TableCell>
@@ -572,7 +562,7 @@ export function HealthResultsPage(props: Props) {
                         ) : null}
                         <TargetSummary result={result} />
                         <span>
-                          {result.check} · {typeName(result.type)}
+                          {[typeName(result.type), result.executionSource || diagnosticFromMetadata(result.metadata)?.executionSource.type].filter(Boolean).join(" · ")}
                         </span>
                         <span
                           className={
@@ -660,27 +650,6 @@ export function HealthResultsPage(props: Props) {
   );
 }
 
-function TargetSummary({ result }: { result: HealthResultRecord }) {
-  const endpointTarget = !!result.endpointId && !!result.endpoint;
-  const kind = kindName(result.kind);
-  const port = result.port > 0 ? result.port : null;
-  return (
-    <div className="health-target">
-      <div className="health-target-scope">
-        {result.service} · {result.environment}
-      </div>
-      <div className="health-target-instance">{result.instance}</div>
-      <div className="health-target-detail">
-        {endpointTarget
-          ? `${result.endpoint}${kind ? ` · ${kind}` : ""}${port ? ` :${port}` : ""}`
-          : result.address || "Instance-level check"}
-        {!endpointTarget && result.address ? " · Instance target" : null}
-        {!endpointTarget && !result.address ? "Instance-level check" : null}
-      </div>
-    </div>
-  );
-}
-
 function TableSkeleton() {
   return (
     <div
@@ -703,163 +672,6 @@ function TableSkeleton() {
   );
 }
 
-function ResultDetail(props: {
-  displayZone: string;
-  result?: HealthResultRecord;
-  onClose: () => void;
-  onService?: (id: string, environmentId: string) => void;
-  onInstance?: (id: string, serviceId: string, environmentId: string) => void;
-  onCheck?: (id: string) => void;
-}) {
-  const result = props.result;
-  if (!result) return null;
-  const diagnostic = diagnosticFromMetadata(result.metadata);
-  return (
-    <Drawer open onOpenChange={(open) => !open && props.onClose()}>
-      <DrawerContent size="lg" density="compact">
-        <DialogHeader>
-          <div className="alauda-detail-dialog-heading">
-            <div>
-              <DialogTitle>{result.check}</DialogTitle>
-              <DialogDescription>
-                Execution result and target information.
-              </DialogDescription>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                {result.service} · {result.environment} · {result.instance}
-              </p>
-            </div>
-            <HealthExecutionStatus result={result} />
-          </div>
-        </DialogHeader>
-        <DialogBody>
-          <div className="alauda-detail-stack">
-            <Section title="Execution" divider={false}>
-              <DefinitionList>
-                <dt>Timestamp</dt>
-                <dd>{formatDateTime(result.timestamp, props.displayZone, true)} · {props.displayZone}</dd>
-                <dt>Result</dt>
-                <dd>
-                  <HealthExecutionStatus result={result} />
-                </dd>
-                <dt>Duration</dt>
-                <dd
-                  className={
-                    result.latencyMs == null
-                      ? "text-[var(--text-muted)]"
-                      : undefined
-                  }
-                >
-                  {duration(diagnostic?.durationMs ?? result.latencyMs)}
-                </dd>
-                {diagnostic && (
-                  <>
-                    <dt>Executed from</dt><dd>{diagnostic.executionSource.name}</dd>
-                    <dt>Verification level</dt><dd>{diagnostic.evidence?.verificationLevel ?? diagnostic.verificationLevel}</dd>
-                    {diagnostic.evidence && <><dt>Operational health</dt><dd><StatusIndicator domain="evidence" status={diagnostic.evidence.operationalHealth}/></dd>
-                      <dt>Protocol availability</dt><dd><StatusIndicator domain="evidence" status={diagnostic.evidence.protocolAvailability}/></dd></>}
-                    <dt>Network latency</dt><dd>{diagnostic.networkLatencyMs == null ? "Not measured" : `${diagnostic.networkLatencyMs} ms`}</dd>
-                  </>
-                )}
-              </DefinitionList>
-            </Section>
-            <Section title="Target">
-              <DefinitionList>
-                <dt>Service</dt>
-                <dd>{result.service}</dd>
-                <dt>Environment</dt>
-                <dd>{result.environment}</dd>
-                <dt>Instance</dt>
-                <dd>{result.instance}</dd>
-                <dt>Endpoint</dt>
-                <dd>{result.endpoint || "Instance-level check"}</dd>
-                <dt>Address</dt>
-                <dd>{diagnosticTarget(diagnostic?.target.host, diagnostic?.target.port) || result.address}</dd>
-                <dt>kind / port</dt>
-                <dd>
-                  {result.endpointId && result.endpoint
-                    ? `${kindName(result.kind)}${result.port > 0 ? ` :${result.port}` : ""}`
-                    : "Instance target"}
-                </dd>
-                <dt>Path</dt>
-                <dd>{result.path || "Not specified"}</dd>
-              </DefinitionList>
-            </Section>
-            <Section title="Health Check">
-              <DefinitionList>
-                <dt>Name</dt>
-                <dd>{result.check}</dd>
-                <dt>Type</dt>
-                <dd>{typeName(result.type)}</dd>
-                <dt>Expected status</dt>
-                <dd>{result.expectedStatus || "Not specified"}</dd>
-              </DefinitionList>
-            </Section>
-            {diagnostic ? (
-              <Section title="Execution stages">
-                <DiagnosticStages stages={diagnostic.stages} />
-                <HealthDiagnosticDetails diagnostic={diagnostic} />
-              </Section>
-            ) : !result.success ? (
-              <Section title="Failure">
-                <DefinitionList>
-                  <dt>Reason</dt>
-                  <dd>{result.errorType || "Failed execution"}</dd>
-                  <dt>Diagnostic</dt>
-                  <dd className="break-words">
-                    {result.errorMessage || "No diagnostic message recorded."}
-                  </dd>
-                </DefinitionList>
-                <HealthDiagnosticDetails />
-              </Section>
-            ) : <HealthDiagnosticDetails />}
-          </div>
-        </DialogBody>
-        <DialogFooter>
-          <Inline>
-            {props.onCheck ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => props.onCheck?.(result.checkId)}
-              >
-                View Health Check
-              </Button>
-            ) : null}
-            {props.onInstance ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  props.onInstance?.(
-                    result.instanceId,
-                    result.serviceId,
-                    result.environmentId,
-                  )
-                }
-              >
-                View Instance
-              </Button>
-            ) : null}
-            {props.onService ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  props.onService?.(result.serviceId, result.environmentId)
-                }
-              >
-                View Service
-              </Button>
-            ) : null}
-            <Button size="sm" onClick={props.onClose}>
-              Close
-            </Button>
-          </Inline>
-        </DialogFooter>
-      </DrawerContent>
-    </Drawer>
-  );
-}
 
 function CheckOutcomeSummary({results}:{results:HealthResultRecord[]}){
   const counts=new Map<string,number>();

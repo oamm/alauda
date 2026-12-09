@@ -218,6 +218,14 @@ Incoming and outgoing relationships share a four-column table with identity, cla
 
 ## Health Monitoring
 
+The Dashboard uses the service monitoring projection from the authenticated
+health snapshot for its donut and category bars, including uncategorized
+services. Service monitoring coverage counts registered services with active,
+applicable checks. The separate 24-hour availability value uses observed
+history and discloses temporal coverage. Consumer reports remain distinct from
+Core health evidence. Configuration and historical detail stay in the existing
+workspaces.
+
 Health check creation and editing share a 960×680px dialog constrained by the viewport. On screens at least 900px wide, the form takes 60% and the diagnostics panel takes 40%. Each column owns its scroll area and the header and action footer remain visible. Below 900px the panels appear as keyboard-accessible Configuration and Test diagnostics tabs. A completed test updates the diagnostic tab label and leaves the active tab in place. Below 600px the dialog nearly fills the viewport and the fields stack vertically.
 
 Shared dialogs ignore backdrop clicks. With unsaved changes, Escape keeps the editor open and Cancel or Close asks for confirmation. Saving blocks dismissal until the operation finishes. Manual test results leave the form's dirty state unchanged. Switching the tested configuration marks its prior result as stale. Execution stage badges distinguish denial, timeout, failure and skipped operations. Use the network latency field only when the executor measured an actual TCP connection.

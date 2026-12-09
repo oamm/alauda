@@ -17,7 +17,7 @@ func fixture(url string) (Profile, Entry) {
 	profile := Profile{ID: "fixture", Type: "Infisical", Method: "UniversalAuth", Endpoint: url, ClientIDEnv: "ALAUDA_INFISICAL_TEST_ID", ClientSecretEnv: "ALAUDA_INFISICAL_TEST_SECRET"}
 	p := Provider{ID: "provider", Name: "Provider", Profile: profile.ID, Endpoint: url, Source: "Core", Environment: "prod", ProviderEnvironment: "production", Project: "project", Path: "/checks", Enabled: true, Revision: 1, Timeout: 2}
 	r := Reference{ID: "ref", Name: "Redis", ProviderID: p.ID, Project: p.Project, ProviderEnvironment: "production", Path: "/checks/redis", Key: "REDIS_PASSWORD", Role: "credential", Revision: 1, Enabled: true, Destination: Destination{Service: "redis", Environment: "prod", Source: "Core", Host: "redis.example.com", Port: 6379, Protocol: "redis", Operation: "RedisPing"}}
-	e := Entry{p, r}
+	e := Entry{Provider: p, Reference: r}
 	e.Reference.Approval = e.Stamp(profile)
 	return profile, e
 }

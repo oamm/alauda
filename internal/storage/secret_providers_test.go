@@ -76,8 +76,13 @@ func TestProviderCredentialPolicyUpgrade(t *testing.T) {
 			if _, err = db.Exec(ctx, "INSERT INTO secret_references(id,provider_id,revision,document,name,service_id,environment_id,enabled) VALUES(?,?,?,?,?,?,?,?)", ref.ID, legacy.ID, ref.Revision, string(refJSON), ref.Name, target.ServiceID, target.EnvironmentID, 1); err != nil {
 				t.Fatal(err)
 			}
-			if err = db.SaveSecretBinding(ctx, AdminActor{Name: "upgrade"}, secrets.Binding{CheckID: check.Id, CredentialID: ref.ID, CredentialStamp: ref.Approval,
-				Configuration: migrationFixtureFingerprint(target)}, "", false); err != nil {
+			var checkUpdated string
+			if err := db.QueryRow(ctx, "SELECT updated_at FROM health_checks WHERE id=?", check.Id).Scan(&checkUpdated); err != nil {
+				t.Fatal(err)
+			}
+			legacyBinding, _ := json.Marshal(secrets.Binding{CheckID: check.Id, CredentialID: ref.ID, CredentialStamp: ref.Approval,
+				Configuration: migrationFixtureFingerprint(target), Updated: checkUpdated, Revision: "legacy-binding"})
+			if _, err = db.Exec(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,document) VALUES(?,?,?)", check.Id, ref.ID, string(legacyBinding)); err != nil {
 				t.Fatal(err)
 			}
 			// Older deployment credentials allowed each reference to name its upstream environment.

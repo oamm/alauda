@@ -30,7 +30,15 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := d.SaveSecretGroup(ctx, actor, SecretGroup{Name: "Redis", ProviderID: p.ID, Enabled: true, References: []secrets.Reference{{Alias: "password", Path: "/redis", Key: "PASSWORD", Enabled: true}, {Alias: "username", Path: "/redis", Key: "USER", Enabled: true}}}, false)
+	password, err := d.SaveRegisteredSecret(ctx, actor, secrets.Reference{Name: "Password", Source: "External", ProviderID: p.ID, Path: "/redis", Key: "PASSWORD", Enabled: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	username, err := d.SaveRegisteredSecret(ctx, actor, secrets.Reference{Name: "Username", Source: "External", ProviderID: p.ID, Path: "/redis", Key: "USER", Enabled: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := d.SaveSecretGroup(ctx, actor, SecretGroup{Name: "Redis", Enabled: true, References: []secrets.Reference{{ID: password.ID, Alias: "password"}, {ID: username.ID, Alias: "username"}}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +47,7 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	}
 	original := g
 	original.References = append([]secrets.Reference{}, g.References...)
-	e, err := d.SecretEntry(ctx, g.References[0].ID)
+	e, err := d.SecretEntry(ctx, password.ID, g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +57,8 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, _ = d.SecretEntry(ctx, g.References[0].ID)
-	if e.DefinitionStamp() != stamp || e.Reference.ID != original.References[0].ID {
+	e, _ = d.SecretEntry(ctx, password.ID, g.ID)
+	if e.DefinitionStamp() != stamp || e.Reference.ID != password.ID {
 		t.Fatal("alias invalidated identity")
 	}
 	if _, err = d.SaveSecretGroup(ctx, actor, original, false); !errors.Is(err, ErrAdminConflict) {
@@ -61,7 +69,7 @@ func secretGroupsContract(t *testing.T, d *Database) {
 		t.Fatal("duplicate alias", err)
 	}
 	g.References[1].Alias = "username"
-	b := secrets.Binding{CheckID: check.Id, CredentialID: g.References[0].ID, CredentialStamp: stamp, GroupID: g.ID}
+	b := secrets.Binding{CheckID: check.Id, CredentialID: password.ID, CredentialStamp: stamp, GroupID: g.ID}
 	if err = d.SaveSecretBinding(ctx, actor, b, "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +81,12 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	if _, err = d.SaveSecretGroup(ctx, actor, removed, false); !errors.Is(err, ErrAdminConflict) {
 		t.Fatal("deleted used reference", err)
 	}
-	g.References[0].Key = "NEW_PASSWORD"
-	g, err = d.SaveSecretGroup(ctx, actor, g, false)
+	password.Key = "NEW_PASSWORD"
+	password, err = d.SaveRegisteredSecret(ctx, actor, password, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, _ = d.SecretEntry(ctx, g.References[0].ID)
+	e, _ = d.SecretEntry(ctx, password.ID, g.ID)
 	if e.DefinitionStamp() == stamp {
 		t.Fatal("location retained authorization")
 	}
@@ -87,7 +95,7 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, _ = d.SecretEntry(ctx, g.References[0].ID)
+	e, _ = d.SecretEntry(ctx, password.ID, g.ID)
 	if e.Reference.Enabled {
 		t.Fatal("disabled group consumable")
 	}
@@ -128,6 +136,30 @@ func TestSecretGroupLegacyMigration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err = runMigrationsBefore(ctx, d, "049_registered_secrets.sql"); err != nil {
+				t.Fatal(err)
+			}
+			groupID := "existing-group"
+			registered := secrets.Reference{ID: "existing-reference", Name: "Monitor", GroupID: groupID,
+				ProviderID: p.ID, Path: "/redis", Key: "PASSWORD", Enabled: true, Revision: 1, Reusable: true, Alias: "password"}
+			data, _ := json.Marshal(registered)
+			if _, err = d.Exec(ctx, "INSERT INTO secret_groups(id,provider_id,name,enabled,revision) VALUES(?,?,?,?,?)", groupID, p.ID, "Existing group", 1, 4); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = d.Exec(ctx, "INSERT INTO secret_references(id,provider_id,revision,document,name,environment_id,service_id,enabled,group_id) VALUES(?,?,?,?,?,?,?,?,?)",
+				registered.ID, p.ID, 1, string(data), registered.Name, "", "", 1, groupID); err != nil {
+				t.Fatal(err)
+			}
+			var updated string
+			if err = d.QueryRow(ctx, "SELECT updated_at FROM health_checks WHERE id=?", check.Id).Scan(&updated); err != nil {
+				t.Fatal(err)
+			}
+			stamp := (secrets.Entry{Provider: p, Reference: registered}).DefinitionStamp()
+			data, _ = json.Marshal(secrets.Binding{CheckID: check.Id, CredentialID: registered.ID, GroupID: groupID, Updated: updated,
+				CredentialStamp: stamp, Revision: "original-binding"})
+			if _, err = d.Exec(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,document) VALUES(?,?,?)", check.Id, registered.ID, string(data)); err != nil {
+				t.Fatal(err)
+			}
 			if err = RunMigrations(ctx, d); err != nil {
 				t.Fatal(err)
 			}
@@ -138,12 +170,21 @@ func TestSecretGroupLegacyMigration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if e.Reference.Reusable || e.Reference.GroupID == "" || e.Reference.Destination != r.Destination || e.Reference.Approval != e.Stamp(profile) {
+			if e.Reference.Reusable || e.Reference.Destination != r.Destination || e.Reference.Approval != e.Stamp(profile) {
 				t.Fatal("legacy authority changed")
 			}
 			groups, err := d.SecretGroups(ctx)
-			if err != nil || len(groups) != 1 {
+			if err != nil || len(groups) != 2 {
 				t.Fatal("migration not idempotent", err)
+			}
+			group, err := d.SecretGroup(ctx, groupID)
+			if err != nil || group.Revision != 4 || group.UsedBy != 1 || len(group.References) != 1 || group.References[0].Alias != "password" {
+				t.Fatal("group metadata or membership was lost", err)
+			}
+			bound, err := d.SecretBinding(ctx, check.Id)
+			entry, lookupErr := d.SecretEntry(ctx, registered.ID, groupID)
+			if err != nil || lookupErr != nil || bound.GroupID != groupID || bound.CredentialStamp != stamp || entry.DefinitionStamp() != stamp {
+				t.Fatal("group binding was changed on upgrade", err, lookupErr)
 			}
 		})
 	}

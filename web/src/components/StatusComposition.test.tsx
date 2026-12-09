@@ -135,9 +135,10 @@ it("keeps separate publication and internal selections for the same service name
 });
 it("adds selected checks internally, moves components with accessible controls and saves one atomic layout", async () => {
   render(<StatusCompositionFields initial={initial} />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Add Redis Development" }),
-  );
+  const add = await screen.findByRole("button", { name: "Add Redis Development" });
+  const internal = { name: "Include Redis in Development internally" };
+  expect(screen.queryByRole("checkbox", internal)).not.toBeInTheDocument();
+  fireEvent.click(add);
   const d = within(
     screen.getByRole("dialog", { name: "Configure status component" }),
   );
@@ -145,6 +146,7 @@ it("adds selected checks internally, moves components with accessible controls a
   expect(d.getByRole("button", { name: "Apply" })).toBeDisabled();
   fireEvent.click(d.getByRole("checkbox"));
   fireEvent.click(d.getByRole("button", { name: "Apply" }));
+  expect(screen.getByRole("checkbox", internal)).toBeChecked();
   fireEvent.change(screen.getByLabelText("Move Redis to group"), {
     target: { value: "g2" },
   });

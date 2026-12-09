@@ -15,7 +15,6 @@ import (
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/httpaccess"
 	"github.com/company/service-registry/internal/problem"
-	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -215,6 +214,13 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["CategoryDeletionResult"] = objectSchema(schemaMap{"reassigned": schemaMap{"type": "integer", "minimum": 0}}, "reassigned")
 	schemas["Service"] = objectSchema(schemaMap{"id": stringSchema(), "name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "healthStatus": healthStatus, "discoveryInsights": schemaRef("DiscoveryInsights"), "categoryId": key, "category": schemaRef("ServiceCategoryIdentity")}, "id", "name", "displayName", "description", "tags", "metadata", "healthStatus", "discoveryInsights", "categoryId", "category")
 	schemas["HealthStatusSnapshot"] = objectSchema(schemaMap{"services": schemaMap{"type": "object", "additionalProperties": healthStatus}, "instances": schemaMap{"type": "object", "additionalProperties": healthStatus}, "monitored": schemaMap{"type": "object", "additionalProperties": schemaMap{"type": "boolean"}}}, "services", "instances", "monitored")
+	for _, field := range []string{"configuredChecks", "enabledChecks", "activeChecks"} {
+		schemas["HealthStatusSnapshot"].(schemaMap)["properties"].(schemaMap)[field] = schemaMap{"type": "object", "additionalProperties": schemaMap{"type": "integer", "minimum": 0}}
+	}
+	schemas["HealthStatusSnapshot"].(schemaMap)["properties"].(schemaMap)["serviceMonitoring"] = schemaMap{"type": "object", "additionalProperties": objectSchema(schemaMap{
+		"state":     schemaMap{"type": "string", "enum": []string{"Healthy", "Degraded", "Unhealthy", "Unknown", "Not monitored", "Disabled"}},
+		"monitored": schemaMap{"type": "boolean", "description": "The service has at least one applicable active check."},
+	}, "state", "monitored")}
 	schemas["ServiceCreate"] = objectSchema(schemaMap{"name": key, "displayName": stringSchema(), "description": stringSchema(), "tags": stringMap, "metadata": stringMap, "categoryId": key}, "name")
 	schemas["EnvironmentCreate"] = objectSchema(schemaMap{"key": key, "name": stringSchema(), "description": stringSchema(), "tags": stringMap}, "key")
 	schemas["Environment"] = objectSchema(schemaMap{"id": stringSchema(), "key": key, "name": stringSchema(), "description": stringSchema(), "enabled": schemaMap{"type": "boolean"}, "tier": stringSchema(), "tags": stringMap, "createdAt": schemaMap{"type": "string", "format": "date-time"}, "updatedAt": schemaMap{"type": "string", "format": "date-time"}}, "id", "key", "name", "enabled")
@@ -326,26 +332,22 @@ func buildPublicOpenAPI() schemaMap {
 	add(httpAPIPath, "put", "Atomically replace inbound HTTP source policy at its current revision", "admin", "HTTPAPIPolicy", "200", "HTTPAPIPolicyChange", false, false)
 	schemas["SecretGroup"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupInput"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
-	schemas["SecretGroupInput"].(schemaMap)["required"] = []string{"name", "providerId", "enabled", "references"}
-	referenceInput := dtoSchema(reflect.TypeOf(secrets.Reference{}))
-	referenceInput["required"] = []string{"alias", "secretPath", "secretName", "enabled"}
+	schemas["SecretGroupInput"].(schemaMap)["required"] = []string{"name", "enabled", "references"}
+	referenceInput := objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema()}, "id", "alias")
 	schemas["SecretGroupInput"].(schemaMap)["properties"].(schemaMap)["references"] = arraySchema(referenceInput)
 	schemas["SecretGroupUpdate"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
-	schemas["SecretGroupUpdate"].(schemaMap)["required"] = []string{"name", "providerId", "enabled", "references", "revision"}
+	schemas["SecretGroupUpdate"].(schemaMap)["required"] = []string{"name", "enabled", "references", "revision"}
 	schemas["SecretGroupUpdate"].(schemaMap)["properties"].(schemaMap)["references"] = arraySchema(referenceInput)
 	schemas["SecretGroupDelete"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupDelete"].(schemaMap)["required"] = []string{"revision"}
-	schemas["SecretGroups"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("SecretGroup"))}, "items")
-	schemas["SecretGroupTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "referenceIds": arraySchema(stringSchema()), "showSuffix": schemaMap{"type": "boolean"}, "group": schemaRef("SecretGroupInput")}, "environmentId")
-	schemas["SecretGroupDraftTest"] = maps.Clone(schemas["SecretGroupTest"].(schemaMap))
-	schemas["SecretGroupDraftTest"].(schemaMap)["required"] = []string{"environmentId", "group"}
-	schemas["SecretRetrievalResults"] = objectSchema(schemaMap{"items": arraySchema(objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema(), "status": stringSchema(), "preview": stringSchema()}, "id", "alias", "status"))}, "items")
-	add(secretGroupsPath, "get", "List reusable secret groups (global human administrator)", "admin", "SecretGroups", "200", "", false, false)
-	add(secretGroupsPath, "post", "Create a collection of reference definitions", "admin", "SecretGroup", "200", "SecretGroupInput", false, false)
+	schemas["SecretGroups"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("SecretGroup")), "nextPageToken": stringSchema()}, "items", "nextPageToken")
+	schemas["SecretGroupTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "referenceIds": schemaMap{"type": "array", "items": stringSchema(), "minItems": 1, "maxItems": 1}}, "referenceIds")
+	schemas["SecretRetrievalResults"] = objectSchema(schemaMap{"items": arraySchema(objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema(), "status": stringSchema()}, "id", "alias", "status"))}, "items")
+	add(secretGroupsPath, "get", "List reusable secret groups (global human administrator)", "admin", "SecretGroups", "200", "", false, true)
+	add(secretGroupsPath, "post", "Create a collection of registered secrets", "admin", "SecretGroup", "200", "SecretGroupInput", false, false)
 	add(secretGroupsPath+"/{id}", "put", "Atomically update the complete group at its revision", "admin", "SecretGroup", "200", "SecretGroupUpdate", false, false)
 	add(secretGroupsPath+"/{id}", "delete", "Remove an unused secret group", "admin", "SecretGroup", "200", "SecretGroupDelete", false, false)
 	add(secretGroupsPath+"/{id}/test", "post", "Retrieve references without disclosing full values or authorizing consumption", "admin", "SecretRetrievalResults", "200", "SecretGroupTest", false, false)
-	add(secretGroupsPath+"/test", "post", "Test unsaved reference locations without persisting definitions", "admin", "SecretRetrievalResults", "200", "SecretGroupDraftTest", false, false)
 	add(statusSettingsPath+"/catalog", "get", "List authorized monitored checks for composition", "admin", "StatusCatalog", "200", "", false, false)
 	add(statusSettingsPath+"/preview", "post", "Preview an authenticated unsaved composition; public projection is sanitized", "admin", "PublicServiceStatus", "200", "StatusDraft", false, false)
 	paths[statusSettingsPath+"/preview"].(schemaMap)["post"].(schemaMap)["responses"] = schemaMap{"200": schemaMap{"description": "Draft public or internal projection, according to public input.", "content": schemaMap{"application/json": schemaMap{"schema": schemaMap{"oneOf": []any{schemaRef("PublicServiceStatus"), schemaRef("InternalServiceStatus")}}}}}}
@@ -363,6 +365,7 @@ func buildPublicOpenAPI() schemaMap {
 		queryParameter("days", false, schemaMap{"type": "integer", "enum": []int{7, 30, 90}}),
 		queryParameter("layout", false, schemaMap{"type": "string", "enum": []string{"configured", "all"}}),
 		queryParameter("environmentId", false, stringSchema()), queryParameter("categoryId", false, stringSchema()),
+		queryParameter("checkId", false, schemaMap{"type": "string", "description": "Scope to a single authorized check. Requires layout=all."}),
 		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 160}),
 	}
 	add(statusSettingsPath, "get", "Read Service Status configuration", "admin", "PublicStatusConfiguration", "200", "", false, false)
@@ -424,8 +427,26 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["HealthCheckCatalog"] = dtoSchema(reflect.TypeOf(storage.HealthChecksQueryResult{}))
 	add("/api/v1/health/checks", "get", "List current registered and direct health checks", "health.read", "HealthCheckCatalog", "200", "", false, false)
 	checkCatalog := paths["/api/v1/health/checks"].(schemaMap)["get"].(schemaMap)
+	sourceParameter := queryParameter("executionSource", false, schemaMap{"type": "string", "enum": []string{"Core", "Agent"}})
 	checkCatalog["parameters"] = append(checkCatalog["parameters"].([]any), queryParameter("environmentId", false, key),
+		queryParameter("checkId", false, key), queryParameter("serviceId", false, key), queryParameter("instanceId", false, key),
+		queryParameter("endpointId", false, key), queryParameter("type", false, stringSchema()), sourceParameter,
+		queryParameter("enabled", false, schemaMap{"type": "boolean"}), queryParameter("summary", false, schemaMap{"type": "boolean", "description": "Include counts across the other filters before applying monitorStatus."}),
+		queryParameter("monitorStatus", false, schemaMap{"type": "string", "enum": []string{"healthy", "degraded", "unhealthy", "unknown", "pending", "disabled"}}),
+		queryParameter("latestStatus", false, schemaMap{"type": "string", "enum": []string{"healthy", "degraded", "unhealthy", "unknown"}}),
+		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 256}),
+		queryParameter("page", false, schemaMap{"type": "integer", "minimum": 1}), queryParameter("pageSize", false, schemaMap{"type": "integer", "enum": []int{25, 50, 100}}),
 		queryParameter("targetSource", false, schemaMap{"type": "string", "enum": []string{"registered", "direct"}}))
+	schemas["HealthExecutionHistory"] = objectSchema(schemaMap{"results": arraySchema(dtoSchema(reflect.TypeOf(storage.HealthResultRecord{}))), "nextPageToken": stringSchema()}, "results", "nextPageToken")
+	add("/api/v1/health/results", "get", "List authorized historical executions for registered and direct checks", "health.read", "HealthExecutionHistory", "200", "", false, false)
+	history := paths["/api/v1/health/results"].(schemaMap)["get"].(schemaMap)
+	history["parameters"] = append(history["parameters"].([]any), sourceParameter,
+		queryParameter("checkId", false, key), queryParameter("environmentId", false, key), queryParameter("serviceId", false, key),
+		queryParameter("instanceId", false, key), queryParameter("endpointId", false, key), queryParameter("type", false, stringSchema()),
+		queryParameter("status", false, stringSchema()), queryParameter("outcome", false, stringSchema()), queryParameter("port", false, schemaMap{"type": "integer"}),
+		queryParameter("from", false, dateTime), queryParameter("to", false, dateTime), queryParameter("search", false, stringSchema()),
+		queryParameter("sort", false, schemaMap{"type": "string", "enum": []string{"newest", "oldest"}}),
+		queryParameter("pageSize", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100}), queryParameter("pageToken", false, stringSchema()))
 	add("/api/v1/security/health-credentials/{id}", "get", "Read direct health credential configuration status over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)
 	add("/api/v1/security/health-credentials/{id}", "put", "Replace direct health credentials for the current destination over native HTTPS", "admin", "HealthCredentialStatus", "200", "HealthDirectCredentialInput", false, false)
 	add("/api/v1/security/health-credentials/{id}", "delete", "Remove direct health credentials over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)

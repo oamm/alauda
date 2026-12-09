@@ -1,0 +1,20 @@
+$kind: http-request
+name: Read the scoped Health monitor catalog
+method: GET
+url: '{{baseUrl}}/api/v1/health/checks?environmentId={{monitorEnvironmentId}}&summary=true'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Monitor states reconcile with the requested environment", () => {
+        pm.response.to.have.status(200);
+        const { items, summary, total } = pm.response.json();
+        const states = ["healthy", "degraded", "unhealthy", "unknown", "pending", "disabled"];
+        pm.expect(Object.keys(summary)).to.have.members(states);
+        pm.expect(states.reduce((sum, state) => sum + summary[state], 0)).to.equal(total);
+        for (const monitor of items) {
+          pm.expect(monitor.monitorStatus).to.be.oneOf(states);
+          pm.expect(monitor.environmentId).to.equal(pm.variables.get("monitorEnvironmentId"));
+          pm.expect(monitor.targetSource).to.be.oneOf(["direct", "registered"]);
+        }
+      });

@@ -444,7 +444,7 @@ func (a *publicContractAPI) healthStatus(w http.ResponseWriter, r *http.Request)
 		}
 		environmentID = env.Id
 	}
-	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), environmentID)
+	snapshot, err := storage.NewHealthRepository(a.db).MonitoringHealth(r.Context(), environmentID)
 	if err != nil {
 		publicStorageError(w, err)
 		return

@@ -49,6 +49,7 @@ const groups: Record<AdminArea, SectionGroup[]> = {
       name: "Integrations",
       items: [
         { id: "secret-providers", title: "Secret providers", icon: KeyRound },
+        { id: "secrets", title: "Secrets", icon: KeySquare },
         { id: "secret-groups", title: "Secret groups", icon: FolderLock },
       ],
     },
@@ -97,16 +98,15 @@ const groups: Record<AdminArea, SectionGroup[]> = {
 
 const legacy: Record<AdminArea, Record<string, string>> = {
   settings: {
-    secrets: "secret-providers",
     providers: "secret-providers",
-    references: "secret-groups",
+    references: "secrets",
     profiles: "secret-providers",
     "authentication-profiles": "secret-providers",
     "secret-providers/authentication-profiles": "secret-providers",
     "secret-providers/profiles": "secret-providers",
     "secret-providers/providers": "secret-providers",
-    "secret-providers/references": "secret-groups",
-    "secret-references": "secret-groups",
+    "secret-providers/references": "secrets",
+    "secret-references": "secrets",
   },
   network: { network: "network-policies", evaluator: "policy-evaluator", blocked: "blocked-destinations" },
   security: {

@@ -95,7 +95,7 @@ func (s *credentialFixtureStore) ValidateCredentialTarget(context.Context, secre
 func (s *credentialFixtureStore) SecretBinding(context.Context, string) (secrets.Binding, error) {
 	return s.binding, nil
 }
-func (s *credentialFixtureStore) SecretEntry(context.Context, string) (secrets.Entry, error) {
+func (s *credentialFixtureStore) SecretEntry(context.Context, string, ...string) (secrets.Entry, error) {
 	return s.entry, nil
 }
 func (s *credentialFixtureStore) SecretEvent(_ context.Context, e secrets.Event) error {

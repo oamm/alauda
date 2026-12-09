@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.18.0](docs/releases/v0.18.0.md) (2026-12-09)
+
+- Make Monitors the default Health view. Inspect registered and standalone checks in a shared detail view with hourly history and scoped execution results.
+- Separate registered instance coverage from monitor health. Show network policy and credential-resolution failures separately from target health.
+- Register encrypted local secrets and reusable external references. Compose secret groups from registered secrets and map health check authentication fields to individual secrets or group aliases.
+- Refine the Dashboard with reconciled service health counts, monitoring coverage, observed availability, categories, incidents, and recent activity.
+- Consolidate duplicate creation actions and align shared forms, menus, and empty states.
+
+Migration 049 preserves existing secret references, groups, provider configurations, and health check bindings. Review the upgrade instructions before replacing Core.
+
 ## [0.17.0](docs/releases/v0.17.0.md) (2026-12-09)
 
 - Add the service technology catalog and fixed Core operations for NATS, SMTP, Kafka, RabbitMQ, ClickHouse, Elasticsearch, OpenSearch, and MinIO.

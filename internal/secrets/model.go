@@ -260,9 +260,14 @@ func (d Destination) Valid() bool {
 }
 
 type Reference struct {
-	GroupID  string `json:"groupId,omitempty"`
-	Alias    string `json:"alias,omitempty"`
-	Reusable bool   `json:"reusable,omitempty"`
+	GroupID            string `json:"groupId,omitempty"`
+	Alias              string `json:"alias,omitempty"`
+	Reusable           bool   `json:"reusable,omitempty"`
+	Source             string `json:"source,omitempty"`
+	Description        string `json:"description,omitempty"`
+	Environment        string `json:"environmentId,omitempty"`
+	DefinitionRevision int64  `json:"definitionRevision,omitempty"`
+	BindingRevision    int64  `json:"bindingRevision,omitempty"`
 	Lifecycle
 	UsedBy              int         `json:"usedBy,omitempty"`
 	ID                  string      `json:"id"`
@@ -288,8 +293,10 @@ func (r Reference) Valid(p Provider) bool {
 }
 
 type Entry struct {
-	Provider  Provider
-	Reference Reference
+	Provider         Provider
+	Reference        Reference
+	Envelope         string `json:"-"`
+	GroupEnvironment string `json:"-"`
 }
 
 func (e Entry) Stamp(profile Profile) string {
@@ -348,10 +355,27 @@ type Adapter interface {
 // authority by itself: a binding must independently authorize a concrete target.
 func (e Entry) DefinitionStamp() string {
 	r := e.Reference
-	return Digest([]any{r.ID, r.GroupID, r.Path, r.Key, r.Revision, r.Enabled, e.Provider.ID, e.Provider.Revision})
+	if r.DefinitionRevision != 0 {
+		return Digest([]any{r.ID, r.GroupID, r.Source, r.Environment, r.Path, r.Key, r.DefinitionRevision, e.Provider.ID, e.Provider.Revision})
+	}
+	revision := r.Revision
+	if r.BindingRevision != 0 {
+		revision = r.BindingRevision
+	}
+	return Digest([]any{r.ID, r.GroupID, r.Path, r.Key, revision, r.Enabled, e.Provider.ID, e.Provider.Revision})
 }
 func (e Entry) ForConsumption(dest Destination, role string, profile Profile) (Entry, error) {
 	if !e.Reference.Reusable {
+		return e, nil
+	}
+	if !e.Reference.Enabled {
+		return e, Code("SecretReferenceDisabled")
+	}
+	if !dest.Valid() || e.Reference.Environment != "" && e.Reference.Environment != dest.Environment || e.GroupEnvironment != "" && e.GroupEnvironment != dest.Environment {
+		return e, Code("SecretAccessDenied")
+	}
+	if e.Reference.Source == "Local" {
+		e.Reference.Destination, e.Reference.Role = dest, role
 		return e, nil
 	}
 	remote, ok := e.Provider.Mapping(dest.Environment)
@@ -369,3 +393,7 @@ func (e Entry) ForConsumption(dest Destination, role string, profile Profile) (E
 
 func ValidAlias(s string) bool       { return nameRE.MatchString(s) }
 func ValidLocation(p, k string) bool { return validPath(p) && nameRE.MatchString(k) }
+
+func LocalSecretContext(id, environment string) string {
+	return Digest([]string{"alauda:registered-secret:v1", id, environment})
+}

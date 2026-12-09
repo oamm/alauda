@@ -32,7 +32,7 @@ func (e *Executor) SetCredentialRuntime(r *CredentialRuntime) {
 	e.credentials = r
 }
 func (e *Executor) SupportsCredentials() bool {
-	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil || e.credentials.GroupAdapter != nil)
+	return e.credentials != nil && (len(e.credentials.Adapters) > 0 || e.credentials.ApplicationAdapter != nil || e.credentials.GroupAdapter != nil || e.credentials.DirectCustody != nil)
 }
 
 func (e *Executor) SupportsDirectCredentials() bool { return e.credentials.CanManageDirect() }
@@ -292,13 +292,16 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 	if b.CheckID == "" || b.CheckID != t.Check.GetId() || b.Configuration != CredentialFingerprint(t) {
 		return out, secrets.Code("SecretBindingRevisionMismatch")
 	}
-	load := func(id, stamp, role string) (secrets.Entry, error) {
-		entry, err := r.Store.SecretEntry(ctx, id)
+	load := func(id, group, stamp, role string) (secrets.Entry, error) {
+		entry, err := r.Store.SecretEntry(ctx, id, group)
 		if err != nil {
 			return entry, secrets.Code("SecretAccessDenied")
 		}
 		if entry.Reference.Reusable {
-			if b.GroupID != entry.Reference.GroupID || b.GroupID == "" || entry.DefinitionStamp() != stamp {
+			if !entry.Reference.Enabled {
+				return entry, secrets.Code("SecretReferenceDisabled")
+			}
+			if group != entry.Reference.GroupID || entry.DefinitionStamp() != stamp {
 				return entry, secrets.Code("SecretBindingRevisionMismatch")
 			}
 			dest, err := r.ConsumptionDestination(t)
@@ -316,17 +319,17 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		}
 		return entry, entry.Authorize(r.Profile(entry.Provider), dest)
 	}
-	out.credential, err = load(b.CredentialID, b.CredentialStamp, "credential")
+	out.credential, err = load(b.CredentialID, b.GroupID, b.CredentialStamp, "credential")
 	if err != nil {
 		return out, err
 	}
 	d := out.credential.Reference.Destination
 	if b.UsernameID != "" {
-		out.username, err = load(b.UsernameID, b.UsernameStamp, "username")
+		out.username, err = load(b.UsernameID, b.UsernameGroupID, b.UsernameStamp, "username")
 		if err != nil {
 			return out, err
 		}
-		if out.username.Reference.Destination != d || out.credential.Reference.Reusable && (!out.username.Reference.Reusable || out.username.Reference.GroupID != out.credential.Reference.GroupID) {
+		if out.username.Reference.Destination != d {
 			return out, secrets.Code("SecretBindingDenied")
 		}
 	}
@@ -334,6 +337,31 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		return out, secrets.Code("SecretBindingDenied")
 	}
 	return out, nil
+}
+
+func (r *CredentialRuntime) OpenLocalSecret(ctx context.Context, entry secrets.Entry) ([]byte, error) {
+	if err := secrets.Revalidate(ctx); err != nil {
+		return nil, err
+	}
+	ref := entry.Reference
+	if ref.Source != "Local" || !ref.Enabled {
+		return nil, secrets.Code("SecretReferenceDisabled")
+	}
+	return r.DirectCustody.OpenBound(secrets.LocalSecretContext(ref.ID, ref.Environment), entry.Envelope)
+}
+
+func (r *CredentialRuntime) resolveSecret(ctx context.Context, entry secrets.Entry) ([]byte, error) {
+	if entry.Reference.Source == "Local" {
+		return r.OpenLocalSecret(ctx, entry)
+	}
+	adapter := r.Adapter(entry.Provider)
+	if entry.Reference.Reusable && r.GroupAdapter != nil && entry.Provider.Profile == secrets.RuntimeProfileID {
+		adapter = r.GroupAdapter
+	}
+	if adapter == nil {
+		return nil, secrets.Code("AuthenticationProfileUnavailable")
+	}
+	return adapter.Resolve(ctx, entry, r.Profile(entry.Provider))
 }
 func (r *CredentialRuntime) ValidateMapping(ctx context.Context, t Target, b secrets.Binding) error {
 	_, err := r.entries(ctx, t, b)
@@ -427,15 +455,8 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		if err := event(entry, "secret.access", "Attempted"); err != nil {
 			return nil, secrets.Code("SecretAccessDenied")
 		}
-		adapter := r.Adapter(entry.Provider)
-		if entry.Reference.Reusable && r.GroupAdapter != nil && entry.Provider.Profile == secrets.RuntimeProfileID {
-			adapter = r.GroupAdapter
-		}
-		if adapter == nil {
-			return nil, secrets.Code("AuthenticationProfileUnavailable")
-		}
 		resolveCtx := secrets.WithGuard(ctx, func() error { _, err := verify(); return err })
-		v, err := adapter.Resolve(resolveCtx, entry, r.Profile(entry.Provider))
+		v, err := r.resolveSecret(resolveCtx, entry)
 		status := "Passed"
 		if err != nil {
 			status = string(secrets.Diagnostic(err))

@@ -173,7 +173,7 @@ it("opens saved Public preview independently of configuration and preserves unsa
     name: "Public page title",
   });
   fireEvent.change(title, { target: { value: "Unsaved public page" } });
-  fireEvent.click(screen.getByRole("button", { name: "Preview saved page" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Public preview" }));
   expect(
     await screen.findByRole("heading", { name: "Saved public page" }),
   ).toBeVisible();

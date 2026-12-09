@@ -29,3 +29,11 @@ Removed APIs: `/api/v1/catalog/*`, `/api/v1/discovery/services/*` and RegistrySe
 Development: Vite proxies /api, /registry and /openapi.json to localhost:9700 by default. Set VITE_API_PROXY_TARGET to another backend URL for an isolated preview. Docker embeds the freshly built frontend before compiling the server; native embedded builds require synchronizing web/dist into internal/webstatic/dist (the existing run-app script does this).
 
 Regression coverage includes named registration without IDs, protocol conversion, repeated calls, canonical addresses, all catalog pages, Problem Details, session expiry, granular credential selection and non-admin catalog loading.
+
+### Health workspace
+
+Health opens at `/health/monitors`. Monitors lists configured health checks for registered and standalone targets, with an environment-scoped catalog, an operational status distribution, and a shared detail route for both target sources. Creation and edits use the regular health check editor. Agent-assigned monitors run on their existing Agent schedule.
+
+Coverage counts registered instances once each. The health snapshot supplies configured, enabled, and applicable active check counts per instance. Instances with only disabled monitoring are distinct from those with no configured checks. Standalone monitors contribute to the monitor catalog and execution history, while registered infrastructure determines coverage.
+
+Monitor details use the authenticated Service Status projection for hourly observations and the existing availability calculation for observed availability. Results retains paginated history and can filter by monitor ID or recorded Core/Agent source. Network policy or credential blocks remain visible as execution outcomes. Missing or inconclusive observations do not establish target health.

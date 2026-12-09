@@ -902,7 +902,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 			ResourceType: "health_check", ResourceId: check.GetId(),
 			EnvironmentId: live.EnvironmentID, ServiceId: live.ServiceID, DeploymentId: deploymentID, InstanceId: check.GetInstanceId(),
 			Actor: "health-monitor", Message: "Current health state changed",
-			Metadata: map[string]string{"health_state": next.GetCurrentState().String(), "health_result_id": result.GetId()},
+			Metadata: map[string]string{"previous_health_state": previousState.String(), "health_state": next.GetCurrentState().String(), "health_result_id": result.GetId()},
 		}); err != nil {
 			return nil, err
 		}

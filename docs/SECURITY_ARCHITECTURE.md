@@ -76,8 +76,13 @@ The local revisions are consistency checks. Anyone with OS permission to replace
 The existing network revision row and rules form one atomic snapshot. Fresh installations authorize service sockets with persisted rules. Managed CIDRs, public-hostname eligibility and the permissive fallback exist only in explicitly retained legacy modes. The operator-approved migration validates effective scopes under the revision lock. OS, operator and executor limits remain independent of application roles.
 
 ## Reusable definitions and presentation composition
-Migration 044 adds provider-owned secret groups and reference membership. It does not rewrite legacy destination/environment approvals. New references have no consumer scope; bindings authorize stable reference IDs, definition revisions and the exact registered service, environment, endpoint, operation, executor and configuration fingerprint. Only global human administrators can establish or modify reusable bindings. Alias renames do not change identity; location, provider, target or environment changes invalidate consumption authority.
-Independent retrieval tests are administrative reads through the existing protected Infisical client. The server discards values and optionally returns only a fixed mask plus at most four safe ASCII suffix characters for sufficiently long values. Audit records contain outcomes, never previews. Core/DB/custody-key compromise remains outside credential confidentiality guarantees.
+Migration 049 makes secret definitions independent of groups. It preserves historical
+destination approvals and stores group membership by stable secret ID. Local values
+use the existing custody key with authenticated encryption bound to the secret ID
+and environment. External values still pass through the protected provider adapter.
+The shared credential runtime admits only exact Core bindings. Local administrative
+tests verify custody and authorization and return an outcome without value disclosure.
+Secrets and group metadata contain no resolved external values.
 Status composition extends the existing revisioned settings document. Anonymous output uses a separate allowlisted DTO, explicit environment approval, public component visibility and current per-check publication approval. No public fallback exists. Internal All monitored services applies repository environment access before aggregation. Draft previews require a global human administrator and use the same sanitized public projection.
 
 ### Registry-only HTTP compatibility

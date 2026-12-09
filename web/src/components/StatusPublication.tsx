@@ -9,9 +9,7 @@ import { Alert, LoadingState } from "./ui";
 
 export const StatusAdministration = createContext(false);
 
-export function PublicStatusSettings({
-  onPreview,
-}: { onPreview?: () => void } = {}) {
+export function PublicStatusSettings() {
   const admin = useContext(StatusAdministration);
   const state = useAdminData<StatusSettings>(
     admin ? serviceStatusSettingsURL : "",
@@ -24,8 +22,6 @@ export function PublicStatusSettings({
       {state.error}
     </Alert>
   ) : (
-    state.data && (
-      <StatusCompositionFields initial={state.data} onPreview={onPreview} />
-    )
+    state.data && <StatusCompositionFields initial={state.data} />
   );
 }

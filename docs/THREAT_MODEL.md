@@ -101,6 +101,30 @@ port exposure; prefer verified HTTPS and independent infrastructure isolation.
 
 ## Secret choice listing and execution authority
 
+### Registered secrets and reusable membership
+
+Local secret registration adds an encrypted credential store within the
+existing Core custody boundary. Native Core HTTPS, an unrestricted human
+administrative identity, the deployment restriction, and the transactional
+registration policy gate local value writes. Authenticated encryption binds the
+envelope to its stable secret ID and environment. Metadata responses, audit
+events, database definition documents, and test results exclude the value.
+
+Group aliases do not confer access. A binding selects stable IDs and, where
+applicable, exact group memberships. Core rechecks the registered target,
+configuration, group membership, state, environment and network policy before
+using any credential. Foreign keys prevent deletion of referenced definitions
+or memberships. Replacing a value preserves the approved consumer binding.
+Environment reassignment does not transfer credential authority. The existing
+Agent path remains credentialless.
+
+Negative cases include plaintext ingress, unauthenticated testing, stale and
+disabled group bindings, duplicate aliases, deletion with live dependencies,
+and persisted disclosure. Remaining uncertainty includes compromise of Core
+with custody key access, provider availability, and copies held temporarily by
+language and transport libraries. In-flight authorized protocol bytes cannot
+be recalled after a concurrent revocation.
+
 Reusable reference choices expose identifiers and aliases to existing unrestricted
 human administrators in the resolved target environment. Listing does not retrieve
 values or establish transport approval. Mapped provider and enabled group/reference

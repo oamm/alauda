@@ -162,7 +162,12 @@ export function mockResponse(path: string, init?: RequestInit) {
     };
   }
   if (path.includes("/api/v1/health/status")) {
-    return { services: { "svc-1": "Unknown" }, instances: { "inst-1": "Unknown" }, monitored: { "inst-1": true } };
+    return {
+      services: { "svc-1": "Unknown" },
+      instances: { "inst-1": "Unknown" },
+      monitored: { "inst-1": true },
+      serviceMonitoring: { "svc-1": { state: "Unknown", monitored: true } },
+    };
   }
   if (path.includes("ListHealthChecks")) {
     return {

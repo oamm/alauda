@@ -142,11 +142,12 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 	}
 	refs := r.URL.Path == referencesPath
 	q := r.URL.Query()
-	if (q.Get("type") != "" && q.Get("type") != "Infisical") || (q.Get("source") != "" && q.Get("source") != "Core") {
+	source := q.Get("source")
+	if (q.Get("type") != "" && q.Get("type") != "Infisical") || !refs && source != "" && source != "Core" || refs && source != "" && source != "Local" && source != "External" {
 		writeJSON(w, 200, adminItems([]any{}, size, offset))
 		return
 	}
-	ids, err := a.db.SecretIDs(r.Context(), refs, offset, size+1, q.Get("search"), q.Get("environment"), q.Get("status"), q.Get("provider"))
+	ids, err := a.db.SecretIDs(r.Context(), refs, offset, size+1, q.Get("search"), q.Get("environment"), q.Get("status"), q.Get("provider"), source)
 	if adminError(w, err) {
 		return
 	}
@@ -157,13 +158,25 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 			if adminError(w, err) {
 				return
 			}
-			if e.Authorize(a.providerProfile(e.Provider), e.Reference.Destination) != nil {
+			if !e.Reference.Reusable && e.Authorize(a.providerProfile(e.Provider), e.Reference.Destination) != nil {
 				e.Reference.Approval = ""
 			}
-			if err := a.db.QueryRow(r.Context(), "SELECT COUNT(*) FROM health_secret_bindings WHERE credential_id=? OR username_id=?", id, id).Scan(&e.Reference.UsedBy); adminError(w, err) {
+			if err := a.db.QueryRow(r.Context(), `SELECT
+				(SELECT COUNT(*) FROM health_secret_bindings WHERE credential_id=? OR username_id=?)
+				+(SELECT COUNT(*) FROM secret_group_members WHERE secret_id=?)`, id, id, id).Scan(&e.Reference.UsedBy); adminError(w, err) {
 				return
 			}
-			out = append(out, e.Reference)
+			view := e.Reference
+			if view.Source == "" {
+				view.Source = "External"
+			}
+			if view.Environment == "" {
+				view.Environment = view.Destination.Environment
+			}
+			out = append(out, struct {
+				secrets.Reference
+				ProviderName string `json:"providerName,omitempty"`
+			}{view, e.Provider.Name})
 		} else {
 			p, err := a.db.SecretProvider(r.Context(), id)
 			if adminError(w, err) {
@@ -175,7 +188,15 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 			out = append(out, a.providerView(p))
 		}
 	}
-	writeJSON(w, 200, adminItems(out, size, offset))
+	page := adminItems(out, size, offset)
+	if refs {
+		var total, local int
+		if err := a.db.QueryRow(r.Context(), "SELECT COUNT(*),COUNT(CASE WHEN provider_id IS NULL THEN 1 END) FROM secret_references").Scan(&total, &local); adminError(w, err) {
+			return
+		}
+		page["summary"] = map[string]int{"total": total, "local": local, "external": total - local}
+	}
+	writeJSON(w, 200, page)
 }
 func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -240,15 +261,27 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var ref secrets.Reference
-	if !adminDecode(w, r, &ref) {
+	var request struct {
+		secrets.Reference
+		Value *string `json:"value,omitempty"`
+	}
+	if !adminDecode(w, r, &request) {
 		return
 	}
+	ref := request.Reference
 	if ref.ID != "" && ref.ID != id {
 		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
 	ref.ID = id
+	if !del && ref.Source != "" && !strings.HasSuffix(r.URL.Path, "/approve") {
+		a.saveRegisteredSecret(w, r, ref, request.Value)
+		return
+	}
+	if request.Value != nil {
+		adminError(w, storage.ErrAdminInvalid)
+		return
+	}
 	if ref.Reusable || ref.GroupID != "" {
 		adminError(w, storage.ErrAdminInvalid)
 		return
@@ -258,8 +291,8 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		if adminError(w, e) {
 			return
 		}
-		if existing.Reference.Reusable {
-			publicError(w, 409, "group_managed", "Edit reusable definitions through Secret groups.", nil)
+		if existing.Reference.Reusable && !del {
+			publicError(w, 409, "registered_secret", "Use registered secret fields to edit this definition.", nil)
 			return
 		}
 	}
@@ -295,14 +328,55 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (a secretAdmin) usages(w http.ResponseWriter, r *http.Request) {
-	items, err := a.db.SecretUsages(r.Context(), r.PathValue("id"))
-	if !adminError(w, err) {
+	ctx, id := r.Context(), r.PathValue("id")
+	items, err := a.db.SecretUsages(ctx, id)
+	if adminError(w, err) {
+		return
+	}
+	if !canListSecretGroups(ctx) {
 		writeJSON(w, 200, map[string]any{"items": items})
+		return
+	}
+	rows, err := a.db.Query(ctx, "SELECT g.name FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.secret_id=? ORDER BY g.name,g.id", id)
+	if adminError(w, err) {
+		return
+	}
+	defer rows.Close()
+	groups := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); adminError(w, err) {
+			return
+		}
+		groups = append(groups, name)
+	}
+	if adminError(w, rows.Err()) {
+		return
+	}
+	rows.Close()
+	checks := []map[string]string{}
+	rows, err = a.db.Query(ctx, `SELECT DISTINCT h.id,h.name,scope.service_name,scope.environment_name
+		FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id JOIN health_check_scope scope ON scope.check_id=h.id
+		WHERE b.credential_id=? OR b.username_id=? ORDER BY h.name,h.id`, id, id)
+	if adminError(w, err) {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var checkID, name, service, environment string
+		if err := rows.Scan(&checkID, &name, &service, &environment); adminError(w, err) {
+			return
+		}
+		checks = append(checks, map[string]string{"id": checkID, "name": name, "service": service, "environment": environment})
+	}
+	if !adminError(w, rows.Err()) {
+		writeJSON(w, 200, map[string]any{"items": items, "groups": groups, "checks": checks})
 	}
 }
 func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Revision int64 `json:"revision"`
+		Revision    int64  `json:"revision"`
+		Environment string `json:"environmentId,omitempty"`
 	}
 	if !adminDecode(w, r, &in) {
 		return
@@ -348,6 +422,16 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 		}
 		if entry.Reference.Revision != in.Revision {
 			adminError(w, storage.ErrAdminConflict)
+			return
+		}
+		if entry.Reference.Reusable {
+			if (entry.Reference.Source == "Local" || entry.Provider.CredentialSource == "Direct") && !requireProviderHTTPS(w, r) {
+				return
+			}
+			status, err := a.verifyRegisteredSecret(r, entry, in.Environment)
+			if !adminError(w, err) {
+				writeJSON(w, 200, map[string]string{"result": status})
+			}
 			return
 		}
 		if entry.Provider.CredentialSource == "Direct" && !requireProviderHTTPS(w, r) {
@@ -441,18 +525,25 @@ func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.CheckID = id
-	selected, selectErr := a.db.SecretEntry(ctx, input.CredentialID)
+	selected, selectErr := a.db.SecretEntry(ctx, input.CredentialID, input.GroupID)
 	if selectErr != nil {
 		adminError(w, selectErr)
 		return
 	}
-	if selected.Reference.Reusable {
+	usernameReusable := false
+	if input.UsernameID != "" {
+		username, err := a.db.SecretEntry(ctx, input.UsernameID, input.UsernameGroupID)
+		if adminError(w, err) {
+			return
+		}
+		usernameReusable = username.Reference.Reusable
+	}
+	if selected.Reference.Reusable || usernameReusable {
 		principal, _ := auth.PrincipalFromContext(ctx)
 		if principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation || !auth.HasScope(principal.Scopes, auth.ScopeAdmin) {
 			adminError(w, storage.ErrAdminPermission)
 			return
 		}
-		input.GroupID = selected.Reference.GroupID
 		input.Destination, err = a.runtime.ConsumptionDestination(t)
 		if adminError(w, err) {
 			return

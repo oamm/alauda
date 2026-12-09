@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -254,17 +255,30 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	reference := secrets.Reference{Name: "Monitoring password", ProviderID: provider.ID, Project: "project", ProviderEnvironment: "prod", Key: "MONITOR", Path: "/redis", Enabled: true, Role: "credential", Destination: secrets.Destination{Protocol: "redis", Host: "127.0.0.1", Port: port, Source: "Core", Service: f.serviceID, Environment: f.environmentID, Operation: "RedisPing"}}
 	var group storage.SecretGroup
 	if groupMode {
-		group = storage.SecretGroup{Name: "Redis credentials", ProviderID: provider.ID, Enabled: true, References: []secrets.Reference{{Alias: "token", Path: "/redis", Key: "MONITOR", Enabled: true}}}
+		group = storage.SecretGroup{Name: "Redis credentials", Enabled: true}
+		register := func(name, key string) secrets.Reference {
+			var out secrets.Reference
+			req("POST", referencesPath, secrets.Reference{Name: name, Source: "External", ProviderID: provider.ID, Key: key, Path: "/redis", Enabled: true}, 200, &out)
+			return out
+		}
+		reference = register("Monitoring password", "MONITOR")
+		group.References = append(group.References, secrets.Reference{ID: reference.ID, Alias: "token"})
 		if acl {
-			group.References = append(group.References, secrets.Reference{Alias: "login", Path: "/redis", Key: "USER", Enabled: true})
+			var user secrets.Reference
+			req("POST", referencesPath, map[string]any{
+				"name": "Monitoring username", "source": "Local", "value": "fixture-user", "enabled": true,
+			}, 200, &user)
+			group.References = append(group.References, secrets.Reference{ID: user.ID, Alias: "login"})
 		}
-		req("POST", secretGroupsPath, group, 200, &group)
-		for _, r := range group.References {
-			if r.Alias == "token" {
-				reference = r
+		groupRequest := func() map[string]any {
+			refs := make([]map[string]string, 0, len(group.References))
+			for _, member := range group.References {
+				refs = append(refs, map[string]string{"id": member.ID, "alias": member.Alias})
 			}
+			return map[string]any{"name": group.Name, "enabled": group.Enabled, "revision": group.Revision, "references": refs}
 		}
-		entry, e := f.db.SecretEntry(t.Context(), reference.ID)
+		req("POST", secretGroupsPath, groupRequest(), 200, &group)
+		entry, e := f.db.SecretEntry(t.Context(), reference.ID, group.ID)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -278,14 +292,15 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		var verified struct {
 			Items []struct{ Status, Preview string }
 		}
-		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "showSuffix": true, "referenceIds": []string{reference.ID}}, 200, &verified)
-		if len(verified.Items) != 1 || verified.Items[0].Status != "Retrieved" || verified.Items[0].Preview != "••••••••-7z9" {
-			t.Fatal("group retrieval did not return a safe mask")
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "referenceIds": []string{reference.ID}}, 200, &verified)
+
+		if len(verified.Items) != 1 || verified.Items[0].Status != "Available" || verified.Items[0].Preview != "" {
+			t.Fatal("group verification did not return a value-free status")
 		}
 		for _, scenario := range []struct {
 			mode int32
 			want string
-		}{{1, "Missing secret"}, {2, "Authentication failed"}, {3, "Permission denied"}, {4, "Provider unavailable"}} {
+		}{{1, "Not found"}, {2, "Access denied"}, {3, "Access denied"}, {4, "Provider unavailable"}} {
 			retrievalFailure.Store(scenario.mode)
 			verified.Items = nil
 			req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "referenceIds": []string{reference.ID}}, 200, &verified)
@@ -294,18 +309,16 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 			}
 		}
 		retrievalFailure.Store(0)
-		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": "unmapped"}, 200, &verified)
-		if verified.Items[0].Status != "Environment mapping missing" {
+		unmapped, err := storage.NewEnvironmentRepository(f.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "unmapped", Name: "Unmapped"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": unmapped.Id, "referenceIds": []string{reference.ID}}, 200, &verified)
+		if verified.Items[0].Status != "Configuration error" {
 			t.Fatal("environment silently substituted")
 		}
 		req("POST", secretGroupsPath+"/"+group.ID+"/test", map[string]any{"environmentId": f.environmentID, "referenceIds": []string{"unknown"}}, 400, nil)
-		req("POST", secretGroupsPath+"/test", map[string]any{"environmentId": f.environmentID, "group": group}, 200, &verified)
-		if verified.Items[0].Preview != "••••••••" {
-			t.Fatal("draft retrieval disclosed a suffix by default")
-		}
 		gets.Store(0)
-		// The legacy reference editor cannot rewrite reusable definitions.
-		req("PUT", referencesPath+"/"+reference.ID, reference, 400, nil)
 	} else {
 		req("POST", referencesPath, reference, 200, &reference)
 		req("POST", referencesPath+"/"+reference.ID+"/approve", map[string]any{"revision": reference.Revision}, 200, &reference)
@@ -348,7 +361,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 				input := map[string]any{"type": protocol, "metadata": metadata, "instanceId": reg.Instance.ID, "endpointId": reg.Endpoints[0].ID, "executionSource": "Core"}
 				var listed struct{ Items []referenceChoice }
 				req("POST", bindingsPath+"/choices", input, 200, &listed)
-				if len(listed.Items) == 0 || listed.Items[0].GroupID != group.ID {
+				if !slices.ContainsFunc(listed.Items, func(choice referenceChoice) bool { return choice.GroupID == group.ID }) {
 					t.Fatal("group eligibility depended on protocol or alias", protocol, mode, listed)
 				}
 			}
@@ -377,7 +390,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	expectedChoices := 1
 	if groupMode {
-		expectedChoices = len(group.References) * 2
+		expectedChoices = len(group.References) * 4
 	}
 	if len(choices.Items) != expectedChoices {
 		t.Fatal("authorized mapping missing from configuration preview")
@@ -385,7 +398,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	if len(state.Choices) != expectedChoices {
 		t.Fatal("missing compatible reference")
 	}
-	mapping := secrets.Binding{CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}
+	mapping := secrets.Binding{GroupID: group.ID, CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}
 	if acl {
 		var userID string
 		for _, r := range group.References {
@@ -402,14 +415,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	}
 	req("PUT", bindingsPath+"/"+id, mapping, 200, nil)
 	expectedReads := int32(1)
-	if acl {
-		expectedReads = 2
-	}
 	var result struct {
 		Evidence health.Evidence `json:"evidence"`
 	}
 	if groupMode {
-		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
+		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{GroupID: mapping.GroupID, UsernameGroupID: mapping.UsernameGroupID, CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
 		if standalone {
 			preview.InstanceID, preview.EndpointID, preview.DirectTarget = "", "", direct
 		}
@@ -442,7 +452,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	reference.Enabled = false
 	if groupMode {
 		group.Enabled = false
-		req("PUT", secretGroupsPath+"/"+group.ID, group, 200, &group)
+		refs := make([]map[string]string, 0, len(group.References))
+		for _, member := range group.References {
+			refs = append(refs, map[string]string{"id": member.ID, "alias": member.Alias})
+		}
+		req("PUT", secretGroupsPath+"/"+group.ID, map[string]any{"name": group.Name, "enabled": false, "revision": group.Revision, "references": refs}, 200, &group)
 	} else {
 		req("PUT", referencesPath+"/"+reference.ID, reference, 200, &reference)
 	}
@@ -453,18 +467,18 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	if groupMode {
 		var revoked struct{ Items []referenceChoice }
 		req("POST", bindingsPath+"/choices", choicesInput, 200, &revoked)
-		if len(revoked.Items) != 0 {
-			t.Fatal("disabled group remained eligible")
+		if len(revoked.Items) == 0 || slices.ContainsFunc(revoked.Items, func(choice referenceChoice) bool { return choice.GroupID != "" }) {
+			t.Fatal("disabling the group should revoke only group-member choices")
 		}
 		req("GET", "/api/v1/discovery/Authentication.Grpc/resolve?environment=stg", nil, 200, nil)
-		req("DELETE", secretGroupsPath+"/"+group.ID, group, 409, nil)
+		req("DELETE", secretGroupsPath+"/"+group.ID, map[string]any{"revision": group.Revision}, 409, nil)
 		var binding struct{ Binding secrets.Binding }
 		req("GET", bindingsPath+"/"+id, nil, 200, &binding)
 		if binding.Binding.GroupID != group.ID || binding.Binding.Destination.Host != "127.0.0.1" {
 			t.Fatal("consumption not bound to exact target")
 		}
 		req("DELETE", bindingsPath+"/"+id, map[string]any{"revision": binding.Binding.Revision}, 200, nil)
-		req("DELETE", secretGroupsPath+"/"+group.ID, group, 200, nil)
+		req("DELETE", secretGroupsPath+"/"+group.ID, map[string]any{"revision": group.Revision}, 200, nil)
 		for _, query := range []string{"SELECT document FROM secret_providers", "SELECT metadata FROM health_results", "SELECT COALESCE(changes,'') FROM audit_logs"} {
 			rows, e := f.db.Query(t.Context(), query)
 			if e != nil {
