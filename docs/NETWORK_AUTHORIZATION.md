@@ -30,11 +30,13 @@ Back up the database and record effective settings. Use the previous release to 
 
 Startup rejects mismatched deployment settings, an unrepresentable hostname and address conjunction, a disjoint CIDR intersection, or an enabled Allow previously blocked by an empty legacy deployment. Resolve the named conflict on the previous release before retrying. Failed startup migration rolls back. Repeated startup preserves rule changes and deletions.
 
+If the development launcher reports that a named rule was blocked by an empty legacy deployment, the saved database still uses the previous deployment-managed policy. Back up the database. Start the previous Core build with its original deployment settings, then disable the named Allow in Network policies. Supply a justification if that build requires one. Stop that build before retrying the launcher. Review the intended access and create or enable a scoped rule after the upgrade. A separate development instance can use a new SQLite file supplied through `-StoragePath`.
+
 `REGISTRY_NETWORK_CEILING_ENABLED` and `REGISTRY_NETWORK_CEILING_NETWORKS` still configure independent operator limits. Firewalls, container networking, Kubernetes policy and installed executor limits remain independent. Fresh installations have no outbound network or port entries to configure.
 
 ## Admission, revocation and historical evidence
 
-Core reads the current revision after waiting for a concurrency slot and immediately before each physical dial. It checks expiry after the read, validates every original DNS answer, and verifies the connected peer before passing the socket to the protocol adapter. HTTP redirects are disabled. SQL Server, MongoDB, RabbitMQ and legacy gRPC transport checks perform only the fixed TCP reachability operation. A TCP rule cannot admit the Redis, PostgreSQL, HTTP or other application protocol operation. Exact standalone DNS questions still use the installed resolver restrictions and confer no socket access.
+Core reads the current revision after waiting for a concurrency slot and immediately before each physical dial. It checks expiry after the read, validates every original DNS answer, and verifies the connected peer before passing the socket to the protocol adapter. HTTP redirects are disabled. SQL Server, MongoDB and RabbitMQ perform the fixed TCP connection operation. Migration 046 converts former gRPC transport checks to TCP, preserving their effective TCP policy scope. Exact standalone DNS questions use the installed resolver restrictions and confer no socket access.
 
 Agent dispatch validates the persisted revision in its lease transaction. An expiring central Allow caps the dispatched deadline. A disconnected agent cannot acquire a new job. An already issued lease can finish within its deadline, subject to installed executor restrictions. Core does not close established connections or recall issued leases on a policy edit.
 

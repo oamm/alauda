@@ -325,13 +325,20 @@ try {
     & $registryBinary version
     if ($LASTEXITCODE -ne 0) { throw "Could not read the development build identity (exit code $LASTEXITCODE)." }
     $registryProcess = Start-Process -FilePath $registryBinary -NoNewWindow -PassThru
+    # Keep the process handle open so Windows can report the exit code after a fast failure.
+    $null = $registryProcess.Handle
 
     $deadline = [DateTime]::UtcNow.AddSeconds(40)
     $url = $null
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($registryProcess.HasExited) {
-            throw ("Core stopped before readiness (exit code $($registryProcess.ExitCode)). See the startup diagnostic above. " +
-                   "For a network policy initialization error, review docs/NETWORK_AUTHORIZATION.md#existing-installations.")
+            $registryProcess.WaitForExit()
+            $exitCode = $registryProcess.ExitCode
+            $exitDetail = if ($null -eq $exitCode) { "" } else { " (exit code $exitCode)" }
+            throw ("Core stopped before readiness$exitDetail. See the startup diagnostic above. " +
+                   "If Network names a legacy Allow, review and disable it through the previous release before retrying this database. " +
+                   "Use -StoragePath with a new SQLite file for a separate development instance. " +
+                   "See docs/NETWORK_AUTHORIZATION.md#existing-installations.")
         }
         $ErrorActionPreference = "Continue"
         try {
