@@ -1,5 +1,10 @@
 # Alauda changelog
 
+## [0.16.2](docs/releases/v0.16.2.md) (2026-12-08)
+
+- Serialize the Service Status default-range migration so concurrent Core startups apply migration 047 exactly once on PostgreSQL and SQLite.
+- Ship the Health Check, Network evaluation, and Service Status changes staged for 0.16.1. The 0.16.1 tag was retained after its publishing workflow detected the migration race.
+
 ## [0.16.1](docs/releases/v0.16.1.md) (2026-12-08)
 
 - Run Health Checks against standalone endpoints or registered instances through the same scheduler, Network policy, credential resolver, and executor. Reassociation preserves check history and requires fresh credential bindings.
