@@ -436,8 +436,26 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	// comparison below remains authoritative, even for infrequent monitors.
 	currentStart := now.Add(-time.Duration(1<<31)*time.Second - 5*time.Minute - filter.Tolerance)
 	nowTime := now.Format(time.RFC3339Nano)
-	rows, err := d.Query(ctx, query, append(args, evidenceTimeKey(now), loadStart.Format(time.RFC3339Nano), nowTime, evidenceTimeKey(loadStart),
-		evidenceTimeKey(historyStart), nowTime, currentStart.Format(time.RFC3339Nano), nowTime)...)
+	args = append(args, evidenceTimeKey(now), loadStart.Format(time.RFC3339Nano), nowTime, evidenceTimeKey(loadStart),
+		evidenceTimeKey(historyStart), nowTime, currentStart.Format(time.RFC3339Nano), nowTime)
+	var rows *sql.Rows
+	var err error
+	if d.provider == "postgres" {
+		// The estimated cost can trigger LLVM compilation that consumes most of
+		// the request deadline even when only a few monitors are selected.
+		// Scope the setting to this read so a pooled connection retains its policy.
+		tx, txErr := d.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if txErr != nil {
+			return nil, false, txErr
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
+			return nil, false, err
+		}
+		rows, err = tx.QueryContext(ctx, d.query(query), args...)
+	} else {
+		rows, err = d.Query(ctx, query, args...)
+	}
 	if err != nil {
 		return nil, false, err
 	}
