@@ -10,6 +10,7 @@ import (
 	"github.com/company/service-registry/internal/storage"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,6 +115,22 @@ func TestSecurityCLIAPIConformance(t *testing.T) {
 			}
 			if result.DiagnosticPolicy != direct.DiagnosticPolicy || result.Decision != v.Static || result.ReasonCode != v.Reason || result.Phase != "Static" || result.Connectivity != "NotTested" || result.Resolution != direct.Resolution || strings.Contains(output, key.Secret) {
 				t.Fatalf("CLI/API mismatch: %+v / %+v", result, direct)
+			}
+			if _, parseErr := netip.ParseAddr(v.Context.Host); parseErr == nil && health.SupportsDestinationValidation(v.Context) {
+				validation := struct {
+					health.ConnectionScope
+					Mode string `json:"mode"`
+				}{v.Context, health.DestinationValidationMode}
+				body, _ = json.Marshal(validation)
+				if err = os.WriteFile(file, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				output, err = captureCLI(t, "security", "network-policies", "evaluate", "--file", file, "--server", server.URL, "--config", "", "--output", "json")
+				var validated health.NetworkDecision
+				if err != nil || json.Unmarshal([]byte(output), &validated) != nil || validated.Mode != health.DestinationValidationMode ||
+					validated.DNSStatus != "Not applicable" || validated.Connectivity != "NotTested" || validated.Decision != direct.Decision || strings.Contains(output, key.Secret) {
+					t.Fatal("CLI did not return the server's address validation", validated, err)
+				}
 			}
 			cliConfig = defaultCLIConfig()
 			_, err = captureCLI(t, "security", "network-policies", "evaluate", "--file", file, "--server", server.URL, "--config", "", "--token", "invalid-fixture-token")

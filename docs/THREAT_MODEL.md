@@ -164,7 +164,32 @@ expired/disabled grants, wildcard source, protected answers and unchanged ceilin
 A live deployment's mode, public-hostname switch, ceiling and DNS remain uncertain
 until observed from that deployment. Static matches cannot establish connectivity.
 
+Destination validation adds a DNS side effect for explicitly requested Core
+service diagnostics. Only global human administrators can request it. The
+existing evaluator rate limit, four-request diagnostic concurrency limit,
+shared executor lookup capacity, four-second deadline, and 256-answer limit
+bound work. The audit records admission without hostnames or DNS answers.
+Persisted policy must admit the lookup after any capacity wait. Core checks a
+fresh snapshot after resolution and withholds addresses after a definitive
+revocation. The diagnostic has no service dial, credential, or Agent path.
+Tests exercise revocation, mixed answers, operator limits, and unsupported
+contexts. A privileged administrator with an applicable IP or CIDR rule can
+still cause DNS queries to reach the authorized resolver. Resolver policy and
+upstream DNS behavior remain deployment responsibilities.
+
 ### Consolidation findings and residual uncertainty
+
+Native Health Checks add protocol parsers to the existing Core execution boundary.
+Technology metadata carries no execution authority. Native broker probes operate
+on one authorized and pinned stream. The fixed requests have bounded line or
+frame reads and run under the existing deadline. Advertised broker addresses and
+protocol response text stay outside connection selection and diagnostics. SMTP
+and NATS require their configured TLS negotiation to succeed before continuing.
+Fixed HTTP operations allow only the declared method and path, avoid redirects,
+and bind credential delivery to that path and the approved operation. Any
+authorized endpoint can still misrepresent its own health or apply local effects
+to received operations. Local protocol fixtures exercise rejection and resource
+bounds. Vendor version and deployment-specific behavior require separate evidence.
 
 The reviewed runtime paths already shared the destination evaluator and pinned
 socket verifier. Duplication around them risked drift: static rule explanations

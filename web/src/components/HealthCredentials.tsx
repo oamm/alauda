@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { restRequest } from "../api";
 import { FormField, Select } from "./ui";
-import { errorText, send, settingsURL, useAdminData } from "./AdministrationUI";
+import { Choice as OptionChoice, errorText, send, settingsURL, useAdminData } from "./AdministrationUI";
 type Selection = {
   credentialId: string;
   credentialRevision: string;
@@ -256,35 +256,33 @@ export function CredentialFields({
         >
           <option value="None">None</option>
           {(directAvailable || mode === "Direct") && (
-            <option value="Direct" disabled={!directAvailable}>Direct credentials</option>
+            <option value="Direct" disabled={!directAvailable}>
+              Direct credentials
+            </option>
           )}
           <option value="ExternalSecretProvider" disabled={!externalAvailable}>
             Secret Provider
           </option>
           {legacyMode && binding.current && (
-            <option value="Legacy" disabled={!externalAvailable}>Existing approved references</option>
+            <option value="Legacy" disabled={!externalAvailable}>
+              Existing approved references
+            </option>
           )}
         </Select>
       </FormField>
       {mode === "ExternalSecretProvider" ? (
         <>
           {!legacyMode && (
-            <FormField label="Secret group (required)">
-              <Select
-                disabled={disabled || binding.loading}
-                value={binding.groupId}
-                onChange={(e) => binding.selectGroup(e.target.value)}
-              >
-                <option value="">Select a secret group</option>
-                {groups.map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
+            <OptionChoice
+              label="Secret group (required)"
+              disabled={disabled || binding.loading}
+              value={binding.groupId}
+              set={binding.selectGroup}
+              placeholder="Select a secret group"
+              choices={groups.map(([id, name]) => ({ value: id, label: name }))}
+            />
           )}
-          <FormField
+          <OptionChoice
             label={
               (binding.groupContext || binding.current)?.operation ===
               "HttpsBearer"
@@ -294,35 +292,36 @@ export function CredentialFields({
                   ? "API key"
                   : "Password / credential (required)"
             }
-          >
-            <Select
-              disabled={disabled || binding.loading}
-              value={
-                binding.selection.credentialId && !binding.current
-                  ? "stale"
-                  : binding.selection.credentialId
-              }
-              onChange={(e) => binding.set("credential", e.target.value)}
-            >
-              <option value="">Select a reference</option>
-              {binding.selection.credentialId && !binding.current && (
-                <option value="stale" disabled>
-                  Review previous selection
-                </option>
-              )}
-              {available.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-          </FormField>
+            disabled={disabled || binding.loading}
+            placeholder="Select a reference"
+            value={
+              binding.selection.credentialId && !binding.current
+                ? "stale"
+                : binding.selection.credentialId
+            }
+            set={(id) => binding.set("credential", id)}
+            choices={[
+              ...(binding.selection.credentialId && !binding.current
+                ? [
+                    {
+                      value: "stale",
+                      label: "Review previous selection",
+                      disabled: true,
+                    },
+                  ]
+                : []),
+              ...available.map((item) => ({
+                value: item.id,
+                label: item.name,
+              })),
+            ]}
+          />
           {(binding.users.length > 0 ||
             binding.selection.usernameId ||
             ["HttpsBasic", "PostgresSelectOne"].includes(
               (binding.groupContext || binding.current)?.operation ?? "",
             )) && (
-            <FormField
+            <OptionChoice
               label={
                 ["HttpsBasic", "PostgresSelectOne"].includes(
                   (binding.groupContext || binding.current)?.operation ?? "",
@@ -330,22 +329,20 @@ export function CredentialFields({
                   ? "Username (required)"
                   : "Username (optional)"
               }
-            >
-              <Select
-                disabled={disabled}
-                value={binding.selection.usernameId}
-                onChange={(e) => binding.set("username", e.target.value)}
-              >
-                <option value="">Select username reference</option>
-                {binding.users.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
+              disabled={disabled}
+              value={binding.selection.usernameId}
+              set={(id) => binding.set("username", id)}
+              placeholder="Select username reference"
+              choices={binding.users.map((item) => ({
+                value: item.id,
+                label: item.name,
+              }))}
+            />
           )}
-          {(binding.loading || binding.error || !available.length || binding.stale) && (
+          {(binding.loading ||
+            binding.error ||
+            !available.length ||
+            binding.stale) && (
             <p className="health-form-description" role="status">
               {binding.error ||
                 (binding.loading

@@ -423,11 +423,11 @@ try {
       .getByRole("button", { name: label, exact: true })
       .or(page.getByRole("combobox", { name: label, exact: true }));
     await trigger.click();
-    const menu = page.locator(".alauda-options");
+    const menu = page.locator(".alauda-picker-viewport");
     await menu.hover();
     await page.mouse.wheel(0, 500);
     await page.waitForFunction(
-      () => document.querySelector(".alauda-options").scrollTop > 0,
+      () => document.querySelector(".alauda-picker-viewport").scrollTop > 0,
     );
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });

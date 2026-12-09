@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   PolicyEvaluator,
@@ -53,104 +53,152 @@ it.each([
   [
     "MatchingAllow",
     "Indeterminate",
+    "ResolutionRequired",
     "Matching Allow policy found",
     "Matched (Allow)",
-    "Pending",
   ],
   [
     "ExplicitDeny",
     "Denied",
+    "ExplicitDenyRule",
     "Explicitly denied",
     "Matched (Deny)",
-    "Not applicable",
   ],
   [
     "NoMatchingAllow",
     "Denied",
+    "NoMatchingAllowRule",
     "No matching authorization",
     "Not matched",
-    "Not applicable",
   ],
   [
     "ProtectedDestination",
     "Denied",
+    "AddressRangeDenied",
     "Blocked by system protection",
-    "Not applicable",
     "Not applicable",
   ],
   [
     "AddressEvidenceRequired",
     "Indeterminate",
-    "Runtime validation required",
+    "ResolutionRequired",
     "Requires DNS evidence",
-    "Pending",
+    "Requires DNS evidence",
   ],
 ])(
-  "renders evidence for %s",
-  async (staticOutcome, decision, title, match, runtime) => {
+  "renders a completed static %s without Pending stages",
+  async (staticOutcome, decision, reasonCode, title, match) => {
     vi.mocked(restRequest).mockResolvedValue({
       ...baseResult,
       staticOutcome,
       decision,
+      reasonCode,
+      dnsStatus: "Not performed",
+      destinationSecurity: "Not evaluated",
     });
     render(<PolicyEvaluator catalog={catalog} initial={input} />);
+    expect(screen.getByText("Ready to evaluate")).toBeVisible();
     expect(screen.queryByRole("table")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
-    expect(await screen.findByText(title)).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "Policy only" }));
+    fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+    expect(await screen.findByRole("heading", { name: title })).toBeVisible();
     const stage = (name: string) =>
       within(screen.getByRole("row", { name: new RegExp(name) })).getByRole(
         "cell",
       );
     expect(stage("Policy matching")).toHaveTextContent(match);
-    expect(stage("Runtime security validation")).toHaveTextContent(runtime);
+    expect(stage("DNS resolution")).toHaveTextContent("Not performed");
+    expect(stage("Destination security")).toHaveTextContent("Not evaluated");
     expect(stage("Network connectivity")).toHaveTextContent("Not tested");
-    expect(screen.queryByText("Connection authorized")).toBeNull();
+    expect(screen.queryByText("Pending")).toBeNull();
     expect(screen.getByText("42")).toBeVisible();
+    expect(restRequest).toHaveBeenCalledWith(
+      expect.stringContaining("/evaluate"),
+      expect.objectContaining({ body: JSON.stringify(input) }),
+    );
   },
 );
 
-it("opens a structured trace with keyboard focus and copies the evaluated context", async () => {
+it("shows bounded diagnostics and copies or downloads the same evaluated report", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText },
   });
+  const objectURL = vi.fn().mockReturnValue("blob:fixture");
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, {
+      createObjectURL: objectURL,
+      revokeObjectURL: vi.fn(),
+    }),
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
   vi.mocked(restRequest).mockResolvedValue({
     ...baseResult,
+    evaluationMode: "validate-destination",
     staticOutcome: "MatchingAllow",
-    candidateRuleName: "Règle Redis",
+    decision: "Allowed",
+    reasonCode: "DestinationAllowed",
+    dnsStatus: "Passed",
+    destinationSecurity: "Passed",
+    matchedRuleName: "Règle Redis",
+    addresses: [
+      {
+        address: "44.213.29.96",
+        decision: "Allowed",
+        reasonCode: "DestinationAllowed",
+        message: "Authorized address.",
+      },
+    ],
     trace: [
       {
-        layer: "Hostname evaluation",
-        status: "Candidate",
-        message: "Runtime validation required",
+        layer: "Trusted resolver",
+        status: "Passed",
+        message: "DNS answers validated.",
       },
     ],
   });
   render(<PolicyEvaluator catalog={catalog} initial={input} />);
-  fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
-  const details = await screen.findByRole("button", { name: "View details" });
-  fireEvent.click(details);
   expect(
-    screen.getByRole("heading", { name: "Technical diagnostic report" }),
-  ).toHaveFocus();
-  expect(screen.getByLabelText("Policy evaluation trace")).toHaveTextContent(
-    "Hostname evaluation",
+    screen.getByRole("radio", { name: "Validate destination" }),
+  ).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  expect(
+    await screen.findByText("Destination validation passed"),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Diagnostics" }));
+  const report = screen.getByLabelText("Technical diagnostic report");
+  expect(report).toHaveTextContent("Trusted resolver");
+  expect(report).toHaveTextContent("44.213.29.96");
+  fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+  await screen.findByText("Evaluation diagnostics copied.");
+  expect(writeText).toHaveBeenLastCalledWith(report.textContent);
+  fireEvent.click(screen.getByRole("button", { name: "Download TXT" }));
+  expect(click.mock.instances[0]).toHaveAttribute(
+    "download",
+    "alauda-network-evaluation-20261208T193200Z.txt",
   );
-  expect(screen.getByText("Règle Redis")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Back to result" }));
-  expect(screen.getByRole("button", { name: "View details" })).toHaveFocus();
+  const blob = objectURL.mock.calls[0][0] as Blob;
+  const text = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsText(blob, "utf-8");
+  });
+  expect(text).toEqual(report.textContent);
   fireEvent.click(screen.getByRole("button", { name: "Copy summary" }));
-  expect(await screen.findByText("Evaluation summary copied.")).toBeVisible();
-  expect(writeText).toHaveBeenCalledWith(
-    expect.stringContaining("Policy revision: 42"),
+  await screen.findByText("Evaluation summary copied.");
+  expect(writeText).toHaveBeenLastCalledWith(
+    expect.stringContaining("DNS resolution: Passed"),
   );
-  expect(writeText).toHaveBeenCalledWith(
-    expect.stringContaining("Destination: redis.example.test"),
+  expect(writeText).toHaveBeenLastCalledWith(
+    expect.stringContaining("Network connectivity: Not tested"),
   );
-  expect(writeText).toHaveBeenCalledWith(
-    expect.stringContaining("DNS lookup: Not tested"),
-  );
+  click.mockRestore();
+  vi.unstubAllGlobals();
 });
 
 it("exports only the evaluated snapshot and approved diagnostic fields", () => {
@@ -199,13 +247,13 @@ it("exports only the evaluated snapshot and approved diagnostic fields", () => {
   expect(report).toContain("Policy revision: 42");
   expect(report).toContain("Matching rule: Règle Redis");
   expect(report).toContain(
-    "No DNS lookup or network connection was attempted.",
+    "No connection to the destination service was attempted.",
   );
   expect(report).toContain("Protected destinations");
   expect(report).not.toMatch(/never-export-this|hidden-value/);
 });
 
-it("keeps an explicitly selected saved check and its port override separate from manual input", async () => {
+it("loads saved settings independently, validates on demand and keeps execution separate", async () => {
   vi.mocked(queryHealthChecks).mockResolvedValue({
     items: [{ id: "check", name: "Saved Redis check" } as never],
     total: 1,
@@ -218,31 +266,37 @@ it("keeps an explicitly selected saved check and its port override separate from
     staticOutcome: "MatchingAllow",
     serviceId: "redis",
     environmentId: "staging",
+    canRunSavedCheck: true,
   });
   const manual: Connection = { ...input, host: "manual-redis.example.test" };
   render(<PolicyEvaluator catalog={catalog} initial={manual} />);
-  fireEvent.change(
-    await screen.findByRole("combobox", { name: "Saved health check" }),
-    { target: { value: "check" } },
-  );
-  expect(restRequest).not.toHaveBeenCalled();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Evaluate saved settings" }),
-  );
-  await screen.findByText("Matching Allow policy found");
-  expect(restRequest).toHaveBeenCalledWith(
+  fireEvent.click(screen.getByRole("radio", { name: "Saved health check" }));
+  const select = screen.getByRole("combobox", { name: "Saved health check" });
+  await within(select).findByRole("option", { name: "Saved Redis check" });
+  fireEvent.change(select, { target: { value: "check" } });
+  expect(
+    await screen.findByDisplayValue("saved-redis.example.test"),
+  ).toHaveAttribute("readonly");
+  expect(screen.getByLabelText("Port")).toHaveValue("6380");
+  expect(restRequest).toHaveBeenCalledTimes(1);
+  expect(restRequest).toHaveBeenLastCalledWith(
     expect.stringContaining("/evaluate"),
     expect.objectContaining({
       body: JSON.stringify({ healthCheckId: "check" }),
     }),
   );
-  expect(screen.getByLabelText("Destination")).toHaveValue(
-    "manual-redis.example.test",
+  expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  await screen.findByText("Matching Allow policy found");
+  expect(restRequest).toHaveBeenLastCalledWith(
+    expect.stringContaining("/evaluate"),
+    expect.objectContaining({
+      body: JSON.stringify({
+        healthCheckId: "check",
+        mode: "validate-destination",
+      }),
+    }),
   );
-  expect(screen.getByLabelText("Port")).toHaveValue(6379);
-  fireEvent.click(screen.getByRole("button", { name: "View details" }));
-  expect(screen.getByText("saved-redis.example.test")).toBeVisible();
-  expect(screen.getByText("6380")).toBeVisible();
   expect(runHealthCheck).not.toHaveBeenCalled();
   vi.mocked(runHealthCheck).mockRejectedValueOnce(
     new Error("Check is disabled"),
@@ -254,10 +308,70 @@ it("keeps an explicitly selected saved check and its port override separate from
     "Check is disabled",
   );
   expect(runHealthCheck).toHaveBeenCalledWith("check");
-  fireEvent.change(screen.getByLabelText("Port"), {
-    target: { value: "6381" },
-  });
+  fireEvent.click(screen.getByRole("radio", { name: "Manual configuration" }));
+  expect(screen.getByLabelText("Destination")).toHaveValue(manual.host);
   expect(
     screen.queryByRole("button", { name: "Run saved health check" }),
   ).not.toBeInTheDocument();
+});
+
+it("keeps Agent evaluation policy-only and expires a delayed response on edit", async () => {
+  let complete!: (value: unknown) => void;
+  vi.mocked(restRequest).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  render(
+    <PolicyEvaluator
+      catalog={catalog}
+      initial={{
+        ...input,
+        host: "10.1.2.3",
+        protocol: "tcp",
+        executionSource: "Agent",
+      }}
+    />,
+  );
+  expect(
+    screen.getByRole("radio", { name: "Validate destination" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "Policy only" })).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  expect(screen.getByText("Evaluation running")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Destination"), {
+    target: { value: "10.1.2.4" },
+  });
+  const signal = vi.mocked(restRequest).mock.calls[0][1]?.signal;
+  expect(signal?.aborted).toBe(true);
+  await act(async () =>
+    complete({
+      ...baseResult,
+      decision: "Denied",
+      reasonCode: "ExplicitDenyRule",
+    }),
+  );
+  expect(screen.getByText("Ready to evaluate")).toBeVisible();
+  expect(screen.queryByText("Explicitly denied")).not.toBeInTheDocument();
+});
+
+it("distinguishes a DNS failure from policy denial", async () => {
+  vi.mocked(restRequest).mockResolvedValue({
+    ...baseResult,
+    evaluationMode: "validate-destination",
+    dnsStatus: "Failed",
+    destinationSecurity: "Not evaluated",
+    reasonCode: "DnsTimeout",
+    message: "DNS resolution did not complete before the deadline.",
+  });
+  render(<PolicyEvaluator catalog={catalog} initial={input} />);
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
+  expect(await screen.findByText("DNS resolution failed")).toBeVisible();
+  expect(
+    screen.getByRole("row", { name: "DNS resolution Failed" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("row", { name: "Destination security Not evaluated" }),
+  ).toBeVisible();
 });

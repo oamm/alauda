@@ -1,5 +1,11 @@
-import { restRequest } from "../api";
-import { useContext, useEffect, useRef, useState, type DragEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 import {
   GripVertical,
   Plus,
@@ -26,10 +32,11 @@ import {
   DialogCancel,
   DialogContent,
   DialogDescription,
-  DialogFeedback,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FieldDescription,
+  FieldError,
   FormField,
   Input,
   Select,
@@ -84,12 +91,12 @@ type CatalogCheck = {
   categoryId: string;
   category: string;
   publicApproved: boolean;
+  revision: number;
+  checkRevision: string;
 };
 type Editing = {
   component: StatusComponent;
   groupId: string;
-  fresh: boolean;
-  approvals?: CheckApproval[];
 };
 type DragItem = {
   kind: "group" | "component" | "catalog";
@@ -110,6 +117,7 @@ export function StatusCompositionFields({
   initial: StatusSettings;
   onPreview?: () => void;
 }) {
+  const formId = useId();
   const access = useContext(PolicyAccess),
     [value, setValue] = useState<StatusSettings>({
       ...initial,
@@ -197,6 +205,7 @@ export function StatusCompositionFields({
     value.enabled &&
     component.visibility === "public" &&
     approvedEnvironments.has(component.environmentId) &&
+    component.checkIds.length > 0 &&
     component.checkIds.every(
       (id) => approvedChecks.has(id) || stagedChecks.has(id),
     );
@@ -276,7 +285,6 @@ export function StatusCompositionFields({
     }
     setEditing({
       groupId,
-      fresh: true,
       component: {
         id: uid(),
         serviceId: c.serviceId,
@@ -376,64 +384,94 @@ export function StatusCompositionFields({
       setBusy(false);
     }
   }
-  async function approve() {
-    if (!editing || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const approvals: CheckApproval[] = [];
-      for (const id of editing.component.checkIds) {
-        if (catalog.some((c) => c.id === id && c.publicApproved)) continue;
-        const before = await restRequest<{
-          revision: number;
-          checkRevision: string;
-        }>(serviceStatusSettingsURL + "/checks/" + encodeURIComponent(id));
-        approvals.push({
-          id,
-          revision: before.revision,
-          checkRevision: before.checkRevision,
-          displayName: editing.component.displayName,
-        });
-      }
-      setEditing({ ...editing, approvals });
-      setMessage("Publication approvals are staged. Save changes to publish.");
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
   const selectedChecks = editing
-    ? catalog.filter(
-        (c) => identity(c) === identity(editing.component),
-      )
+    ? catalog.filter((c) => identity(c) === identity(editing.component))
     : [];
-  const publicEligible =
-    !!editing &&
-    value.publishedEnvironments.some(
-      (e) => e.id === editing.component.environmentId,
-    ) &&
-    editing.component.checkIds.length > 0 &&
-    editing.component.checkIds.every((id) =>
-      selectedChecks.some(
-        (c) =>
-          c.id === id &&
-          (c.publicApproved ||
-            [
-              ...(value.checkApprovals ?? []),
-              ...(editing.approvals ?? []),
-            ].some((a) => a.id === id)),
-      ),
-    );
-  const editInvalid = editing
-    ? !editing.component.displayName.trim()
-      ? "Enter a display name."
-      : !editing.component.checkIds.length
-        ? "Select at least one representative health check."
-        : editing.component.visibility === "public" && !publicEligible
-          ? "Approve the environment and every selected check before publication."
-          : ""
-    : "";
+  const checked = selectedChecks.filter((check) =>
+    editing?.component.checkIds.includes(check.id),
+  );
+  const hasUnavailableChecks =
+    !!editing && checked.length !== editing.component.checkIds.length;
+  const displayName = editing?.component.displayName.trim() ?? "";
+  const nameError = !displayName
+    ? "Enter a display name."
+    : [...displayName].length > 100 || /\p{Cc}/u.test(displayName)
+      ? "Use up to 100 characters without control characters."
+      : "";
+  const groupName =
+    value.groups.find((group) => group.id === editing?.groupId)?.name.trim() ??
+    "";
+  const groupError = !groupName
+    ? "Choose a named presentation group."
+    : [...groupName].length > 80 || /\p{Cc}/u.test(groupName)
+      ? "Choose a group with a valid name."
+      : value.groups.some(
+            (group) =>
+              group.id !== editing?.groupId &&
+              group.name.trim().toLowerCase() === groupName.toLowerCase(),
+          )
+        ? "Choose a group with a unique name."
+        : "";
+  const checksError = hasUnavailableChecks
+    ? "Remove checks that no longer belong to this component."
+    : !checked.length
+      ? "Select at least one representative health check."
+      : "";
+  const environmentDisabled = access?.environments.some(
+    (env) => env.id === editing?.component.environmentId && !env.enabled,
+  );
+  const publicUnavailable = environmentDisabled
+    ? "Public is unavailable because this environment is disabled."
+    : !editing || !approvedEnvironments.has(editing.component.environmentId)
+      ? "Approve this environment under Published environments to make Public available."
+      : "";
+  const editInvalid =
+    nameError ||
+    groupError ||
+    checksError ||
+    (editing?.component.visibility === "public" && publicUnavailable);
+
+  function applyComponent() {
+    if (!editing || editInvalid) return;
+    const { groupId } = editing;
+    const component = { ...editing.component, displayName };
+    const previous = allComponents.find((item) => item.id === component.id);
+    const affected = new Set([
+      ...(previous?.checkIds ?? []),
+      ...component.checkIds,
+    ]);
+    const approvals =
+      component.visibility === "public"
+        ? checked
+            .filter((check) => !check.publicApproved)
+            .map((check) => ({
+              id: check.id,
+              revision: check.revision,
+              checkRevision: check.checkRevision,
+              displayName,
+            }))
+        : [];
+    patch({
+      checkApprovals: [
+        ...(value.checkApprovals ?? []).filter(
+          (approval) => !affected.has(approval.id),
+        ),
+        ...approvals,
+      ],
+      groups: value.groups.map((group) => ({
+        ...group,
+        components:
+          group.id !== groupId
+            ? group.components.filter((item) => item.id !== component.id)
+            : group.components.some((item) => item.id === component.id)
+              ? group.components.map((item) =>
+                  item.id === component.id ? component : item,
+                )
+              : [...group.components, component],
+      })),
+    });
+    setEditing(undefined);
+  }
   return (
     <div
       className="status-composition-settings"
@@ -673,7 +711,6 @@ export function StatusCompositionFields({
                             setEditing({
                               component: { ...component, visibility: "public" },
                               groupId: group.id,
-                              fresh: false,
                             });
                           else
                             updateComponent(component, {
@@ -875,7 +912,6 @@ export function StatusCompositionFields({
                             setEditing({
                               component: { ...c, checkIds: [...c.checkIds] },
                               groupId: g.id,
-                              fresh: false,
                             }),
                         },
                         {
@@ -1015,13 +1051,20 @@ export function StatusCompositionFields({
             <DialogHeader>
               <DialogTitle>Configure status component</DialogTitle>
               <DialogDescription>
-                {selectedChecks[0]?.serviceName} ·{" "}
-                {selectedChecks[0]?.environmentName}
+                {[
+                  selectedChecks[0]?.serviceName ?? displayName,
+                  selectedChecks[0]?.environmentName ??
+                    access?.environments.find(
+                      (env) => env.id === editing.component.environmentId,
+                    )?.name,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </DialogDescription>
             </DialogHeader>
             <DialogBody>
               <div className="component-form">
-                <FormField label="Display name">
+                <FormField label="Display name" error={nameError}>
                   <Input
                     value={editing.component.displayName}
                     maxLength={100}
@@ -1036,7 +1079,7 @@ export function StatusCompositionFields({
                     }
                   />
                 </FormField>
-                <FormField label="Presentation group">
+                <FormField label="Presentation group" error={groupError}>
                   <Select
                     value={editing.groupId}
                     onChange={(e) =>
@@ -1050,85 +1093,122 @@ export function StatusCompositionFields({
                     ))}
                   </Select>
                 </FormField>
-                <h3>Representative health checks</h3>
-                {selectedChecks.map((c) => (
-                  <label className="composition-check" key={c.id}>
-                    <Checkbox
-                      checked={editing.component.checkIds.includes(c.id)}
-                      onCheckedChange={(v) =>
-                        setEditing({
-                          ...editing,
-                          component: {
-                            ...editing.component,
-                            checkIds: v
-                              ? [...editing.component.checkIds, c.id]
-                              : editing.component.checkIds.filter(
-                                  (id) => id !== c.id,
-                                ),
-                          },
-                        })
-                      }
-                    />
-                    <span>{c.name}</span>
-                    <small>
-                      {c.publicApproved ? "Public approved" : "Internal"}
-                    </small>
-                  </label>
-                ))}
-                <p>
-                  Only selected checks contribute to the displayed status.
-                  Future checks are never included automatically.
-                </p>
-                <FormField label="Visibility">
-                  <Select
-                    value={editing.component.visibility}
-                    onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        component: {
-                          ...editing.component,
-                          visibility: e.target.value as "internal" | "public",
-                        },
-                      })
-                    }
-                  >
-                    <option value="internal">Private</option>
-                    <option value="public">Approve public publication</option>
-                  </Select>
-                </FormField>
-                {editing.component.visibility === "public" && (
-                  <Alert tone="warning" title="Public exposure">
-                    <p>
-                      Public name: {editing.component.displayName}. Group:{" "}
-                      {value.groups.find((g) => g.id === editing.groupId)?.name}
-                      . Only sanitized availability for explicitly approved
-                      checks and environments is published.
-                    </p>
-                    {!publicEligible && (
+                <fieldset
+                  className="component-fieldset"
+                  aria-describedby={`${formId}-checks-hint${checksError ? ` ${formId}-checks-error` : ""}`}
+                >
+                  <legend>Representative health checks</legend>
+                  <div className="component-choices">
+                    {selectedChecks.map((c) => (
+                      <label className="composition-check" key={c.id}>
+                        <Checkbox
+                          checked={editing.component.checkIds.includes(c.id)}
+                          onCheckedChange={(v) =>
+                            setEditing({
+                              ...editing,
+                              component: {
+                                ...editing.component,
+                                checkIds:
+                                  v === true
+                                    ? [...editing.component.checkIds, c.id]
+                                    : editing.component.checkIds.filter(
+                                        (id) => id !== c.id,
+                                      ),
+                              },
+                            })
+                          }
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    ))}
+                    <FieldDescription id={`${formId}-checks-hint`}>
+                      Only selected checks contribute to the displayed status.
+                    </FieldDescription>
+                    {checksError && (
+                      <FieldError id={`${formId}-checks-error`}>
+                        {checksError}
+                      </FieldError>
+                    )}
+                    {hasUnavailableChecks && (
                       <Button
-                        disabled={
-                          busy ||
-                          !editing.component.checkIds.length ||
-                          !editing.component.displayName.trim()
+                        onClick={() =>
+                          setEditing({
+                            ...editing,
+                            component: {
+                              ...editing.component,
+                              checkIds: checked.map((check) => check.id),
+                            },
+                          })
                         }
-                        onClick={() => void approve()}
                       >
-                        Approve selected checks for public exposure
+                        Remove unavailable checks
                       </Button>
                     )}
-                  </Alert>
-                )}
+                  </div>
+                </fieldset>
+                <fieldset className="component-fieldset">
+                  <legend>Visibility</legend>
+                  <div className="component-choices">
+                    {(
+                      [
+                        [
+                          "internal",
+                          "Internal only",
+                          "Visible to authenticated users.",
+                        ],
+                        [
+                          "public",
+                          "Public",
+                          "Include this component on the public status page.",
+                        ],
+                      ] as const
+                    ).map(([visibility, label, description]) => (
+                      <label
+                        className="alauda-choice component-visibility-choice"
+                        key={visibility}
+                      >
+                        <input
+                          className="alauda-radio"
+                          type="radio"
+                          name={`${formId}-visibility`}
+                          aria-labelledby={`${formId}-${visibility}-label`}
+                          aria-describedby={`${formId}-${visibility}-hint${visibility === "public" && publicUnavailable ? ` ${formId}-public-unavailable` : ""}`}
+                          checked={editing.component.visibility === visibility}
+                          disabled={
+                            visibility === "public" && !!publicUnavailable
+                          }
+                          onChange={() =>
+                            setEditing({
+                              ...editing,
+                              component: {
+                                ...editing.component,
+                                visibility,
+                                ...(visibility === "internal"
+                                  ? { internal: true }
+                                  : {}),
+                              },
+                            })
+                          }
+                        />
+                        <span>
+                          <span id={`${formId}-${visibility}-label`}>
+                            {label}
+                          </span>
+                          <small id={`${formId}-${visibility}-hint`}>
+                            {description}
+                          </small>
+                        </span>
+                      </label>
+                    ))}
+                    {publicUnavailable && (
+                      <FieldDescription id={`${formId}-public-unavailable`}>
+                        {publicUnavailable}
+                      </FieldDescription>
+                    )}
+                  </div>
+                </fieldset>
               </div>
             </DialogBody>
-            {(error || editInvalid) && (
-              <DialogFeedback
-                title={
-                  error ? "Operation failed" : "Review component configuration"
-                }
-                tone={error ? "danger" : "warning"}
-                message={error || editInvalid}
-              />
-            )}
             <DialogFooter>
               <DialogCancel onClick={() => setEditing(undefined)}>
                 Cancel
@@ -1136,34 +1216,7 @@ export function StatusCompositionFields({
               <Button
                 variant="primary"
                 disabled={!!editInvalid || busy}
-                onClick={() => {
-                  const e = editing;
-                  patch({
-                    checkApprovals: [
-                      ...(value.checkApprovals ?? []).filter(
-                        (a) => !e.component.checkIds.includes(a.id),
-                      ),
-                      ...(e.approvals ?? value.checkApprovals ?? [])
-                        .filter((a) => e.component.checkIds.includes(a.id))
-                        .map((a) => ({
-                          ...a,
-                          displayName: e.component.displayName,
-                        })),
-                    ],
-                    groups: value.groups.map((g) => ({
-                      ...g,
-                      components:
-                        g.id === e.groupId
-                          ? g.components.some((c) => c.id === e.component.id)
-                            ? g.components.map((c) =>
-                                c.id === e.component.id ? e.component : c,
-                              )
-                            : [...g.components, e.component]
-                          : g.components.filter((c) => c.id !== e.component.id),
-                    })),
-                  });
-                  setEditing(undefined);
-                }}
+                onClick={applyComponent}
               >
                 Apply
               </Button>

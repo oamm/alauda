@@ -226,10 +226,10 @@
   display: none;
 }
 
-.alauda-topbar .alauda-select-wrap {
+.alauda-topbar :is(.alauda-select-wrap, .alauda-environment-picker) {
   width: var(--scoped-environment-width);
 }
-.alauda-topbar .alauda-select {
+.alauda-topbar :is(.alauda-select, .alauda-environment-picker) {
   height: var(--control-sm);
   min-height: var(--control-sm);
   padding-block: 0;

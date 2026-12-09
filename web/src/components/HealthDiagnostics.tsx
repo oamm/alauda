@@ -512,7 +512,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
       <StatusIndicator domain="evidence" status={evidence.checkOutcome}/>
     </div>
     <code>{target}</code>
-    <p>Executed from {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
+    <p>Executed from {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (evidence.operationName || healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
     <TransportEvidence evidence={evidence} />
     <dl className="health-evidence-grid" aria-label="Observed evidence">
       <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>

@@ -8,6 +8,7 @@ import {
   FormField,
   Input,
   Select,
+  SelectList,
   Skeleton,
   StatusIndicator,
   type StatusDefinition,
@@ -142,6 +143,7 @@ export function Choice({
   placeholder,
   required,
   disabled,
+  className,
 }: {
   label: string;
   error?: string;
@@ -151,26 +153,42 @@ export function Choice({
   placeholder?: string;
   required?: boolean;
   disabled?: boolean;
+  className?: string;
 }) {
   return (
-    <FormField label={label} error={error}>
-      <Select
-        value={value}
-        required={required}
-        disabled={disabled}
-        onChange={(e) => set(e.target.value)}
-      >
-        {placeholder !== undefined && (
-          <option value="" disabled={required}>
-            {placeholder}
-          </option>
-        )}
-        {choices.map((o) => (
-          <option key={o.value} value={o.value} disabled={o.disabled}>
-            {o.label}
-          </option>
-        ))}
-      </Select>
+    <FormField label={label} error={error} className={className}>
+      {!required && choices.length > 12 ? (
+        <SelectList
+          value={value}
+          onChange={set}
+          disabled={disabled}
+          placeholder={placeholder}
+          options={
+            placeholder !== undefined
+              ? [{ value: "", label: placeholder }, ...choices]
+              : choices
+          }
+          searchLabel={`Search ${label.toLowerCase()}`}
+        />
+      ) : (
+        <Select
+          value={value}
+          required={required}
+          disabled={disabled}
+          onChange={(e) => set(e.target.value)}
+        >
+          {placeholder !== undefined && (
+            <option value="" disabled={required}>
+              {placeholder}
+            </option>
+          )}
+          {choices.map((o) => (
+            <option key={o.value} value={o.value} disabled={o.disabled}>
+              {o.label}
+            </option>
+          ))}
+        </Select>
+      )}
     </FormField>
   );
 }

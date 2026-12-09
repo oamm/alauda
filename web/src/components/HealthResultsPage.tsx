@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DiagnosticStages, HealthDiagnosticDetails, HealthExecutionStatus, diagnosticFromMetadata, diagnosticTarget } from "./HealthDiagnostics";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import {
+  listHealthProviders,
   queryHealthResults,
   type HealthResultRecord,
   type Service,
@@ -12,7 +13,6 @@ import {
   type ServiceDeployment,
 } from "../api";
 import { formatDateTime } from "../lib/date-format";
-import { allHealthTypes } from "../lib/health-check-form";
 import {
   absoluteFields,
   readTimeRange,
@@ -99,6 +99,7 @@ export function HealthResultsPage(props: Props) {
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState<HealthResultRecord>();
   const [retry, setRetry] = useState(0);
+  const [providerTypes, setProviderTypes] = useState<string[]>([]);
   const anchor = useRef<{
     key: string;
     refresh: number;
@@ -113,6 +114,14 @@ export function HealthResultsPage(props: Props) {
   const displayZone = timeZoneName(zone);
   const get = (key: string) =>
     params.get(key) ?? (key === "environmentId" ? environmentId : "");
+  const checkTypes = [...new Set([
+    get("type"),
+    ...providerTypes,
+    ...props.checks.map(({ type }) => type),
+    ...data.results.map(({ type }) => type),
+    // Older execution records can retain these retired provider types.
+    "HEALTH_CHECK_TYPE_GRPC", "HEALTH_CHECK_TYPE_UDP", "HEALTH_CHECK_TYPE_HEARTBEAT",
+  ].filter(Boolean))].sort();
   useEffect(() => {
     const pop = () => setSearch(window.location.search);
     window.addEventListener("popstate", pop);
@@ -216,6 +225,17 @@ export function HealthResultsPage(props: Props) {
       });
     return () => controller.abort();
   }, [search, retry, refresh, environmentId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    listHealthProviders(controller.signal).then(({ providers }) => {
+      if (!controller.signal.aborted && Array.isArray(providers)) {
+        setProviderTypes(providers.map(({ type }) => type));
+      }
+    }).catch(() => {
+      // Existing checks and returned history still provide filter choices.
+    });
+    return () => controller.abort();
+  }, []);
   const scopedInstances = props.instances.filter((instance) => {
     const deployment = props.deployments.find(
       (value) => value.id === instance.deploymentId,
@@ -377,9 +397,9 @@ export function HealthResultsPage(props: Props) {
           {select(
             "type",
             "Check type",
-            allHealthTypes.map((type) => ({
-              id: `HEALTH_CHECK_TYPE_${type}`,
-              name: type,
+            checkTypes.map((type) => ({
+              id: type,
+              name: typeName(type),
             })),
           )}
           {select("checkId", "Health check", scopedChecks)}

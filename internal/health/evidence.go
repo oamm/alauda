@@ -8,6 +8,7 @@ import (
 
 type Evidence struct {
 	Operation              string   `json:"operation,omitempty"`
+	OperationName          string   `json:"operationName,omitempty"`
 	Objective              string   `json:"verificationObjective,omitempty"` // Historical evidence only.
 	Level                  string   `json:"verificationLevel"`
 	Capabilities           []string `json:"verifiedCapabilities"`
@@ -52,7 +53,7 @@ func (d *diagnosticRun) operational(status string) {
 }
 
 func (d *diagnosticRun) evidence(result *v1.HealthResult) Evidence {
-	e := Evidence{Operation: d.operation, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: d.ExecutionStatus, Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status, TLSMode: d.tlsMode}
+	e := Evidence{Operation: d.operation, OperationName: describeOperation(d.operation).Name, Level: "None", Capabilities: []string{}, Reachability: "Unknown", Protocol: "Unknown", Operational: "Unknown", Outcome: d.ExecutionStatus, Code: d.ReasonCode, TLSValidation: d.Stages[stageTLS].Status, TLSMode: d.tlsMode}
 	add := func(level string) { e.Capabilities = append(e.Capabilities, level); e.Level = level }
 	if d.Stages[stageDNS].Status == "Passed" {
 		add("DNS")

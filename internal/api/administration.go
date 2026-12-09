@@ -37,11 +37,12 @@ type administration struct {
 	mu          sync.Mutex
 	metrics     storage.StorageSnapshot
 	evaluator   *rateLimiter
+	validations chan struct{}
 	operational *storage.OperationalSettings
 }
 
 func registerAdministration(mux *http.ServeMux, db *storage.Database, cfg *config.Config, executor *health.Executor, settings ...*storage.OperationalSettings) {
-	a := administration{db: db, executor: executor, cfg: cfg, evaluator: &rateLimiter{clients: map[string]*rateBucket{}, rate: 0.5, burst: 10, now: time.Now}}
+	a := administration{db: db, executor: executor, cfg: cfg, evaluator: &rateLimiter{clients: map[string]*rateBucket{}, rate: 0.5, burst: 10, now: time.Now}, validations: make(chan struct{}, 4)}
 	if len(settings) > 0 {
 		a.operational = settings[0]
 	}
@@ -266,6 +267,7 @@ func (a *administration) saveNetwork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !a.evaluator.allow(adminActor(r).ID + "@" + clientAddress(r)) {
 		w.Header().Set("Retry-After", "2")
 		publicError(w, 429, "rate_limited", "Policy evaluation is temporarily rate limited.", nil)
@@ -276,8 +278,19 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		CheckID   string              `json:"healthCheckId,omitempty"`
 		Candidate *health.NetworkRule `json:"candidateRule,omitempty"`
 		ReplaceID string              `json:"replaceRuleId,omitempty"`
+		Mode      string              `json:"mode,omitempty"`
 	}
 	if !adminDecode(w, r, &input) {
+		return
+	}
+	validate := input.Mode == health.DestinationValidationMode
+	if input.Mode != "" && input.Mode != health.PolicyEvaluationMode && !validate || validate && input.Candidate != nil {
+		publicError(w, 400, "evaluation_unavailable", "Select Policy only or Validate destination. Draft rules support Policy only.", nil)
+		return
+	}
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	if validate && (principal.UserID == "" || principal.ApplicationKeyID != "" || principal.Role != auth.RoleAdministrator || len(principal.EnvironmentIDs) != 0 || !auth.HasScope(principal.Scopes, auth.ScopeAdmin)) {
+		adminError(w, storage.ErrAdminPermission)
 		return
 	}
 	var savedTarget *health.Target
@@ -338,7 +351,32 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	}
 	var result health.NetworkDecision
 	var err error
-	if savedTarget != nil {
+	if validate {
+		if !health.SupportsDestinationValidation(scope) {
+			publicError(w, 400, "evaluation_unavailable", health.ErrDestinationValidationUnsupported.Error(), nil)
+			return
+		}
+		select {
+		case a.validations <- struct{}{}:
+			defer func() { <-a.validations }()
+		default:
+			w.Header().Set("Retry-After", "2")
+			publicError(w, 429, "rate_limited", "Destination validation is temporarily at capacity.", nil)
+			return
+		}
+		actor := adminActor(r)
+		_, auditErr := storage.NewAuditRepository(a.db).Create(r.Context(), storage.AuditLog{Actor: actor.Name, ActorID: actor.ID,
+			Action: "network.destination.validate", ResourceType: "network_policy", ResourceID: input.CheckID,
+			ChangeDescription: "Destination validation requested", Metadata: map[string]string{"correlationId": actor.CorrelationID}})
+		if adminError(w, auditErr) {
+			return
+		}
+		if savedTarget != nil {
+			result, err = a.executor.ValidateHealthDestination(r.Context(), *savedTarget)
+		} else {
+			result, err = a.executor.ValidateDestination(r.Context(), scope)
+		}
+	} else if savedTarget != nil {
 		result, err = a.executor.ExplainHealthPolicy(r.Context(), *savedTarget)
 	} else if input.Candidate != nil {
 		result, err = a.executor.ExplainDraftPolicy(r.Context(), scope, health.NetworkRuleDraft{Rule: *input.Candidate, ReplaceID: input.ReplaceID})
@@ -357,6 +395,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 400, "evaluation_unavailable", err.Error(), nil)
 		return
 	}
+	result.CanRunSaved = savedTarget != nil && scope.Source == "Core" && savedTarget.Check.GetEnabled() && auth.HasScope(principal.Scopes, auth.ScopeHealthExecute) && canRunCheck(r.Context(), savedTarget.Check)
 	writeJSON(w, 200, result)
 }
 

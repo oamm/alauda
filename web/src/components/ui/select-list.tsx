@@ -1,137 +1,377 @@
 import * as Popover from "@radix-ui/react-popover";
 import { Check, ChevronDown } from "lucide-react";
-import { useId, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { cn } from "../../lib/utils";
 import { useFieldControl } from "./form";
+import "./select-list.css";
 
-export function SelectList({
-  options,
-  value,
-  onChange,
-}: {
-  options: ReadonlyArray<{ value: string; content: ReactNode }>;
+export type SelectOption = {
+  value: string;
+  label?: string;
+  content?: ReactNode;
+  disabled?: boolean;
+};
+export type SelectGroup = { label: string; options: readonly SelectOption[] };
+
+type PickerProps = {
+  options?: readonly SelectOption[];
+  groups?: readonly SelectGroup[];
+  placeholder?: string;
+  searchLabel?: string;
+  disabled?: boolean;
+  className?: string;
+  id?: string;
+  "aria-label"?: string;
+};
+
+type SelectListProps = PickerProps & {
   value: string;
   onChange: (value: string) => void;
+};
+type MultiSelectProps = PickerProps & {
+  value: string[];
+  onValueChange: (value: string[]) => void;
+};
+
+export function SelectList({ value, onChange, ...props }: SelectListProps) {
+  return <OptionPicker {...props} value={[value]} onSelect={onChange} />;
+}
+
+export function MultiSelect({
+  value,
+  onValueChange,
+  placeholder = "Select options",
+  ...props
+}: MultiSelectProps) {
+  return (
+    <OptionPicker
+      {...props}
+      multiple
+      value={value}
+      onSelect={(choice) =>
+        onValueChange(
+          value.includes(choice)
+            ? value.filter((item) => item !== choice)
+            : [...value, choice],
+        )
+      }
+      placeholder={placeholder}
+    />
+  );
+}
+
+function OptionPicker({
+  options = [],
+  groups = [],
+  value,
+  onSelect,
+  multiple = false,
+  placeholder = "No options",
+  searchLabel,
+  disabled,
+  className,
+  ...props
+}: PickerProps & {
+  value: readonly string[];
+  onSelect: (value: string) => void;
+  multiple?: boolean;
 }) {
   const id = useId();
-  const valueId = `${id}-value`;
-  const field = useFieldControl({ "aria-describedby": valueId });
+  const valueId = id + "-value";
+  const listId = id + "-list";
+  const field = useFieldControl({ ...props, "aria-describedby": valueId });
+  const trigger = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
-  const [active, setActive] = useState(0);
-  const selected = Math.max(
-    0,
-    options.findIndex((option) => option.value === value),
-  );
-  const activeId = open && options[active] ? `${id}-${active}` : undefined;
+  const [filter, setFilter] = useState("");
+  const [activeValue, setActiveValue] = useState<string>();
+  const [keyboardScroll, setKeyboardScroll] = useState(false);
+
+  const sections = [
+    ...(options.length ? [{ label: "", options }] : []),
+    ...groups,
+  ];
+  const all = sections.flatMap((section) => section.options);
+  const indexes = new Map(all.map((option, index) => [option, index]));
+  const query = filter.trim().toLocaleLowerCase();
+  const visible = sections
+    .map((section) => ({
+      ...section,
+      options: section.options.filter(
+        (option) =>
+          !query ||
+          (
+            option.label ??
+            (typeof option.content === "string" ? option.content : "")
+          )
+            .toLocaleLowerCase()
+            .includes(query),
+      ),
+    }))
+    .filter((section) => section.options.length);
+  const enabled = visible
+    .flatMap((section) => section.options)
+    .filter((option) => !option.disabled);
+  const active =
+    enabled.find((option) => option.value === activeValue) ??
+    enabled.find((option) => value.includes(option.value)) ??
+    enabled[0];
+  const optionId = (option: SelectOption) =>
+    id + "-option-" + indexes.get(option);
+  const activeId = active ? optionId(active) : undefined;
 
   useLayoutEffect(() => {
-    if (activeId) {
-      document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
-    }
-  }, [activeId]);
+    if (!open || !keyboardScroll || !activeId || !viewport.current) return;
+    const frame = viewport.current;
+    const node = document.getElementById(activeId);
+    if (!node) return;
+    const bounds = frame.getBoundingClientRect();
+    const row = node.getBoundingClientRect();
+    const header =
+      search.current?.parentElement?.getBoundingClientRect().height ?? 0;
+    if (row.top < bounds.top + header)
+      frame.scrollTop += row.top - bounds.top - header;
+    else if (row.bottom > bounds.bottom)
+      frame.scrollTop += row.bottom - bounds.bottom;
+  }, [open, activeId, keyboardScroll]);
 
-  function select(index: number) {
-    const option = options[index];
-    if (!option) return;
-    setOpen(false);
-    onChange(option.value);
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    setActiveValue(undefined);
+    setKeyboardScroll(next);
+    if (!next) setFilter("");
   }
 
+  function finish() {
+    changeOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  function select(option: SelectOption) {
+    if (option.disabled) return;
+    onSelect(option.value);
+    if (!multiple) finish();
+    else setActiveValue(option.value);
+  }
+
+  function navigate(event: KeyboardEvent<HTMLElement>) {
+    if (disabled || !all.length) return;
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp": {
+        if (!open) changeOpen(true);
+        else {
+          const current = active ? enabled.indexOf(active) : -1;
+          const next = current + (event.key === "ArrowDown" ? 1 : -1);
+          setKeyboardScroll(true);
+          setActiveValue(
+            enabled[Math.min(enabled.length - 1, Math.max(0, next))]?.value,
+          );
+        }
+        break;
+      }
+      case "Home":
+      case "End":
+        if (event.target === search.current && filter) return;
+        if (!open) changeOpen(true);
+        setKeyboardScroll(true);
+        setActiveValue(
+          enabled[event.key === "Home" ? 0 : enabled.length - 1]?.value,
+        );
+        break;
+      case " ":
+      case "Enter":
+        if (!open || (event.key === " " && event.target === search.current))
+          return;
+        if (active) select(active);
+        break;
+      case "Escape":
+        if (!open) return;
+        finish();
+        break;
+      case "Tab":
+        if (open) finish();
+        return;
+      default:
+        return;
+    }
+    event.preventDefault();
+  }
+
+  const selected = all.filter((option) => value.includes(option.value));
+  const label = (option: SelectOption) => option.content ?? option.label;
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setActive(selected);
-        setOpen(next);
-      }}
-    >
+    <Popover.Root open={open} onOpenChange={changeOpen}>
       <Popover.Trigger
-        ref={(node) => setPortalContainer(node?.closest<HTMLElement>('[role="dialog"]') ?? null)}
+        ref={trigger}
+        {...props}
         {...field}
         type="button"
-        disabled={options.length === 0}
-        role="combobox"
-        data-dialog-value={value}
+        role={multiple ? undefined : "combobox"}
+        disabled={disabled || all.length === 0}
         aria-haspopup="listbox"
-        aria-activedescendant={activeId}
-        className="alauda-control alauda-select-list-trigger"
-        onKeyDown={(event) => {
-          if (!options.length) return;
-          switch (event.key) {
-            case "ArrowDown":
-            case "ArrowUp": {
-              const step = event.key === "ArrowDown" ? 1 : -1;
-              setActive(
-                open
-                  ? Math.min(options.length - 1, Math.max(0, active + step))
-                  : selected,
-              );
-              setOpen(true);
-              break;
-            }
-            case "Home":
-            case "End":
-              setActive(event.key === "Home" ? 0 : options.length - 1);
-              setOpen(true);
-              break;
-            case "Enter":
-            case " ":
-              if (!open) return;
-              select(active);
-              break;
-            case "Escape":
-              if (!open) return;
-              setOpen(false);
-              break;
-            case "Tab":
-              if (open) setOpen(false);
-              return;
-            default:
-              return;
-          }
-          event.preventDefault();
-        }}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={
+          open && !searchLabel && !multiple ? activeId : undefined
+        }
+        data-dialog-value={value.join(",")}
+        className={cn("alauda-control alauda-picker-trigger", className)}
+        onKeyDown={navigate}
       >
-        <span id={valueId} className="alauda-select-list-value">
-          {options[selected]?.content ?? "No options"}
+        <span id={valueId} className="alauda-picker-value">
+          {multiple
+            ? selected.length
+              ? selected.map((option) => option.label).join(", ")
+              : placeholder
+            : selected[0]
+              ? label(selected[0])
+              : placeholder}
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </Popover.Trigger>
-      <Popover.Portal container={portalContainer}>
+      <Popover.Portal
+        container={trigger.current?.closest<HTMLElement>(".alauda-dialog")}
+      >
         <Popover.Content
-          role="listbox"
-          aria-labelledby={field["aria-labelledby"]}
+          role="group"
           align="start"
           sideOffset={4}
           collisionPadding={8}
-          className="alauda-options alauda-select-list"
-          onOpenAutoFocus={(event) => event.preventDefault()}
+          className="alauda-options alauda-picker"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (search.current ?? (multiple ? list.current : null))?.focus({
+              preventScroll: true,
+            });
+          }}
           onCloseAutoFocus={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            finish();
+          }}
         >
-          {options.map((option, index) => (
-            <div
-              key={option.value}
-              id={`${id}-${index}`}
-              role="option"
-              aria-selected={selected === index}
-              data-highlighted={active === index ? "" : undefined}
-              className="alauda-select-list-option"
-              onPointerDown={(event) => event.preventDefault()}
-              onPointerMove={(event) => {
-                if (event.pointerType === "mouse") setActive(index);
-              }}
-              onClick={() => select(index)}
-            >
-              {option.content}
-              {selected === index && (
-                <Check
-                  size={14}
-                  className="alauda-select-list-check"
-                  aria-hidden="true"
+          <div
+            ref={viewport}
+            className="alauda-picker-viewport"
+            onKeyDown={navigate}
+          >
+            {searchLabel && (
+              <div className="alauda-picker-search">
+                <input
+                  ref={search}
+                  type="search"
+                  role="combobox"
+                  aria-label={searchLabel}
+                  aria-controls={listId}
+                  aria-expanded={true}
+                  aria-autocomplete="list"
+                  aria-activedescendant={activeId}
+                  placeholder={searchLabel + "…"}
+                  className="alauda-control"
+                  value={filter}
+                  onChange={(event) => {
+                    setFilter(event.target.value);
+                    setActiveValue(undefined);
+                    setKeyboardScroll(false);
+                    if (viewport.current) viewport.current.scrollTop = 0;
+                  }}
                 />
-              )}
+              </div>
+            )}
+            <div
+              id={listId}
+              ref={list}
+              role="listbox"
+              tabIndex={multiple && !searchLabel ? -1 : undefined}
+              aria-label={
+                props["aria-label"] ??
+                (field["aria-labelledby"] ? undefined : "Options")
+              }
+              aria-labelledby={field["aria-labelledby"]}
+              aria-activedescendant={
+                multiple && !searchLabel ? activeId : undefined
+              }
+              aria-multiselectable={multiple || undefined}
+            >
+              {visible.map((section, index) => {
+                const headingId = id + "-group-" + index;
+                return (
+                  <div
+                    key={section.label || `ungrouped-${index}`}
+                    role={section.label ? "group" : undefined}
+                    aria-labelledby={section.label ? headingId : undefined}
+                    className={
+                      section.label ? "alauda-picker-group" : undefined
+                    }
+                  >
+                    {section.label && (
+                      <div id={headingId} className="alauda-picker-heading">
+                        {section.label}
+                      </div>
+                    )}
+                    {section.options.map((option) => {
+                      const picked = value.includes(option.value);
+                      return (
+                        <div
+                          key={option.value}
+                          id={optionId(option)}
+                          role="option"
+                          aria-selected={picked}
+                          aria-disabled={option.disabled || undefined}
+                          data-highlighted={active === option ? "" : undefined}
+                          data-keyboard={
+                            keyboardScroll &&
+                            activeValue !== undefined &&
+                            active === option
+                              ? ""
+                              : undefined
+                          }
+                          className="alauda-picker-option"
+                          onPointerDown={(event) => {
+                            if (event.pointerType === "mouse")
+                              event.preventDefault();
+                          }}
+                          onPointerMove={(event) => {
+                            if (
+                              event.pointerType === "mouse" &&
+                              !option.disabled
+                            ) {
+                              setKeyboardScroll(false);
+                              setActiveValue(option.value);
+                            }
+                          }}
+                          onClick={() => select(option)}
+                        >
+                          <span>{label(option)}</span>
+                          {picked && (
+                            <Check
+                              size={14}
+                              className="alauda-picker-check"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
-          ))}
+            {!visible.length && (
+              <p className="alauda-picker-empty" role="status">
+                No matching options
+              </p>
+            )}
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

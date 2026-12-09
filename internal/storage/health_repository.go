@@ -729,6 +729,9 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 	if override := live.Check.Metadata["path"]; override != "" {
 		path = override
 	}
+	if scope.Protocol == "http" || scope.Protocol == "https" {
+		path = health.EffectiveHTTPPath(live.Check.Metadata, live.Path)
+	}
 	metadata["registryEnvironmentId"] = live.EnvironmentID
 	metadata["registryServiceId"] = live.ServiceID
 	metadata["registryEndpointId"] = live.Check.EndpointId

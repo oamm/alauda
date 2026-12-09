@@ -171,13 +171,14 @@ describe("Alauda UI primitives", () => {
     }
     render(<Choices />);
     await user.click(screen.getByRole("button", { name: "Channels" }));
-    const email = screen.getByRole("checkbox", { name: "Email" });
-    const webhook = screen.getByRole("checkbox", { name: "Webhook" });
+    expect(screen.getByRole("listbox")).toHaveAttribute("aria-multiselectable", "true");
+    const email = screen.getByRole("option", { name: "Email" });
+    const webhook = screen.getByRole("option", { name: "Webhook" });
     expect(email.id).not.toBe(webhook.id);
     await user.click(email);
     await user.click(webhook);
-    expect(email).toBeChecked();
-    expect(webhook).toBeChecked();
+    expect(email).toHaveAttribute("aria-selected", "true");
+    expect(webhook).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Channels" })).toHaveTextContent(
       "Email, Webhook",

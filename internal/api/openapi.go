@@ -382,7 +382,7 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
 	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
 	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
-	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "minimumTLSMode": stringSchema(), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}, "directAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers")
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "technologies": arraySchema(dtoSchema(reflect.TypeOf(health.Technology{}))), "minimumTLSMode": stringSchema(), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}, "directAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers", "technologies")
 	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
 	schemas["HealthEvidence"] = dtoSchema(reflect.TypeOf(health.Evidence{}))
 	schemas["HealthEvidence"].(schemaMap)["description"] = "Evidence obtained during execution. Check outcome evaluates the requested objective. Operational health is assessed independently. Legacy results without evidence omit this object."

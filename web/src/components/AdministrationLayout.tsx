@@ -21,7 +21,7 @@ import {
   ClipboardList,
   type LucideIcon,
 } from "lucide-react";
-import { ContextualActionsContext, FormField, Select } from "./ui";
+import { ContextualActionsContext, FormField, SelectList } from "./ui";
 import "./administration-layout.css";
 
 export type AdminArea = "settings" | "security" | "network";
@@ -258,22 +258,14 @@ export function AdministrationLayout({
       </nav>
       <div className="admin-section-selector">
         <FormField label={`${label} section`}>
-          <Select
+          <SelectList
             value={leaf.id}
-            onChange={(event) =>
-              navigateAdministration(area, event.target.value)
-            }
-          >
-            {groups[area].map((group) => (
-              <optgroup key={group.name} label={group.name}>
-                {group.items.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </Select>
+            onChange={(id) => navigateAdministration(area, id)}
+            groups={groups[area].map((group) => ({
+              label: group.name,
+              options: group.items.map((item) => ({ value: item.id, label: item.title })),
+            }))}
+          />
         </FormField>
       </div>
       <section

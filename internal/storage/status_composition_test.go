@@ -145,6 +145,12 @@ func compositionApprovalContract(t *testing.T, d *Database) {
 	s.Environments = []StatusPublishedEnvironment{{ID: target.EnvironmentID}}
 	s.Groups = []StatusPresentationGroup{{ID: "g", Name: "Infrastructure", Components: []StatusComponent{{ID: "c", Name: "Approved component", ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, CheckIDs: []string{check.Id}, Visibility: "public"}}}}
 	s.CheckApprovals = []StatusCheckApproval{{ID: check.Id, DisplayName: "Approved check", Revision: v.Revision, CheckRevision: v.CheckRevision}}
+	staleCheck := s
+	staleCheck.CheckApprovals = append([]StatusCheckApproval(nil), s.CheckApprovals...)
+	staleCheck.CheckApprovals[0].CheckRevision = "stale revision"
+	if _, err = d.SetPublicStatusSettings(ctx, actor, staleCheck); !errors.Is(err, ErrAdminConflict) {
+		t.Fatal("stale check revision accepted", err)
+	}
 	if err = d.ValidateStatusComposition(ctx, s); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +198,15 @@ func compositionApprovalContract(t *testing.T, d *Database) {
 	if err != nil || len(rows) != 1 {
 		t.Fatal("saved component missing", err)
 	}
+	result.Groups[0].Components[0].Visibility = "internal"
+	result, err = d.SetPublicStatusSettings(ctx, actor, result)
+	if err != nil || !result.Enabled {
+		t.Fatal("could not revoke a component without disabling public access", err)
+	}
+	if rows, _, err = d.ComposedStatus(ctx, result, StatusFilter{Public: true, Days: 7}, time.Now()); err != nil || len(rows) != 0 {
+		t.Fatal("internal component remains publicly visible", err)
+	}
+	result.Groups[0].Components[0].Visibility = "public"
 	// A later revocation advances the shared revision and cannot be overwritten by the old draft.
 	current.Visibility = "hidden"
 	if _, err = d.SetStatusVisibility(ctx, actor, check.Id, current); err != nil {

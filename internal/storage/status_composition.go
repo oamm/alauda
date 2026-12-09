@@ -34,6 +34,8 @@ type StatusCatalogItem struct {
 	CategoryID      string `json:"categoryId"`
 	Category        string `json:"category"`
 	Public          bool   `json:"publicApproved"`
+	Revision        int64  `json:"revision"`
+	CheckRevision   string `json:"checkRevision"`
 	AffectsOverall  bool   `json:"affectsOverallStatus"`
 }
 
@@ -50,7 +52,7 @@ func (d *Database) StatusCatalog(ctx context.Context) ([]StatusCatalogItem, erro
 func (d *Database) statusCatalog(ctx context.Context, selected []string) ([]StatusCatalogItem, error) {
 	q := `SELECT h.id,h.name,scope.service_id,COALESCE(NULLIF(scope.service_name,''),h.name),scope.environment_id,scope.environment_name,
 		COALESCE(c.id,''),COALESCE(c.name,''),COALESCE(h.status_visibility='public' AND h.status_published_revision=h.updated_at,FALSE),
-		h.status_affects_overall FROM health_checks h JOIN health_check_scope scope ON scope.check_id=h.id
+		h.status_revision,h.updated_at,h.status_affects_overall FROM health_checks h JOIN health_check_scope scope ON scope.check_id=h.id
 		LEFT JOIN service_categories c ON c.id=scope.category_id WHERE h.deleted_at IS NULL`
 	q, args := appendEnvironmentAccess(ctx, q, "scope.environment_id", nil)
 	if len(selected) > 0 {
@@ -71,7 +73,7 @@ func (d *Database) statusCatalog(ctx context.Context, selected []string) ([]Stat
 	out := []StatusCatalogItem{}
 	for rows.Next() {
 		var v StatusCatalogItem
-		if err = rows.Scan(&v.ID, &v.Name, &v.ServiceID, &v.ServiceName, &v.EnvironmentID, &v.EnvironmentName, &v.CategoryID, &v.Category, &v.Public, &v.AffectsOverall); err != nil {
+		if err = rows.Scan(&v.ID, &v.Name, &v.ServiceID, &v.ServiceName, &v.EnvironmentID, &v.EnvironmentName, &v.CategoryID, &v.Category, &v.Public, &v.Revision, &v.CheckRevision, &v.AffectsOverall); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

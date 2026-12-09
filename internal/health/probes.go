@@ -42,10 +42,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 	if settings["scheme"] == "https" {
 		scheme = "https"
 	}
-	path := setting(settings, "path", x.Path)
-	if path == "" {
-		path = "/"
-	}
+	path := EffectiveHTTPPath(settings, x.Path)
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
@@ -54,7 +51,7 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 		fail(result, "invalid_target", "InvalidConfiguration", "The HTTP path or target is not permitted.", "Unknown")
 		return
 	}
-	method := setting(settings, "httpMethod", http.MethodGet)
+	method := httpMethod(settings)
 	if method != http.MethodGet && method != http.MethodHead {
 		fail(result, "invalid_request", "InvalidConfiguration", "Only GET or HEAD is permitted.", "Unknown")
 		return
@@ -81,13 +78,13 @@ func probeHTTP(ctx context.Context, x execution, result *v1.HealthResult) {
 		fail(result, "unexpected_status", "AuthorizationDenied", "The HTTP endpoint denied access to the health operation.", "Unknown")
 		return
 	}
-	if !matchHTTPStatus(setting(settings, "expectedStatus", "200-299"), resp.StatusCode) {
+	if !matchHTTPStatus(httpExpectedStatus(settings), resp.StatusCode) {
 		x.diag.stage(stageResult, "Failed", "UnexpectedHttpStatus", time.Time{})
 		x.diag.operational("Unhealthy")
 		fail(result, "unexpected_status", "UnexpectedHttpStatus", fmt.Sprintf("Received HTTP status %d.", resp.StatusCode), "Unhealthy")
 		return
 	}
-	if err := evaluateHTTPBody(settings, resp.Body); err != nil {
+	if err := evaluateHTTPOperationBody(settings, resp.Body); err != nil {
 		if errors.Is(err, errHTTPAssertion) {
 			x.diag.stage(stageResult, "Failed", "AssertionFailed", time.Time{})
 			x.diag.operational("Unhealthy")
@@ -203,7 +200,14 @@ func readProtocol(ctx context.Context, x execution, result *v1.HealthResult, use
 		stream = secure
 	}
 	if err := probe(stream); err != nil {
-		if errors.Is(err, errProtocol) {
+		if errors.Is(err, errTLSUnavailable) {
+			x.diag.stage(stageTLS, "Failed", "TlsNotSupported", time.Now())
+			fail(result, "tls_error", "TlsNotSupported", "The service did not negotiate the selected TLS transport.", "Unhealthy")
+		} else if errors.Is(err, errNativeAssertion) {
+			x.diag.stage(stageResult, "Failed", "AssertionFailed", time.Time{})
+			x.diag.operational("Unhealthy")
+			fail(result, "unexpected_response", "AssertionFailed", "The service did not return the expected verification response.", "Unhealthy")
+		} else if errors.Is(err, errProtocol) {
 			fail(result, "protocol_error", "ProtocolError", "The response did not match the expected protocol.", "Unhealthy")
 		} else if errors.Is(err, errAuthentication) {
 			x.diag.detected()
@@ -220,6 +224,7 @@ func readProtocol(ctx context.Context, x execution, result *v1.HealthResult, use
 
 var errProtocol = errors.New("unexpected protocol response")
 var errAuthentication = errors.New("server authentication required")
+var errNativeAssertion = errors.New("native operation response did not satisfy verification")
 
 func probeRedis(ctx context.Context, x execution, result *v1.HealthResult) {
 	readProtocol(ctx, x, result, x.tlsMode != TLSDisabled, func(conn net.Conn) error {

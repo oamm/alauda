@@ -68,7 +68,7 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 		code(f.request("PUT", statusSettingsPath+"/checks/"+check.Id, payload(v)), 200)
 		return check.Id
 	}
-	publicID := makeCheck("private-check-name", "public", "Public component")
+	publicID := makeCheck("private-check-name", "hidden", "Public component")
 	internalID := makeCheck("internal-check-name", "internal", "Internal only")
 	hiddenID := makeCheck("hidden-check-name", "hidden", "Hidden only")
 	settings, err := f.db.PublicStatusSettings(ctx)
@@ -80,9 +80,38 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	settings.Groups = []storage.StatusPresentationGroup{{ID: "fixture-group", Name: "Approved group", Components: []storage.StatusComponent{
 		{ID: "public-component", ServiceID: f.serviceID, EnvironmentID: f.environmentID, Name: "Public component", CheckIDs: []string{publicID}, Visibility: "public"},
 	}}}
+	catalog := f.request("GET", statusSettingsPath+"/catalog", "")
+	code(catalog, 200)
+	var items struct{ Items []storage.StatusCatalogItem }
+	if err = json.Unmarshal(catalog.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items.Items {
+		if item.ID == publicID && !item.Public && item.CheckRevision != "" {
+			settings.CheckApprovals = []storage.StatusCheckApproval{{
+				ID: item.ID, Revision: item.Revision, CheckRevision: item.CheckRevision, DisplayName: "Public component",
+			}}
+		}
+	}
+	if len(settings.CheckApprovals) != 1 {
+		t.Fatal("catalog did not provide the selected check revision")
+	}
+	unapproved := settings
+	unapproved.Environments = []storage.StatusPublishedEnvironment{}
+	code(f.request("PUT", statusSettingsPath, payload(unapproved)), 403)
+	w := f.request("POST", statusSettingsPath+"/preview", payload(map[string]any{"settings": settings, "public": true}))
+	code(w, 200)
+	if !strings.Contains(w.Body.String(), "Public component") {
+		t.Fatal("draft preview did not show the selected component")
+	}
+	pending, err := f.db.StatusVisibility(ctx, publicID)
+	if err != nil || pending.Visibility != "hidden" {
+		t.Fatal("preview or rejected save changed stored check approval", err)
+	}
+	code(anonym("GET", publicStatusPath), 404)
 
 	code(f.request("PUT", statusSettingsPath, payload(settings)), 200)
-	w := f.request("GET", statusSettingsPath+"/preview", "")
+	w = f.request("GET", statusSettingsPath+"/preview", "")
 	code(w, 200)
 	if !strings.Contains(w.Body.String(), "Public component") {
 		t.Fatal("preview did not show publication while disabled")
@@ -96,13 +125,29 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	code(f.request("PUT", statusSettingsPath, payload(settings)), 200)
 	w = anonym("GET", publicStatusPath)
 	code(w, 200)
-	var page struct {
+	type pageSnapshot struct {
 		Items   []map[string]json.RawMessage
 		Summary statusSummary
 		Overall string
 	}
+	var page pageSnapshot
 	if json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 || page.Summary.Total != 1 || page.Overall != storage.StatusUnknown {
 		t.Fatalf("unexpected published projection: %s", w.Body.String())
+	}
+	newCheck, err := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{
+		InstanceId: instance.Id, Name: "new-unselected-check", Enabled: true, IntervalSeconds: 60, TimeoutSeconds: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visibility, e := f.db.StatusVisibility(ctx, newCheck.Id); e != nil || visibility.Visibility == "public" {
+		t.Fatal("new unselected check received publication approval", e)
+	}
+	after := anonym("GET", publicStatusPath)
+	code(after, 200)
+	var unchanged pageSnapshot
+	if json.Unmarshal(after.Body.Bytes(), &unchanged) != nil || unchanged.Summary != page.Summary || len(unchanged.Items) != 1 || strings.Contains(after.Body.String(), newCheck.Id) {
+		t.Fatal("new unselected check changed the public projection")
 	}
 	for key := range page.Items[0] {
 		switch key {
@@ -162,6 +207,12 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	w = httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
 	code(w, 403)
+	r = httptest.NewRequest("PUT", statusSettingsPath, strings.NewReader(payload(settings)))
+	r.Header.Set("Authorization", "Bearer "+token.Secret)
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	f.mux.ServeHTTP(w, r)
+	code(w, 403)
 	visibility, err := f.db.StatusVisibility(ctx, publicID)
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +225,7 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 		t.Fatal("revoked publication persisted")
 	}
 	var events int
-	if err := f.db.QueryRow(ctx, "SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'service_status.%'").Scan(&events); err != nil || events != 6 {
+	if err := f.db.QueryRow(ctx, "SELECT COUNT(*) FROM audit_logs WHERE action LIKE 'service_status.%'").Scan(&events); err != nil || events != 7 {
 		t.Fatalf("publication audit events: %d, %v", events, err)
 	}
 	settings, err = f.db.PublicStatusSettings(ctx)

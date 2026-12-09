@@ -10,9 +10,9 @@ import {
   Minus,
 } from "lucide-react";
 import type { ApplicationBuild } from "../api";
-import { DetailsList, errorText, networkURL, send } from "./AdministrationUI";
+import { errorText, networkURL, send } from "./AdministrationUI";
 import type { Connection, Decision } from "./NetworkSecurity";
-import { Button } from "./ui";
+import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from "./ui";
 
 export type EvaluationContext = {
   connection: Connection;
@@ -121,71 +121,51 @@ export function useNetworkEvaluation(key: string, core?: ApplicationBuild) {
 }
 
 function presentation(result: Decision) {
+  const staticOutcome =
+    result.evaluationMode === "validate-destination"
+      ? undefined
+      : result.staticOutcome;
   const [title, explanation, outcome, policy] = (() => {
-    switch (result.staticOutcome) {
-      case "ProtectedDestination":
-        return [
-          "Blocked by system protection",
-          result.message,
-          "blocked",
-          "Not applicable",
-        ];
-      case "ExplicitDeny":
-        return [
-          "Explicitly denied",
-          "An applicable Deny rule prevents this connection.",
-          "blocked",
-          "Matched (Deny)",
-        ];
-      case "NoMatchingAllow":
-        return [
-          "No matching authorization",
-          result.message,
-          "blocked",
-          "Not matched",
-        ];
-      case "Denied":
-        return [
-          "Blocked by policy",
-          result.message,
-          "blocked",
-          "Not applicable",
-        ];
-      case "ResolverOnly":
-        return [
-          "DNS question permitted",
-          "The deployment grants use of the Core resolver. The lookup has not been tested.",
-          "match",
-          "Not applicable",
-        ];
-      case "AddressEvidenceRequired":
-        return [
-          "Runtime validation required",
-          "An applicable IP or CIDR Allow can only be evaluated after DNS resolution.",
-          "pending",
-          "Requires DNS evidence",
-        ];
-      case "MatchingAllow":
-        return [
-          result.draftMatched
-            ? "Draft Allow policy matches"
-            : "Matching Allow policy found",
-          "Runtime validation is required. No network connection has been attempted.",
-          "match",
-          "Matched (Allow)",
-        ];
-    }
-    // Older Core responses and saved transport denials carry the same reason codes.
-    if (result.matchedRuleId === "system:protected")
+    if (result.dnsStatus === "Failed")
+      return [
+        "DNS resolution failed",
+        result.message,
+        "blocked",
+        result.candidateRuleId ? "Matched (Allow)" : "Requires DNS evidence",
+      ];
+    if (result.reasonCode === "EvaluationCapacity")
+      return [
+        "Evaluation unavailable",
+        result.message,
+        "notice",
+        "Not evaluated",
+      ];
+    if (result.destinationSecurity === "Passed")
+      return [
+        "Destination validation passed",
+        result.message,
+        "match",
+        "Matched (Allow)",
+      ];
+    if (
+      result.matchedRuleId === "system:protected" ||
+      staticOutcome === "ProtectedDestination"
+    )
       return [
         "Blocked by system protection",
         result.message,
         "blocked",
         "Not applicable",
       ];
-    if (result.reasonCode === "ExplicitDenyRule")
+    if (
+      result.reasonCode === "ExplicitDenyRule" ||
+      staticOutcome === "ExplicitDeny"
+    )
       return ["Explicitly denied", result.message, "blocked", "Matched (Deny)"];
-    if (result.reasonCode === "NoMatchingAllowRule")
+    if (
+      result.reasonCode === "NoMatchingAllowRule" ||
+      staticOutcome === "NoMatchingAllow"
+    )
       return [
         "No matching authorization",
         result.message,
@@ -193,31 +173,42 @@ function presentation(result: Decision) {
         "Not matched",
       ];
     if (result.decision === "Denied")
-      return ["Blocked by policy", result.message, "blocked", "Not applicable"];
-    if (
-      result.candidateRuleId ||
-      result.decision === "Allowed" ||
-      result.staticPolicyMatch === "Matched"
-    ) {
+      return ["Blocked by policy", result.message, "blocked", "Denied"];
+    if (staticOutcome === "ResolverOnly")
       return [
-        "Matching Allow policy found",
-        "Runtime validation is required. No network connection has been attempted.",
-        "match",
+        "DNS question permitted",
+        "The deployment permits this DNS question. The lookup was not performed.",
+        "notice",
+        "Not applicable",
+      ];
+    if (
+      staticOutcome === "MatchingAllow" ||
+      result.candidateRuleId ||
+      result.decision === "Allowed"
+    )
+      return [
+        result.draftMatched
+          ? "Draft Allow policy matches"
+          : "Matching Allow policy found",
+        "The configured policy matches this connection. Destination addresses have not been validated.",
+        "notice",
         "Matched (Allow)",
       ];
-    }
-    if (result.decision === "Indeterminate")
+    if (
+      staticOutcome === "AddressEvidenceRequired" ||
+      result.decision === "Indeterminate"
+    )
       return [
-        "Runtime validation required",
-        result.message,
-        "pending",
+        "Requires DNS evidence",
+        "An applicable IP or CIDR rule can only be evaluated after DNS resolution.",
+        "notice",
         "Requires DNS evidence",
       ];
     return [
       "Evaluation failed",
       "The server did not return a recognized policy outcome.",
       "blocked",
-      "Not tested",
+      "Not evaluated",
     ];
   })();
   const transport = result.trace?.find(
@@ -225,14 +216,12 @@ function presentation(result: Decision) {
   );
   const stages: [string, string][] = [
     ["Policy matching", policy],
-    [
-      "Runtime security validation",
-      outcome === "blocked" ? "Not applicable" : "Pending",
-    ],
+    ["DNS resolution", result.dnsStatus ?? "Not performed"],
+    ["Destination security", result.destinationSecurity ?? "Not evaluated"],
     ["Network connectivity", "Not tested"],
     [
       "Transport and TLS",
-      transport?.status === "Denied" ? "Failed" : "Not tested",
+      transport?.status === "Denied" ? "Denied" : "Not tested",
     ],
     ["Authentication and protocol", "Not tested"],
   ];
@@ -244,7 +233,13 @@ function snapshotFields(evidence: EvaluationEvidence): [string, string][] {
   return [
     ["Destination", result.destination?.host || context.connection.host],
     ["Protocol", context.protocol],
-    ["Port", String(context.connection.port || "System resolver")],
+    [
+      "Port",
+      String(
+        (result.destination?.port ?? context.connection.port) ||
+          "System resolver",
+      ),
+    ],
     ["Environment", context.environment],
     ["Service", context.service],
     [
@@ -255,14 +250,24 @@ function snapshotFields(evidence: EvaluationEvidence): [string, string][] {
       "Evaluation type",
       result.hypothetical
         ? "Draft evaluation — unsaved changes"
-        : "Persisted policy evaluation",
+        : context.savedCheckId
+          ? "Saved health check"
+          : "Manual configuration",
+    ],
+    [
+      "Evaluation mode",
+      result.evaluationMode === "validate-destination"
+        ? "Validate destination"
+        : "Policy only",
     ],
     ["Policy revision", result.policyVersion || "Unavailable"],
   ];
 }
 
-const safeLine = (value: string) =>
-  value.replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, " ").trim();
+const safeLine = (value?: string) =>
+  (value ?? "")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, " ")
+    .trim();
 const asLines = (rows: [string, string][]) =>
   rows.map(([key, value]) => key + ": " + safeLine(value));
 
@@ -309,9 +314,12 @@ export function evaluationSummary(evidence: EvaluationEvidence) {
     ...snapshotFields(evidence),
     ["Outcome", view.title],
     ["Matching rule", matchingRule(result)],
-    ["Runtime security validation", view.stages[1][1]],
-    ["DNS lookup", "Not tested"],
-    ["Network connectivity", view.stages[2][1]],
+    ...view.stages.filter(
+      ([name]) =>
+        name === "DNS resolution" ||
+        name === "Destination security" ||
+        name === "Network connectivity",
+    ),
   ]).join("\n");
 }
 
@@ -350,7 +358,7 @@ export function evaluationReport(evidence: EvaluationEvidence) {
         ]
       : [];
   return [
-    "Alauda network policy evaluation",
+    "ALAUDA NETWORK DIAGNOSTICS",
     "Evaluated (UTC): " + safeLine(timestamp),
     ...(core
       ? asLines([
@@ -371,14 +379,40 @@ export function evaluationReport(evidence: EvaluationEvidence) {
       ["Reason code", result.reasonCode],
       ["Policy origin", result.policyOrigin || "Unavailable"],
       ["Matching rule", matchingRule(result)],
+      [
+        "Matched rule ID",
+        result.matchedRuleId || result.candidateRuleId || "None",
+      ],
+      [
+        "Rejected address",
+        result.decision === "Denied"
+          ? result.resolvedAddress || "Not available"
+          : "Not applicable",
+      ],
       ["Setting", result.setting || "Not applicable"],
     ]),
     "",
     "STAGE RESULTS",
     ...asLines(view.stages),
     "",
-    "RUNTIME EVIDENCE",
-    "No DNS lookup or network connection was attempted.",
+    "ADDRESS VALIDATION",
+    ...(result.addresses?.length
+      ? result.addresses.flatMap((address) => [
+          "",
+          safeLine(address.address) + " — " + safeLine(address.decision),
+          ...asLines([
+            ["Reason", address.reasonCode],
+            ["Rule", address.matchedRuleName || "None"],
+            ["Rule ID", address.matchedRuleId || "None"],
+            ["Origin", address.policyOrigin || "Unavailable"],
+            ["Restriction", address.setting || "Not applicable"],
+          ]).map((line) => "  " + line),
+          "  " + safeLine(address.message),
+        ])
+      : ["No address evidence was returned."]),
+    "",
+    "EXECUTION EVIDENCE",
+    "No connection to the destination service was attempted. No TLS, authentication or application operation was performed.",
     ...(result.pendingRuntimeValidations || []).map(
       (item) => "- " + safeLine(item),
     ),
@@ -407,11 +441,15 @@ function StageTable({ stages }: { stages: [string, string][] }) {
             ? status.includes("Deny")
               ? Ban
               : Check
-            : status === "Failed" || status === "Not matched"
-              ? CircleAlert
-              : status === "Pending" || status === "Requires DNS evidence"
-                ? Clock
-                : Minus;
+            : status === "Passed"
+              ? Check
+              : status === "Failed" ||
+                  status === "Not matched" ||
+                  status === "Denied"
+                ? CircleAlert
+                : status === "Requires DNS evidence"
+                  ? Clock
+                  : Minus;
           return (
             <tr key={stage}>
               <th scope="row">{stage}</th>
@@ -436,23 +474,23 @@ export function NetworkEvaluationResult({
   evidence: EvaluationEvidence;
   children?: ReactNode;
 }) {
-  const [details, setDetails] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const detailsHeading = useRef<HTMLHeadingElement>(null);
-  const detailsButton = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef(false);
   const view = presentation(evidence.result);
   const Icon =
-    view.outcome === "match" ? Check : view.outcome === "blocked" ? Ban : Clock;
-  useEffect(() => {
-    if (details) detailsHeading.current?.focus();
-    else if (returnFocus.current) detailsButton.current?.focus();
-  }, [details]);
+    view.outcome === "match"
+      ? Check
+      : view.outcome === "blocked"
+        ? Ban
+        : CircleAlert;
 
-  async function copy() {
+  async function copy(kind: "summary" | "diagnostics") {
     try {
-      await navigator.clipboard.writeText(evaluationSummary(evidence));
-      setFeedback("Evaluation summary copied.");
+      await navigator.clipboard.writeText(
+        kind === "summary"
+          ? evaluationSummary(evidence)
+          : evaluationReport(evidence),
+      );
+      setFeedback("Evaluation " + kind + " copied.");
     } catch {
       setFeedback(
         "Clipboard unavailable. Download the TXT report to save the evaluation.",
@@ -477,53 +515,6 @@ export function NetworkEvaluationResult({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  if (details) {
-    return (
-      <section
-        className="network-diagnostic-report"
-        aria-label="Technical diagnostic report"
-      >
-        <div className="network-evaluation-heading">
-          <h4 tabIndex={-1} ref={detailsHeading}>
-            Technical diagnostic report
-          </h4>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => {
-              returnFocus.current = true;
-              setDetails(false);
-            }}
-          >
-            Back to result
-          </Button>
-        </div>
-        <DetailsList items={snapshotFields(evidence)} />
-        <DetailsList
-          items={[
-            ["Outcome", view.title],
-            ["Matching rule", matchingRule(evidence.result)],
-            ["Decision reason", <code>{evidence.result.reasonCode}</code>],
-            ["Setting", evidence.result.setting],
-          ]}
-        />
-        <StageTable stages={view.stages} />
-        <p className="admin-secondary">
-          No DNS lookup or network connection was attempted.
-        </p>
-        {evidence.result.recommendedResolution && (
-          <p className="admin-secondary">
-            {evidence.result.recommendedResolution}
-          </p>
-        )}
-        <h4>Policy evaluation trace</h4>
-        <pre tabIndex={0} aria-label="Policy evaluation trace">
-          {traceLines(evidence.result).join("\n") ||
-            "No policy trace was returned."}
-        </pre>
-      </section>
-    );
-  }
   return (
     <div className="network-evaluation-result">
       {evidence.result.hypothetical && (
@@ -542,30 +533,47 @@ export function NetworkEvaluationResult({
           <p>{view.explanation}</p>
         </div>
       </div>
-      <StageTable stages={view.stages} />
-      {evidence.result.policyVersion && (
-        <p className="network-policy-revision">
-          Evaluated at policy revision{" "}
-          <strong>{evidence.result.policyVersion}</strong>
-        </p>
-      )}
+      <p className="network-policy-revision">
+        {matchingRule(evidence.result) !== "None" && (
+          <span>
+            Rule <strong>{matchingRule(evidence.result)}</strong>
+          </span>
+        )}
+        {evidence.result.policyVersion && (
+          <span>
+            Policy revision <strong>{evidence.result.policyVersion}</strong>
+          </span>
+        )}
+      </p>
+      <Tabs defaultValue="summary">
+        <TabsList aria-label="Result view" className="network-result-tabs">
+          <TabsTrigger value="summary">Summary</TabsTrigger>
+          <TabsTrigger value="diagnostics">Diagnostics</TabsTrigger>
+        </TabsList>
+        <div className="network-result-viewport">
+          <TabsContent value="summary">
+            <StageTable stages={view.stages} />
+          </TabsContent>
+          <TabsContent value="diagnostics">
+            <pre tabIndex={0} aria-label="Technical diagnostic report">
+              {evaluationReport(evidence)}
+            </pre>
+          </TabsContent>
+        </div>
+      </Tabs>
       <div className="network-diagnostic-actions">
+        <Button type="button" size="sm" onClick={() => void copy("summary")}>
+          <Copy size={15} aria-hidden="true" /> Copy summary
+        </Button>
         <Button
-          ref={detailsButton}
           type="button"
           size="sm"
-          onClick={() => setDetails(true)}
+          onClick={() => void copy("diagnostics")}
         >
-          <FileText size={15} aria-hidden="true" />
-          View details
-        </Button>
-        <Button type="button" size="sm" onClick={() => void copy()}>
-          <Copy size={15} aria-hidden="true" />
-          Copy summary
+          <FileText size={15} aria-hidden="true" /> Copy diagnostics
         </Button>
         <Button type="button" size="sm" onClick={download}>
-          <Download size={15} aria-hidden="true" />
-          Download TXT
+          <Download size={15} aria-hidden="true" /> Download TXT
         </Button>
       </div>
       {feedback && (

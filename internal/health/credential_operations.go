@@ -169,7 +169,7 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		return nil
 	case "http", "https":
 		u := url.URL{Scheme: d.Protocol, Host: net.JoinHostPort(d.Host, fmt.Sprint(d.Port)), Path: d.Path}
-		req, err := http.NewRequestWithContext(ctx, setting(x.Check.Metadata, "httpMethod", http.MethodGet), u.String(), nil)
+		req, err := http.NewRequestWithContext(ctx, httpMethod(x.Check.Metadata), u.String(), nil)
 		if err != nil {
 			return secrets.Code("SecretBindingDenied")
 		}
@@ -210,9 +210,9 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		case res.StatusCode >= 300 && res.StatusCode < 400:
 			return secrets.Code("SecretBindingDenied")
 		}
-		if res.StatusCode >= 200 && res.StatusCode < 300 && matchHTTPStatus(setting(x.Check.Metadata, "expectedStatus", "200-299"), res.StatusCode) {
+		if res.StatusCode >= 200 && res.StatusCode < 300 && matchHTTPStatus(httpExpectedStatus(x.Check.Metadata), res.StatusCode) {
 			authenticated()
-			return evaluateHTTPBody(x.Check.Metadata, res.Body)
+			return evaluateHTTPOperationBody(x.Check.Metadata, res.Body)
 		}
 		x.diag.operational("Unhealthy")
 		return secrets.Code("OperationalCheckFailed")

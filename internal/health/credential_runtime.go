@@ -117,7 +117,7 @@ func (e *Executor) ProviderClient(ctx context.Context, p secrets.Provider) *http
 		}
 		ips := []netip.Addr{ip}
 		if !ip.IsValid() {
-			ips, err = e.resolver.LookupNetIP(ctx, "ip", scope.Host+".")
+			ips, err = e.lookupDestination(ctx, scope.Host)
 			if err != nil || len(ips) == 0 {
 				secrets.MarkConnectionStage(ctx, secrets.TestDNS, "Failed")
 				return nil, secrets.Code("SecretProviderUnavailable")
@@ -231,11 +231,10 @@ func (r *CredentialRuntime) CredentialDestination(t Target, ref secrets.Referenc
 			return d, secrets.Code("SecretBindingDenied")
 		}
 	case "http", "https":
-		endpointPath := t.Path
-		if endpointPath == "" {
-			endpointPath = "/"
+		if fixed := fixedHTTPDefinition(t.Check.Metadata[OperationKey]); fixed != nil && !slices.Contains(fixed.Authentication, d.Operation) {
+			return d, secrets.Code("SecretBindingDenied")
 		}
-		if setting(t.Check.Metadata, "path", endpointPath) != d.Path ||
+		if EffectiveHTTPPath(t.Check.Metadata, t.Path) != d.Path ||
 			!ref.Reusable && (setting(t.Check.Metadata, "httpMethod", "GET") != "GET" ||
 				t.Check.Metadata["expectedBody"] != "" || t.Check.Metadata["jsonField"] != "") {
 			return d, secrets.Code("SecretBindingDenied")
@@ -274,11 +273,7 @@ func (r *CredentialRuntime) CredentialChoiceDestination(t Target) (secrets.Desti
 	}
 	d := secrets.Destination{Service: t.ServiceID, Environment: t.EnvironmentID, Source: "Core", Host: strings.ToLower(t.Address), Port: settingInt(t.Check.Metadata, "portOverride", int(t.Port)), Protocol: protocol, Operation: op}
 	if protocol == "http" || protocol == "https" {
-		d.Path = t.Path
-		if d.Path == "" {
-			d.Path = "/"
-		}
-		d.Path = setting(t.Check.Metadata, "path", d.Path)
+		d.Path = EffectiveHTTPPath(t.Check.Metadata, t.Path)
 	}
 	if protocol == "postgres" {
 		d.Database = setting(t.Check.Metadata, "database", "postgres")

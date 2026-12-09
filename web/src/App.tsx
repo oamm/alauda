@@ -107,6 +107,7 @@ import {
   updateInstance,
   updateNotificationChannel,
   updateService,
+  serviceTechnologyMetadataKey,
   UserAccount,
 } from "./api";
 
@@ -355,12 +356,14 @@ function AuthenticatedApp({
     displayName: "",
     description: "",
     categoryId: undefined as string | undefined,
+    technologyId: "",
   });
   const [serviceEditForm, setServiceEditForm] = useState({
     name: "",
     displayName: "",
     description: "",
     categoryId: undefined as string | undefined,
+    technologyId: "",
   });
   const [registrationStep, setRegistrationStep] = useState(0);
   const [registrationForm, setRegistrationForm] = useState({
@@ -1096,8 +1099,9 @@ function AuthenticatedApp({
     setSavingService(true);
     setError("");
     try {
-      const service = await createService(serviceForm);
-      setServiceForm({ name: "", displayName: "", description: "", categoryId:undefined });
+      const {technologyId, ...details} = serviceForm;
+      const service = await createService({ ...details, ...(technologyId ? {metadata: {[serviceTechnologyMetadataKey]: technologyId}} : {}) });
+      setServiceForm({ name: "", displayName: "", description: "", categoryId:undefined, technologyId: "" });
       setShowCreateService(false);
       notify.success("Service created", service.displayName || service.name);
       await refreshCatalog();
@@ -1119,12 +1123,15 @@ function AuthenticatedApp({
     setSavingService(true);
     setError("");
     try {
+      const metadata = { ...current.metadata };
+      if (serviceEditForm.technologyId) metadata[serviceTechnologyMetadataKey] = serviceEditForm.technologyId;
+      else delete metadata[serviceTechnologyMetadataKey];
       const service = await updateService({
         id: current.id,
         displayName: serviceEditForm.displayName,
         description: serviceEditForm.description,
         tags: current.tags ?? {},
-        metadata: current.metadata ?? {},
+        metadata,
         ...(categoryPermissions.assign && serviceEditForm.categoryId && serviceEditForm.categoryId !== current.categoryId
           ? {categoryId:serviceEditForm.categoryId} : {}),
       });

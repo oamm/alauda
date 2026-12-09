@@ -497,6 +497,33 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it("configures a fixed cluster-health operation without sending an editable HTTP request", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (input.toString().endsWith("/health/providers")) return response({ providers: [{
+        id: "http", name: "REST API", type: "HEALTH_CHECK_TYPE_HTTP", category: "Applications",
+        defaultOperation: "http-request", operations: ["http-request", "opensearch-cluster-health"],
+        fields: [{key: "path"}, {key: "expectedStatus"}, {key: "httpMethod"}],
+        operationDetails: [{id: "opensearch-cluster-health", name: "OpenSearch cluster health", category: "Readiness",
+          description: "Checks cluster health", path: "/_cluster/health", httpPort: 9200,
+          parameter: {key: "acceptedClusterHealth", label: "Accepted cluster health", options: ["green", "yellow"], default: "green"}}],
+      }] });
+      return response(diagnosticPreview("Success", "Passed"));
+    });
+    render(<HealthCheckForm {...context} environmentId="env1" onSaved={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("Operation"), {target: {value: "opensearch-cluster-health"}});
+    expect(screen.getByLabelText("HTTP path")).toHaveAttribute("readonly");
+    expect(screen.getByLabelText("HTTP path")).toHaveValue("/_cluster/health");
+    expect(screen.queryByLabelText("Method")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Expected status")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Hostname, IP address or URL"), {target: {value: "search.example.test"}});
+    fireEvent.change(screen.getByLabelText("Accepted cluster health"), {target: {value: "yellow"}});
+    fireEvent.click(screen.getByRole("button", {name: "Test check"}));
+    await waitFor(() => expect(mutations()).toHaveLength(1));
+    const payload = JSON.parse(String(mutations()[0][1]?.body));
+    expect(payload.directTarget).toEqual({environmentId: "env1", address: "search.example.test", port: 9200});
+    expect(payload.metadata).toEqual({operation: "opensearch-cluster-health", acceptedClusterHealth: "yellow"});
+  });
+
   it.each(["redis", "https", "postgres"])("opens an existing authenticated %s check before provider metadata arrives", async (id) => {
     vi.mocked(fetch).mockImplementation(async (input) => {
       if (input.toString().endsWith("/health/providers")) return response({
@@ -529,8 +556,8 @@ describe("Canonical health-check editor", () => {
       }],
     }));
     render(<HealthCheckForm {...context} initialInstanceId="i1" onSaved={vi.fn()} onCancel={vi.fn()} />);
-    await screen.findByRole("option", { name: "PostgreSQL" });
-    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
+    fireEvent.click(await screen.findByRole("option", { name: "PostgreSQL" }));
     const mode = await screen.findByLabelText("TLS mode");
     expect(mode).toHaveValue("verify-full");
     expect(screen.getByRole("option", { name: "Disabled (deployment minimum)" })).toBeDisabled();
@@ -556,8 +583,8 @@ describe("Canonical health-check editor", () => {
       check={editing ? { ...check, type: "HEALTH_CHECK_TYPE_POSTGRES", metadata: { tlsMode: "disable" } } : undefined}
       onSaved={vi.fn()} onCancel={vi.fn()} />);
     if (!editing) {
-      await screen.findByRole("option", { name: "PostgreSQL" });
-      fireEvent.change(screen.getByLabelText("Type"), { target: { value: "HEALTH_CHECK_TYPE_POSTGRES" } });
+      fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
+      fireEvent.click(await screen.findByRole("option", { name: "PostgreSQL" }));
     }
     const mode = await screen.findByLabelText("TLS mode");
     fireEvent.change(mode, { target: { value: "disable" } });
@@ -637,12 +664,14 @@ describe("Canonical health-check editor", () => {
         onCancel={vi.fn()}
       />,
     );
+    const type = screen.getByRole("combobox", { name: "Type" });
+    fireEvent.click(type);
     await screen.findByRole("option", { name: "Redis" });
-    const type = screen.getByLabelText("Type");
-    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_TCP" } });
+    fireEvent.click(screen.getByRole("option", { name: "Custom TCP" }));
     expect(screen.queryByLabelText("Path")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Expected status")).not.toBeInTheDocument();
-    fireEvent.change(type, { target: { value: "HEALTH_CHECK_TYPE_REDIS" } });
+    fireEvent.click(type);
+    fireEvent.click(screen.getByRole("option", { name: "Redis" }));
     expect(screen.getByLabelText("TLS mode")).toHaveValue("verify-full");
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Test check" }));
@@ -662,7 +691,7 @@ describe("Canonical health-check editor", () => {
         onCancel={vi.fn()}
       />,
     );
-    expect(screen.getByLabelText("Type")).toHaveValue(
+    expect(screen.getByRole("combobox", { name: "Type" })).toHaveAttribute("data-dialog-value",
       "HEALTH_CHECK_TYPE_HEARTBEAT",
     );
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));

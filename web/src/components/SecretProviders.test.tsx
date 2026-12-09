@@ -24,9 +24,9 @@ it("reviews a provider authorization in context and requires explicit rule creat
   api.mockResolvedValue({decision:"Denied", reasonCode:"NoMatchingAllowRule", policyOrigin:"Custom", message:"No matching policy", destination:{host:"provider.example.test",port:443,protocol:"secret-provider-https"}});
   render(<PolicyAccess.Provider value={{environments:[{id:"dev",key:"dev",name:"Development",enabled:true}],services:[]}}><ProviderPolicyFeedback blocked={["dev"]} environments={[{id:"dev",name:"Development"}]} endpoint="https://provider.example.test" runtime /></PolicyAccess.Provider>);
   fireEvent.click(screen.getByRole("button",{name:"Evaluate authorization for Development"}));
-  const dialog=within(await screen.findByRole("dialog",{name:"Evaluate network policy"}));
+  const dialog=within(await screen.findByRole("dialog",{name:"Network policy evaluator"}));
   expect(dialog.getByLabelText("Destination")).toHaveValue("provider.example.test");
-  fireEvent.click(dialog.getByRole("button",{name:"Evaluate policy"}));
+  fireEvent.click(dialog.getByRole("button",{name:"Evaluate"}));
   fireEvent.click(await dialog.findByRole("button",{name:"Create Allow rule"}));
   const editor=within(await screen.findByRole("dialog",{name:"Create network policy"}));
   expect(editor.getByLabelText("Environment")).toHaveValue("dev");

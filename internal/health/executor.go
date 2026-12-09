@@ -390,7 +390,7 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			return capacityFailure()
 		}
 		started := time.Now()
-		ips, err := e.resolver.LookupNetIP(ctx, "ip", host+".")
+		ips, err := e.lookupDestination(ctx, host)
 		slot()
 		if err != nil || len(ips) == 0 {
 			dnsFailure(result, err)

@@ -128,10 +128,13 @@ TLS. There is no decision cache, synchronization service or new policy entity.
 Expiration uses the time of admission and revocation governs subsequent checks;
 already admitted bounded operations can finish.
 
-The static endpoint may accept a saved check selector instead of an explicit
+The evaluation endpoint may accept a saved check selector instead of an explicit
 simulation context. It rejects combined overrides and derives assignment/source,
-port overrides, protocol and scopes from server-owned configuration. It never
-resolves DNS or retrieves credentials. Its phase and recommended resolution are
+port overrides, protocol and scopes from server-owned configuration. Policy only
+skips DNS. An explicit destination validation request from a global human
+administrator can resolve eligible Core service hostnames using the executor's
+trusted resolver and all-address policy checks. Both modes leave service
+connections and credential retrieval to the Health Check executor. The phase and recommended resolution are
 server-produced; connectivity remains untested. Runtime evidence retains the
 same reason, origin and revision in `DiagnosticPolicy`; provider diagnostics adapt
 that decision into their existing credential-domain response without granting

@@ -733,6 +733,8 @@ The persistence portion should behave as one logical operation. For SQLite, depl
 
 ## Health (health.proto)
 
+The authenticated `GET /api/v1/health/providers` response includes `technologies` for service classification and `providers` for runnable Health Checks. Providers expose stable operation IDs and `operationDetails` for labels, credential methods, fixed HTTP paths, suggested ports, and typed options. Configure a Health Check with the provider type and `metadata.operation`. The `alauda.technology` service metadata key stores an optional catalog ID independently of monitoring. See the [capability matrix](HEALTH_CAPABILITIES.md).
+
 ```protobuf
 syntax = "proto3";
 
@@ -1234,19 +1236,26 @@ plugins:
 
 This API provides a clean, idiomatic gRPC interface for all registry operations.
 
-### Offline network policy diagnostics
+### Network policy diagnostics
 
 POST `/api/v1/security/network-policies/evaluate` retains its strict connection
-request and existing decision fields. Global human administrator authorization
-is required. Additive fields: `staticPolicyMatch` (Matched / Not matched),
-`effectiveAuthorization` (Allowed / Denied / Pending runtime validation),
+request and existing decision fields. It defaults to `mode: "policy-only"` and
+uses the existing `security.policies.evaluate` permission. Static evidence includes
+`staticPolicyMatch` (Matched / Not matched),
+`effectiveAuthorization` (Denied / Destination validation required),
 `pendingRuntimeValidations` and up to ten `ruleDiagnostics` for matching
 destinations. Each diagnostic identifies its rule, action, origin, whether all
 static attributes match, and expected/requested attribute comparisons. Candidates
 never grant permission. The full trace is ordered by security evaluation stages.
-The operation performs no DNS, socket, credential retrieval or health execution.
-Connectivity remains NotTested; even a statically allowed decision requires current-policy, connected
-peer and configured transport validation during execution.
+Policy-only evaluation performs no DNS lookup. A global human administrator
+can request `mode: "validate-destination"` for a persisted Core service connection.
+Core resolves eligible hostnames through the existing resolver, evaluates all
+answers against the current policy revision and returns `evaluationMode`,
+`dnsStatus`, `destinationSecurity`, and per-address `addresses` evidence. Literal
+IPs require no lookup. Neither mode connects to the service, retrieves credentials,
+or executes a Health Check. Agent, DNS question, Secret Provider and draft
+evaluations support Policy only. Runtime execution independently validates the
+current policy, connected peer and configured transport.
 
 ### Saved-check policy evaluation
 
@@ -1257,7 +1266,7 @@ administrator boundary is unchanged. Core loads the registered target, saved
 metadata and current Agent assignment and derives the same connection scope as
 execution. Disabled checks may be inspected; evaluation does not enable or run
 them. A missing/deleted target fails closed. The response contains the resolved
-connection fields, `evaluationPhase: Static`, and `recommendedResolution` from the
+connection fields, the evaluation phase, and `recommendedResolution` from the
 shared domain decision; it contains no check metadata or credentials.
 
 Public health run/result responses add optional `policy` using the existing

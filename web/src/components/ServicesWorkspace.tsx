@@ -8,9 +8,10 @@ import { FormEvent, lazy, Suspense, useEffect, useId, useRef, useState, type CSS
 import { ServiceHealthView } from "./ServiceHealthView";
 import { HealthCheckDialog } from "./HealthCheckForm";
 import { EndpointEditor } from "./EndpointEditor";
-import type { ServiceCategory } from "../api";
+import { listHealthProviders, serviceTechnologyMetadataKey, type ServiceCategory, type ServiceTechnology } from "../api";
 import { ServiceCategoryIcon } from "./ServiceCategoryIcon";
 import { ScrollArea } from "./ui/scroll-area";
+import { SelectList } from "./ui/select-list";
 import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import {
   validateEndpointCollection,
@@ -112,7 +113,7 @@ type RegistrationFormState = {
   description: string;
   endpoints: EndpointFormValue[];
 };
-type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined };
+type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined; technologyId: string };
 type InstanceEditForm = {
   address: string;
   description: string;
@@ -453,6 +454,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                             selectedService.displayName || selectedService.name,
                           description: selectedService.description ?? "",
                           categoryId: selectedService.categoryId ?? selectedService.category?.id,
+                          technologyId: selectedService.metadata?.[serviceTechnologyMetadataKey] ?? "",
                         });
                       }}
                     >
@@ -651,7 +653,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
         saving={props.savingService}
         onClose={() => {
           props.setShowCreateService(false);
-          props.setServiceForm({ name: "", displayName: "", description: "", categoryId: undefined });
+          props.setServiceForm({ name: "", displayName: "", description: "", categoryId: undefined, technologyId: "" });
         }}
         onSubmit={props.handleCreateService}
         categories={props.canAssignCategory ? props.categories : undefined}
@@ -1302,6 +1304,21 @@ function ServiceFormDialog({
   categories?: ServiceCategory[];
   categoriesError?: string;
 }) {
+  const [technologies, setTechnologies] = useState<ServiceTechnology[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    listHealthProviders(controller.signal).then(({technologies}) => {
+      if (!controller.signal.aborted) setTechnologies(technologies ?? []);
+    }).catch(() => {
+      if (!controller.signal.aborted) setTechnologies([]);
+    });
+    return () => controller.abort();
+  }, [open]);
+  const technologyGroups = [...new Set(technologies.map(({category}) => category))].map((category) => ({
+    label: category,
+    options: technologies.filter((item) => item.category === category).map(({id, name}) => ({value: id, label: name})),
+  }));
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent size="md">
@@ -1350,6 +1367,11 @@ function ServiceFormDialog({
                   }
                 />
               </FormField>
+              {technologies.length > 0 && <FormField label="Technology">
+                <SelectList value={form.technologyId || "none"} disabled={saving} searchLabel="Search technologies"
+                  placeholder={form.technologyId || "Unspecified"} options={[{value: "none", label: "Unspecified"}]}
+                  groups={technologyGroups} onChange={(technologyId) => setForm((value) => ({...value, technologyId: technologyId === "none" ? "" : technologyId}))} />
+              </FormField>}
               {categories?.length ? <ServiceCategoryPicker categories={categories}
                 value={form.categoryId ?? categories.find(({key})=>key==="uncategorized")?.id ?? ""}
                 onChange={(categoryId)=>setForm((value)=>({...value,categoryId}))} disabled={saving} />

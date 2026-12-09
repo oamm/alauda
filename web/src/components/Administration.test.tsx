@@ -205,14 +205,14 @@ it("invalidates an evaluated decision when the destination changes", async () =>
       }}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Evaluate policy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Evaluate" }));
   expect((await screen.findAllByText("Not tested"))[0]).toBeVisible();
-  fireEvent.click(screen.getByRole("button", {name:"View details"}));
-  expect(screen.getByText("NoMatchingAllowRule")).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", {name:"Diagnostics"}));
+  expect(screen.getByLabelText("Technical diagnostic report")).toHaveTextContent("NoMatchingAllowRule");
   fireEvent.change(screen.getByRole("textbox", { name: "Destination" }), {
     target: { value: "192.0.2.11" },
   });
-  expect(screen.queryByText("NoMatchingAllowRule")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Technical diagnostic report")).not.toBeInTheDocument();
   expect(api).toHaveBeenCalledTimes(1);
 });
 
@@ -235,7 +235,7 @@ it("shows rules and diagnostics without extra authorization settings", async () 
   expect(screen.queryByRole("button", {name:/Configure|Manage networks/})).toBeNull();
   expect(screen.queryByText("Independent operator restrictions")).toBeNull();
   fireEvent.click(screen.getByRole("button", {name:"Evaluate policy"}));
-  expect(await screen.findByRole("dialog", {name:"Evaluate network policy"})).toBeVisible();
+  expect(await screen.findByRole("dialog", {name:"Network policy evaluator"})).toBeVisible();
 });
 
 it("reviews a historical block using only connection fields and recommends the deployment boundary", async () => {
@@ -260,7 +260,7 @@ it("reviews a historical block using only connection fields and recommends the d
   api.mockImplementation(async (path, options) => {
     if (path.endsWith("/configuration")) return networkConfiguration;
     if (path.endsWith("/evaluate")) {
-      expect(JSON.parse(String(options?.body))).toEqual(input);
+      expect(JSON.parse(String(options?.body))).toEqual({...input, mode:"validate-destination"});
       return {
         destination: { host: input.host },
         decision: "Denied",
@@ -294,13 +294,13 @@ it("reviews a historical block using only connection fields and recommends the d
   );
   fireEvent.click(await screen.findByRole("menuitem", { name: "Review" }));
   const dialog = within(
-    await screen.findByRole("dialog", { name: "Evaluate network policy" }),
+    await screen.findByRole("dialog", { name: "Network policy evaluator" }),
   );
   expect(dialog.getByLabelText("Destination")).toHaveValue(input.host);
-  fireEvent.click(dialog.getByRole("button", { name: "Evaluate policy" }));
-  fireEvent.click(await dialog.findByRole("button", {name:"View details"}));
-  expect(dialog.getByLabelText("Policy evaluation trace")).toHaveTextContent("Not reached");
-  fireEvent.click(dialog.getByRole("button", {name:"Back to result"}));
+  fireEvent.click(dialog.getByRole("button", { name: "Evaluate" }));
+  fireEvent.click(await dialog.findByRole("tab", {name:"Diagnostics"}));
+  expect(dialog.getByLabelText("Technical diagnostic report")).toHaveTextContent("Not reached");
+  fireEvent.click(dialog.getByRole("tab", {name:"Summary"}));
   expect(
     dialog.queryByRole("button", { name: "Create Allow rule" }),
   ).not.toBeInTheDocument();
@@ -423,13 +423,13 @@ it("evaluates the Secret provider HTTPS protocol without a registered service", 
   fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"us.infisical.com"}});
   fireEvent.change(screen.getByLabelText("Port"),{target:{value:"443"}});
   fireEvent.change(screen.getByLabelText("Environment"),{target:{value:"development"}});
-  fireEvent.click(screen.getByRole("button",{name:"Evaluate policy"}));
+  fireEvent.click(screen.getByRole("button",{name:"Evaluate"}));
   await waitFor(()=>expect(api).toHaveBeenCalled());
   const body=JSON.parse(api.mock.calls[0][1]!.body as string);
   expect(body).toMatchObject({protocol:"secret-provider-https",serviceId:"",environmentId:"development",executionSource:"Core",port:443});
   expect(await screen.findByText("The deployment has not authorized outbound destination networks.")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", {name:"View details"}));
-  expect(screen.getByText("health.allowedNetworks")).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", {name:"Diagnostics"}));
+  expect(screen.getByLabelText("Technical diagnostic report")).toHaveTextContent("health.allowedNetworks");
 });
 
 it("keeps rule validation inline and global errors in scrolling document flow", async () => {

@@ -9,23 +9,32 @@ import (
 	"connectrpc.com/connect"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
+	"github.com/company/service-registry/internal/health"
 	"github.com/spf13/cobra"
 )
 
 func newPublicBootstrapCommand(resource string) *cobra.Command {
-	var key, name, description string
+	var key, name, description, technology string
 	c := &cobra.Command{Use: "create", Short: "Explicitly create a " + resource, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if key == "" {
 			return fmt.Errorf("--name or --key is required")
 		}
-		body := map[string]string{"name": key, "description": description}
+		body := map[string]any{"name": key, "description": description}
 		if resource == "environments" {
 			body["key"] = key
 			if name != "" {
 				body["name"] = name
 			}
-		} else if name != "" {
-			body["displayName"] = name
+		} else {
+			if name != "" {
+				body["displayName"] = name
+			}
+			if technology != "" {
+				if !health.IsTechnology(technology) {
+					return fmt.Errorf("unknown service technology")
+				}
+				body["metadata"] = map[string]string{health.TechnologyMetadataKey: technology}
+			}
 		}
 		var out any
 		if err := doJSON(http.MethodPost, "/api/v1/"+resource, strings.NewReader(mustJSON(body)), &out); err != nil {
@@ -40,6 +49,7 @@ func newPublicBootstrapCommand(resource string) *cobra.Command {
 		c.Flags().StringVar(&key, "key", "", "Environment key")
 	} else {
 		c.Flags().StringVar(&key, "name", "", "Service key")
+		c.Flags().StringVar(&technology, "technology", "", "Technology ID from the Service catalog")
 	}
 	c.Flags().StringVar(&name, "display-name", "", "Display name (defaults to key)")
 	c.Flags().StringVar(&description, "description", "", "Description")

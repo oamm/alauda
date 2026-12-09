@@ -34,6 +34,9 @@ enum HealthCheckType {
   HEALTH_CHECK_TYPE_SQL_SERVER = 13;
   HEALTH_CHECK_TYPE_MONGODB = 14;
   HEALTH_CHECK_TYPE_RABBITMQ = 15;
+  HEALTH_CHECK_TYPE_NATS = 16;
+  HEALTH_CHECK_TYPE_SMTP = 17;
+  HEALTH_CHECK_TYPE_KAFKA = 18;
 }
 
 // Endpoint kind enumeration. Values describe endpoint semantics, not mandatory

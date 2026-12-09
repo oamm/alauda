@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -27,7 +28,7 @@ func TLSModeRank(mode string) int {
 }
 
 func configurableTLS(id string) bool {
-	return id == "postgres" || id == "redis" || id == "grpc"
+	return id == "postgres" || id == "redis" || id == "grpc" || id == "nats" || id == "smtp" || id == "kafka" || id == "rabbitmq"
 }
 
 func effectiveTLSMode(p provider, config map[string]string) string {
@@ -41,7 +42,8 @@ func effectiveTLSMode(p provider, config map[string]string) string {
 		if config["scheme"] == "https" {
 			return TLSVerifyFull
 		}
-	case "redis", "grpc", "postgres":
+	}
+	if configurableTLS(p.ID) {
 		return TLSVerifyFull
 	}
 	return TLSDisabled
@@ -100,9 +102,20 @@ func (e *Executor) transportDenial(t Target) *NetworkDecision {
 // ExplainHealthPolicy consumes only trusted saved/installed check settings. It
 // never obtains runtime evidence or credentials and cannot authorize execution.
 func (e *Executor) ExplainHealthPolicy(ctx context.Context, t Target) (NetworkDecision, error) {
+	return e.explainHealthDestination(ctx, t, false)
+}
+
+func (e *Executor) ValidateHealthDestination(ctx context.Context, t Target) (NetworkDecision, error) {
+	return e.explainHealthDestination(ctx, t, true)
+}
+
+func (e *Executor) explainHealthDestination(ctx context.Context, t Target, validate bool) (NetworkDecision, error) {
 	scope, err := HealthConnectionScope(t)
 	if err != nil {
 		return NetworkDecision{}, err
+	}
+	if validate && !SupportsDestinationValidation(scope) {
+		return NetworkDecision{}, ErrDestinationValidationUnsupported
 	}
 	if denied := e.transportDenial(t); denied != nil {
 		snapshot, err := e.snapshot(ctx)
@@ -112,13 +125,25 @@ func (e *Executor) ExplainHealthPolicy(ctx context.Context, t Target) (NetworkDe
 		denied.Version, denied.Phase = snapshot.Version, "Static"
 		denied.Destination, denied.EnvironmentID, denied.ServiceID, denied.Source = scope.DiagnosticTarget, scope.EnvironmentID, scope.ServiceID, scope.Source
 		denied.Connectivity, denied.StaticMatch, denied.Authorization = "NotTested", "Not reached", "Denied"
+		denied.Mode, denied.DNSStatus, denied.AddressStatus = PolicyEvaluationMode, "Not performed", "Not evaluated"
+		if _, err := netip.ParseAddr(scope.Host); err == nil {
+			denied.DNSStatus = "Not applicable"
+		}
+		if validate {
+			denied.Mode, denied.Phase = DestinationValidationMode, "DestinationValidation"
+		}
 		now := time.Now().UTC()
 		denied.EvaluatedAt, denied.StaticOutcome = &now, staticPolicyOutcome(*denied)
 		denied.Trace = []PolicyStage{{Layer: "Transport security requirements", Status: "Denied", Origin: "Deployment", Message: denied.Message}}
 		denied.Resolution = networkResolution(*denied)
 		return *denied, nil
 	}
-	result, err := e.ExplainPolicy(ctx, scope)
+	var result NetworkDecision
+	if validate {
+		result, err = e.ValidateDestination(ctx, scope)
+	} else {
+		result, err = e.ExplainPolicy(ctx, scope)
+	}
 	if err == nil {
 		result.Trace = append([]PolicyStage{{Layer: "Transport security requirements", Status: "Passed", Origin: "Deployment", Message: "Saved transport settings satisfy the deployment floor; runtime TLS identity remains independently validated."}}, result.Trace...)
 	}

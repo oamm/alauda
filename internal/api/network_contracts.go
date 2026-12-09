@@ -24,6 +24,10 @@ func addNetworkContracts(schemas, paths schemaMap, add func(string, string, stri
 		"ProtectedDestination", "ExplicitDeny", "NoMatchingAllow", "Denied", "ResolverOnly", "MatchingAllow", "AddressEvidenceRequired",
 	}
 	evaluationFields["hypothetical"].(schemaMap)["description"] = "The decision applies to an unsaved policy snapshot and cannot authorize an outbound operation."
+	evaluationMode := schemaMap{"type": "string", "enum": []string{health.PolicyEvaluationMode, health.DestinationValidationMode}}
+	evaluationFields["evaluationMode"] = evaluationMode
+	addressFields := evaluationFields["addresses"].(schemaMap)["items"].(schemaMap)["properties"].(schemaMap)
+	maps.Copy(addressFields, dtoSchema(reflect.TypeOf(health.DiagnosticPolicy{}))["properties"].(schemaMap))
 	schemas["NetworkConnection"].(schemaMap)["required"] = []string{"host", "port", "protocol", "environmentId", "executionSource"}
 	schemas["NetworkConnection"].(schemaMap)["properties"].(schemaMap)["serviceId"].(schemaMap)["description"] = "Required for health checks. Omit for Secret provider HTTPS, which has no registered service association."
 	for _, name := range []string{"BlockedDestination", "BlockedAttempt"} {
@@ -39,10 +43,13 @@ func addNetworkContracts(schemas, paths schemaMap, add func(string, string, stri
 	schemas["NetworkRuleDeletion"] = objectSchema(schemaMap{"deleted": schemaMap{"type": "boolean"}}, "deleted")
 	schemas["NetworkRulePage"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("NetworkRule")), "nextPageToken": stringSchema(), "policyVersion": stringSchema(), "allowRules": schemaMap{"type": "integer"}, "denyRules": schemaMap{"type": "integer"}, "blockedAttempts": schemaMap{"type": "integer"}, "defaultAction": stringSchema()}, "items", "nextPageToken", "policyVersion")
 	schemas["NetworkRulePreview"] = objectSchema(schemaMap{"warnings": arraySchema(stringSchema())}, "warnings")
-	draftFields := schemaMap{"candidateRule": schemaRef("CreateNetworkRule"), "replaceRuleId": stringSchema()}
-	maps.Copy(draftFields, schemas["NetworkConnection"].(schemaMap)["properties"].(schemaMap))
+	connectionFields := schemas["NetworkConnection"].(schemaMap)["properties"].(schemaMap)
+	manualFields := schemaMap{"mode": evaluationMode}
+	maps.Copy(manualFields, connectionFields)
+	draftFields := schemaMap{"candidateRule": schemaRef("CreateNetworkRule"), "mode": schemaMap{"type": "string", "enum": []string{health.PolicyEvaluationMode}}}
+	maps.Copy(draftFields, connectionFields)
 	draftFields["replaceRuleId"] = schemaMap{"type": "string", "description": "Replace this custom rule in the hypothetical snapshot. The candidate must include the current version of the rule."}
-	schemas["NetworkEvaluationInput"] = schemaMap{"oneOf": []any{schemaRef("NetworkConnection"), objectSchema(schemaMap{"healthCheckId": stringSchema()}, "healthCheckId"), objectSchema(draftFields, "candidateRule", "host", "port", "protocol", "environmentId", "executionSource")}}
+	schemas["NetworkEvaluationInput"] = schemaMap{"oneOf": []any{objectSchema(manualFields, "host", "port", "protocol", "environmentId", "executionSource"), objectSchema(schemaMap{"healthCheckId": stringSchema(), "mode": evaluationMode}, "healthCheckId"), objectSchema(draftFields, "candidateRule", "host", "port", "protocol", "environmentId", "executionSource")}}
 	add(networkAPI, "get", "List outbound network rules and the current revision", "security.policies.read", "NetworkRulePage", "200", "", false, false)
 	add(networkAPI, "post", "Create a scoped network rule with optional justification", "security.policies.create", "NetworkRule", "201", "CreateNetworkRule", false, false)
 	add(networkAPI+"/{id}", "get", "Read one network rule", "security.policies.read", "NetworkRule", "200", "", false, false)
@@ -50,8 +57,8 @@ func addNetworkContracts(schemas, paths schemaMap, add func(string, string, stri
 	add(networkAPI+"/{id}", "delete", "Delete a network rule at its current version", "security.policies.delete", "NetworkRuleDeletion", "200", "DeleteNetworkRule", false, false)
 	add(networkAPI+"/preview", "post", "Preview rule scope and conflicts", "security.policies.evaluate", "NetworkRulePreview", "200", "CreateNetworkRule", false, false)
 	add(networkAPI+"/configuration", "get", "Read effective outbound network settings", "security.policies.read", "NetworkConfiguration", "200", "", false, false)
-	add(networkAPI+"/evaluate", "post", "Explain persisted or hypothetical draft authorization without DNS or network connectivity", "security.policies.evaluate", "NetworkEvaluation", "200", "NetworkEvaluationInput", false, false)
-	paths[networkAPI+"/evaluate"].(schemaMap)["post"].(schemaMap)["description"] = "Draft evaluation also requires security.policies.create or security.policies.update for the corresponding operation. A concrete connection within the candidate scope is required. No rule or grant is saved."
+	add(networkAPI+"/evaluate", "post", "Evaluate outbound policy and optionally validate destination addresses", "security.policies.evaluate", "NetworkEvaluation", "200", "NetworkEvaluationInput", false, false)
+	paths[networkAPI+"/evaluate"].(schemaMap)["post"].(schemaMap)["description"] = "Defaults to policy-only. A global human administrator can request validate-destination for Core service connections. This resolves eligible hostnames and validates the returned addresses without connecting to the service. Draft evaluation is policy-only and also requires security.policies.create or security.policies.update for the corresponding operation. No rule or grant is saved."
 	const blocked = "/api/v1/security/blocked-destinations"
 	add(blocked, "get", "List grouped historical policy denials", "security.policies.read", "BlockedDestinationPage", "200", "", false, false)
 	add(blocked+"/attempts", "get", "List occurrences of one historical denial group", "security.policies.read", "BlockedAttemptPage", "200", "", false, false)

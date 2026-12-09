@@ -90,7 +90,7 @@ it("generates the invitation only on request and clears the one-time value on cl
     target: { value: "East probe" },
   });
   fireEvent.click(modal.getByRole("button", { name: "Environments" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Fixture" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Fixture" }));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(api.mock.calls.some(([p]) => p.endsWith("/enrollments"))).toBe(false);
   fireEvent.click(
@@ -315,7 +315,7 @@ it("prefers managed enrollment and sends only the selected public configuration"
     target: { value: "East probe" },
   });
   fireEvent.click(modal.getByRole("button", { name: "Environments" }));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Fixture" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Fixture" }));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   fireEvent.click(
     modal.getByRole("button", { name: "Generate enrollment token" }),

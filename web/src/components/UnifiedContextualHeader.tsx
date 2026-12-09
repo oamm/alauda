@@ -6,6 +6,7 @@ import {
   Breadcrumb,
   IconButton,
   Select,
+  SelectList,
   type BreadcrumbItem,
 } from "./ui";
 
@@ -37,6 +38,10 @@ export function UnifiedContextualHeader({
   onToggleMobileNavigation,
 }: HeaderProps) {
   const themeLabel = darkMode ? "Light mode" : "Dark mode";
+  const environmentOptions = [
+    { value: "", label: "All environments" },
+    ...environments.map(({ id, name }) => ({ value: id, label: name })),
+  ];
 
   return (
     <header className="alauda-topbar">
@@ -59,18 +64,28 @@ export function UnifiedContextualHeader({
         <div className="alauda-contextual-actions" ref={actionsRef} />
         <div className="alauda-action-divider" aria-hidden="true" />
         <div className="alauda-global-controls">
-          <Select
-            aria-label="Environment selector"
-            value={selectedEnvironmentId}
-            onChange={(event) => onEnvironmentChange(event.target.value)}
-          >
-            <option value="">All environments</option>
-            {environments.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </Select>
+          {environments.length > 12 ? (
+            <SelectList
+              aria-label="Environment selector"
+              className="alauda-environment-picker"
+              value={selectedEnvironmentId}
+              onChange={onEnvironmentChange}
+              options={environmentOptions}
+              searchLabel="Search environments"
+            />
+          ) : (
+            <Select
+              aria-label="Environment selector"
+              value={selectedEnvironmentId}
+              onChange={(event) => onEnvironmentChange(event.target.value)}
+            >
+              {environmentOptions.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          )}
           <IconButton
             className="alauda-global-inline"
             label="Refresh"

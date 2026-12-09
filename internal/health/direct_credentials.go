@@ -18,10 +18,14 @@ type DirectCredentials struct {
 }
 
 func DirectCredentialSettings(config map[string]string) string {
-	// Preserve the sealed v1 domain. Each direct-credential protocol has exactly
-	// one authenticated operation, validated before the envelope is accessed.
+	// Preserve the sealed v1 domain for existing checks. New fixed operations
+	// bind the envelope to the selected operation even when two share a path.
+	operation := ""
+	if op := fixedHTTPDefinition(config[OperationKey]); op != nil {
+		operation = op.ID
+	}
 	return secrets.Digest([]string{config["authenticationMode"], config["credentialOperation"], config["scheme"],
-		config[TLSModeKey], "", config["portOverride"], config["path"], config["httpMethod"], config["database"], "OperationalHealth"})
+		config[TLSModeKey], operation, config["portOverride"], config["path"], config["httpMethod"], config["database"], "OperationalHealth"})
 }
 
 func (r *CredentialRuntime) directDestination(t Target) (secrets.Destination, string, error) {

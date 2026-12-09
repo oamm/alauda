@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import * as Popover from "@radix-ui/react-popover";
 import { queryHealthChecks, runHealthCheck, type HealthCheckRecord, type HealthResult, restRequest, type Environment, type Service } from "../api";
-import { diagnosticFromMetadata, HealthDiagnosticDetails, HealthExecutionStatus } from "./HealthDiagnostics";
+import { HealthExecutionStatus } from "./HealthDiagnostics";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
 import { useCoreBuild } from "./ApplicationBuild";
@@ -42,6 +42,8 @@ import {
   DrawerContent,
   FilterChip,
   FormField,
+  Input,
+  RadioGroup,
   StatusIndicator,
   Switch,
   Textarea,
@@ -99,6 +101,12 @@ type Rule = {
   updatedAtUtc?: string;
 };
 export type Decision = {
+  evaluationMode?: "policy-only" | "validate-destination";
+  dnsStatus?: string;
+  destinationSecurity?: string;
+  resolvedAddress?: string;
+  canRunSavedCheck?: boolean;
+  addresses?: { address: string; decision: string; reasonCode: string; matchedRuleId?: string; matchedRuleName?: string; policyOrigin?: string; setting?: string; message: string }[];
   staticPolicyMatch?: string;
   effectiveAuthorization?: string;
   staticOutcome?: string;
@@ -183,6 +191,10 @@ const protocols = [
   ["redis", "Redis"],
   ["grpc", "gRPC"],
   ["mysql", "MySQL"],
+  ["nats", "NATS"],
+  ["smtp", "SMTP"],
+  ["kafka", "Apache Kafka"],
+  ["rabbitmq", "RabbitMQ (AMQP)"],
   ["tls", "TLS"],
 ].map(([value, label]) => ({ value, label }));
 const providerProtocol = "secret-provider-https";
@@ -246,11 +258,13 @@ type EvaluationActions = {
 };
 
 function EvaluationRecommendation({ result, input, actions }: { result: Decision; input: Connection; actions?: EvaluationActions }) {
-  return <div>{result.recommendedResolution && result.recommendedResolution !== result.message && <p>{result.recommendedResolution}</p>}
-    {result.policyOrigin === "Deployment" && actions?.deployment && <Button size="sm" onClick={actions.deployment}>View deployment configuration</Button>}
-    {result.reasonCode === "ExplicitDenyRule" && result.matchedRuleId && result.policyOrigin !== "System" && actions?.rule && <Button size="sm" onClick={() => actions.rule?.(result.matchedRuleId!)}>View matching rule</Button>}
-    {result.reasonCode === "NoMatchingAllowRule" && result.policyOrigin !== "Deployment" && result.policyOrigin !== "System" && input.environmentId !== "*" && (input.protocol === providerProtocol || input.serviceId !== "*") && actions?.create && <Button size="sm" onClick={() => actions.create?.({...input, host:result.destination.host})}>Create Allow rule</Button>}
-  </div>;
+  if (result.policyOrigin === "Deployment" && actions?.deployment)
+    return <Button size="sm" onClick={actions.deployment}>View deployment configuration</Button>;
+  if (result.reasonCode === "ExplicitDenyRule" && result.matchedRuleId && result.policyOrigin !== "System" && actions?.rule)
+    return <Button size="sm" onClick={() => actions.rule?.(result.matchedRuleId!)}>View matching rule</Button>;
+  if (result.reasonCode === "NoMatchingAllowRule" && result.policyOrigin !== "Deployment" && result.policyOrigin !== "System" && input.environmentId !== "*" && (input.protocol === providerProtocol || input.serviceId && input.serviceId !== "*") && actions?.create)
+    return <Button size="sm" onClick={() => actions.create?.({...input, host:result.destination.host})}>Create Allow rule</Button>;
+  return null;
 }
 
 function SavedCheckTest({ id }: { id: string }) {
@@ -282,9 +296,6 @@ function SavedCheckTest({ id }: { id: string }) {
         <div role="status">
           <h4>Saved check result</h4>
           <HealthExecutionStatus result={result} />
-          <HealthDiagnosticDetails
-            diagnostic={diagnosticFromMetadata(result.metadata)}
-          />
         </div>
       )}
     </section>
@@ -311,6 +322,8 @@ function evaluationContext(
     service:
       input.protocol === providerProtocol
         ? "Not applicable"
+        : !input.serviceId
+          ? "No registered service"
         : input.serviceId === "*"
           ? "Unscoped service"
           : valueLabel(input.serviceId, scopes.services(catalog.services)),
@@ -413,6 +426,45 @@ function ConnectionFields({
   );
 }
 
+
+function savedConnection(result: Decision): Connection {
+  return connectionFields({
+    ...result.destination,
+    environmentId: result.environmentId ?? "",
+    serviceId: result.serviceId ?? "",
+    executionSource: result.executionSource,
+  });
+}
+
+function SavedConnectionFields({
+  result,
+  catalog,
+}: {
+  result: Decision;
+  catalog: PolicyContext;
+}) {
+  const input = savedConnection(result);
+  const context = evaluationContext(input, catalog);
+  return (
+    <div className="network-connection-fields">
+      {(
+        [
+          ["Destination", input.host],
+          ["Protocol", context.protocol],
+          ["Port", input.port || "System resolver"],
+          ["Environment", context.environment],
+          ["Execution source", input.executionSource],
+          ["Service", context.service],
+        ] as const
+      ).map(([label, value]) => (
+        <FormField key={label} label={label}>
+          <Input value={value} readOnly />
+        </FormField>
+      ))}
+    </div>
+  );
+}
+
 export function PolicyEvaluator({
   catalog,
   initial,
@@ -425,40 +477,86 @@ export function PolicyEvaluator({
   const [input, setInput] = useState<Connection>(
     initial ? connectionFields(initial) : emptyConnection,
   );
-  const [savedId, setSavedId] = useState("");
-  const key = JSON.stringify({ input, savedId });
-  const evaluation = useNetworkEvaluation(key, useCoreBuild());
-  const query = new URLSearchParams({
-    serviceId: input.serviceId,
-    pageSize: "100",
-  });
-  if (input.environmentId && input.environmentId !== "*")
-    query.set("environmentId", input.environmentId);
+  const [source, setSource] = useState("manual");
+  const [preferredMode, setPreferredMode] = useState("validate-destination");
+  const [search, setSearch] = useState("");
   const [checks, setChecks] = useState<HealthCheckRecord[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [saved, setSaved] = useState<HealthCheckRecord>();
+  const [selection, setSelection] = useState<{
+    id: string;
+    result?: Decision;
+    error?: string;
+  }>();
+  const savedId = saved?.id;
+  const savedView = source === "saved";
+  const currentSelection = selection?.id === savedId ? selection : undefined;
+  const savedResult = currentSelection?.result;
+  const scope = savedView ? savedResult && savedConnection(savedResult) : input;
+  const supportsValidation =
+    !!scope &&
+    scope.executionSource === "Core" &&
+    scope.protocol !== "dns" &&
+    scope.protocol !== providerProtocol;
+  const mode = supportsValidation ? preferredMode : "policy-only";
+  const key = JSON.stringify({
+    source,
+    scope,
+    savedId: savedView ? savedId : undefined,
+    mode,
+  });
+  const evaluation = useNetworkEvaluation(key, useCoreBuild());
+
   useEffect(() => {
-    setChecks([]);
-    if (
-      !input.serviceId ||
-      input.serviceId === "*" ||
-      input.protocol === providerProtocol
-    )
-      return;
+    if (!savedView) return;
     const controller = new AbortController();
-    void queryHealthChecks(query, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setChecks(value.items);
+    const timer = window.setTimeout(
+      () => {
+        setCatalogError("");
+        void queryHealthChecks(
+          new URLSearchParams({ pageSize: "100", search: search.trim() }),
+          controller.signal,
+        ).then(
+          (value) => {
+            if (!controller.signal.aborted) setChecks(value.items);
+          },
+          (error) => {
+            if (!controller.signal.aborted) setCatalogError(errorText(error));
+          },
+        );
       },
-      () => {},
+      search ? 180 : 0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [savedView, search]);
+
+  useEffect(() => {
+    if (!savedView || !savedId) return;
+    const controller = new AbortController();
+    setSelection(undefined);
+    // This request reads the authoritative saved context through policy-only
+    // evaluation. An administrator must explicitly start destination validation.
+    void send<Decision>(
+      networkURL + "/evaluate",
+      "POST",
+      { healthCheckId: savedId },
+      controller.signal,
+    ).then(
+      (result) => {
+        if (!controller.signal.aborted) setSelection({ id: savedId, result });
+      },
+      (error) => {
+        if (!controller.signal.aborted)
+          setSelection({ id: savedId, error: errorText(error) });
+      },
     );
     return () => controller.abort();
-  }, [
-    input.serviceId,
-    input.environmentId,
-    input.protocol === providerProtocol,
-  ]);
+  }, [savedView, savedId]);
 
   const set: ConnectionSet = (field, value) => {
-    setSavedId("");
     setInput((current) => ({
       ...current,
       [field]: value,
@@ -476,21 +574,89 @@ export function PolicyEvaluator({
         : {}),
     }));
   };
+
   const evidence = evaluation.evidence;
-  const saved = checks.find((check) => check.id === savedId);
+  const listedChecks =
+    saved && !checks.some((check) => check.id === saved.id)
+      ? [saved, ...checks]
+      : checks;
+  const evaluate = (event: FormEvent) => {
+    event.preventDefault();
+    if (savedView) {
+      if (!savedId || !savedResult) return;
+      void evaluation.evaluate(
+        {
+          healthCheckId: savedId,
+          ...(mode === "validate-destination" ? { mode } : {}),
+        },
+        (result) => ({
+          ...evaluationContext(savedConnection(result), catalog),
+          savedCheckId: savedId,
+        }),
+      );
+    } else {
+      void evaluation.evaluate(
+        {
+          ...connectionFields(input),
+          ...(mode === "validate-destination" ? { mode } : {}),
+        },
+        evaluationContext(input, catalog),
+      );
+    }
+  };
   return (
     <div className="network-utility">
-      <section aria-label="Connection configuration">
-        <h3>Connection configuration</h3>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void evaluation.evaluate(
-              connectionFields(input),
-              evaluationContext(input, catalog),
-            );
-          }}
-        >
+      <form
+        aria-label="Connection configuration"
+        aria-busy={evaluation.working}
+        onSubmit={evaluate}
+      >
+        <RadioGroup
+          aria-label="Connection source"
+          value={source}
+          onValueChange={setSource}
+          options={[
+            { value: "manual", label: "Manual configuration" },
+            { value: "saved", label: "Saved health check" },
+          ]}
+        />
+        {savedView ? (
+          <>
+            <div className="network-saved-picker">
+              <Field
+                label="Find health checks"
+                value={search}
+                set={setSearch}
+                maxLength={128}
+              />
+              <Choice
+                label="Saved health check"
+                value={savedId || ""}
+                choices={listedChecks.map((check) => ({
+                  value: check.id,
+                  label: [check.name, check.environment, check.service]
+                    .filter(Boolean)
+                    .join(" · "),
+                }))}
+                placeholder="Select a saved check"
+                set={(id) =>
+                  setSaved(listedChecks.find((check) => check.id === id))
+                }
+              />
+            </div>
+            {(catalogError || currentSelection?.error) && (
+              <p role="alert">{catalogError || currentSelection?.error}</p>
+            )}
+            {savedResult ? (
+              <SavedConnectionFields result={savedResult} catalog={catalog} />
+            ) : (
+              savedId &&
+              !currentSelection?.error && (
+                <p role="status">Loading saved connection…</p>
+              )
+            )}
+          </>
+        ) : (
           <ConnectionFields
             input={input}
             set={set}
@@ -505,26 +671,44 @@ export function PolicyEvaluator({
               executionSource: true,
             }}
           />
-          <div className="network-utility-submit">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={evaluation.working}
-              aria-busy={evaluation.working}
-            >
-              {evaluation.working ? "Evaluating…" : "Evaluate policy"}
-            </Button>
+        )}
+        <div className="network-utility-submit">
+          <div>
+            <RadioGroup
+              aria-label="Evaluation mode"
+              value={mode}
+              onValueChange={setPreferredMode}
+              options={[
+                { value: "policy-only", label: "Policy only" },
+                {
+                  value: "validate-destination",
+                  label: "Validate destination",
+                  disabled: !supportsValidation,
+                },
+              ]}
+            />
             <small className="admin-secondary">
-              No network connection or DNS lookup will be performed.
+              {mode === "validate-destination"
+                ? "Resolve DNS and validate destination addresses without connecting to the service."
+                : scope && !supportsValidation
+                  ? "This execution context supports Policy only. No DNS lookup will be performed."
+                  : "Evaluate configured rules without DNS resolution."}
             </small>
           </div>
-        </form>
-      </section>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={evaluation.working || !scope}
+          >
+            <Activity size={16} aria-hidden="true" />
+            {evaluation.working ? "Evaluating…" : "Evaluate"}
+          </Button>
+        </div>
+      </form>
       <section
         className="network-utility-result"
         aria-label="Evaluation result"
       >
-        <h3>Evaluation result</h3>
         {evaluation.error && (
           <Alert tone="danger" title="Evaluation failed">
             {evaluation.error}
@@ -540,64 +724,26 @@ export function PolicyEvaluator({
           </NetworkEvaluationResult>
         ) : (
           !evaluation.error && (
-            <p className="network-evaluation-empty" aria-live="polite">
-              {evaluation.working
-                ? "Evaluating network policies…"
-                : "Evaluate a connection to inspect its authorization outcome."}
-            </p>
+            <div
+              className="network-evaluation-empty network-utility-ready"
+              aria-live="polite"
+            >
+              <strong>
+                {evaluation.working
+                  ? "Evaluation running"
+                  : "Ready to evaluate"}
+              </strong>
+              <span>
+                {evaluation.working
+                  ? "Inspecting the selected connection."
+                  : "Configure a connection to inspect its outbound authorization."}
+              </span>
+            </div>
           )
         )}
       </section>
-      {checks.length > 0 && (
-        <section
-          className="network-saved-check"
-          aria-label="Saved health check"
-        >
-          <Choice
-            label="Saved health check"
-            value={savedId}
-            choices={checks.map((check) => ({
-              value: check.id,
-              label: check.name,
-            }))}
-            placeholder="Select a saved check"
-            set={setSavedId}
-          />
-          {saved && (
-            <Button
-              type="button"
-              disabled={evaluation.working}
-              onClick={() =>
-                void evaluation.evaluate(
-                  { healthCheckId: saved.id },
-                  (result) => ({
-                    ...evaluationContext(
-                      connectionFields({
-                        ...result.destination,
-                        environmentId:
-                          result.environmentId || input.environmentId,
-                        serviceId: result.serviceId || input.serviceId,
-                        executionSource: result.executionSource,
-                      }),
-                      catalog,
-                    ),
-                    savedCheckId: saved.id,
-                  }),
-                )
-              }
-            >
-              Evaluate saved settings
-            </Button>
-          )}
-          {evidence?.context.savedCheckId &&
-            evidence.result.executionSource === "Core" &&
-            evidence.result.decision !== "Denied" && (
-              <SavedCheckTest
-                key={evidence.context.savedCheckId}
-                id={evidence.context.savedCheckId}
-              />
-            )}
-        </section>
+      {savedView && savedId && savedResult?.canRunSavedCheck && (
+        <SavedCheckTest key={savedId} id={savedId} />
       )}
     </div>
   );
@@ -621,13 +767,24 @@ export function PolicyEvaluatorDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent size="lg" className="network-evaluator-dialog">
+      <DialogContent
+        size="lg"
+        className="network-evaluator-dialog"
+        dismissDirty={false}
+      >
         <DialogHeader>
-          <DialogTitle>Evaluate network policy</DialogTitle>
-          <DialogDescription>
-            Inspect the effective authorization of an outbound connection
-            without establishing network connectivity.
-          </DialogDescription>
+          <div className="network-evaluator-heading">
+            <span>
+              <Activity size={19} aria-hidden="true" />
+            </span>
+            <div>
+              <DialogTitle>Network policy evaluator</DialogTitle>
+              <DialogDescription>
+                Inspect outbound authorization and validate destination
+                security.
+              </DialogDescription>
+            </div>
+          </div>
         </DialogHeader>
         <DialogBody>
           <PolicyEvaluator

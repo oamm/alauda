@@ -1,0 +1,23 @@
+$kind: http-request
+name: Validate a literal destination without service connectivity
+order: 1001
+method: POST
+url: '{{baseUrl}}/api/v1/security/network-policies/evaluate'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {"host":"192.0.2.1","port":5432,"protocol":"postgres","environmentId":"*","serviceId":"*","executionSource":"Core","mode":"validate-destination"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("A global human administrator can evaluate a literal IP", () => {
+        pm.response.to.have.status(200);
+        const result = pm.response.json();
+        pm.expect(result.evaluationMode).to.equal("validate-destination");
+        pm.expect(result.dnsStatus).to.equal("Not applicable");
+        pm.expect(result.networkConnectivity).to.equal("NotTested");
+      });

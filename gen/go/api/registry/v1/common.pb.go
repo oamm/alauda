@@ -101,6 +101,9 @@ const (
 	HealthCheckType_HEALTH_CHECK_TYPE_SQL_SERVER  HealthCheckType = 13
 	HealthCheckType_HEALTH_CHECK_TYPE_MONGODB     HealthCheckType = 14
 	HealthCheckType_HEALTH_CHECK_TYPE_RABBITMQ    HealthCheckType = 15
+	HealthCheckType_HEALTH_CHECK_TYPE_NATS        HealthCheckType = 16
+	HealthCheckType_HEALTH_CHECK_TYPE_SMTP        HealthCheckType = 17
+	HealthCheckType_HEALTH_CHECK_TYPE_KAFKA       HealthCheckType = 18
 )
 
 // Enum value maps for HealthCheckType.
@@ -122,6 +125,9 @@ var (
 		13: "HEALTH_CHECK_TYPE_SQL_SERVER",
 		14: "HEALTH_CHECK_TYPE_MONGODB",
 		15: "HEALTH_CHECK_TYPE_RABBITMQ",
+		16: "HEALTH_CHECK_TYPE_NATS",
+		17: "HEALTH_CHECK_TYPE_SMTP",
+		18: "HEALTH_CHECK_TYPE_KAFKA",
 	}
 	HealthCheckType_value = map[string]int32{
 		"HEALTH_CHECK_TYPE_UNSPECIFIED": 0,
@@ -140,6 +146,9 @@ var (
 		"HEALTH_CHECK_TYPE_SQL_SERVER":  13,
 		"HEALTH_CHECK_TYPE_MONGODB":     14,
 		"HEALTH_CHECK_TYPE_RABBITMQ":    15,
+		"HEALTH_CHECK_TYPE_NATS":        16,
+		"HEALTH_CHECK_TYPE_SMTP":        17,
+		"HEALTH_CHECK_TYPE_KAFKA":       18,
 	}
 )
 
@@ -659,7 +668,7 @@ const file_api_registry_v1_common_proto_rawDesc = "" +
 	"\x14HEALTH_STATE_HEALTHY\x10\x02\x12\x19\n" +
 	"\x15HEALTH_STATE_DEGRADED\x10\x03\x12\x1a\n" +
 	"\x16HEALTH_STATE_UNHEALTHY\x10\x04\x12\x19\n" +
-	"\x15HEALTH_STATE_DISABLED\x10\x05*\xf4\x03\n" +
+	"\x15HEALTH_STATE_DISABLED\x10\x05*\xc9\x04\n" +
 	"\x0fHealthCheckType\x12!\n" +
 	"\x1dHEALTH_CHECK_TYPE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16HEALTH_CHECK_TYPE_HTTP\x10\x01\x12\x1b\n" +
@@ -677,7 +686,10 @@ const file_api_registry_v1_common_proto_rawDesc = "" +
 	"\x1dHEALTH_CHECK_TYPE_GRPC_HEALTH\x10\f\x12 \n" +
 	"\x1cHEALTH_CHECK_TYPE_SQL_SERVER\x10\r\x12\x1d\n" +
 	"\x19HEALTH_CHECK_TYPE_MONGODB\x10\x0e\x12\x1e\n" +
-	"\x1aHEALTH_CHECK_TYPE_RABBITMQ\x10\x0f*\xf3\x01\n" +
+	"\x1aHEALTH_CHECK_TYPE_RABBITMQ\x10\x0f\x12\x1a\n" +
+	"\x16HEALTH_CHECK_TYPE_NATS\x10\x10\x12\x1a\n" +
+	"\x16HEALTH_CHECK_TYPE_SMTP\x10\x11\x12\x1b\n" +
+	"\x17HEALTH_CHECK_TYPE_KAFKA\x10\x12*\xf3\x01\n" +
 	"\fEndpointKind\x12\x1d\n" +
 	"\x19ENDPOINT_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12ENDPOINT_KIND_HTTP\x10\x01\x12\x17\n" +

@@ -11,29 +11,11 @@ export const healthOperationLabels: Record<string, string> = {
   "dns-lookup": "Resolve a DNS record",
 };
 import { object, string, number, boolean, type infer as Infer } from "zod";
-export const healthTypes = [
-  "HTTP",
-  "HTTPS",
-  "TCP",
-  "GRPC_HEALTH",
-  "REDIS",
-  "POSTGRES",
-  "SQL_SERVER",
-  "MYSQL",
-  "MONGODB",
-  "RABBITMQ",
-  "DNS",
-  "TLS",
-];
-export const allHealthTypes = [...healthTypes, "UDP", "HEARTBEAT"];
 const healthCheckFields = object({
   name: string().trim().min(1, "Check name is required."),
   instanceId: string(),
   endpointId: string(),
-  type: string().refine(
-    (value) => healthTypes.includes(value.replace("HEALTH_CHECK_TYPE_", "")),
-    "Select a supported type.",
-  ),
+  type: string().regex(/^HEALTH_CHECK_TYPE_[A-Z0-9_]+$/, "Select a supported type."),
   enabled: boolean(),
   intervalSeconds: number().int().min(1),
   timeoutSeconds: number().int().min(1),

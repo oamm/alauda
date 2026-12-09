@@ -85,13 +85,29 @@ type NetworkDecision struct {
 	CandidateRuleID   string           `json:"candidateRuleId,omitempty"`
 	CandidateRuleName string           `json:"candidateRuleName,omitempty"`
 	DiagnosticPolicy
-	Destination   DiagnosticTarget `json:"destination"`
-	EnvironmentID string           `json:"environmentId"`
-	ServiceID     string           `json:"serviceId"`
-	Source        string           `json:"executionSource"`
-	Connectivity  string           `json:"networkConnectivity"`
-	Message       string           `json:"message"`
-	Trace         []PolicyStage    `json:"trace,omitempty"`
+	Destination   DiagnosticTarget  `json:"destination"`
+	EnvironmentID string            `json:"environmentId"`
+	ServiceID     string            `json:"serviceId"`
+	Source        string            `json:"executionSource"`
+	Connectivity  string            `json:"networkConnectivity"`
+	Message       string            `json:"message"`
+	Trace         []PolicyStage     `json:"trace,omitempty"`
+	Mode          string            `json:"evaluationMode,omitempty"`
+	DNSStatus     string            `json:"dnsStatus,omitempty"`
+	AddressStatus string            `json:"destinationSecurity,omitempty"`
+	Addresses     []AddressEvidence `json:"addresses,omitempty"`
+	CanRunSaved   bool              `json:"canRunSavedCheck,omitempty"`
+}
+
+const (
+	PolicyEvaluationMode      = "policy-only"
+	DestinationValidationMode = "validate-destination"
+)
+
+type AddressEvidence struct {
+	Address string `json:"address"`
+	DiagnosticPolicy
+	Message string `json:"message"`
 }
 
 type NetworkRuleDraft struct {
@@ -247,7 +263,7 @@ func supportedPolicyProtocol(protocol string) bool {
 		return true
 	}
 	for _, p := range providers {
-		if protocol == p.ID && protocol != "dns" && protocol != "sql-server" && protocol != "mongodb" && protocol != "rabbitmq" {
+		if protocol == p.ID && protocol != "dns" && protocol != "sql-server" && protocol != "mongodb" {
 			return true
 		}
 	}
@@ -343,44 +359,63 @@ func (e *Executor) ExplainDraftPolicy(ctx context.Context, c ConnectionScope, dr
 func (e *Executor) explainPolicy(ctx context.Context, c ConnectionScope, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	trace := newPolicyTrace()
 	result, err := e.evaluatePolicy(ctx, c, trace, draft)
-	if err == nil {
-		for i := range trace {
-			if trace[i].Status == "Not reached" {
-				trace[i].Message = "An earlier stage determined the decision or requires additional evidence."
-			}
+	if err != nil {
+		return result, err
+	}
+	return explainPolicyDecision(result, trace), nil
+}
+
+func explainPolicyDecision(result NetworkDecision, trace policyTrace) NetworkDecision {
+	for _, index := range []int{traceSource, traceProtected, traceDeployment, traceDeny, traceAllow, traceDefault, traceDNS, traceLocal} {
+		if trace[index].Status == "Not reached" {
+			trace[index].Message = "An earlier stage determined the decision or requires additional evidence."
 		}
-		for _, index := range []int{traceSource, traceProtected, traceDeployment, traceDeny, traceAllow, traceDefault, traceDNS, traceLocal} {
-			result.Trace = append(result.Trace, trace[index])
-		}
+		result.Trace = append(result.Trace, trace[index])
 	}
 	result.Phase = "Static"
 	// The evaluator can parse a supplied literal, but obtains no DNS evidence.
 	result.ResolvedAddress = ""
 	result.Resolution = networkResolution(result)
-	return result, err
+	result.Mode, result.DNSStatus, result.AddressStatus = PolicyEvaluationMode, "Not performed", "Not evaluated"
+	if _, err := netip.ParseAddr(result.Destination.Host); err == nil {
+		result.DNSStatus = "Not applicable"
+	}
+	return result
 }
 
-func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
+func normalizeEvaluationScope(c ConnectionScope) (ConnectionScope, netip.Addr, error) {
 	host, err := normalizeHost(c.Host)
 	if err != nil {
-		return NetworkDecision{}, err
+		return c, netip.Addr{}, err
 	}
 	dnsQuestion := c.Protocol == "dns" && c.Port == 0
 	if (!dnsQuestion && (c.Port < 1 || c.Port > 65535)) || (!supportedPolicyProtocol(c.Protocol) && !dnsQuestion) || c.Protocol == All || (c.Source != "Core" && c.Source != "Agent") || c.EnvironmentID == "" || (c.ServiceID == "" && c.Protocol != "secret-provider-https" && !c.directCheck) {
-		return NetworkDecision{}, errors.New("Select a port, protocol, environment, service and supported executor.")
+		return c, netip.Addr{}, errors.New("Select a port, protocol, environment, service and supported executor.")
 	}
 	c.Host = host
 	ip, _ := netip.ParseAddr(host)
 	if dnsQuestion && ip.IsValid() {
-		return NetworkDecision{}, errors.New("DNS questions require an exact hostname.")
+		return c, ip, errors.New("DNS questions require an exact hostname.")
 	}
 	if c.Source == "Agent" && (!AgentAddress(host) || c.Protocol != "tcp" && c.Protocol != "tls") {
-		return NetworkDecision{}, errors.New("Agent v0.1 requires an approved non-loopback IP and TCP or TLS.")
+		return c, ip, errors.New("Agent v0.1 requires an approved non-loopback IP and TCP or TLS.")
+	}
+	return c, ip, nil
+}
+
+func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
+	c, ip, err := normalizeEvaluationScope(c)
+	if err != nil {
+		return NetworkDecision{}, err
 	}
 	s, err := e.snapshot(ctx)
 	if err != nil {
 		return NetworkDecision{}, ErrNetworkPolicyUnavailable
 	}
+	return e.evaluatePolicyAt(c, ip, s, time.Now().UTC(), trace, draft)
+}
+
+func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySnapshot, now time.Time, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	if c.Source == "Agent" {
 		trace.set(traceSource, "Passed", "The target meets the Core-side Agent address and protocol requirements.", "")
 	} else {
@@ -390,9 +425,9 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 	if ip.IsValid() {
 		trace.set(traceDNS, "Not applicable", "The destination is a literal IP; DNS resolution is not needed.", "")
 	}
-	now := time.Now().UTC()
 	var draftID string
 	if draft != nil {
+		var err error
 		s, draftID, err = s.withDraft(*draft, c, ip, now)
 		if err != nil {
 			return NetworkDecision{}, err
@@ -436,7 +471,7 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 		}
 		result.Authorization = "Denied"
 		if result.Decision != "Denied" {
-			result.Authorization = "Pending runtime validation"
+			result.Authorization = "Destination validation required"
 			if !ip.IsValid() {
 				result.Pending = append(result.Pending, "Resolve DNS and validate every returned address against the current policy")
 			}
@@ -814,7 +849,12 @@ func networkDestinationsOverlap(a, b NetworkRule) bool {
 // evaluateAddresses validates the complete evidence set against one atomic snapshot.
 // Callers retain their own DNS, capacity, credential and TLS boundaries.
 func (e *Executor) evaluateAddresses(c ConnectionScope, ips []netip.Addr, s PolicySnapshot, now time.Time) NetworkDecision {
+	return e.evaluateAddressSet(c, ips, s, now, nil)
+}
+
+func (e *Executor) evaluateAddressSet(c ConnectionScope, ips []netip.Addr, s PolicySnapshot, now time.Time, observe func(NetworkDecision)) NetworkDecision {
 	var selected NetworkDecision
+	var denied *NetworkDecision
 	var privateHostname *NetworkDecision
 	hasPublic := false
 	for i, ip := range ips {
@@ -823,8 +863,17 @@ func (e *Executor) evaluateAddresses(c ConnectionScope, ips []netip.Addr, s Poli
 			break
 		}
 		decision := e.evaluate(c, ip.Unmap(), s, now)
+		if observe != nil {
+			observe(decision)
+		}
 		if decision.Decision != "Allowed" {
-			return decision
+			if observe == nil {
+				return decision
+			}
+			if denied == nil {
+				denied = &decision
+			}
+			continue
 		}
 		hasPublic = hasPublic || publicHostnameAddress(ip)
 		if decision.hostnameGrant && ip.Unmap().IsPrivate() {
@@ -833,6 +882,9 @@ func (e *Executor) evaluateAddresses(c ConnectionScope, ips []netip.Addr, s Poli
 		if i == 0 {
 			selected = decision
 		}
+	}
+	if denied != nil {
+		return *denied
 	}
 	if selected.Decision == "" {
 		return NetworkDecision{DiagnosticPolicy: DiagnosticPolicy{Phase: "Runtime", Decision: "Denied", ReasonCode: "ResolutionRequired", Origin: "System", Version: s.Version}, Destination: c.DiagnosticTarget, EnvironmentID: c.EnvironmentID, ServiceID: c.ServiceID, Source: c.Source, Connectivity: "NotTested", Message: "A nonempty set of valid resolved addresses is required."}
@@ -877,8 +929,12 @@ func HealthConnectionScope(t Target) (ConnectionScope, error) {
 }
 func connectionProtocol(p provider, config map[string]string) string {
 	switch p.ID {
-	case "sql-server", "mongodb", "rabbitmq":
+	case "sql-server", "mongodb":
 		return "tcp"
+	case "rabbitmq":
+		if operationFor(p, config) == OperationConnect {
+			return "tcp"
+		}
 	case "http":
 		if config["scheme"] == "https" {
 			return "https"

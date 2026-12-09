@@ -22,3 +22,11 @@ scripts:
         pm.expect(modes("tcp")).to.be.undefined;
         pm.expect(providers.find(provider => provider.id === "redis").fields.some(field => field.key === "tls")).to.be.false;
       });
+      pm.test("Separates classification from executable operations", () => {
+        const {providers, technologies} = pm.response.json();
+        const operations = providers.flatMap(provider => provider.operationDetails);
+        pm.expect(technologies.find(technology => technology.id === "s3").operations).to.eql([]);
+        pm.expect(technologies.find(technology => technology.id === "sql-server").operations).to.eql(["connect"]);
+        pm.expect(operations.find(operation => operation.id === "minio-readiness").path).to.eql("/minio/health/ready");
+        pm.expect(providers.find(provider => provider.id === "nats").defaultOperation).to.eql("nats-ping");
+      });

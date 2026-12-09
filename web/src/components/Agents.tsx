@@ -448,7 +448,7 @@ export function Agents({
       <FormField label="Environments">
         <MultiSelect
           aria-label="Environments"
-          searchable={environments.length > 8}
+          searchLabel={environments.length > 8 ? "Search environments" : undefined}
           options={environments
             .filter((e) => e.enabled)
             .map((e) => ({ value: e.id, label: e.name }))}

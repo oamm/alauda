@@ -16,26 +16,13 @@ Environment and global alert policies can match incidents raised by a standalone
 
 ## Provider catalogue
 
-The provider catalogue at `GET /api/v1/health/providers` publishes categories, levels, supported fields and editable template defaults. A template becomes a check only when saved.
-
-| Provider | Level | What is verified |
-| --- | --- | --- |
-| HTTP / HTTPS | Functional | A GET or HEAD status, with optional text and JSON field assertions for GET. HTTPS supports bearer, Basic and X-API-Key authentication. |
-| TCP, SQL Server, MongoDB, RabbitMQ | Network | A TCP connection to the registered port |
-| gRPC Service | Functional | The standard gRPC Health Check replies SERVING |
-| Redis | Protocol | PING receives PONG. When credentials are configured, AUTH must succeed before PING. |
-| PostgreSQL | Protocol | Establishes PostgreSQL connectivity using the configured transport. With credentials it opens a database session and runs the fixed query `SELECT 1`. |
-| MySQL / MariaDB | Protocol | The server sends a supported initial greeting |
-| DNS | Protocol | Core's configured resolver returns an A, AAAA or CNAME record. Provide a comma-separated set of up to 16 expected values to require a match. |
-| TLS Certificate | Security | Certificate trust, endpoint identity and configured expiration thresholds |
-
-MySQL observes the server's initial protocol greeting. SQL Server, MongoDB and RabbitMQ currently assess TCP connectivity. Applications can publish readiness observations through Reported Health.
+The catalog at `GET /api/v1/health/providers` publishes service technologies, executable operations, supported fields, and editable defaults. A template becomes a check only when saved. See the [service capability matrix](HEALTH_CAPABILITIES.md) for exact success criteria, supported authentication and transport, and coverage boundaries. Applications can publish readiness observations through Reported Health.
 
 Templates default to 15 seconds for HTTP and gRPC, 30 seconds for TCP, Redis and databases, 60 seconds for DNS, and 3,600 seconds for certificate checks. Defaults are a five-second timeout, three failures and two successful recoveries. Targets use the registered port by default. The Network policy applies to the actual port, including overrides. Certificate warning and critical thresholds are specified in days.
 
 ### Connection and credentials
 
-PostgreSQL, Redis and gRPC expose Disabled, Required, Verify CA and Verify full. Required encrypts the stream without validating the peer. Verify CA checks the chain. Verify full also verifies the hostname or IP address. New checks default to Verify full and use system or deployment trust roots. HTTPS always uses full verification. Connections use the selected transport through their deadline. TLS failure ends the attempt.
+Providers with configurable TLS expose Disabled, Required, Verify CA and Verify full for their supported operations. Required encrypts the stream without validating the peer. Verify CA checks the chain. Verify full also verifies the hostname or IP address. New checks default to Verify full and use system or deployment trust roots. HTTPS always uses full verification. Connections use the selected transport through their deadline. TLS failure ends the attempt.
 
 Select None, Direct credentials or Secret Provider where the adapter supports it. Direct credentials are managed by unrestricted human administrators over native Core HTTPS. Alauda seals the values with its existing separately managed custody key and binds the envelope to the check, destination, environment, operation and Core execution context. The editor reads only whether an envelope exists. Enter a replacement or select removal explicitly. Credential settings and stored values use separate API operations. If the second operation fails, the editor identifies the saved settings and the pending credential change. A check with missing credentials stays unverified.
 
@@ -63,18 +50,18 @@ Core uses the managed outbound evaluator for actual Health Check connections. Sy
 
 The provider catalogue publishes the supported operations and the default. Check configuration uses the `operation` metadata key. Omit it to use the protocol default. Credentialed PostgreSQL uses `postgres-readiness`. Redis uses `redis-ping` and HTTPS uses `http-request` with or without credentials. HTTP status and body requirements apply to the HTTP request operation.
 
-| Operation | What a pass confirms |
-| --- | --- |
-| `connect` | TCP connection to the authorized destination |
-| `tls-handshake` | TLS handshake under the selected transport settings |
-| `check-certificate` | Certificate trust, identity and configured expiration thresholds |
-| `http-request` | HTTP status and configured response assertions |
-| `grpc-health` | The gRPC health service reports SERVING |
-| `redis-ping` | Redis returns PONG after any required authentication |
-| `postgres-connect` | PostgreSQL TLS negotiation or a credentialless startup response using explicit plaintext |
-| `postgres-readiness` | An authenticated PostgreSQL session returns the expected result from SELECT 1 |
-| `mysql-handshake` | A recognized MySQL greeting |
-| `dns-lookup` | The configured DNS record resolves and meets the expected result |
+| Operation            | What a pass confirms                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| `connect`            | TCP connection to the authorized destination                                             |
+| `tls-handshake`      | TLS handshake under the selected transport settings                                      |
+| `check-certificate`  | Certificate trust, identity and configured expiration thresholds                         |
+| `http-request`       | HTTP status and configured response assertions                                           |
+| `grpc-health`        | The gRPC health service reports SERVING                                                  |
+| `redis-ping`         | Redis returns PONG after any required authentication                                     |
+| `postgres-connect`   | PostgreSQL TLS negotiation or a credentialless startup response using explicit plaintext |
+| `postgres-readiness` | An authenticated PostgreSQL session returns the expected result from SELECT 1            |
+| `mysql-handshake`    | A recognized MySQL greeting                                                              |
+| `dns-lookup`         | The configured DNS record resolves and meets the expected result                         |
 
 Results record the operation, its outcome, reachability, protocol evidence and operational health separately. An HTTP or Redis authentication challenge can confirm protocol availability while leaving readiness blocked and operational health unknown. TCP, TLS and DNS measurements have independent outcomes. Confirmed application failures can affect availability and incidents. Historical observations retain their original result and recorded verification objective.
 

@@ -1,8 +1,7 @@
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
-import * as Popover from "@radix-ui/react-popover";
 import { Check, ChevronDown } from "lucide-react";
-import { forwardRef, useId, useState, type SelectHTMLAttributes } from "react";
+import { forwardRef, useId, type SelectHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 import { useFieldControl } from "./form";
 
@@ -67,7 +66,7 @@ export function RadioGroup({
   disabled,
   ...props
 }: {
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; disabled?: boolean }>;
   value: string;
   onValueChange: (value: string) => void;
   name?: string;
@@ -92,107 +91,12 @@ export function RadioGroup({
             name={name ?? generatedName}
             value={option.value}
             checked={value === option.value}
-            disabled={disabled}
+            disabled={disabled || option.disabled}
             onChange={() => onValueChange(option.value)}
           />
           {option.label}
         </label>
       ))}
     </div>
-  );
-}
-
-export function MultiSelect({
-  options,
-  value,
-  onValueChange,
-  placeholder = "Select options",
-  searchable = false,
-  disabled,
-  ...props
-}: {
-  options: Array<{ value: string; label: string }>;
-  value: string[];
-  onValueChange: (value: string[]) => void;
-  placeholder?: string;
-  searchable?: boolean;
-  disabled?: boolean;
-  id?: string;
-  "aria-label"?: string;
-}) {
-  const [filter, setFilter] = useState("");
-  const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
-  const field = useFieldControl(props);
-  const optionsId = useId();
-  return (
-    <Popover.Root
-      onOpenChange={(open) => {
-        if (!open) setFilter("");
-      }}
-    >
-      <Popover.Trigger
-        ref={(node) => setPortalContainer(node?.closest<HTMLElement>('[role="dialog"]') ?? null)}
-        {...props}
-        {...field}
-        disabled={disabled}
-        type="button"
-        className="alauda-control alauda-multiselect"
-      >
-        <span>
-          {value.length
-            ? options
-                .filter((option) => value.includes(option.value))
-                .map((option) => option.label)
-                .join(", ")
-            : placeholder}
-        </span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </Popover.Trigger>
-      <Popover.Portal container={portalContainer}>
-        <Popover.Content
-          align="start"
-          sideOffset={4}
-          className="alauda-options"
-        >
-          <div role="group" aria-label={props["aria-label"] ?? "Options"}>
-            {searchable && (
-              <input
-                type="search"
-                className="alauda-control"
-                aria-label="Search options"
-                placeholder="Search…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
-            )}
-            {options
-              .filter(
-                (option) =>
-                  !filter ||
-                  option.label
-                    .toLocaleLowerCase()
-                    .includes(filter.toLocaleLowerCase()),
-              )
-              .map((option, index) => (
-                <label className="alauda-choice" key={option.value}>
-                  <Checkbox
-                    id={`${optionsId}-${index}`}
-                    aria-labelledby={`${optionsId}-${index}-label`}
-                    checked={value.includes(option.value)}
-                    onCheckedChange={(checked) =>
-                      onValueChange(
-                        checked === true
-                          ? [...value, option.value]
-                          : value.filter((item) => item !== option.value),
-                      )
-                    }
-                  />
-                  <span id={`${optionsId}-${index}-label`}>{option.label}</span>
-                </label>
-              ))}
-          </div>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   );
 }

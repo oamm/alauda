@@ -22,21 +22,23 @@ type Field struct {
 }
 
 type Definition struct {
-	ID                string   `json:"id"`
-	Type              string   `json:"type"`
-	Name              string   `json:"name"`
-	Category          string   `json:"category"`
-	Description       string   `json:"description"`
-	VerificationLevel string   `json:"verificationLevel"`
-	Fields            []Field  `json:"fields"`
-	IntervalSeconds   int      `json:"intervalSeconds"`
-	TimeoutSeconds    int      `json:"timeoutSeconds"`
-	FailureThreshold  int      `json:"failureThreshold"`
-	RecoveryThreshold int      `json:"recoveryThreshold"`
-	SchemaVersion     int      `json:"schemaVersion"`
-	Operations        []string `json:"operations"`
-	DefaultOperation  string   `json:"defaultOperation"`
-	SuggestedName     string   `json:"suggestedName"`
+	ID                string                `json:"id"`
+	Type              string                `json:"type"`
+	Name              string                `json:"name"`
+	Category          string                `json:"category"`
+	Description       string                `json:"description"`
+	VerificationLevel string                `json:"verificationLevel"`
+	Fields            []Field               `json:"fields"`
+	IntervalSeconds   int                   `json:"intervalSeconds"`
+	TimeoutSeconds    int                   `json:"timeoutSeconds"`
+	FailureThreshold  int                   `json:"failureThreshold"`
+	RecoveryThreshold int                   `json:"recoveryThreshold"`
+	SchemaVersion     int                   `json:"schemaVersion"`
+	Operations        []string              `json:"operations"`
+	OperationDetails  []OperationDefinition `json:"operationDetails"`
+	SuggestedPorts    []int                 `json:"suggestedPorts,omitempty"`
+	DefaultOperation  string                `json:"defaultOperation"`
+	SuggestedName     string                `json:"suggestedName"`
 }
 
 type provider struct {
@@ -72,10 +74,13 @@ var providers = []provider{
 	definition("sql-server", "SQL_SERVER", "SQL Server", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
 	definition("mysql", "MYSQL", "MySQL / MariaDB", "Databases", "Protocol", "Inspects the initial server handshake. No credentials or queries are sent.", 30, probeMySQL),
 	definition("mongodb", "MONGODB", "MongoDB", "Databases", "Network", "Checks TCP reachability. No authentication or query execution is performed.", 30, probeTCP),
-	definition("rabbitmq", "RABBITMQ", "RabbitMQ", "Messaging", "Network", "Checks TCP reachability. No broker operations are performed.", 30, probeTCP),
-	definition("dns", "DNS", "DNS", "Network & Security", "Protocol", "Checks DNS records through the Core resolver.", 60, probeDNS, Field{Key: "recordName", Label: "Record name"}, Field{Key: "recordType", Label: "Record type", Options: []string{"A", "AAAA", "CNAME"}, Default: "A"}, Field{Key: "expectedValue", Label: "Expected value"}),
-	definition("tls", "TLS", "TLS Certificate", "Network & Security", "Security", "Validates certificate trust, identity and expiration.", 3600, probeCertificate, Field{Key: "warningDays", Label: "Expiration warning (days)", Default: "30"}, Field{Key: "criticalDays", Label: "Expiration critical (days)", Default: "7"}),
-	definition("tcp", "TCP", "Custom TCP", "Network & Security", "Network", "Checks whether the target accepts a TCP connection.", 30, probeTCP),
+	definition("rabbitmq", "RABBITMQ", "RabbitMQ", messaging, "Protocol", "Checks TCP reachability or verifies an AMQP 0-9-1 handshake.", 30, probeAMQP, tlsModeField),
+	definition("kafka", "KAFKA", "Apache Kafka", messaging, "Protocol", "Requests the listener's supported API versions without authenticating.", 30, probeKafka, tlsModeField),
+	definition("nats", "NATS", "NATS", messaging, "Protocol", "Negotiates an unauthenticated NATS session and verifies PING / PONG.", 30, probeNATS, tlsModeField),
+	definition("smtp", "SMTP", "SMTP", infrastructure, "Protocol", "Validates the SMTP greeting, EHLO and NOOP. No mail is sent.", 30, probeSMTP, tlsModeField, Field{Key: "smtpTransport", Label: "SMTP TLS negotiation", Options: []string{"starttls", "implicit"}, Default: "starttls"}),
+	definition("dns", "DNS", "DNS", infrastructure, "Protocol", "Checks DNS records through the Core resolver.", 60, probeDNS, Field{Key: "recordName", Label: "Record name"}, Field{Key: "recordType", Label: "Record type", Options: []string{"A", "AAAA", "CNAME"}, Default: "A"}, Field{Key: "expectedValue", Label: "Expected value"}),
+	definition("tls", "TLS", "TLS Certificate", connectivity, "Security", "Validates certificate trust, identity and expiration.", 3600, probeCertificate, Field{Key: "warningDays", Label: "Expiration warning (days)", Default: "30"}, Field{Key: "criticalDays", Label: "Expiration critical (days)", Default: "7"}),
+	definition("tcp", "TCP", "Custom TCP", connectivity, "Network", "Checks whether the target accepts a TCP connection.", 30, probeTCP),
 }
 
 func providerFor(typ v1.HealthCheckType) (provider, bool) {
@@ -91,6 +96,15 @@ func Definitions() []Definition {
 	items := make([]Definition, 0, len(providers))
 	for _, p := range providers {
 		p.Operations, p.DefaultOperation = supportedOperations(p), defaultOperation(p, nil)
+		for _, id := range p.Operations {
+			p.OperationDetails = append(p.OperationDetails, describeOperation(id))
+		}
+		for _, technology := range technologies {
+			if technology.ID == p.ID {
+				p.SuggestedPorts = technology.SuggestedPorts
+				break
+			}
+		}
 		items = append(items, p.Definition)
 	}
 	return items
@@ -142,6 +156,9 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	if err := validateOperation(p, data); err != nil {
 		return err
 	}
+	if p.ID == "smtp" && data["smtpTransport"] == "implicit" && effectiveTLSMode(p, data) == TLSDisabled {
+		return &ConfigurationError{"smtpTransport", "Implicit SMTP TLS requires TLS."}
+	}
 	allowed := map[string]Field{OperationKey: {}, "impact": {}, "latencyWarningMs": {}, "jitterSeconds": {}}
 	if p.ID != "dns" {
 		allowed["portOverride"] = Field{}
@@ -164,6 +181,16 @@ func ValidateConfiguration(typ v1.HealthCheckType, data map[string]string) error
 	}
 	if p.ID == "http" || p.ID == "https" {
 		allowed["scheme"] = Field{Options: []string{"http", "https"}}
+		if op := fixedHTTPDefinition(data[OperationKey]); op != nil {
+			for _, field := range httpFields {
+				if data[field.Key] != "" {
+					return &ConfigurationError{field.Key, "This operation uses a predefined HTTP request and response validation."}
+				}
+			}
+			if op.Parameter != nil {
+				allowed[op.Parameter.Key] = *op.Parameter
+			}
+		}
 	}
 	for key, value := range data {
 		field, exists := allowed[key]
@@ -262,6 +289,9 @@ func effectiveConfiguration(p provider, data map[string]string) map[string]strin
 	}
 	if p.ID == "http" || p.ID == "https" {
 		keys = append(keys, "scheme")
+		if op := fixedHTTPDefinition(data[OperationKey]); op != nil && op.Parameter != nil {
+			keys = append(keys, op.Parameter.Key)
+		}
 	}
 	for _, field := range p.Fields {
 		keys = append(keys, field.Key)

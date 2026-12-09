@@ -189,7 +189,7 @@ func (d *diagnosticRun) protocolResult(p provider, result *v1.HealthResult, star
 	if !d.protocolStarted.IsZero() {
 		start = d.protocolStarted
 	}
-	if result.Success {
+	if result.Success || d.protocolDetected && d.Stages[stageResult].Status == "Failed" {
 		d.VerificationLevel = p.VerificationLevel
 		d.stage(stageProtocol, "Passed", "", start)
 		return

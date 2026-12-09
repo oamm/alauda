@@ -18,7 +18,10 @@ func TestParseHealthCheckTypeFlag(t *testing.T) {
 		{name: "case insensitive", input: "HTTPS", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_HTTPS},
 		{name: "trimmed", input: " tcp ", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_TCP},
 		{name: "empty", input: "", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED},
-		{name: "invalid", input: "smtp", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED, wantErr: true},
+		{name: "smtp", input: "smtp", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_SMTP},
+		{name: "nats", input: "nats", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_NATS},
+		{name: "kafka", input: "kafka", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_KAFKA},
+		{name: "classification only", input: "pulsar", want: registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED, wantErr: true},
 	}
 
 	for _, tt := range tests {

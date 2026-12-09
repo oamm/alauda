@@ -926,6 +926,7 @@ export async function createService(input: {
   displayName: string;
   description: string;
   categoryId?: string;
+  metadata?: Record<string, string>;
 }): Promise<Service> {
   return restRequest<Service>("/api/v1/services", {
     method: "POST",
@@ -1244,20 +1245,35 @@ export async function queryHealthChecks(
   return response.json();
 }
 
+type HealthProviderField = { key: string; label: string; options?: string[]; default?: string };
+export type HealthOperation = {
+  id: string; name: string; category: string; description: string;
+  path?: string; httpPort?: number; httpsPort?: number; parameter?: HealthProviderField; authentication?: string[];
+  authenticationRequired?: boolean;
+};
+
+export type ServiceTechnology = {
+  id: string; name: string; category: string; suggestedPorts?: number[];
+  providers?: string[]; operations: string[];
+};
+export const serviceTechnologyMetadataKey = "alauda.technology";
+
 export type HealthProvider = {
   operations?: string[]; defaultOperation?: string;
+  operationDetails?: HealthOperation[]; suggestedPorts?: number[];
   id: string; type: string; name: string; category: string; description: string;
   verificationLevel: string; suggestedName: string; intervalSeconds: number; timeoutSeconds: number;
   failureThreshold: number; recoveryThreshold: number;
-  fields: Array<{ key: string; label: string; options?: string[]; default?: string }>;
+  fields: HealthProviderField[];
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];technologies?: ServiceTechnology[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string}>("/api/v1/health/providers", {signal});
 }
 
 export type HealthEvidence = {
   operation?: string;
+  operationName?: string;
   verificationObjective?: string;
   verificationLevel: string;
   verifiedCapabilities: string[];

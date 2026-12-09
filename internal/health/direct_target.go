@@ -27,6 +27,9 @@ func ValidateDirectTarget(t Target) error {
 		return errors.New("Use one destination port between 1 and 65535.")
 	}
 	if p.ID == "http" || p.ID == "https" {
+		if fixed := fixedHTTPDefinition(config[OperationKey]); fixed != nil && t.Path != "" && t.Path != fixed.Path {
+			return errors.New("Use the predefined HTTP path for this operation.")
+		}
 		if len(t.Path) > 2048 || address.ValidatePath(t.Path) != nil || strings.Contains(t.Path, "@") ||
 			config["path"] != "" && t.Path != "" && config["path"] != t.Path {
 			return errors.New("Use one HTTP path without an authority, query or fragment.")

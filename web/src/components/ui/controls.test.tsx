@@ -82,3 +82,43 @@ it("keeps an empty option list safe and unavailable", () => {
   expect(trigger).toBeDisabled();
   expect(trigger).toHaveAccessibleDescription("No options");
 });
+
+it("filters groups and commits the original value while skipping disabled options", async () => {
+  const onChange = vi.fn();
+  render(
+    <FormField label="Type">
+      <SelectList
+        value="http"
+        searchLabel="Search type"
+        onChange={onChange}
+        groups={[
+          {
+            label: "Applications",
+            options: [{ value: "http", label: "HTTP" }],
+          },
+          {
+            label: "Databases",
+            options: [
+              { value: "old", label: "SQL retired", disabled: true },
+              { value: "pg", label: "PostgreSQL" },
+            ],
+          },
+        ]}
+      />
+    </FormField>,
+  );
+  fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
+  const search = screen.getByRole("combobox", { name: "Search type" });
+  expect(search).toHaveFocus();
+  fireEvent.change(search, { target: { value: "sql" } });
+  expect(
+    screen.queryByRole("group", { name: "Applications" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "SQL retired" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(onChange).toHaveBeenCalledOnce();
+  expect(onChange).toHaveBeenCalledWith("pg");
+});

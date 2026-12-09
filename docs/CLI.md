@@ -180,8 +180,11 @@ alauda security network-policies evaluate --file connection.json --output json
 
 The evaluation file accepts an explicit connection request or
 `{"healthCheckId":"<saved check ID>"}`. Core derives the settings for a saved
-check. Submit that selector on its own. Neither form performs DNS, opens sockets,
-reads secrets, or executes checks. The input is bounded to 16 KiB. A completed
+check. Submit the selector without manual connection fields. To validate a Core
+service destination, include `"mode":"validate-destination"` in either input.
+The default `policy-only` mode skips DNS. Destination validation can perform a
+forward lookup and check the returned addresses. Both modes leave service
+connectivity untested. The input is bounded to 16 KiB. A completed
 diagnostic returns exit zero even when its structured decision is Denied; normal
 HTTP authentication/authorization/error exit codes still apply. Configuration,
 revision, candidate mismatches, blocking setting, phase and recommended resolution
@@ -219,7 +222,7 @@ for all three. Files must be regular JSON files within 16 KiB. Settings updates
 use the documented API body, current `policyVersion` and explicit `confirmed`
 when expanding authorization. Configuration reports migration markers,
 restrictions and active revision. Stale mutations return conflict. Evaluation
-returns the complete static diagnostics without DNS or a connection attempt.
+returns policy diagnostics and any address evidence collected by the selected mode.
 Use `alauda security network-policies blocked` to inspect the recorded environment, check, reason and rule revision of denied Core attempts. A blocked observation has unknown operational health. Select the saved check in the Network evaluator to run the same server-authorized Core check and inspect its execution evidence. Agent-local results are available in the assigned Agent's journal.
 
 Use `alauda health checks run` for an existing authorized saved check; static
@@ -228,6 +231,8 @@ policy matching does not establish TCP, TLS or authentication success.
 The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.
 
 ### Standalone Health Checks
+
+Use `alauda services create --name Broker --technology nats` to classify a service. To select a fixed verification operation, pass `--set operation=OPERATION_ID` to `health checks create` or `health checks configure`. The [capability matrix](HEALTH_CAPABILITIES.md) documents the operation IDs and permitted settings. Existing direct and registered commands use the same operations.
 
 Use the existing `health checks` commands with a direct target. The following examples assume an authenticated client and a site-approved monitoring destination.
 
