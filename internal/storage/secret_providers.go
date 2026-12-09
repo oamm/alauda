@@ -136,7 +136,7 @@ func (d *Database) SecretEntry(ctx context.Context, id string, groups ...string)
 	var e secrets.Entry
 	var p sql.NullString
 	var raw string
-	if err := d.QueryRow(ctx, "SELECT p.document,r.document,r.envelope FROM secret_references r LEFT JOIN secret_providers p ON r.provider_id=p.id WHERE r.id=?", id).Scan(&p, &raw, &e.Envelope); err != nil {
+	if err := d.QueryRow(ctx, "SELECT p.document,r.document,r.envelope,r.cache_revision FROM secret_references r LEFT JOIN secret_providers p ON r.provider_id=p.id WHERE r.id=?", id).Scan(&p, &raw, &e.Envelope, &e.CacheRevision); err != nil {
 		return e, err
 	}
 	if p.Valid {
@@ -151,7 +151,7 @@ func (d *Database) SecretEntry(ctx context.Context, id string, groups ...string)
 	if len(groups) > 0 && groups[0] != "" {
 		var active int
 		var scope string
-		if err := d.QueryRow(ctx, "SELECT g.enabled,g.environment_id,m.alias FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.group_id=? AND m.secret_id=?", groups[0], id).Scan(&active, &scope, &e.Reference.Alias); err != nil {
+		if err := d.QueryRow(ctx, "SELECT g.enabled,g.environment_id,m.alias,g.revision FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.group_id=? AND m.secret_id=?", groups[0], id).Scan(&active, &scope, &e.Reference.Alias, &e.GroupRevision); err != nil {
 			return e, err
 		}
 		e.Reference.GroupID = groups[0]
@@ -475,6 +475,9 @@ func (d *Database) RemoveProviderCredentials(ctx context.Context, actor AdminAct
 	return p, finishSecretMutation(ctx, tx, actor, res, err, "credentials.remove", "secret_provider", id, p.Revision)
 }
 func (d *Database) SaveSecretReference(ctx context.Context, actor AdminActor, r secrets.Reference, profile secrets.Profile, action string) (secrets.Reference, error) {
+	if !secrets.ValidCacheTTL(r.CacheTTLSeconds) {
+		return r, ErrAdminInvalid
+	}
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return r, err

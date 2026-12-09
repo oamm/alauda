@@ -15,6 +15,9 @@ func (d *Database) ValidateCredentialTarget(ctx context.Context, expected secret
 	if expected.Instance == "" && expected.Draft {
 		check.DirectTarget = &v1.DirectHealthTarget{EnvironmentId: expected.Environment, Address: expected.Host, Port: expected.Port, Path: expected.Path}
 	}
+	if expected.Instance != "" {
+		check.ExecutionEnvironmentId = expected.Environment
+	}
 	var t HealthCheckTarget
 	var err error
 	if expected.Draft {

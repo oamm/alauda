@@ -147,9 +147,7 @@ func healthManagementClient(requireTLS bool) (*http.Client, error) {
 			return nil, errors.New("credential submission requires a verified HTTPS server URL")
 		}
 	}
-	client := newHTTPClient()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return client, nil
+	return newNoRedirectHTTPClient(), nil
 }
 
 func newHealthPreviewCommand() *cobra.Command {

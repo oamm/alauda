@@ -19,6 +19,8 @@ import (
 )
 
 type CredentialRuntime struct {
+	Cache              *secrets.Cache
+	CachePolicy        func(context.Context) (secrets.CachePolicy, error)
 	Store              secrets.Store
 	Profiles           map[string]secrets.Profile
 	Adapters           map[string]secrets.Adapter
@@ -194,6 +196,10 @@ func UsesCredentials(check *v1.HealthCheck) bool {
 }
 
 func CredentialFingerprint(t Target) string {
+	return credentialFingerprint(t, t.Check.GetId())
+}
+
+func credentialFingerprint(t Target, checkID string) string {
 	metadata := map[string]string{}
 	for k, v := range t.Check.GetMetadata() {
 		if k != "_registryRevision" {
@@ -201,7 +207,7 @@ func CredentialFingerprint(t Target) string {
 		}
 	}
 
-	return secrets.Digest([]any{t.Check.GetId(), t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), metadata, t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
+	return secrets.Digest([]any{checkID, t.Check.GetInstanceId(), t.Check.GetEndpointId(), t.Check.GetType().String(), metadata, t.Address, t.Port, t.Path, t.ServiceID, t.EnvironmentID, t.Check.GetIntervalSeconds(), t.Check.GetTimeoutSeconds()})
 }
 
 // Verify the full scope derived from the registered target and fixed operation.
@@ -284,6 +290,7 @@ func (r *CredentialRuntime) CredentialChoiceDestination(t Target) (secrets.Desti
 type authorizedReferences struct {
 	binding              secrets.Binding
 	credential, username secrets.Entry
+	networkRevision      string
 }
 
 func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Binding) (authorizedReferences, error) {
@@ -350,18 +357,24 @@ func (r *CredentialRuntime) OpenLocalSecret(ctx context.Context, entry secrets.E
 	return r.DirectCustody.OpenBound(secrets.LocalSecretContext(ref.ID, ref.Environment), entry.Envelope)
 }
 
-func (r *CredentialRuntime) resolveSecret(ctx context.Context, entry secrets.Entry) ([]byte, error) {
+func (r *CredentialRuntime) resolveSecret(ctx context.Context, entry secrets.Entry) (secrets.ResolvedValue, error) {
 	if entry.Reference.Source == "Local" {
-		return r.OpenLocalSecret(ctx, entry)
+		value, err := r.OpenLocalSecret(ctx, entry)
+		return secrets.ResolvedValue{Value: value}, err
 	}
 	adapter := r.Adapter(entry.Provider)
 	if entry.Reference.Reusable && r.GroupAdapter != nil && entry.Provider.Profile == secrets.RuntimeProfileID {
 		adapter = r.GroupAdapter
 	}
 	if adapter == nil {
-		return nil, secrets.Code("AuthenticationProfileUnavailable")
+		return secrets.ResolvedValue{}, secrets.Code("AuthenticationProfileUnavailable")
 	}
-	return adapter.Resolve(ctx, entry, r.Profile(entry.Provider))
+	profile := r.Profile(entry.Provider)
+	if leased, ok := adapter.(secrets.ExpiringAdapter); ok {
+		return leased.ResolveWithExpiry(ctx, entry, profile)
+	}
+	value, err := adapter.Resolve(ctx, entry, profile)
+	return secrets.ResolvedValue{Value: value}, err
 }
 func (r *CredentialRuntime) ValidateMapping(ctx context.Context, t Target, b secrets.Binding) error {
 	_, err := r.entries(ctx, t, b)
@@ -410,7 +423,17 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 			result.Metadata["authenticationStatus"] = status
 		}
 	}
-	verify := func() (authorizedReferences, error) {
+	authority := secrets.ExecutionAuthority(ctx)
+	verify := func(ctx context.Context) (authorizedReferences, error) {
+		if !authority.Execute {
+			return authorizedReferences{}, secrets.Code("SecretAccessDenied")
+		}
+		if ctx.Err() != nil {
+			return authorizedReferences{}, secrets.Code("SecretProviderTimeout")
+		}
+		if err := secrets.RevalidateAuthority(ctx); err != nil {
+			return authorizedReferences{}, err
+		}
 		live := secrets.ExecutionTarget{Check: b.CheckID, Instance: original.Check.InstanceId, Endpoint: original.Check.EndpointId, Service: original.ServiceID, Environment: original.EnvironmentID, Host: original.Address, Port: original.Port, Path: original.Path, Stamp: b.Configuration, Draft: original.DraftBinding != nil, Protocol: int32(original.Check.Type)}
 		if err := r.Store.ValidateCredentialTarget(ctx, live); err != nil {
 			return authorizedReferences{}, err
@@ -427,19 +450,41 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		}
 		decision := e.evaluateAddresses(scope, candidates, snap, time.Now())
 		if decision.Decision != "Allowed" {
-			x.diag.Policy = &decision.DiagnosticPolicy
 			return authorizedReferences{}, secrets.Code("SecretBindingDenied")
 		}
-		return r.entries(ctx, original, b)
+		entries, err := r.entries(ctx, original, b)
+		entries.networkRevision = snap.Version
+		if err != nil || r.Cache == nil {
+			return entries, err
+		}
+		for _, entry := range []secrets.Entry{entries.credential, entries.username} {
+			if entry.Reference.ID == "" || entry.Reference.Source == "Local" {
+				continue
+			}
+			profile := r.Profile(entry.Provider)
+			if err := entry.Authorize(profile, entry.Reference.Destination); err != nil {
+				return entries, err
+			}
+			if !profile.Direct && !profile.CredentialsConfigured() {
+				return entries, secrets.Code("AuthenticationProfileUnavailable")
+			}
+			u, err := url.Parse(entry.Provider.Endpoint)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+				return entries, secrets.Code("SecretBindingDenied")
+			}
+			providerScope := secretProviderScope(entry.Provider, u)
+			ip, _ := netip.ParseAddr(providerScope.Host)
+			if e.evaluate(providerScope, ip, snap, time.Now()).Decision == "Denied" {
+				return entries, secrets.Code("SecretBindingDenied")
+			}
+		}
+		return entries, nil
 	}
 	event := func(entry secrets.Entry, action, outcome string) error {
 		return r.audit(ctx, original, b, result.Id, entry.Reference.ID, entry.Provider.ID, action, outcome)
 	}
 	started := time.Now()
-	entries, err := verify()
-	if !secrets.ExecutionAuthority(ctx).Execute {
-		err = secrets.Code("SecretAccessDenied")
-	}
+	entries, err := verify(ctx)
 	if err != nil {
 		stage("DestinationAuthorization", "Denied", string(secrets.Diagnostic(err)), started)
 		credentialFail(result, err)
@@ -448,15 +493,79 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 	}
 	result.Metadata["secretProviderId"] = entries.credential.Provider.ID
 	stage("DestinationAuthorization", "Passed", "", started)
-	resolve := func(entry secrets.Entry) ([]byte, error) {
-		if _, err := verify(); err != nil {
+	cacheBinding := b
+	if original.DraftBinding != nil {
+		// Preview IDs identify individual audit records. The authority comes
+		// from the exact draft mapping and admitted target on each request.
+		cacheBinding.CheckID = ""
+		cacheBinding.Configuration = credentialFingerprint(original, "")
+	}
+	identity := func(entries authorizedReferences, entry secrets.Entry) secrets.CacheIdentity {
+		ref, provider := entry.Reference, entry.Provider
+		return secrets.CacheIdentity{ReferenceID: ref.ID, ProviderID: provider.ID, ReferenceRevision: ref.Revision,
+			Invalidation: entry.CacheRevision, ProviderRevision: provider.Revision,
+			GroupID: ref.GroupID, GroupRevision: entry.GroupRevision, BindingRevision: b.Revision,
+			Scope: secrets.Digest([]any{authority, cacheBinding, ref.Destination, ref.Role, ref.Project, ref.ProviderEnvironment,
+				ref.Path, ref.Key, ref.GroupID, entry.GroupRevision, provider.CredentialRevision, r.Profile(provider).Stamp(), entries.networkRevision})}
+	}
+	keys := [2]secrets.CacheIdentity{identity(entries, entries.credential), identity(entries, entries.username)}
+	var policy secrets.CachePolicy
+	var resolutions [2]secrets.Resolution
+	refreshing := false
+	guard := func(ctx context.Context, policyRevision int64) error {
+		live, err := verify(ctx)
+		if err != nil {
+			return err
+		}
+		if keys[0] != identity(live, live.credential) || keys[1] != identity(live, live.username) {
+			return secrets.Code("SecretBindingRevisionMismatch")
+		}
+		if policyRevision != 0 {
+			current, err := r.CachePolicy(ctx)
+			if err != nil {
+				return secrets.Code("SecretAccessDenied")
+			}
+			r.Cache.Apply(current)
+			if current.Revision != policyRevision {
+				return secrets.Code("SecretBindingRevisionMismatch")
+			}
+		}
+		return nil
+	}
+	resolve := func(index int, entry secrets.Entry) ([]byte, error) {
+		currentPolicy := policy
+		if err := guard(ctx, currentPolicy.Revision); err != nil {
 			return nil, err
 		}
 		if err := event(entry, "secret.access", "Attempted"); err != nil {
 			return nil, secrets.Code("SecretAccessDenied")
 		}
-		resolveCtx := secrets.WithGuard(ctx, func() error { _, err := verify(); return err })
-		v, err := r.resolveSecret(resolveCtx, entry)
+		load := func(work context.Context) (secrets.ResolvedValue, error) {
+			work = secrets.WithContextGuard(work, func(ctx context.Context) error { return guard(ctx, currentPolicy.Revision) })
+			if err := secrets.Revalidate(work); err != nil {
+				return secrets.ResolvedValue{}, err
+			}
+			v, err := r.resolveSecret(work, entry)
+			if err == nil {
+				err = secrets.Revalidate(work)
+			}
+			return v, err
+		}
+		var v []byte
+		var err error
+		if r.Cache != nil && entry.Reference.Source != "Local" {
+			ttl := time.Duration(currentPolicy.TTL(entry.Reference)) * time.Second
+			v, resolutions[index], err = r.Cache.Resolve(ctx, currentPolicy, keys[index], ttl, time.Duration(entry.Provider.Timeout)*time.Second, load)
+		} else {
+			var resolved secrets.ResolvedValue
+			resolved, err = load(ctx)
+			v = resolved.Value
+			source := "Provider"
+			if entry.Reference.Source == "Local" {
+				source = "LocalCustody"
+			}
+			resolutions[index] = secrets.Resolution{Source: source, Outcome: "CacheBypassed"}
+		}
 		status := "Passed"
 		if err != nil {
 			status = string(secrets.Diagnostic(err))
@@ -473,16 +582,81 @@ func (e *Executor) authenticated(ctx context.Context, x execution, original Targ
 		return v, err
 	}
 	d := entries.credential.Reference.Destination
-	x.runAuthenticated(ctx, d, func() (user, key []byte, err error) {
-		key, err = resolve(entries.credential)
+	runResolution := func() (user, key []byte, err error) {
+		resolutions = [2]secrets.Resolution{}
+		if r.Cache != nil && (entries.credential.Reference.Source != "Local" || b.UsernameID != "" && entries.username.Reference.Source != "Local") {
+			policy, err = r.CachePolicy(ctx)
+			if err != nil {
+				return nil, nil, secrets.Code("SecretAccessDenied")
+			}
+		}
+		defer func() {
+			stage := &x.diag.Stages[stageCredential]
+			for i, detail := range resolutions {
+				if detail.Source != "" {
+					stage.Credentials = append(stage.Credentials, CredentialResolution{Role: [2]string{"credential", "username"}[i], Refresh: refreshing, Resolution: detail})
+				}
+			}
+		}()
+		key, err = resolve(0, entries.credential)
 		if err == nil && b.UsernameID != "" {
-			user, err = resolve(entries.username)
+			user, err = resolve(1, entries.username)
 		}
 		if err == nil {
-			_, err = verify()
+			err = guard(ctx, policy.Revision)
+			if now := time.Now(); err == nil && (!resolutions[0].Valid(now) || !resolutions[1].Valid(now)) {
+				err = secrets.Code("SecretResolutionFailed")
+			}
 		}
 		return user, key, err
-	}, result)
+	}
+	x.runAuthenticated(ctx, d, runResolution, result)
+	if result.Metadata["reasonCode"] != "CredentialRejected" || r.Cache == nil {
+		return
+	}
+	hit := false
+	detail := &CredentialRefresh{InitialAuthentication: "CredentialRejected"}
+	for i, resolution := range resolutions {
+		hit = hit || resolution.Outcome == "CacheHit"
+		detail.CacheInvalidated = r.Cache.Reject(keys[i], resolution) || detail.CacheInvalidated
+	}
+	if !hit || !policy.RefreshOnAuthenticationFailure || ctx.Err() != nil ||
+		d.IsHTTP() && !slices.Contains([]string{http.MethodGet, http.MethodHead}, httpMethod(x.Check.Metadata)) {
+		return
+	}
+	if err := guard(ctx, policy.Revision); err != nil {
+		return
+	}
+	secrets.Metrics.CacheRefreshes.Add(1)
+	credentialStage := &x.diag.Stages[stageCredential]
+	initial := credentialStage.Credentials
+	credentialStage.Credentials = nil
+	x.diag.stage(stageAuthentication, "NotExecuted", "", time.Time{})
+	x.diag.Stages[stageAuthentication].DurationMS = nil
+	delete(result.Metadata, "authenticationStatus")
+	refreshing = true
+	x.runAuthenticated(ctx, d, runResolution, result)
+	if result.Metadata["reasonCode"] == "CredentialRejected" {
+		for i, resolution := range resolutions {
+			r.Cache.Reject(keys[i], resolution)
+		}
+	}
+	detail.AuthenticationRetry = x.diag.Stages[stageAuthentication].Status
+	detail.Resolution = "NotExecuted"
+	for _, resolution := range credentialStage.Credentials {
+		if resolution.ProviderOutcome == "ProviderResolved" || resolution.Outcome == "CacheHit" {
+			detail.Resolution = "CacheRefreshed"
+		}
+	}
+	if result.Metadata["secretResolutionStatus"] == "Failed" {
+		detail.Resolution = credentialStage.ReasonCode
+		credentialFail(result, secrets.Code("CredentialRejected"))
+	}
+	if detail.AuthenticationRetry == "Passed" {
+		secrets.Metrics.CacheRefreshPassed.Add(1)
+	}
+	credentialStage.Credentials = append(initial, credentialStage.Credentials...)
+	credentialStage.Refresh = detail
 }
 
 func (x execution) runAuthenticated(ctx context.Context, d secrets.Destination, resolve func() ([]byte, []byte, error), result *v1.HealthResult) {
@@ -549,6 +723,7 @@ func (x execution) runAuthenticated(ctx context.Context, d secrets.Destination, 
 	} else {
 		x.diag.stage(stageResult, "Passed", "", time.Time{})
 		result.Success = true
+		result.ErrorType, result.ErrorMessage = "", ""
 		result.Metadata["reasonCode"] = authCode
 		result.Metadata["status"] = "Healthy"
 		x.diag.operational("Healthy")

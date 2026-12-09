@@ -200,7 +200,7 @@ func (d *Database) ValidateStatusComposition(ctx context.Context, s PublicStatus
 func (d *Database) importLegacyStatusComposition(ctx context.Context, s *PublicStatusSettings) error {
 	s.Groups = []StatusPresentationGroup{}
 	s.Environments = []StatusPublishedEnvironment{}
-	rows, err := d.Query(ctx, `SELECT h.id,sd.service_id,sd.environment_id,h.status_name,h.status_public_category,h.status_visibility FROM health_checks h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments sd ON sd.id=i.deployment_id WHERE h.deleted_at IS NULL AND h.status_visibility IN ('internal','public') ORDER BY CASE WHEN h.status_visibility='public' THEN 0 ELSE 1 END,h.id`)
+	rows, err := d.Query(ctx, `SELECT h.id,sd.service_id,sd.environment_id,h.status_name,h.status_public_category,h.status_visibility FROM health_checks h JOIN health_check_scope sd ON sd.check_id=h.id WHERE h.instance_id IS NOT NULL AND h.deleted_at IS NULL AND h.status_visibility IN ('internal','public') ORDER BY CASE WHEN h.status_visibility='public' THEN 0 ELSE 1 END,h.id`)
 	if err != nil {
 		return err
 	}
@@ -336,6 +336,7 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 						invalid = true
 					}
 					item.Status = worseStatus(item.Status, StatusUnknown)
+					item.CurrentReason = "InsufficientEvidence"
 					continue
 				}
 				mergeStatusEvidence(&item, row)
@@ -343,7 +344,7 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 			if f.Public && invalid {
 				continue
 			}
-			summarizeStatusHistory(&item.StatusItem)
+			finishStatusComponent(&item)
 			out = append(out, item)
 		}
 	}
@@ -351,7 +352,17 @@ func (d *Database) ComposedStatus(ctx context.Context, s PublicStatusSettings, f
 }
 
 func mergeStatusEvidence(item *InternalStatusItem, row InternalStatusItem) {
-	item.Status = worseStatus(item.Status, row.Status)
+	item.EvidenceChecks = append(item.EvidenceChecks, row.CheckID)
+	if !row.informational {
+		current := row.Status
+		if row.warning && current == StatusUnavailable {
+			current = StatusDegraded
+		}
+		if next := worseStatus(item.Status, current); next != item.Status || item.CurrentReason == "" {
+			item.Status, item.CurrentReason = next, row.CurrentReason
+		}
+		item.requiredChecks++
+	}
 	if item.CheckID == "" {
 		item.CheckID = row.CheckID
 	}
@@ -365,7 +376,64 @@ func mergeStatusEvidence(item *InternalStatusItem, row InternalStatusItem) {
 		dst.Failed += b.Failed
 		dst.Unknown += b.Unknown
 		dst.Successful += b.Successful
+		dst.Unsuccessful += b.Unsuccessful
+		dst.Outcomes.Passed += b.Outcomes.Passed
+		dst.Outcomes.Failed += b.Outcomes.Failed
+		dst.Outcomes.Unknown += b.Outcomes.Unknown
+		dst.Outcomes.Blocked += b.Outcomes.Blocked
+		dst.Outcomes.NotExecuted += b.Outcomes.NotExecuted
+		if dst.FirstObservation == "" || b.FirstObservation != "" && b.FirstObservation < dst.FirstObservation {
+			dst.FirstObservation = b.FirstObservation
+		}
+		if b.LastObservation > dst.LastObservation {
+			dst.LastObservation = b.LastObservation
+		}
+		dst.retainedFrom = b.retainedFrom
+		if row.informational {
+			continue
+		}
+		dst.required++
+		if dst.required == 1 {
+			dst.available, dst.impaired, dst.unavailable, dst.unknownTime = b.available, b.impaired, b.unavailable, b.unknownTime
+			dst.stamped, dst.unstamped = b.stamped, b.unstamped
+			if row.warning {
+				dst.impaired += dst.unavailable
+				dst.unavailable = 0
+			}
+		}
+		status := b.Status
+		if row.warning && status == StatusUnavailable {
+			status = StatusDegraded
+		}
+		if dst.requiredStatus == "" || dst.requiredStatus == StatusNoData {
+			dst.requiredStatus = status
+			if dst.required > 1 && status == StatusOperational {
+				dst.requiredStatus = StatusUnknown
+			}
+		} else if status == StatusNoData {
+			dst.requiredStatus = worseStatus(dst.requiredStatus, StatusUnknown)
+		} else {
+			dst.requiredStatus = worseStatus(dst.requiredStatus, status)
+		}
 	}
+}
+
+func finishStatusComponent(item *InternalStatusItem) {
+	if item.requiredChecks == 0 {
+		item.Status, item.CurrentReason = StatusUnknown, "InsufficientEvidence"
+		for i := range item.Days {
+			if item.Days[i].Outcomes.Total() > 0 {
+				item.Days[i].requiredStatus = StatusUnknown
+			}
+		}
+	}
+	for i := range item.Days {
+		bucket := &item.Days[i]
+		if bucket.requiredStatus == StatusNoData && bucket.Outcomes.Total() > 0 {
+			bucket.requiredStatus = StatusUnknown
+		}
+	}
+	summarizeStatusHistory(&item.StatusItem)
 }
 
 // MonitoredStatus groups registered checks and presents each direct check independently.
@@ -396,7 +464,7 @@ func (d *Database) MonitoredStatus(ctx context.Context, f StatusFilter, now time
 		mergeStatusEvidence(&items[i], row)
 	}
 	for i := range items {
-		summarizeStatusHistory(&items[i].StatusItem)
+		finishStatusComponent(&items[i])
 	}
 	return items, limited, nil
 }

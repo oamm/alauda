@@ -54,8 +54,9 @@ func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv
 	if err = lockHealthAssociations(ctx, tx); err != nil {
 		return nil, err
 	}
-	if _, err := resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: req.InstanceId, EndpointId: req.EndpointId,
-		DirectTarget: req.DirectTarget, Type: req.Type, Metadata: req.Metadata}, false); err != nil {
+	target, err := resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: req.InstanceId, EndpointId: req.EndpointId,
+		DirectTarget: req.DirectTarget, Type: req.Type, Metadata: req.Metadata, ExecutionEnvironmentId: req.ExecutionEnvironmentId}, false)
+	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -70,13 +71,17 @@ func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv
 	}
 
 	env, host, port, path := directTargetValues(req.DirectTarget)
+	var executionEnvironment any
+	if req.DirectTarget == nil {
+		executionEnvironment = target.EnvironmentID
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO health_checks (
 			id, instance_id, endpoint_id, name, type, enabled, interval_seconds, timeout_seconds,
 			failures_before_unhealthy, successes_before_healthy, description, tags, metadata, created_at, updated_at,
-			direct_environment_id,direct_address,direct_port,direct_path
+			direct_environment_id,direct_address,direct_port,direct_path,execution_environment_id
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		id,
 		nullIfEmpty(req.GetInstanceId()),
@@ -93,7 +98,7 @@ func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv
 		string(metadataJSON),
 		now.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano),
-		env, host, port, path,
+		env, host, port, path, executionEnvironment,
 	)
 	if err != nil {
 		if req.DirectTarget != nil {
@@ -125,9 +130,10 @@ func (r *HealthRepository) restoreDeletedHealthCheck(ctx context.Context, req *r
 	if err = lockHealthAssociations(ctx, tx); err != nil {
 		return nil, err
 	}
-	if _, err = resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{
-		InstanceId: req.InstanceId, EndpointId: req.EndpointId, Type: req.Type, Metadata: req.Metadata,
-	}, false); err != nil {
+	target, err := resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{
+		InstanceId: req.InstanceId, EndpointId: req.EndpointId, Type: req.Type, Metadata: req.Metadata, ExecutionEnvironmentId: req.ExecutionEnvironmentId,
+	}, false)
+	if err != nil {
 		return nil, err
 	}
 	var id string
@@ -145,7 +151,7 @@ func (r *HealthRepository) restoreDeletedHealthCheck(ctx context.Context, req *r
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE health_checks
-		SET endpoint_id = ?, type = ?, enabled = ?, interval_seconds = ?, timeout_seconds = ?,
+		SET endpoint_id = ?, execution_environment_id=?, type = ?, enabled = ?, interval_seconds = ?, timeout_seconds = ?,
 		    failures_before_unhealthy = ?, successes_before_healthy = ?, description = ?,
 		    tags = ?, metadata = ?, direct_credential_envelope='', deleted_at = NULL, updated_at = ?, measurement_started_at=?,
 		    status_visibility='hidden', status_name='', status_description='', status_public_category='',
@@ -153,6 +159,7 @@ func (r *HealthRepository) restoreDeletedHealthCheck(ctx context.Context, req *r
 		WHERE id = ?
 	`,
 		nullIfEmpty(req.GetEndpointId()),
+		target.EnvironmentID,
 		req.GetType().String(),
 		req.GetEnabled(),
 		req.GetIntervalSeconds(),
@@ -253,7 +260,7 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 		return nil, err
 	}
 	defer tx.Rollback()
-	if req.DirectTarget != nil || req.InstanceId != "" || req.EndpointId != "" {
+	if req.DirectTarget != nil || req.InstanceId != "" || req.EndpointId != "" || req.ExecutionEnvironmentId != "" {
 		if err = lockHealthAssociations(ctx, tx); err != nil {
 			return nil, err
 		}
@@ -293,11 +300,22 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	if req.DirectTarget != nil || req.InstanceId != "" || req.EndpointId != "" {
 		instance, endpoint, direct = req.InstanceId, req.EndpointId, req.DirectTarget
 	}
-	changedTarget := instance != current.InstanceId || endpoint != current.EndpointId || !proto.Equal(direct, current.DirectTarget)
+	executionEnvironment := current.ExecutionEnvironmentId
+	if instance != current.InstanceId || direct != nil {
+		executionEnvironment = ""
+	}
+	if req.ExecutionEnvironmentId != "" {
+		executionEnvironment = req.ExecutionEnvironmentId
+	}
+	changedTarget := instance != current.InstanceId || endpoint != current.EndpointId || !proto.Equal(direct, current.DirectTarget) || executionEnvironment != current.ExecutionEnvironmentId
 	if changedTarget || direct != nil {
-		if _, err = resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: instance, EndpointId: endpoint, DirectTarget: direct,
-			Type: current.Type, Metadata: options}, false); err != nil {
+		target, err := resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: instance, EndpointId: endpoint, DirectTarget: direct,
+			Type: current.Type, Metadata: options, ExecutionEnvironmentId: executionEnvironment}, false)
+		if err != nil {
 			return nil, err
+		}
+		if direct == nil {
+			executionEnvironment = target.EnvironmentID
 		}
 	}
 	if changedTarget {
@@ -344,14 +362,14 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	_, err = tx.ExecContext(ctx, `
 		UPDATE health_checks
 		SET direct_credential_envelope=CASE WHEN CAST(? AS BOOLEAN) THEN '' ELSE direct_credential_envelope END,
-		    instance_id=?,endpoint_id=?,direct_environment_id=?,direct_address=?,direct_port=?,direct_path=?,
+		    instance_id=?,endpoint_id=?,execution_environment_id=?,direct_environment_id=?,direct_address=?,direct_port=?,direct_path=?,
 		    measurement_started_at=COALESCE(CAST(? AS TEXT),measurement_started_at),
 		    enabled = ?, interval_seconds = ?, timeout_seconds = ?, failures_before_unhealthy = ?,
 		    successes_before_healthy = ?, description = ?, updated_at = ?, metadata = COALESCE(CAST(? AS TEXT), metadata), inherited_policy_id = NULL
 		WHERE id = ? AND deleted_at IS NULL
 	`,
 		clearDirect,
-		nullIfEmpty(instance), nullIfEmpty(endpoint), env, host, port, path, boundary,
+		nullIfEmpty(instance), nullIfEmpty(endpoint), nullIfEmpty(executionEnvironment), env, host, port, path, boundary,
 		req.GetEnabled(),
 		req.GetIntervalSeconds(),
 		req.GetTimeoutSeconds(),
@@ -445,6 +463,9 @@ func (r *HealthRepository) GetInstanceHealthState(ctx context.Context, instanceI
 	status, exists := snapshot.Instances[instanceID]
 	if !exists {
 		return nil, sql.ErrNoRows
+	}
+	if len(environmentAccess(ctx)) > 0 {
+		return &registryv1.HealthStateView{InstanceId: instanceID, CurrentState: parseHealthState("HEALTH_STATE_" + strings.ToUpper(status))}, nil
 	}
 	row := r.db.QueryRow(ctx, `
 		SELECT instance_id, current_state, consecutive_successes, consecutive_failures, last_transition_time, last_check_time
@@ -733,6 +754,7 @@ func (r *HealthRepository) recordHealthResult(ctx context.Context, check *regist
 		path = health.EffectiveHTTPPath(live.Check.Metadata, live.Path)
 	}
 	metadata["registryEnvironmentId"] = live.EnvironmentID
+	metadata["monitorIntervalSeconds"] = strconv.Itoa(int(live.Check.IntervalSeconds))
 	metadata["registryServiceId"] = live.ServiceID
 	metadata["registryEndpointId"] = live.Check.EndpointId
 	metadata["registryTargetAddress"] = scope.Host
@@ -948,7 +970,7 @@ func scanHealthCheck(row scanner) (*registryv1.HealthCheck, error) {
 		metadataRaw                          string
 		directEnv, directAddress, directPath sql.NullString
 		directPort                           sql.NullInt32
-		measurement                          string
+		measurement, executionEnvironment    string
 	)
 
 	if err := row.Scan(
@@ -965,7 +987,7 @@ func scanHealthCheck(row scanner) (*registryv1.HealthCheck, error) {
 		&description,
 		&tagsRaw,
 		&metadataRaw,
-		&directEnv, &directAddress, &directPort, &directPath, &measurement,
+		&directEnv, &directAddress, &directPort, &directPath, &measurement, &executionEnvironment,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
@@ -996,6 +1018,7 @@ func scanHealthCheck(row scanner) (*registryv1.HealthCheck, error) {
 		Tags:                    tags,
 		Metadata:                metadata,
 		MeasurementStartedAt:    measurement,
+		ExecutionEnvironmentId:  executionEnvironment,
 	}
 	if directEnv.Valid {
 		item.DirectTarget = &registryv1.DirectHealthTarget{EnvironmentId: directEnv.String, Address: directAddress.String, Port: directPort.Int32, Path: directPath.String}
@@ -1029,7 +1052,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		path                                 string
 		directEnv, directAddress, directPath sql.NullString
 		directPort                           sql.NullInt32
-		measurement                          string
+		measurement, executionEnvironment    string
 	)
 
 	if err := row.Scan(
@@ -1046,7 +1069,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		&description,
 		&tagsRaw,
 		&metadataRaw,
-		&directEnv, &directAddress, &directPort, &directPath, &measurement,
+		&directEnv, &directAddress, &directPort, &directPath, &measurement, &executionEnvironment,
 		&serviceID,
 		&environmentID,
 		&address,
@@ -1071,6 +1094,7 @@ func scanHealthCheckTarget(row scanner) (HealthCheckTarget, error) {
 		Tags:                    map[string]string{},
 		Metadata:                map[string]string{},
 		MeasurementStartedAt:    measurement,
+		ExecutionEnvironmentId:  executionEnvironment,
 	}
 	if directEnv.Valid {
 		check.DirectTarget = &registryv1.DirectHealthTarget{EnvironmentId: directEnv.String, Address: directAddress.String, Port: directPort.Int32, Path: directPath.String}

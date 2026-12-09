@@ -245,6 +245,19 @@ export function HealthDiagnosticDetails({
               {resolveStatus("diagnostic", stage.status).label}
               {stage.durationMs != null && ` · ${stage.durationMs} ms`}
               {stage.reasonCode && ` · ${stage.reasonCode}`}
+              {stage.credentialResolutions?.map(({ role, refresh, resolution }, index) => <p key={`${role}-${index}`}>
+                {refresh && "Retry · "}{role === "username" ? "Username" : "Credential"} · {resolution.source === "MemoryCache" ? "Memory cache" : resolution.source === "LocalCustody" ? "Local custody" : "Provider"} · {resolution.outcome}
+                {resolution.providerOutcome && ` · ${resolution.providerOutcome}`}
+                {resolution.coalesced && " · Shared provider request"}
+                {resolution.ageSeconds != null && ` · Age ${resolution.ageSeconds}s`}
+                {resolution.expiresInSeconds != null && ` · Expires in ${resolution.expiresInSeconds}s`}
+              </p>)}
+              {stage.credentialRefresh && <div>
+                <p>Initial authentication · {stage.credentialRefresh.initialAuthentication}</p>
+                <p>Cache invalidated · {stage.credentialRefresh.cacheInvalidated ? "Yes" : "No"}</p>
+                <p>Refresh · {stage.credentialRefresh.resolution}</p>
+                <p>Authentication retry · {stage.credentialRefresh.authenticationRetry}</p>
+              </div>}
             </dd>
           </div>
         ))}

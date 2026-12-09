@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Server } from "lucide-react";
 import type { Environment, Service, ServiceInstance } from "../api";
+import { InstanceEnvironmentTags } from "../components/InstanceEnvironments";
 import { ServiceIdentity } from "../components/ServiceCategoryIcon";
 import { ServiceIdentityPicker } from "../components/ServiceCategoryPicker";
 import {
@@ -37,6 +38,7 @@ type Row = {
   instance: ServiceInstance;
   service?: Service;
   environment?: Environment;
+  environmentIds: string[];
   configured: number;
   active?: number;
   state: (typeof coverageStates)[number];
@@ -60,6 +62,8 @@ export function monitoringCoverageRows(
   const checks = new Map<string, { configured: number; enabled: number }>();
   for (const check of props.healthChecks) {
     if (!check.instanceId || check.directTarget) continue;
+    if (props.selectedEnvironmentId && check.executionEnvironmentId &&
+        check.executionEnvironmentId !== props.selectedEnvironmentId) continue;
     const count = checks.get(check.instanceId) ?? { configured: 0, enabled: 0 };
     count.configured++;
     if (check.enabled) count.enabled++;
@@ -72,14 +76,19 @@ export function monitoringCoverageRows(
   );
   return props.instances.flatMap((instance): Row[] => {
     const deployment = deployments.get(instance.deploymentId);
+    const memberships = instance.environmentIds ?? (deployment ? [deployment.environmentId] : []);
     if (
       props.selectedEnvironmentId &&
-      deployment?.environmentId !== props.selectedEnvironmentId
+      !memberships.includes(props.selectedEnvironmentId)
     )
       return [];
-    const service = deployment && services.get(deployment.serviceId);
+    const serviceId = instance.serviceId ?? deployment?.serviceId;
+    const service = serviceId ? services.get(serviceId) : undefined;
     const environment =
-      deployment && environments.get(deployment.environmentId);
+      environments.get(props.selectedEnvironmentId || (memberships.length === 1 ? memberships[0] : ""));
+    const effectiveDeployment = environment
+      ? props.deployments.find((item) => item.serviceId === serviceId && item.environmentId === environment.id)
+      : undefined;
     const fallback = checks.get(instance.id);
     const source = states.get(instance.id);
     const configured = source?.configuredChecks ?? fallback?.configured ?? 0;
@@ -88,7 +97,7 @@ export function monitoringCoverageRows(
       (source?.monitored ? fallback?.enabled : source ? 0 : undefined);
     const disabled =
       !instance.enabled ||
-      deployment?.healthEnabled === false ||
+      effectiveDeployment?.healthEnabled === false ||
       environment?.enabled === false ||
       (source?.enabledChecks ?? fallback?.enabled) === 0;
     const state = !configured
@@ -105,6 +114,7 @@ export function monitoringCoverageRows(
         instance,
         service,
         environment,
+        environmentIds: memberships,
         configured,
         active: disabled ? 0 : active,
         state,
@@ -140,7 +150,7 @@ export function MonitoringCoverage({
   const search = filters.search.trim().toLowerCase();
   const visible = rows
     .filter(
-      ({ service, instance, state, environment }) =>
+      ({ service, instance, state, environmentIds }) =>
         (!filters.state || state === filters.state) &&
         (!filters.category ||
           (service?.category?.id ?? service?.categoryId ?? "uncategorized") ===
@@ -151,7 +161,7 @@ export function MonitoringCoverage({
           service?.displayName,
           instance.name,
           instance.address,
-          environment?.name,
+          ...environmentIds.map((id) => props.environments.find((environment) => environment.id === id)?.name),
         ]
           .join(" ")
           .toLowerCase()
@@ -257,7 +267,7 @@ export function MonitoringCoverage({
               <TableRow>
                 <TableHead>Service / Instance</TableHead>
                 <TableHead className="monitor-table-metadata">
-                  Environment
+                  Environments
                 </TableHead>
                 <TableHead className="monitor-table-metadata" numeric>
                   Configured checks
@@ -288,7 +298,9 @@ export function MonitoringCoverage({
                     </div>
                   </TableCell>
                   <TableCell className="monitor-table-metadata">
-                    {row.environment?.name || "—"}
+                    {row.environmentIds.length > 0
+                      ? <InstanceEnvironmentTags ids={row.environmentIds} environments={props.environments} />
+                      : "—"}
                   </TableCell>
                   <TableCell className="monitor-table-metadata" numeric>
                     {row.configured}

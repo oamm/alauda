@@ -84,7 +84,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	protection := loadProviderCustody(db, cfg, declarations, resolution)
 	custody := protection.key
 	catalog, profiles := deploymentProfiles(declarations, resolution, custody != nil)
-	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}}
+	credentials := &health.CredentialRuntime{Store: db, Profiles: profiles, Adapters: map[string]secrets.Adapter{}, Cache: secrets.NewCache(), CachePolicy: db.SecretCachePolicy}
 	if !protection.restricted {
 		credentials.DirectCustody, credentials.DirectEnvelope = custody, db.DirectHealthEnvelope
 	}

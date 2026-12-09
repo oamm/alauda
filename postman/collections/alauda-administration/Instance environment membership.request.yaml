@@ -1,0 +1,25 @@
+$kind: http-request
+name: List instances by environment membership
+order: 28100
+method: POST
+url: '{{baseUrl}}/registry.v1.InstanceService/ListInstances'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {"environmentId":"{{environmentId}}","pagination":{"pageSize":100}}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Each returned instance is unique and belongs to the selected environment", () => {
+        pm.response.to.have.status(200);
+        const instances = pm.response.json().instances || [];
+        const ids = instances.map(instance => instance.id);
+        pm.expect(new Set(ids).size).to.equal(ids.length);
+        for (const instance of instances) {
+          pm.expect(instance.environmentIds).to.include(pm.variables.get("environmentId"));
+        }
+      });

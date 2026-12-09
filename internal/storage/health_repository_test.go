@@ -518,6 +518,18 @@ func createTestHealthInstance(t testing.TB, ctx context.Context, db *Database) *
 	if err != nil {
 		t.Fatalf("create deployment: %v", err)
 	}
+	var currentSchema bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM migrations WHERE name='051_instance_environments.sql')").Scan(&currentSchema); err != nil {
+		t.Fatal(err)
+	}
+	if !currentSchema {
+		id := uuid.NewString()
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := db.Exec(ctx, "INSERT INTO service_instances(id,deployment_id,name,address,port,enabled,created_at,updated_at) VALUES(?,?,?,?,?,TRUE,?,?)", id, deployment.Id, "inst-1", "127.0.0.1", 8080, now, now); err != nil {
+			t.Fatal(err)
+		}
+		return &registryv1.ServiceInstance{Id: id, DeploymentId: deployment.Id, Name: "inst-1", Address: "127.0.0.1", Port: 8080, Enabled: true}
+	}
 	instance, err := NewInstanceRepository(db).Create(ctx, &registryv1.CreateInstanceRequest{
 		DeploymentId: deployment.GetId(),
 		Name:         "inst-1",

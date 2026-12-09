@@ -260,6 +260,7 @@ func (d Destination) Valid() bool {
 }
 
 type Reference struct {
+	CacheTTLSeconds    *int   `json:"cacheTTLSeconds,omitempty"`
 	GroupID            string `json:"groupId,omitempty"`
 	Alias              string `json:"alias,omitempty"`
 	Reusable           bool   `json:"reusable,omitempty"`
@@ -293,6 +294,8 @@ func (r Reference) Valid(p Provider) bool {
 }
 
 type Entry struct {
+	CacheRevision    int64 `json:"-"`
+	GroupRevision    int64 `json:"-"`
 	Provider         Provider
 	Reference        Reference
 	Envelope         string `json:"-"`

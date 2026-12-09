@@ -64,23 +64,32 @@ func (s *Service) LoginSession(ctx context.Context, username, password, userAgen
 }
 
 func (s *Service) AuthenticateToken(ctx context.Context, secret string) (*Principal, error) {
-	token, user, err := s.repo.FindTokenBySecret(ctx, secret)
+	return s.authenticateToken(ctx, HashToken(secret), true)
+}
+
+func (s *Service) authenticateToken(ctx context.Context, verifier string, touch bool) (*Principal, error) {
+	token, user, err := s.repo.findToken(ctx, verifier, touch)
 	if err != nil {
 		return nil, err
 	}
 	return &Principal{
-		UserID:             user.ID,
-		Username:           user.Username,
-		Role:               user.Role,
-		TokenID:            token.ID,
-		Scopes:             intersectRoleScopes(token.Scopes, RoleScopes(user.Role)),
-		EnvironmentIDs:     token.EnvironmentIDs,
-		MustChangePassword: user.MustChangePassword,
+		UserID:                user.ID,
+		Username:              user.Username,
+		Role:                  user.Role,
+		TokenID:               token.ID,
+		Scopes:                intersectRoleScopes(token.Scopes, RoleScopes(user.Role)),
+		EnvironmentIDs:        token.EnvironmentIDs,
+		MustChangePassword:    user.MustChangePassword,
+		AuthorizationRevision: user.UpdatedAt,
 	}, nil
 }
 
 func (s *Service) AuthenticateApplicationKey(ctx context.Context, secret string) (*Principal, error) {
-	key, err := s.repo.FindApplicationKeyBySecret(ctx, secret)
+	return s.authenticateApplicationKey(ctx, HashToken(secret), true)
+}
+
+func (s *Service) authenticateApplicationKey(ctx context.Context, verifier string, touch bool) (*Principal, error) {
+	key, err := s.repo.findApplicationKey(ctx, verifier, touch)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +97,15 @@ func (s *Service) AuthenticateApplicationKey(ctx context.Context, secret string)
 }
 
 func (s *Service) AuthenticateSession(ctx context.Context, secret string) (*Principal, error) {
-	session, user, err := s.repo.FindSessionBySecret(ctx, secret)
+	return s.authenticateSession(ctx, HashToken(secret), true)
+}
+
+func (s *Service) authenticateSession(ctx context.Context, verifier string, touch bool) (*Principal, error) {
+	session, user, err := s.repo.findSession(ctx, verifier, touch)
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{UserID: user.ID, Username: user.Username, Role: user.Role, SessionID: session.ID, Scopes: RoleScopes(user.Role), MustChangePassword: user.MustChangePassword}, nil
+	return &Principal{UserID: user.ID, Username: user.Username, Role: user.Role, SessionID: session.ID, Scopes: RoleScopes(user.Role), MustChangePassword: user.MustChangePassword, AuthorizationRevision: user.UpdatedAt}, nil
 }
 
 func (s *Service) CreateToken(ctx context.Context, principal *Principal, input CreateTokenInput) (*CreatedToken, error) {

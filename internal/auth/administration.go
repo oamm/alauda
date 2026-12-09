@@ -27,6 +27,8 @@ func administrationScope(method, path string) Scope {
 		default:
 			return "agents.manage"
 		}
+	case path == settingsPath+"/secret-cache" || strings.HasPrefix(path, settingsPath+"/secret-cache/") || strings.HasPrefix(path, settingsPath+"/secret-references/") && strings.HasSuffix(path, "/cache"):
+		return ScopeAdmin
 	case path == settingsPath+"/secret-groups" || strings.HasPrefix(path, settingsPath+"/secret-groups/"):
 		return ScopeAdmin
 	case strings.HasPrefix(path, settingsPath+"/secret-"):

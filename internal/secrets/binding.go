@@ -46,19 +46,24 @@ type Event struct {
 type guardKey struct{}
 
 func WithGuard(ctx context.Context, guard func() error) context.Context {
+	return WithContextGuard(ctx, func(context.Context) error { return guard() })
+}
+func WithContextGuard(ctx context.Context, guard func(context.Context) error) context.Context {
 	return context.WithValue(ctx, guardKey{}, guard)
 }
 func Revalidate(ctx context.Context) error {
-	if guard, ok := ctx.Value(guardKey{}).(func() error); ok {
-		return guard()
+	if guard, ok := ctx.Value(guardKey{}).(func(context.Context) error); ok {
+		return guard(ctx)
 	}
 	return nil
 }
 
 type permissionKey struct{}
+type authorityGuardKey struct{}
 type Authority struct {
 	Actor   string
 	Execute bool
+	Scope   string
 }
 
 func WithAuthority(ctx context.Context, a Authority) context.Context {
@@ -67,4 +72,15 @@ func WithAuthority(ctx context.Context, a Authority) context.Context {
 func ExecutionAuthority(ctx context.Context) Authority {
 	a, _ := ctx.Value(permissionKey{}).(Authority)
 	return a
+}
+
+func WithAuthorityGuard(ctx context.Context, guard func(context.Context) error) context.Context {
+	return context.WithValue(ctx, authorityGuardKey{}, guard)
+}
+
+func RevalidateAuthority(ctx context.Context) error {
+	if guard, ok := ctx.Value(authorityGuardKey{}).(func(context.Context) error); ok {
+		return guard(ctx)
+	}
+	return nil
 }

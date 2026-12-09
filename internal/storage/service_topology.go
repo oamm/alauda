@@ -252,9 +252,10 @@ func (r *ServiceRepository) hydrateTopology(ctx context.Context, environmentID s
 	}
 	keys, args := topologyIDs(ids)
 	scope, scopeArgs := catalogDeployments(ctx, environmentID)
-	rows, err := r.db.Query(ctx, `SELECT s.id,s.name,s.display_name,COUNT(i.id),`+categoryIdentityFields+serviceCategoryJoin+
+	rows, err := r.db.Query(ctx, `SELECT s.id,s.name,s.display_name,COUNT(DISTINCT i.id),`+categoryIdentityFields+serviceCategoryJoin+
 		`LEFT JOIN service_deployments d ON d.service_id=s.id AND `+scope+`
-		LEFT JOIN service_instances i ON i.deployment_id=d.id AND i.deleted_at IS NULL
+		LEFT JOIN instance_environment_scope m ON m.deployment_id=d.id
+        LEFT JOIN service_instances i ON i.id=m.instance_id
 		WHERE s.id IN `+keys+" GROUP BY s.id,s.name,s.display_name,c.id", append(scopeArgs, args...)...)
 	if err != nil {
 		return err

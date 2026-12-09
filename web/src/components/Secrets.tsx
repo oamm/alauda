@@ -6,6 +6,8 @@ import {
 import { PolicyAccess } from "./NetworkSecurity";
 import { providers, providerMappings, type Provider } from "./SecretProviderEditor";
 import { useAdministrationLocation } from "./AdministrationLayout";
+import { SecretCacheDetails, SecretCaching, secretCachePath, type SecretCachePolicy } from "./SecretCaching";
+import { formatDuration } from "../utils/format";
 import {
   ActionMenu, Alert, Button, ContextualAction, Dialog, DialogBody, DialogCancel, DialogContent,
   DialogDescription, DialogFeedback, DialogFooter, DialogHeader, DialogTitle, FormField,
@@ -28,6 +30,7 @@ export type RegisteredSecret = {
   enabled: boolean;
   reusable?: boolean;
   revision: number;
+  cacheTTLSeconds?: number;
   usedBy?: number;
 };
 
@@ -52,6 +55,9 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const external = draft.source === "External";
+  const cachePolicy = useAdminData<SecretCachePolicy>(external ? secretCachePath : "").data;
+  const cacheMode = draft.cacheTTLSeconds === undefined ? "inherit" : draft.cacheTTLSeconds === 0 ? "disabled" : "custom";
+  const inheritedTTL = cachePolicy?.enabled ? cachePolicy.defaultTTLSeconds : 0;
   const providerPage = useAdminPage<Provider>(external ? providers : "", {});
   const provider = providerPage.data?.items.find((item) => item.id === draft.providerId);
   const mappings = provider ? providerMappings(provider) : [];
@@ -75,7 +81,7 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
         {
           name: draft.name, description: draft.description, source: draft.source,
           environmentId: draft.environmentId, enabled: draft.enabled, revision: draft.revision,
-          ...(external ? { providerId: draft.providerId, secretPath: draft.secretPath, secretName: draft.secretName } :
+          ...(external ? { providerId: draft.providerId, secretPath: draft.secretPath, secretName: draft.secretName, cacheTTLSeconds: draft.cacheTTLSeconds } :
             { ...(!initial || replace ? { value } : {}) }),
         },
       );
@@ -121,6 +127,15 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
             {provider && <p className="admin-secondary">Provider environments are set by {provider.name} mappings.</p>}
             <FormField label="Secret path"><Input value={draft.secretPath ?? "/"} required maxLength={300} onChange={(event) => patch({ secretPath: event.target.value })} /></FormField>
             <FormField label="Secret key"><Input value={draft.secretName ?? ""} required maxLength={128} onChange={(event) => patch({ secretName: event.target.value })} /></FormField>
+            <Choice label="Cache policy" value={cacheMode} choices={[
+              { value: "inherit", label: `Inherit global policy${cachePolicy ? ` (${inheritedTTL ? formatDuration(inheritedTTL) : "disabled"})` : ""}` },
+              { value: "custom", label: "Custom expiration" },
+              { value: "disabled", label: "Do not cache" },
+            ]} set={(mode) => patch({ cacheTTLSeconds: mode === "inherit" ? undefined : mode === "disabled" ? 0 : inheritedTTL || 300 })} />
+            {cacheMode === "custom" && <FormField label="Cache TTL (seconds)">
+              <Input type="number" min={1} max={86400} required value={Number.isNaN(draft.cacheTTLSeconds) ? "" : draft.cacheTTLSeconds}
+                onChange={(event) => patch({ cacheTTLSeconds: event.target.valueAsNumber })} />
+            </FormField>}
           </> : <>
             {initial && <FormField label="Replace stored value">
               <Switch checked={replace} onCheckedChange={(checked) => { setReplace(checked); setValue(""); }} />
@@ -154,6 +169,7 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cacheRevision, refreshCache] = useState(0);
   const base = secretsPath + "/" + secret.id;
   const usage = useAdminData<{
     items: string[];
@@ -166,7 +182,7 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
   const testing = operation === "test";
   const external = secret.source === "External";
   const changing = operation === "toggle" || removing;
-  const label = testing ? "Test secret" : operation === "uses" ? "Secret dependencies" :
+  const label = testing ? "Test resolution" : operation === "uses" ? "Secret dependencies" :
     removing ? "Delete secret" : secret.enabled ? "Disable secret" : "Enable secret";
   async function run() {
     setBusy(true);
@@ -185,12 +201,25 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
       setBusy(false);
     }
   }
+  async function invalidate() {
+    setBusy(true);
+    setError("");
+    try {
+      await send(base + "/cache", "DELETE", {});
+      refreshCache((current) => current + 1);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
   return <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
     <DialogContent size="sm" dismissLocked={busy}>
       <DialogHeader><DialogTitle>{label}</DialogTitle><DialogDescription>{secret.name}</DialogDescription></DialogHeader>
       <DialogBody className="grid gap-3">
         {error && <DialogFeedback title="Secret operation failed" message={error} />}
         {testing ? <>
+          <SecretCacheDetails path={base + "/cache"} revision={cacheRevision} disabled={busy} onInvalidate={() => void invalidate()} />
           {external && <Choice label="Environment" placeholder="Select an environment" value={environment}
             set={(id) => { setEnvironment(id); setResult(""); }}
             disabled={!!secret.environmentId}
@@ -245,6 +274,7 @@ export function Secrets() {
   const summary = page.data?.summary;
   return <div className="admin-stack secret-inventory">
     <ContextualAction label="Create secret" icon={Plus} onClick={() => edit("new")} />
+    <SecretCaching />
     <Metrics items={[
       { label: "Total secrets", value: summary?.total ?? "—", icon: KeyRound },
       { label: "Local secrets", value: summary?.local ?? "—", icon: LockKeyhole },
@@ -272,7 +302,7 @@ export function Secrets() {
         <StatusIndicator domain="configuration" status={secret.enabled ? "enabled" : "disabled"} />,
         <ActionMenu label={`Actions for ${secret.name}`} items={[
           { label: "Edit secret", disabled: !secret.reusable, onSelect: () => edit(secret) },
-          { label: "Test secret", onSelect: () => setAction({ secret, operation: "test" }) },
+          { label: "Cache and test resolution", onSelect: () => setAction({ secret, operation: "test" }) },
           { label: "View dependencies", onSelect: () => setAction({ secret, operation: "uses" }) },
           { label: secret.enabled ? "Disable" : "Enable", disabled: !secret.reusable, onSelect: () => setAction({ secret, operation: "toggle" }) },
           { label: "Delete", destructive: true, onSelect: () => setAction({ secret, operation: "delete" }) },

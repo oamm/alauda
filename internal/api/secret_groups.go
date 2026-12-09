@@ -63,6 +63,7 @@ func (a secretAdmin) registerGroups(route func(string, http.HandlerFunc)) {
 		}
 		saved, err := a.db.SaveSecretGroup(r.Context(), adminActor(r), g, r.Method == "DELETE")
 		if !adminError(w, err) {
+			a.runtime.Cache.ForgetGroup(saved.ID, g.Revision+1)
 			writeJSON(w, 200, saved)
 		}
 	})

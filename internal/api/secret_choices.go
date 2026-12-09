@@ -47,7 +47,7 @@ func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 400, "validation_failed", err.Error(), fields)
 		return
 	}
-	check := &v1.HealthCheck{InstanceId: in.InstanceID, EndpointId: in.EndpointID, DirectTarget: in.DirectTarget.target(), Type: typ, Metadata: in.Metadata}
+	check := &v1.HealthCheck{InstanceId: in.InstanceID, EndpointId: in.EndpointID, ExecutionEnvironmentId: in.ExecutionEnvironmentID, DirectTarget: in.DirectTarget.target(), Type: typ, Metadata: in.Metadata}
 	target, err := storage.NewHealthRepository(a.db).ResolveHealthTarget(r.Context(), check, true)
 	if adminError(w, err) {
 		return

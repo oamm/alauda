@@ -36,6 +36,7 @@ func (a secretAdmin) saveRegisteredSecret(w http.ResponseWriter, r *http.Request
 	}
 	saved, err := a.db.SaveRegisteredSecret(r.Context(), adminActor(r), ref, seal)
 	if !adminError(w, err) {
+		a.runtime.Cache.ForgetDefinition(saved.ID, saved.Revision)
 		writeJSON(w, 200, saved)
 	}
 }
@@ -68,8 +69,11 @@ func (a secretAdmin) verifyRegisteredSecret(r *http.Request, entry secrets.Entry
 		return "", err
 	}
 	guard := func() error {
+		if err := secrets.RevalidateAuthority(ctx); err != nil {
+			return err
+		}
 		live, err := a.db.SecretEntry(ctx, ref.ID, ref.GroupID)
-		if err != nil || !live.Reference.Enabled || live.Reference.Revision != ref.Revision ||
+		if err != nil || !live.Reference.Enabled || live.Reference.Revision != ref.Revision || live.GroupRevision != entry.GroupRevision ||
 			live.DefinitionStamp() != entry.DefinitionStamp() || live.GroupEnvironment != entry.GroupEnvironment {
 			return secrets.Code("SecretAccessDenied")
 		}

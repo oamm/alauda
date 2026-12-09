@@ -75,7 +75,7 @@ export function EnvironmentDeletionDialog({
   }, [environment.id, destination, reload]);
   const display = review?.data;
   const sourceName = display?.name ?? environment.name;
-  const needsDestination = !!display?.services;
+  const needsDestination = Boolean(display?.reassignmentInstances ?? display?.services);
   const eligible = environments.filter(
     (e) => e.id !== environment.id && e.enabled,
   );
@@ -144,6 +144,7 @@ export function EnvironmentDeletionDialog({
               domain="configuration"
               status={(display?.enabled ?? environment.enabled) ? "enabled" : "disabled"}
             />
+            {Boolean(display?.sharedInstances) && <p className="text-sm">{display!.sharedInstances} shared instances will remain in their other environments.</p>}
             <div className="flex gap-6 text-sm">
               <span>
                 Services <strong>{display?.services ?? "Loading"}</strong>

@@ -62,7 +62,6 @@ func TestScopedApplicationKeyCannotBypassEnvironmentBoundary(t *testing.T) {
 		{"GET", "/api/v1/events/watch?environmentId=" + denied.Id, ""},
 		{"POST", "/registry.v1.InstanceService/GetInstance", `{"id":"` + runtime.Instance.Id + `"}`},
 		{"POST", "/registry.v1.InstanceService/DeleteInstance", `{"id":"` + runtime.Instance.Id + `"}`},
-		{"POST", "/registry.v1.InstanceService/ListInstances", "{}"},
 	}
 	// Protobuf is a separate reachable transport, not just Connect JSON.
 	for _, item := range []struct {

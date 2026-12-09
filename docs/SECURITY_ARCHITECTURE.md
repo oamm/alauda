@@ -44,6 +44,16 @@ No additional schema change is needed for runtime registration. Existing referen
 
 ## Evidence and client failure isolation
 
+Instance membership is recorded in `instance_environments` and drives registry
+visibility, discovery, and catalog counts. The owning deployment retains the
+instance's service identity and registration continuity. Every registered
+Health Check persists an independent execution environment. The shared
+`health_check_scope` view verifies the current membership and resolves that
+environment's deployment controls. Network, provider, credential, and Agent
+admission use the check's resolved context. Shared address and endpoint writes
+require authority over the full membership. Scoped registry reads project
+visible environment IDs. Historical evidence carries its observed environment.
+
 The backend records check outcome, reachability, protocol and operational state independently. A valid authentication challenge can satisfy a protocol objective. Policy denial, provider failure and TCP success do not establish operational failure or success. Records from consumer applications retain issuer, environment, observed time and expiration. Legacy records keep the evidence available when created. See [health monitoring](HEALTH_MONITORING.md).
 
 The .NET client bounds reads to 4 MiB and shares the configured timeout across token retrieval, all attempts, delays and content reads. Long Retry-After values surface the upstream failure. The Lynx discovery adapter caches a selected endpoint for 30 seconds per service in an adapter instance. Consumers must scope that instance to one environment. Revocations have a cache propagation window. End-to-end identity of a discovered service still depends on the caller's transport and certificate policy.
@@ -82,7 +92,12 @@ use the existing custody key with authenticated encryption bound to the secret I
 and environment. External values still pass through the protected provider adapter.
 The shared credential runtime admits only exact Core bindings. Local administrative
 tests verify custody and authorization and return an outcome without value disclosure.
-Secrets and group metadata contain no resolved external values.
+Secrets and group metadata contain no resolved external values. Core's shared
+credential runtime can retain external values in memory until the earliest
+configured TTL or adapter credential deadline. Live identity, target, binding,
+provider and Network admission still apply to consumption. Revisioned policy
+and invalidation metadata use the application database. Agents continue to
+receive only credentialless execution definitions. [Secret resolution caching](EXTERNAL_SECRET_PROVIDERS.md#secret-resolution-caching)
 Status composition extends the existing revisioned settings document. Anonymous output uses a separate allowlisted DTO, explicit environment approval, public component visibility and current per-check publication approval. No public fallback exists. Internal All monitored services applies repository environment access before aggregation. Draft previews require a global human administrator and use the same sanitized public projection.
 
 ### Registry-only HTTP compatibility

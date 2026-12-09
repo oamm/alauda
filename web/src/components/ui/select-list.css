@@ -90,6 +90,16 @@
   cursor: not-allowed;
 }
 .alauda-picker-check { flex: none; color: var(--accent); }
+.alauda-picker-checkbox {
+  flex: 0 0 15px;
+  block-size: 15px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 3px;
+  color: var(--accent);
+}
+.alauda-picker-option[aria-selected="true"] > .alauda-picker-checkbox { border-color: currentColor; }
 .alauda-picker-empty { margin: 0; padding: var(--space-2); color: var(--text-secondary); }
 
 @media (forced-colors: active) {

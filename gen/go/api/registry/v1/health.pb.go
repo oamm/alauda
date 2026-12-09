@@ -108,6 +108,7 @@ type HealthCheck struct {
 	Metadata                map[string]string      `protobuf:"bytes,13,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,14,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
 	MeasurementStartedAt    string                 `protobuf:"bytes,15,opt,name=measurement_started_at,json=measurementStartedAt,proto3" json:"measurement_started_at,omitempty"`
+	ExecutionEnvironmentId  string                 `protobuf:"bytes,16,opt,name=execution_environment_id,json=executionEnvironmentId,proto3" json:"execution_environment_id,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -243,6 +244,13 @@ func (x *HealthCheck) GetDirectTarget() *DirectHealthTarget {
 func (x *HealthCheck) GetMeasurementStartedAt() string {
 	if x != nil {
 		return x.MeasurementStartedAt
+	}
+	return ""
+}
+
+func (x *HealthCheck) GetExecutionEnvironmentId() string {
+	if x != nil {
+		return x.ExecutionEnvironmentId
 	}
 	return ""
 }
@@ -470,6 +478,7 @@ type CreateHealthCheckRequest struct {
 	Tags                    map[string]string      `protobuf:"bytes,11,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Metadata                map[string]string      `protobuf:"bytes,12,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,13,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
+	ExecutionEnvironmentId  string                 `protobuf:"bytes,14,opt,name=execution_environment_id,json=executionEnvironmentId,proto3" json:"execution_environment_id,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -593,6 +602,13 @@ func (x *CreateHealthCheckRequest) GetDirectTarget() *DirectHealthTarget {
 		return x.DirectTarget
 	}
 	return nil
+}
+
+func (x *CreateHealthCheckRequest) GetExecutionEnvironmentId() string {
+	if x != nil {
+		return x.ExecutionEnvironmentId
+	}
+	return ""
 }
 
 type CreateHealthCheckResponse struct {
@@ -870,6 +886,7 @@ type UpdateHealthCheckRequest struct {
 	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,10,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
 	InstanceId              string                 `protobuf:"bytes,11,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	EndpointId              string                 `protobuf:"bytes,12,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`
+	ExecutionEnvironmentId  string                 `protobuf:"bytes,13,opt,name=execution_environment_id,json=executionEnvironmentId,proto3" json:"execution_environment_id,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -984,6 +1001,13 @@ func (x *UpdateHealthCheckRequest) GetInstanceId() string {
 func (x *UpdateHealthCheckRequest) GetEndpointId() string {
 	if x != nil {
 		return x.EndpointId
+	}
+	return ""
+}
+
+func (x *UpdateHealthCheckRequest) GetExecutionEnvironmentId() string {
+	if x != nil {
+		return x.ExecutionEnvironmentId
 	}
 	return ""
 }
@@ -1845,7 +1869,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04port\x18\x03 \x01(\x05R\x04port\x12\x12\n" +
-	"\x04path\x18\x04 \x01(\tR\x04path\"\x99\x06\n" +
+	"\x04path\x18\x04 \x01(\tR\x04path\"\xd3\x06\n" +
 	"\vHealthCheck\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
@@ -1864,7 +1888,8 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x04tags\x18\f \x03(\v2\".registry.v1.HealthCheck.TagsEntryR\x04tags\x12B\n" +
 	"\bmetadata\x18\r \x03(\v2&.registry.v1.HealthCheck.MetadataEntryR\bmetadata\x12D\n" +
 	"\rdirect_target\x18\x0e \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x124\n" +
-	"\x16measurement_started_at\x18\x0f \x01(\tR\x14measurementStartedAt\x1a7\n" +
+	"\x16measurement_started_at\x18\x0f \x01(\tR\x14measurementStartedAt\x128\n" +
+	"\x18execution_environment_id\x18\x10 \x01(\tR\x16executionEnvironmentId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -1898,7 +1923,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x14consecutive_failures\x18\x04 \x01(\x05R\x13consecutiveFailures\x12L\n" +
 	"\x14last_transition_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x12lastTransitionTime\x12B\n" +
 	"\x0flast_check_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastCheckTime\x12&\n" +
-	"\x0fhealth_check_id\x18\a \x01(\tR\rhealthCheckId\"\xfa\x05\n" +
+	"\x0fhealth_check_id\x18\a \x01(\tR\rhealthCheckId\"\xb4\x06\n" +
 	"\x18CreateHealthCheckRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x1f\n" +
@@ -1915,7 +1940,8 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	" \x01(\tR\vdescription\x12C\n" +
 	"\x04tags\x18\v \x03(\v2/.registry.v1.CreateHealthCheckRequest.TagsEntryR\x04tags\x12O\n" +
 	"\bmetadata\x18\f \x03(\v23.registry.v1.CreateHealthCheckRequest.MetadataEntryR\bmetadata\x12D\n" +
-	"\rdirect_target\x18\r \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x1a7\n" +
+	"\rdirect_target\x18\r \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x128\n" +
+	"\x18execution_environment_id\x18\x0e \x01(\tR\x16executionEnvironmentId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -1941,7 +1967,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\rhealth_checks\x18\x01 \x03(\v2\x18.registry.v1.HealthCheckR\fhealthChecks\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xfb\x04\n" +
+	"pagination\"\xb5\x05\n" +
 	"\x18UpdateHealthCheckRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12)\n" +
@@ -1957,7 +1983,8 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\vinstance_id\x18\v \x01(\tR\n" +
 	"instanceId\x12\x1f\n" +
 	"\vendpoint_id\x18\f \x01(\tR\n" +
-	"endpointId\x1a;\n" +
+	"endpointId\x128\n" +
+	"\x18execution_environment_id\x18\r \x01(\tR\x16executionEnvironmentId\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"X\n" +

@@ -1,3 +1,4 @@
+import { environmentIdsForInstance } from "../lib/instance-environments";
 import { agentsURL, testAgent, type Agent } from "./Agents";
 import { Choice, useAdminData, send } from "./AdministrationUI";
 import { notify } from "./ui/sonner";
@@ -102,7 +103,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     )?.deploymentId,
   );
   const [service, setService] = useState(props.serviceId || initialDeployment?.serviceId || "");
-  const [environment, setEnvironment] = useState(props.check?.directTarget?.environmentId || props.environmentId || initialDeployment?.environmentId || "");
+  const [environment, setEnvironment] = useState(props.check?.directTarget?.environmentId || props.environmentId || "");
+  const [executionEnvironment, setExecutionEnvironment] = useState(props.check?.executionEnvironmentId || props.environmentId || "");
   const [targetSource, setTargetSource] = useState(
     props.check?.directTarget || !props.check && !props.instanceId && !props.initialInstanceId && !props.serviceId
       ? "direct" : "registered",
@@ -147,6 +149,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     targetSource,
     directAddress,
     directPort,
+    executionEnvironment,
   ]);
   const initialForm = useRef(currentForm);
   useEffect(
@@ -245,8 +248,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const targets = props.instances.filter((instance) => {
     const d = props.deployments?.find((d) => d.id === instance.deploymentId);
     return (
-      (!service || !props.deployments || d?.serviceId === service) &&
-      (!environment || !props.deployments || d?.environmentId === environment)
+      (!service || !props.deployments || (instance.serviceId ?? d?.serviceId) === service) &&
+      (!environment || !props.deployments || environmentIdsForInstance(instance, props.deployments).includes(environment))
     );
   });
   const endpoints = props.endpoints.filter(
@@ -255,9 +258,10 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const selectedInstance = targets.find(
     (instance) => instance.id === value.instanceId,
   );
-  const deployment = props.deployments?.find(
-    (item) => item.id === selectedInstance?.deploymentId,
-  );
+  const memberships = selectedInstance ? environmentIdsForInstance(selectedInstance, props.deployments ?? []) : [];
+  const selectedExecutionEnvironment = memberships.includes(executionEnvironment) ? executionEnvironment : memberships.length === 1 ? memberships[0] : "";
+  const deployment = props.deployments?.find((item) => item.environmentId === selectedExecutionEnvironment &&
+    item.serviceId === (selectedInstance?.serviceId || service)) ?? props.deployments?.find((item) => item.id === selectedInstance?.deploymentId);
   const selectedService = props.services?.find(
     (item) => item.id === (deployment?.serviceId || service),
   );
@@ -292,6 +296,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const targetInput = {
     instanceId: directTargeting ? "" : value.instanceId,
     endpointId: directTargeting ? "" : value.endpointId,
+    executionEnvironmentId: directTargeting ? undefined : selectedExecutionEnvironment || undefined,
     directTarget: directTargeting ? {
       environmentId: environment,
       address: directAddress.trim(),
@@ -303,6 +308,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const targetChanged = !!props.check && (
     (props.check.instanceId || "") !== targetInput.instanceId ||
     (props.check.endpointId || "") !== targetInput.endpointId ||
+    !directTargeting && !savedTarget && (props.check.executionEnvironmentId ?? selectedExecutionEnvironment) !== selectedExecutionEnvironment ||
     savedTarget?.environmentId !== targetInput.directTarget?.environmentId ||
     savedTarget?.address !== targetInput.directTarget?.address ||
     (savedTarget?.port || 0) !== (targetInput.directTarget?.port || 0) ||
@@ -521,6 +527,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   }
   function executionErrors() {
     const next: Record<string, string> = {};
+    if (!directTargeting && memberships.length > 1 && !selectedExecutionEnvironment) next.executionEnvironmentId = "Select an execution environment.";
     if (direct && (scope !== "Instance" || ((!editing || targetChanged) && !directInput)))
       next.authenticationMode = "Enter credentials for this target.";
     if (external && (!credentials.valid || scope !== "Instance"))
@@ -619,7 +626,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 instanceId: value.instanceId,
                 environmentId:
                   scope === "Environment"
-                    ? (deployment?.environmentId ?? "")
+                    ? selectedExecutionEnvironment
                     : "",
                 endpointName: selectedEndpoint?.name ?? "",
                 type: value.type,
@@ -859,7 +866,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             setScope("Instance");
             setTargetSource(e.target.value);
             if (e.target.value === "registered" && props.instanceId) {
-              setEnvironment(props.environmentId || initialDeployment?.environmentId || "");
+              setEnvironment(props.environmentId || "");
+              setExecutionEnvironment(props.check?.executionEnvironmentId || props.environmentId || "");
               change({ instanceId: props.instanceId, endpointId: props.endpointId || props.check?.endpointId || "" });
             }
           }}>
@@ -911,9 +919,18 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                   value: instance.id,
                   label: `${instance.name} · ${instance.address}`,
                 }))}
-                set={(id) => change({ instanceId: id, endpointId: "" })}
+                set={(id) => {
+                  setExecutionEnvironment(environment);
+                  change({ instanceId: id, endpointId: "" });
+                }}
               />
             )}
+            {memberships.length > 1 && <Choice
+              label="Execution environment" error={errors.executionEnvironmentId} required
+              value={selectedExecutionEnvironment} disabled={busy || saved}
+              placeholder="Select an execution environment"
+              choices={memberships.map((id) => ({ value: id, label: props.environments?.find((item) => item.id === id)?.name ?? id }))}
+              set={(id) => { resetTargetCredentials(); setExecutionEnvironment(id); }} />}
             <Choice
               label="Endpoint"
               error={errors.endpointId}
@@ -927,7 +944,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 label: `${endpoint.name} · :${endpoint.port}`,
               }))}
             />
-            {!editing && !props.instanceId && selectedService && deployment && (
+            {!editing && !props.instanceId && selectedService && deployment && memberships.length < 2 && (
               <FormField label="Apply to">
                 <Select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value)}>
                   <option>Instance</option>

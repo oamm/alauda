@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -25,7 +26,8 @@ func TestHealthResultsRESTValidation(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/health/results?pageSize=25&sort=oldest", nil))
-	if w.Code != 200 || w.Body.String() != "{\"results\":[],\"nextPageToken\":\"\"}\n" {
+	var page healthResultsResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Results == nil || len(page.Results) != 0 || page.NextPageToken != "" || page.Summary.Total != 0 {
 		t.Fatalf("empty response: %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()

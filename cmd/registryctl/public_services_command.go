@@ -44,7 +44,8 @@ func parsePublicPort(value string) (int32, error) {
 }
 
 func newPublicRegisterCommand() *cobra.Command {
-	var name, environment, instance, host, kind, path, file, description, primary string
+	var name, instance, host, kind, path, file, description, primary string
+	var environments []string
 	var port int64
 	var endpoints []string
 	var replace, enabled, endpointEnabled bool
@@ -74,7 +75,13 @@ func newPublicRegisterCommand() *cobra.Command {
 				input.Service = name
 			}
 			if cmd.Flags().Changed("environment") {
-				input.Environment = environment
+				input.Environment = environments[0]
+				if len(environments) > 1 || input.Environments != nil {
+					input.Environments = environments
+				}
+			}
+			if input.Environment == "" && len(input.Environments) > 0 {
+				input.Environment = input.Environments[0]
 			}
 			input.Environment = publicEnvironment(cmd, input.Environment)
 			if cmd.Flags().Changed("instance") {
@@ -204,7 +211,7 @@ func newPublicRegisterCommand() *cobra.Command {
 			return nil
 		}}
 	c.Flags().StringVar(&name, "name", "", "Service key")
-	c.Flags().StringVar(&environment, "environment", "", "Environment key (otherwise file or ALAUDA_ENVIRONMENT)")
+	c.Flags().StringArrayVar(&environments, "environment", nil, "Environment key; repeat to set the instance memberships")
 	c.Flags().StringVar(&instance, "instance", "", "Instance name (defaults to bare address)")
 	c.Flags().StringVar(&host, "address", "", "Bare DNS hostname or IP")
 	c.Flags().StringArrayVar(&endpoints, "endpoint", nil, "Repeat: name,kind,port[,path], or name with --port")
@@ -402,7 +409,7 @@ func printPublicTable(value any) {
 		if !ok {
 			continue
 		}
-		columns := map[string][]string{"services": {"name", "displayName", "healthStatus", "description"}, "instances": {"name", "address", "enabled", "healthState"}, "endpoints": {"name", "kind", "port", "path", "primary", "enabled", "address"}, "environments": {"key", "name", "enabled"}, "checks": {"name", "endpoint", "type", "enabled", "intervalSeconds", "timeoutSeconds"}, "results": {"check", "instance", "endpoint", "timestamp", "success", "latencyMs", "statusCode"}}[key]
+		columns := map[string][]string{"services": {"name", "displayName", "healthStatus", "description"}, "instances": {"name", "address", "environmentIds", "enabled", "healthState"}, "endpoints": {"name", "kind", "port", "path", "primary", "enabled", "address"}, "environments": {"key", "name", "enabled"}, "checks": {"name", "endpoint", "type", "enabled", "intervalSeconds", "timeoutSeconds"}, "results": {"check", "instance", "endpoint", "timestamp", "success", "latencyMs", "statusCode"}}[key]
 		headings := make([]string, len(columns))
 		for i, column := range columns {
 			headings[i] = strings.ToUpper(column)

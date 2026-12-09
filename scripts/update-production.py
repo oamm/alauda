@@ -134,6 +134,77 @@ SCHEMA = "SELECT name FROM migrations ORDER BY name"
 DEFINITIONS = "SELECT row_to_json(h)::text FROM (SELECT id, instance_id, endpoint_id, metadata, direct_credential_envelope FROM health_checks ORDER BY id) h"
 POLICY = "SELECT version, default_action, authorization_document FROM network_policy_revision WHERE id=1"
 BINDINGS = "SELECT row_to_json(b)::text FROM health_secret_bindings b ORDER BY check_id"
+REGISTERED_SECRETS = b"049_registered_secrets.sql\n"
+SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS = b"050_secret_cache.sql\n051_instance_environments.sql\n"
+
+
+def rows(table, fields, order="id"):
+    return f"SELECT row_to_json(r)::text FROM (SELECT {fields} FROM {table} ORDER BY {order}) r"
+
+
+def preservation_plan(source_version, target_version, schema):
+    checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.1" and source_version.startswith("registry version 0.18.0 "):
+        if not schema.endswith(REGISTERED_SECRETS):
+            raise RuntimeError("The v0.18.1 upgrade requires migration 049 as the source schema head")
+        reference = "id,provider_id,revision,document,name,service_id,environment_id,enabled,envelope"
+        registry = "service_instances i JOIN service_deployments d ON d.id=i.deployment_id"
+        registered_checks = "health_checks h LEFT JOIN " + registry + " ON i.id=h.instance_id"
+        # Keep the original definitions and compare the migrated associations separately.
+        checks += [
+            ("registered instance memberships", rows(registry, "i.id AS instance_id,d.environment_id", "i.id,d.environment_id"),
+             rows("instance_environments", "instance_id,environment_id", "instance_id,environment_id")),
+            ("registered check execution environments", rows(registered_checks, "h.id,d.environment_id AS execution_environment_id", "h.id"),
+             rows("health_checks", "id,execution_environment_id")),
+            ("registered secret definitions", rows("secret_references", reference), rows("secret_references", reference)),
+            ("credential bindings", BINDINGS, BINDINGS),
+        ]
+        for label, table in [("instances", "service_instances"), ("endpoints", "endpoints"),
+                             ("secret providers", "secret_providers"), ("secret groups", "secret_groups")]:
+            checks.append((label, rows(table, "*"), rows(table, "*")))
+        members = rows("secret_group_members", "group_id,secret_id,alias", "group_id,secret_id")
+        checks.append(("secret group members", members, members))
+        return schema + SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS, checks
+    if target_version != "v0.18.0" or not source_version.startswith("registry version 0.17.0 "):
+        return schema, checks + [("credential bindings", BINDINGS, BINDINGS)]
+    if not schema.endswith(b"048_independent_health_checks.sql\n"):
+        raise RuntimeError("The v0.18.0 upgrade requires migration 048 as the source schema head")
+    reference = "id,provider_id,revision,document,name,service_id,environment_id,enabled"
+    group = "id,name,description,enabled,revision,created_at,updated_at,created_by,updated_by"
+    old_members = rows("secret_references WHERE group_id IS NOT NULL",
+                       "group_id,id AS secret_id,COALESCE(NULLIF(document::jsonb->>'alias',''),'value') AS alias",
+                       "group_id,id")
+    old_bindings = rows("health_secret_bindings b JOIN secret_references c ON c.id=b.credential_id "
+                        "LEFT JOIN secret_references u ON u.id=b.username_id",
+                        "b.check_id,b.credential_id,b.username_id,"
+                        "CASE WHEN c.group_id=b.document::jsonb->>'groupId' THEN c.group_id END AS group_id,"
+                        "CASE WHEN u.group_id=b.document::jsonb->>'groupId' THEN u.group_id END AS username_group_id,"
+                        "b.document", "b.check_id")
+    checks += [
+        ("secret providers", rows("secret_providers", "*"), rows("secret_providers", "*")),
+        ("secret references", rows("secret_references", reference + ",''::text AS envelope"),
+         rows("secret_references", reference + ",envelope")),
+        ("secret groups", rows("secret_groups", group + ",''::text AS environment_id"),
+         rows("secret_groups", group + ",environment_id")),
+        ("secret group members", old_members, rows("secret_group_members", "group_id,secret_id,alias", "group_id,secret_id")),
+        ("credential bindings", old_bindings, rows("health_secret_bindings",
+         "check_id,credential_id,username_id,group_id,username_group_id,document", "check_id")),
+    ]
+    return schema + REGISTERED_SECRETS, checks
+
+
+def snapshot(query, checks, column):
+    return {label: hashlib.sha256(query(checks_sql[column])).digest()
+            for label, *checks_sql in checks}
+
+
+def verify_snapshot(query, schema, checks, fingerprints, context):
+    if query(SCHEMA) != schema:
+        raise RuntimeError(f"{context} has an unexpected migration journal")
+    actual = snapshot(query, checks, 1)
+    for label, expected in fingerprints.items():
+        if actual[label] != expected:
+            raise RuntimeError(f"{context} did not preserve {label}")
 
 
 @contextmanager
@@ -188,6 +259,7 @@ def update(args):
         print(f"{args.version} is already running and passed HTTPS readiness.")
         return
     pg_image = inspect("image", args.postgres_image)["Id"]
+    source_version = docker("exec", args.container, "registry", "version").decode().strip()
 
     def query(sql):
         command, env = postgres_command(settings, pg_image, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
@@ -209,7 +281,8 @@ def update(args):
     backup(directory / "rehearsal")
     print(f"Encrypted rehearsal backup saved to {directory}", flush=True)
     schema = query(SCHEMA)
-    fingerprints = {sql: hashlib.sha256(query(sql)).digest() for sql in (DEFINITIONS, POLICY, BINDINGS)}
+    expected_schema, checks = preservation_plan(source_version, args.version, schema)
+    fingerprints = snapshot(query, checks, 0)
     clone = "alauda-rehearsal-" + uuid.uuid4().hex[:12]
     app = clone + "-core"
     password = secrets.token_urlsafe(32)
@@ -235,11 +308,11 @@ def update(args):
         docker("run", "-d", "--name", app, "--network", "container:" + clone, "-v", clone + ":/data",
                *readonly, *options, image, env=os.environ | clone_env)
         wait_ready(app)
-        expected_records = {SCHEMA: hashlib.sha256(schema).digest()} | fingerprints
-        for sql, expected in expected_records.items():
-            result = docker("exec", clone, "psql", "-U", "postgres", "-d", "alauda", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
-            if hashlib.sha256(result).digest() != expected:
-                raise RuntimeError("Isolated restore changed schema, health definitions, bindings, or Network policy")
+        def clone_query(sql):
+            return docker("exec", clone, "psql", "-U", "postgres", "-d", "alauda",
+                          "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
+
+        verify_snapshot(clone_query, expected_schema, checks, fingerprints, "Isolated restore")
         if docker("exec", app, "cat", "/data/tls/ca.crt") != ca:
             raise RuntimeError("Isolated restore changed the Core CA")
     finally:
@@ -263,6 +336,8 @@ def update(args):
             raise RuntimeError("The source container changed during rehearsal")
         docker("stop", "-t", "30", args.container)
         stopped = True
+        if query(SCHEMA) != schema or snapshot(query, checks, 0) != fingerprints:
+            raise RuntimeError("Production monitoring or credential configuration changed during rehearsal")
         backup(directory / "cutover")
         docker("rename", args.container, retained)
         renamed = True
@@ -274,9 +349,9 @@ def update(args):
         if (current["Image"] != candidate["Id"] or environment(current) != settings
                 or current["HostConfig"] != host_config or mounts(current) != mounts(old)):
             raise RuntimeError("Replacement image or runtime settings did not match the approved cutover")
-        if (ingress(args.origin, ca) != leaf or query(SCHEMA) != schema
-                or any(hashlib.sha256(query(sql)).digest() != digest for sql, digest in fingerprints.items())):
-            raise RuntimeError("HTTPS identity or persisted monitoring configuration changed during cutover")
+        if ingress(args.origin, ca) != leaf:
+            raise RuntimeError("Production HTTPS identity changed during cutover")
+        verify_snapshot(query, expected_schema, checks, fingerprints, "Production cutover")
         print(f"Production ready: {container_version}\nDigest: {image}\nPrevious container: {retained}\nEncrypted backups: {directory}", flush=True)
     except BaseException:
         if stopped and query(SCHEMA) == schema:

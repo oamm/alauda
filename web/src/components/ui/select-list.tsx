@@ -351,8 +351,11 @@ function OptionPicker({
                           }}
                           onClick={() => select(option)}
                         >
-                          <span>{label(option)}</span>
-                          {picked && (
+                          {multiple && <span className="alauda-picker-checkbox" aria-hidden="true">
+                            {picked && <Check size={12} />}
+                          </span>}
+                          <span className={multiple ? "flex-1" : undefined}>{label(option)}</span>
+                          {!multiple && picked && (
                             <Check
                               size={14}
                               className="alauda-picker-check"

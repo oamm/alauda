@@ -128,6 +128,24 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 		t.Fatalf("table omitted canonical health status: %s", serviceTable)
 	}
 	require("services", "instances", "Authentication.Grpc", "--output", "table", "--page-size", "1")
+	require("environments", "create", "--key", "prod", "--quiet")
+	require("services", "create", "--name", "SharedRedis", "--quiet")
+	shared := require("services", "register", "--name", "SharedRedis", "--instance", "redis", "--address", "redis.example", "--environment", "stg", "--environment", "prod", "--kind", "redis", "--port", "6379", "--output", "json")
+	var registration struct {
+		Instance struct {
+			ID             string
+			EnvironmentIDs []string
+		}
+	}
+	if json.Unmarshal([]byte(shared), &registration) != nil || registration.Instance.ID == "" || len(registration.Instance.EnvironmentIDs) != 2 {
+		t.Fatal("CLI lost the requested memberships")
+	}
+	for _, scope := range []string{"stg", "prod"} {
+		list := require("services", "instances", "SharedRedis", "--environment", scope, "--output", "json")
+		if !strings.Contains(list, registration.Instance.ID) {
+			t.Fatal("CLI list did not find the shared instance in", scope)
+		}
+	}
 	status := require("health", "status", "--range", "1h", "--output", "json")
 	if !strings.Contains(status, `"range":"1h"`) || !strings.Contains(status, `"overall":"Unknown"`) {
 		t.Fatal("CLI did not return the requested Service Status snapshot")

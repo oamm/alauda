@@ -64,10 +64,25 @@ type DiagnosticPolicy struct {
 }
 
 type DiagnosticStage struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	ReasonCode string `json:"reasonCode,omitempty"`
-	DurationMS *int64 `json:"durationMs,omitempty"`
+	Name        string                 `json:"name"`
+	Status      string                 `json:"status"`
+	ReasonCode  string                 `json:"reasonCode,omitempty"`
+	DurationMS  *int64                 `json:"durationMs,omitempty"`
+	Credentials []CredentialResolution `json:"credentialResolutions,omitempty"`
+	Refresh     *CredentialRefresh     `json:"credentialRefresh,omitempty"`
+}
+
+type CredentialResolution struct {
+	Role               string `json:"role"`
+	Refresh            bool   `json:"refresh,omitempty"`
+	secrets.Resolution `json:"resolution"`
+}
+
+type CredentialRefresh struct {
+	InitialAuthentication string `json:"initialAuthentication"`
+	CacheInvalidated      bool   `json:"cacheInvalidated"`
+	Resolution            string `json:"resolution"`
+	AuthenticationRetry   string `json:"authenticationRetry"`
 }
 
 const (

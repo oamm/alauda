@@ -44,6 +44,14 @@ describe("operational time ranges", () => {
           new Date(now),
         ),
       ).toEqual({ from, to });
+      expect(
+        resolveTimeRange(
+          { type: "relative", preset: "yesterday" },
+          "America/Los_Angeles",
+          new Date(now),
+          "exclusive",
+        ),
+      ).toEqual({ from, to: new Date(Date.parse(to) + 1).toISOString() });
     },
   );
 

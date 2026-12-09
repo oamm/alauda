@@ -1,3 +1,4 @@
+import { environmentIdsForInstance } from "./lib/instance-environments";
 import { administrationRoute } from "./components/AdministrationLayout";
 import { filterEvents, filterIncidents } from "./lib/activity-filters";
 import {
@@ -387,13 +388,14 @@ function AuthenticatedApp({
   });
   const [registrationStep, setRegistrationStep] = useState(0);
   const [registrationForm, setRegistrationForm] = useState({
-    environmentId: "",
+    environmentIds: [] as string[],
     instanceName: "",
     address: "",
     description: "",
     endpoints: [newRegistrationEndpoint()],
   });
   const [instanceEditForm, setInstanceEditForm] = useState({
+    environmentIds: [] as string[],
     address: "",
     description: "",
     enabled: true,
@@ -442,19 +444,19 @@ function AuthenticatedApp({
       environments.find(
         (environment) =>
           environment.id ===
-          (selectedEnvironmentId || registrationForm.environmentId),
+          (selectedEnvironmentId || registrationForm.environmentIds[0]),
       ),
-    [environments, registrationForm.environmentId, selectedEnvironmentId],
+    [environments, registrationForm.environmentIds[0], selectedEnvironmentId],
   );
   const selectedEnvironmentDeployment = useMemo(
     () =>
       selectedServiceDeployments.find(
         (deployment) =>
           deployment.environmentId ===
-          (selectedEnvironmentId || registrationForm.environmentId),
+          (selectedEnvironmentId || registrationForm.environmentIds[0]),
       ),
     [
-      registrationForm.environmentId,
+      registrationForm.environmentIds[0],
       selectedEnvironmentId,
       selectedServiceDeployments,
     ],
@@ -464,17 +466,17 @@ function AuthenticatedApp({
       selectedServiceDeployments.map((deployment) => deployment.id),
     );
     return instances.filter((instance) =>
-      deploymentIDs.has(instance.deploymentId),
+      instance.serviceId ? instance.serviceId === selectedServiceId : deploymentIDs.has(instance.deploymentId),
     );
-  }, [instances, selectedServiceDeployments]);
+  }, [instances, selectedServiceDeployments, selectedServiceId]);
   const selectedEnvironmentInstances = useMemo(() => {
     if (!selectedEnvironmentDeployment) {
       return [];
     }
     return instances.filter(
-      (instance) => instance.deploymentId === selectedEnvironmentDeployment.id,
+      (instance) => environmentIdsForInstance(instance, deployments).includes(selectedEnvironmentDeployment.environmentId),
     );
-  }, [instances, selectedEnvironmentDeployment]);
+  }, [instances, selectedEnvironmentDeployment, deployments]);
   const selectedServiceInstanceById = useMemo(
     () =>
       new Map(
@@ -667,7 +669,7 @@ function AuthenticatedApp({
     ] = await Promise.all([
       listServices(environmentKey),
       getHealthStatus(environmentKey).catch(() => undefined),
-      listHealthChecks(),
+      listHealthChecks(undefined, environmentId || undefined),
       includeOperationalData ? Promise.allSettled([
         listIncidents(scope),
         listEvents(scope),
@@ -676,7 +678,7 @@ function AuthenticatedApp({
       ]) : undefined,
       includeOperationalData && canAdmin ? listNotificationChannels() : undefined,
       listDeployments({ environmentId: environmentId || undefined }),
-      listInstances(),
+      listInstances(undefined, environmentId || undefined),
       listEndpoints(),
     ]);
     if (!isCurrentLoad()) return;
@@ -690,8 +692,8 @@ function AuthenticatedApp({
     );
     const nextInstances = [];
     for (const instance of visibleInstances) {
-      const serviceId = serviceByDeployment.get(instance.deploymentId);
-      if (serviceId === undefined) continue;
+      const serviceId = instance.serviceId ?? serviceByDeployment.get(instance.deploymentId);
+      if (serviceId === undefined || !counts.has(serviceId) || environmentId && !environmentIdsForInstance(instance, nextDeployments).includes(environmentId)) continue;
       nextInstances.push(instance);
       counts.set(serviceId, (counts.get(serviceId) ?? 0) + 1);
     }
@@ -1039,11 +1041,8 @@ function AuthenticatedApp({
   useEffect(() => {
     setRegistrationForm((current) => ({
       ...current,
-      environmentId:
-        selectedEnvironmentId ||
-        current.environmentId ||
-        environments[0]?.id ||
-        "",
+      environmentIds: selectedEnvironmentId ? [selectedEnvironmentId] :
+        current.environmentIds.length ? current.environmentIds : environments.find(({ enabled }) => enabled) ? [environments.find(({ enabled }) => enabled)!.id] : [],
     }));
   }, [environments, selectedEnvironmentId, selectedServiceId]);
 
@@ -1188,7 +1187,7 @@ function AuthenticatedApp({
 
   function handleDeleteService(service: Service) {
     const instanceIDs = new Set(instances.filter((instance) =>
-      deployments.some((deployment) => deployment.id === instance.deploymentId && deployment.serviceId === service.id)
+      instance.serviceId === service.id || deployments.some((deployment) => deployment.id === instance.deploymentId && deployment.serviceId === service.id)
     ).map((instance) => instance.id));
     if (healthChecks.some((check) => instanceIDs.has(check.instanceId))) {
       reviewHealthDependencies("Health checks use this service", { serviceId: service.id });
@@ -1268,6 +1267,7 @@ function AuthenticatedApp({
   function startEditInstance(instance: ServiceInstance) {
     setEditingInstanceId(instance.id);
     setInstanceEditForm({
+      environmentIds: environmentIdsForInstance(instance, deployments),
       address: instance.address,
       description: instance.description ?? "",
       enabled: instance.enabled,
@@ -1305,6 +1305,10 @@ function AuthenticatedApp({
     if (!editingInstanceId) {
       return;
     }
+    if (!instanceEditForm.environmentIds.length) {
+      setError("Select at least one environment.");
+      return;
+    }
     const current = instances.find(
       (instance) => instance.id === editingInstanceId,
     );
@@ -1313,6 +1317,7 @@ function AuthenticatedApp({
     try {
       await updateInstance({
         id: editingInstanceId,
+        ...(current && JSON.stringify(environmentIdsForInstance(current, deployments)) !== JSON.stringify(instanceEditForm.environmentIds) ? { environments: { environmentIds: instanceEditForm.environmentIds } } : {}),
         address: instanceEditForm.address,
         port: current?.port ?? 0,
         description: instanceEditForm.description,
@@ -1460,7 +1465,7 @@ function AuthenticatedApp({
       registrationForm.endpoints,
     );
     if (
-      !registrationForm.environmentId ||
+      !registrationForm.environmentIds[0] ||
       !registrationForm.instanceName.trim() ||
       !registrationForm.address.trim()
     ) {
@@ -1477,13 +1482,14 @@ function AuthenticatedApp({
     try {
       const service = services.find((item) => item.id === serviceId);
       const environment = environments.find(
-        (item) => item.id === registrationForm.environmentId,
+        (item) => item.id === registrationForm.environmentIds[0],
       );
       if (!service || !environment)
         throw new Error("Choose an available service and environment.");
       const registration = await registerServiceInstance({
         service: service.name,
         environment: environment.key,
+        ...(registrationForm.environmentIds.length > 1 ? { environments: registrationForm.environmentIds.map((id) => environments.find((item) => item.id === id)?.key ?? id) } : {}),
         instance: {
           name: registrationForm.instanceName,
           address: registrationForm.address,
@@ -2307,7 +2313,15 @@ function AuthenticatedApp({
           <ServiceStatusWorkspace admin={canAdmin} environment={selectedEnvironmentId} categories={categoryCatalogue?.categories ?? []}
             theme={{dark:darkMode,toggle:() => {localStorage.setItem("alauda.theme",darkMode ? "light" : "dark"); setDarkMode(!darkMode);}}}
             onService={(service,environment) => void navigateServiceHealth(service,environment)}
-            onHistory={(service, check, environment) => navigateHealthResults(service, check, undefined, environment)} />
+            onHistory={(service, check, environment, interval) => {
+              if (!interval) {
+                navigateHealthResults(service, check, undefined, environment);
+                return;
+              }
+              const query = new URLSearchParams({ from: interval.from, to: interval.to, timeZone: "utc", evidenceChecks: interval.checks.join(",") });
+              if (service) query.set("serviceId", service);
+              navigateHealth("results", query, "", environment);
+            }} />
         ) : activeView === "settings" ? (
           <SettingsWorkspace />
         ) : activeView === "categories" ? (

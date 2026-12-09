@@ -23,7 +23,7 @@ func newInstanceCommand() *cobra.Command {
 }
 
 func newInstanceListCommand() *cobra.Command {
-	var deploymentID string
+	var deploymentID, environmentID string
 	c := &cobra.Command{
 		Use:   "list",
 		Short: "List instances",
@@ -32,7 +32,7 @@ func newInstanceListCommand() *cobra.Command {
 			defer cancel()
 
 			client := registryv1connect.NewInstanceServiceClient(newHTTPClient(), cliConfig.ServerURL)
-			resp, err := client.ListInstances(ctx, connect.NewRequest(&registryv1.ListInstancesRequest{DeploymentId: deploymentID}))
+			resp, err := client.ListInstances(ctx, connect.NewRequest(&registryv1.ListInstancesRequest{DeploymentId: deploymentID, EnvironmentId: environmentID}))
 			if err != nil {
 				return err
 			}
@@ -41,6 +41,7 @@ func newInstanceListCommand() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&deploymentID, "deployment-id", "", "Filter by deployment ID")
+	c.Flags().StringVar(&environmentID, "environment-id", "", "Filter by environment ID")
 	return c
 }
 
@@ -66,26 +67,29 @@ func newInstanceGetCommand() *cobra.Command {
 }
 
 func newInstanceRegisterCommand() *cobra.Command {
-	var deploymentID, name, address, description string
+	var deploymentID, serviceID, name, address, description string
+	var environmentIDs []string
 	var port int32
 	c := &cobra.Command{
 		Use:   "register",
 		Short: "Register instance",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if deploymentID == "" || name == "" || address == "" {
-				return fmt.Errorf("--deployment-id, --name and --address are required")
+			if deploymentID == "" && (serviceID == "" || len(environmentIDs) == 0) || name == "" || address == "" {
+				return fmt.Errorf("supply --name, --address and either --deployment-id or --service-id with --environment-id")
 			}
 			ctx, cancel := newContext()
 			defer cancel()
 
 			client := registryv1connect.NewInstanceServiceClient(newHTTPClient(), cliConfig.ServerURL)
 			resp, err := client.CreateInstance(ctx, connect.NewRequest(&registryv1.CreateInstanceRequest{
-				DeploymentId: deploymentID,
-				Name:         name,
-				Address:      address,
-				Port:         port,
-				Description:  description,
-				Enabled:      true,
+				DeploymentId:   deploymentID,
+				ServiceId:      serviceID,
+				EnvironmentIds: environmentIDs,
+				Name:           name,
+				Address:        address,
+				Port:           port,
+				Description:    description,
+				Enabled:        true,
 			}))
 			if err != nil {
 				return err
@@ -95,6 +99,8 @@ func newInstanceRegisterCommand() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&deploymentID, "deployment-id", "", "Deployment ID")
+	c.Flags().StringVar(&serviceID, "service-id", "", "Service ID")
+	c.Flags().StringArrayVar(&environmentIDs, "environment-id", nil, "Repeat for each environment ID")
 	c.Flags().StringVar(&name, "name", "", "Instance name")
 	c.Flags().StringVar(&address, "address", "", "Instance address")
 	c.Flags().Int32Var(&port, "port", 0, "Instance port")
@@ -104,6 +110,7 @@ func newInstanceRegisterCommand() *cobra.Command {
 
 func newInstanceUpdateCommand() *cobra.Command {
 	var address, description string
+	var environmentIDs []string
 	var port int32
 	var enabled bool
 	c := &cobra.Command{
@@ -118,12 +125,17 @@ func newInstanceUpdateCommand() *cobra.Command {
 			defer cancel()
 
 			client := registryv1connect.NewInstanceServiceClient(newHTTPClient(), cliConfig.ServerURL)
+			var associations *registryv1.InstanceEnvironments
+			if cmd.Flags().Changed("environment-id") {
+				associations = &registryv1.InstanceEnvironments{EnvironmentIds: environmentIDs}
+			}
 			resp, err := client.UpdateInstance(ctx, connect.NewRequest(&registryv1.UpdateInstanceRequest{
-				Id:          args[0],
-				Address:     address,
-				Port:        port,
-				Description: description,
-				Enabled:     enabled,
+				Environments: associations,
+				Id:           args[0],
+				Address:      address,
+				Port:         port,
+				Description:  description,
+				Enabled:      enabled,
 			}))
 			if err != nil {
 				return err
@@ -136,6 +148,7 @@ func newInstanceUpdateCommand() *cobra.Command {
 	c.Flags().Int32Var(&port, "port", 0, "Instance port")
 	c.Flags().StringVar(&description, "description", "", "Instance description")
 	c.Flags().BoolVar(&enabled, "enabled", true, "Enable instance")
+	c.Flags().StringArrayVar(&environmentIDs, "environment-id", nil, "Repeat to replace the environment memberships")
 	return c
 }
 

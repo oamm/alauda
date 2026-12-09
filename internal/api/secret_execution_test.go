@@ -47,6 +47,9 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	tokenAuth := strings.HasSuffix(source, "TokenAuth")
 	f := newPublicFixture(t)
 	const canary = "fixture-password-7z9"
+	const rotatedCanary = "fixture-password-7z8"
+	var rotated, rejectAuthentication atomic.Bool
+	var authAttempts atomic.Int32
 	var logs bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -58,7 +61,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	defer otel.SetTracerProvider(previousTracer)
 	defer func() {
 		traceData := fmt.Sprint(spans.GetSpans())
-		for _, s := range []string{canary, "test-bootstrap", "test-provider-session"} {
+		for _, s := range []string{canary, rotatedCanary, "test-bootstrap", "test-provider-session"} {
 			if strings.Contains(logs.String(), s) || strings.Contains(traceData, s) {
 				t.Error("credential leaked into logs or traces")
 			}
@@ -100,7 +103,11 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 				t.Error("approved secret read did not authenticate")
 			}
 			gets.Add(1)
-			fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/redis","secretKey":"MONITOR","secretValue":"%s","type":"shared"}}`, canary)
+			value := canary
+			if rotated.Load() {
+				value = rotatedCanary
+			}
+			fmt.Fprintf(w, `{"secret":{"workspace":"project","environment":"prod","secretPath":"/redis","secretKey":"MONITOR","secretValue":"%s","type":"shared"}}`, value)
 		default:
 			w.WriteHeader(404)
 		}
@@ -114,34 +121,42 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runs := 1
-		if groupMode {
-			runs = 2
-		}
-		for i := 0; i < runs; i++ {
+		for {
 			conn, err := redis.Accept()
 			if err != nil {
 				return
 			}
-			defer conn.Close()
-			conn.SetDeadline(time.Now().Add(5 * time.Second))
-			auth := fmt.Sprintf("*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(canary), canary)
-			if acl {
-				auth = fmt.Sprintf("*3\r\n$4\r\nAUTH\r\n$12\r\nfixture-user\r\n$%d\r\n%s\r\n", len(canary), canary)
-			}
-			buf := make([]byte, len(auth))
-			if _, err = io.ReadFull(conn, buf); err != nil || string(buf) != auth {
-				t.Error("Redis received an invalid AUTH")
-				return
-			}
-			io.WriteString(conn, "+OK\r\n")
-			var ping [14]byte
-			if _, err = io.ReadFull(conn, ping[:]); err != nil || string(ping[:]) != "*1\r\n$4\r\nPING\r\n" {
-				t.Error("expected PING")
-				return
-			}
-			io.WriteString(conn, "+PONG\r\n")
-			conn.Close()
+			func() {
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(5 * time.Second))
+				auth := fmt.Sprintf("*2\r\n$4\r\nAUTH\r\n$%d\r\n%s\r\n", len(canary), canary)
+				if acl {
+					auth = fmt.Sprintf("*3\r\n$4\r\nAUTH\r\n$12\r\nfixture-user\r\n$%d\r\n%s\r\n", len(canary), canary)
+				}
+				buf := make([]byte, len(auth))
+				if n, err := io.ReadFull(conn, buf); err != nil {
+					if n != 0 {
+						t.Error("Redis received an incomplete AUTH")
+					}
+					return
+				}
+				if string(buf) != auth && string(buf) != strings.Replace(auth, canary, rotatedCanary, 1) {
+					t.Error("Redis received an invalid AUTH")
+					return
+				}
+				authAttempts.Add(1)
+				if rejectAuthentication.Load() || rotated.Load() && string(buf) == auth {
+					io.WriteString(conn, "-WRONGPASS rejected\r\n")
+					return
+				}
+				io.WriteString(conn, "+OK\r\n")
+				var ping [14]byte
+				if _, err := io.ReadFull(conn, ping[:]); err != nil || string(ping[:]) != "*1\r\n$4\r\nPING\r\n" {
+					t.Error("expected PING")
+					return
+				}
+				io.WriteString(conn, "+PONG\r\n")
+			}()
 		}
 	}()
 	defer func() { redis.Close(); <-done }()
@@ -210,7 +225,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		if strings.Contains(path, secretGroupsPath) && w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("group response can be cached")
 		}
-		if strings.Contains(w.Body.String(), canary) || strings.Contains(w.Body.String(), "test-bootstrap") || strings.Contains(w.Body.String(), "test-provider-session") {
+		if strings.Contains(w.Body.String(), canary) || strings.Contains(w.Body.String(), rotatedCanary) || strings.Contains(w.Body.String(), "test-bootstrap") || strings.Contains(w.Body.String(), "test-provider-session") {
 			t.Fatal("API leaked credential")
 		}
 		if out != nil {
@@ -427,6 +442,12 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 			t.Fatal("draft authentication did not complete PING/PONG", result.Evidence)
 		}
+		if acl {
+			req("POST", "/api/v1/health/test/run", preview, 200, &result)
+			if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
+				t.Fatal("an equivalent authorized draft did not reuse its cached resolution", result.Evidence)
+			}
+		}
 		expectedReads *= 2
 	}
 	run := func() {
@@ -448,6 +469,108 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	run()
 	if result.Evidence.Outcome != "Passed" || result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
 		t.Fatalf("evidence: %+v", result.Evidence)
+	}
+	if acl {
+		lastDiagnostic := func() health.DiagnosticStage {
+			t.Helper()
+			var raw string
+			if err := f.db.QueryRow(t.Context(), "SELECT metadata FROM health_results WHERE health_check_id=? ORDER BY timestamp DESC LIMIT 1", id).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var metadata map[string]string
+			var diag health.Diagnostic
+			if strings.Contains(raw, canary) || strings.Contains(raw, rotatedCanary) || json.Unmarshal([]byte(raw), &metadata) != nil || json.Unmarshal([]byte(metadata["diagnostics"]), &diag) != nil {
+				t.Fatal("persisted diagnostics were missing or contained a credential")
+			}
+			for _, stage := range diag.Stages {
+				if stage.Name == "SecretResolution" {
+					return stage
+				}
+			}
+			t.Fatal("missing secret resolution stage")
+			return health.DiagnosticStage{}
+		}
+		refPath := referencesPath + "/" + reference.ID
+		cachePath := refPath + "/cache"
+		var cache secrets.CacheMetadata
+		req("GET", cachePath, nil, 200, &cache)
+		if cache.Status != "Cached" || cache.EffectiveTTLSeconds != 300 || cache.ExpiresAt == nil {
+			t.Fatal("cache metadata did not describe the loaded credential", cache)
+		}
+		retrievalFailure.Store(4)
+		run()
+		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
+			t.Fatal("provider outage affected a warm health check", result.Evidence)
+		}
+		if stage := lastDiagnostic(); len(stage.Credentials) != 2 || stage.Credentials[0].Outcome != "CacheHit" || stage.Credentials[1].Source != "LocalCustody" {
+			t.Fatal("warm stage did not report sources for both credentials", stage)
+		}
+		var verification struct{ Result string }
+		req("POST", refPath+"/test", map[string]any{"revision": reference.Revision, "environmentId": f.environmentID}, 200, &verification)
+		if verification.Result != "Provider unavailable" {
+			t.Fatal("fresh provider test reused the health cache", verification)
+		}
+		retrievalFailure.Store(0)
+		before := authAttempts.Load()
+		rotated.Store(true)
+		run()
+		expectedReads++
+		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads || authAttempts.Load() != before+2 {
+			t.Fatal("credential rotation did not recover through one refresh", result.Evidence)
+		}
+		if refresh := lastDiagnostic().Refresh; refresh == nil || !refresh.CacheInvalidated || refresh.Resolution != "CacheRefreshed" || refresh.AuthenticationRetry != "Passed" {
+			t.Fatal("successful authentication refresh diagnostics are incomplete", refresh)
+		}
+		before = authAttempts.Load()
+		rejectAuthentication.Store(true)
+		retrievalFailure.Store(4)
+		run()
+		if refresh := lastDiagnostic().Refresh; result.Evidence.Code != "CredentialRejected" || refresh == nil || refresh.Resolution != "SecretProviderUnavailable" || refresh.AuthenticationRetry != "NotExecuted" || authAttempts.Load() != before+1 {
+			t.Fatal("a failed refresh lost the initial authentication rejection", result.Evidence, refresh)
+		}
+		rejectAuthentication.Store(false)
+		retrievalFailure.Store(0)
+		run()
+		expectedReads++
+		if result.Evidence.Operational != "Healthy" || gets.Load() != expectedReads {
+			t.Fatal("successful resolution did not recover after the provider outage", result.Evidence)
+		}
+		before = authAttempts.Load()
+		rejectAuthentication.Store(true)
+		run()
+		expectedReads++
+		if result.Evidence.Code != "CredentialRejected" || gets.Load() != expectedReads || authAttempts.Load() != before+2 {
+			t.Fatal("rejected refreshed credential did not stop after one retry", result.Evidence)
+		}
+		rejectAuthentication.Store(false)
+		req("DELETE", cachePath, nil, 204, nil)
+		req("GET", cachePath, nil, 200, &cache)
+		if cache.Status != "Not cached" {
+			t.Fatal("explicit invalidation preserved cached values", cache)
+		}
+		before = authAttempts.Load()
+		retrievalFailure.Store(4)
+		run()
+		if result.Evidence.Code != "SecretProviderUnavailable" || result.Evidence.Operational != "Unknown" || authAttempts.Load() != before {
+			t.Fatal("cold provider outage attempted service authentication", result.Evidence)
+		}
+		retrievalFailure.Store(0)
+		customTTL := 22
+		reference.CacheTTLSeconds = &customTTL
+		req("PUT", refPath, reference, 200, &reference)
+		run()
+		expectedReads++
+		req("GET", cachePath, nil, 200, &cache)
+		if result.Evidence.Operational != "Healthy" || cache.EffectiveTTLSeconds != customTTL || cache.Status != "Cached" {
+			t.Fatal("TTL override did not apply to the existing binding", result.Evidence, cache)
+		}
+		provider.Name = "Updated provider"
+		req("PUT", providersPath+"/"+provider.ID, provider, 200, &provider)
+		req("GET", cachePath, nil, 200, &cache)
+		run()
+		if cache.Status != "Not cached" || result.Evidence.Code != "SecretBindingRevisionMismatch" || gets.Load() != expectedReads {
+			t.Fatal("provider update permitted reuse of an earlier credential approval", result.Evidence, cache)
+		}
 	}
 	reference.Enabled = false
 	if groupMode {

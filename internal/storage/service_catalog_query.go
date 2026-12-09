@@ -140,8 +140,8 @@ func (r *ServiceRepository) catalogSource(ctx context.Context, q ServiceCatalogQ
 	countExpr := "COALESCE(history.discovery_count,0)"
 	if q.Sort == "instances-asc" || q.Sort == "instances-desc" {
 		topology, topologyArgs := catalogDeployments(ctx, q.EnvironmentID)
-		from += ` LEFT JOIN (SELECT d.service_id, COUNT(i.id) AS instance_count
-			FROM service_deployments d JOIN service_instances i ON i.deployment_id=d.id AND i.deleted_at IS NULL
+		from += ` LEFT JOIN (SELECT d.service_id, COUNT(DISTINCT m.instance_id) AS instance_count
+			FROM service_deployments d JOIN instance_environment_scope m ON m.deployment_id=d.id
 			WHERE ` + topology + ` GROUP BY d.service_id) topology ON topology.service_id=s.id`
 		args = append(args, topologyArgs...)
 	}

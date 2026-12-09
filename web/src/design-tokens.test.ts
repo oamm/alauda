@@ -70,4 +70,8 @@ describe.each([
     "keeps %s chart labels legible on their tints",
     (series) => check(`chart-${series}`, `chart-${series}-subtle`, 4.5),
   );
+  it.each(["success", "warning", "danger", "unknown"])(
+    "distinguishes the %s timeline segment from its surrounding surface",
+    (role) => check(`${role}-segment`, "surface", 3),
+  );
 });

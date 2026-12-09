@@ -33,17 +33,42 @@ type StatusFilter struct {
 
 // StatusDay is the historical interval DTO. Date remains for daily clients.
 type StatusDay struct {
-	Date             string    `json:"date"`
-	Status           string    `json:"status"`
-	Passed           int       `json:"passed"`
-	Degraded         int       `json:"degraded"`
-	Failed           int       `json:"failed"`
-	Unknown          int       `json:"unknown"`
-	Start            time.Time `json:"startUtc"`
-	End              time.Time `json:"endUtc"`
-	Successful       int       `json:"successfulChecks"`
-	Unsuccessful     int       `json:"failedChecks"`
-	CheckSuccessRate *float64  `json:"checkSuccessRate,omitempty"`
+	Date                             string           `json:"date"`
+	Status                           string           `json:"status"`
+	Passed                           int              `json:"-"`
+	Degraded                         int              `json:"-"`
+	Failed                           int              `json:"-"`
+	Unknown                          int              `json:"-"`
+	Start                            time.Time        `json:"startUtc"`
+	End                              time.Time        `json:"endUtc"`
+	Successful                       int              `json:"-"`
+	Unsuccessful                     int              `json:"-"`
+	CheckSuccessRate                 *float64         `json:"checkSuccessRate,omitempty"`
+	Outcomes                         OutcomeCounts    `json:"outcomes"`
+	Recorded                         int              `json:"recordedResults"`
+	Conclusive                       int              `json:"conclusiveResults"`
+	ConclusiveRate                   *float64         `json:"conclusiveRate,omitempty"`
+	Reason                           string           `json:"reason"`
+	Partial                          bool             `json:"partial,omitempty"`
+	FirstObservation                 string           `json:"firstObservationUtc,omitempty"`
+	LastObservation                  string           `json:"lastObservationUtc,omitempty"`
+	EvidenceStart                    *time.Time       `json:"evidenceStartUtc,omitempty"`
+	Coverage                         *float64         `json:"monitoringCoverage,omitempty"`
+	Durations                        *StatusDurations `json:"durations,omitempty"`
+	available, unavailable, impaired float64
+	unknownTime                      float64
+	unstamped, stamped, required     int
+	requiredStatus                   string
+	retainedFrom                     time.Time
+}
+
+// Durations are bounded evidence on the displayed interval, in seconds.
+type StatusDurations struct {
+	Operational float64 `json:"operationalSeconds"`
+	Degraded    float64 `json:"degradedSeconds"`
+	Unavailable float64 `json:"unavailableSeconds"`
+	Unknown     float64 `json:"unknownSeconds"`
+	Unobserved  float64 `json:"unobservedSeconds"`
 }
 
 type StatusItem struct {
@@ -54,21 +79,28 @@ type StatusItem struct {
 	AffectsOverall     bool        `json:"affectsOverallStatus"`
 	Days               []StatusDay `json:"days"`
 	CheckSuccessRate   *float64    `json:"checkSuccessRate,omitempty"`
-	CoveredDays        int         `json:"coveredDays"`
+	CoveredDays        int         `json:"-"`
 	ConclusiveRate     *float64    `json:"conclusiveRate,omitempty"`
 	ConclusiveResults  int         `json:"conclusiveResults"`
 	RecordedResults    int         `json:"recordedResults"`
 	LastCompletedCheck *time.Time  `json:"lastCompletedCheckUtc,omitempty"`
+	Coverage           *float64    `json:"monitoringCoverage,omitempty"`
+	Availability       *float64    `json:"historicalAvailability,omitempty"`
+	CurrentReason      string      `json:"currentReason"`
 }
 
 type InternalStatusItem struct {
 	StatusItem
-	ComponentID     string `json:"componentId,omitempty"`
-	CheckID         string `json:"checkId"`
-	ServiceID       string `json:"serviceId"`
-	EnvironmentID   string `json:"environmentId"`
-	EnvironmentName string `json:"-"`
-	ServiceName     string `json:"-"`
+	ComponentID     string   `json:"componentId,omitempty"`
+	CheckID         string   `json:"checkId"`
+	EvidenceChecks  []string `json:"evidenceCheckIds"`
+	ServiceID       string   `json:"serviceId"`
+	EnvironmentID   string   `json:"environmentId"`
+	EnvironmentName string   `json:"-"`
+	ServiceName     string   `json:"-"`
+	informational   bool
+	warning         bool
+	requiredChecks  int
 }
 
 type statusRange struct {
@@ -98,13 +130,15 @@ func statusTimeline(filter StatusFilter, now time.Time) []StatusDay {
 	if !ok {
 		return nil
 	}
-	start := now.UTC().Truncate(r.size).Add(-time.Duration(r.count-1) * r.size)
+	start := now.UTC().Add(-time.Nanosecond).Truncate(r.size).Add(-time.Duration(r.count-1) * r.size)
 	timeline := make([]StatusDay, r.count)
 	for i := range timeline {
 		at := start.Add(time.Duration(i) * r.size)
 		timeline[i] = StatusDay{Date: at.Format(time.DateOnly), Status: StatusNoData, Start: at, End: at.Add(r.size)}
 	}
-	timeline[len(timeline)-1].End = now.UTC()
+	last := &timeline[len(timeline)-1]
+	last.Partial = now.Before(last.End)
+	last.End = now.UTC()
 	return timeline
 }
 
@@ -119,33 +153,95 @@ func statusPercent(numerator, denominator int) *float64 {
 func summarizeStatusHistory(item *StatusItem) {
 	var successful int
 	var lastCoveredDate string
+	var interval, covered, operational float64
+	var known bool
+	var incomplete bool
+	full := len(item.Days) > 0
 	for i := range item.Days {
 		b := &item.Days[i]
-		conclusive := b.Passed + b.Degraded + b.Failed
-		b.Unsuccessful = conclusive - b.Successful
+		conclusive := b.Successful + b.Unsuccessful
+		b.Recorded = b.Outcomes.Total()
+		b.Conclusive = conclusive
 		b.CheckSuccessRate = statusPercent(b.Successful, conclusive)
+		b.ConclusiveRate = statusPercent(conclusive, b.Recorded)
 		if conclusive > 0 && b.Date != lastCoveredDate {
 			item.CoveredDays++
 			lastCoveredDate = b.Date
 		}
 		successful += b.Successful
 		item.ConclusiveResults += conclusive
-		item.RecordedResults += conclusive + b.Unknown
-		switch {
-		case b.Degraded > 0 || b.Passed > 0 && b.Failed > 0:
-			b.Status = StatusDegraded
-		case b.Failed > 0:
-			b.Status = StatusUnavailable
-		case b.Unknown > 0:
-			b.Status = StatusUnknown
-		case b.Passed > 0:
-			b.Status = StatusOperational
-		default:
-			b.Status = StatusNoData
+		item.RecordedResults += b.Recorded
+		b.classify()
+		seconds := b.End.Sub(b.Start).Seconds()
+		interval += seconds
+		if b.Durations != nil {
+			known = true
+			covered += b.available + b.impaired + b.unavailable
+			operational += b.available
+		} else if b.Recorded != 0 || !b.retainedFrom.IsZero() && b.Start.Before(b.retainedFrom) {
+			incomplete = true
+			full = false
 		}
+		full = full && b.Durations != nil && b.Durations.Unknown+b.Durations.Unobserved < 0.001
 	}
 	item.CheckSuccessRate = statusPercent(successful, item.ConclusiveResults)
 	item.ConclusiveRate = statusPercent(item.ConclusiveResults, item.RecordedResults)
+	if known && !incomplete && interval > 0 {
+		item.Coverage = statusFraction(covered, interval)
+	}
+	if full {
+		item.Availability = statusFraction(operational, interval)
+	}
+}
+
+func statusFraction(numerator, denominator float64) *float64 {
+	if denominator <= 0 {
+		return nil
+	}
+	value := min(100, 100*numerator/denominator)
+	return &value
+}
+
+func (b *StatusDay) classify() {
+	seconds := b.End.Sub(b.Start).Seconds()
+	covered := b.available + b.impaired + b.unavailable
+	if b.retainedFrom.After(b.Start) {
+		floor := b.retainedFrom
+		if floor.After(b.End) {
+			floor = b.End
+		}
+		b.EvidenceStart = &floor
+	}
+	if b.required <= 1 && b.stamped > 0 && b.unstamped == 0 && seconds > 0 &&
+		(b.retainedFrom.IsZero() || !b.Start.Before(b.retainedFrom)) {
+		b.Coverage = statusFraction(covered, seconds)
+		b.Durations = &StatusDurations{b.available, b.impaired, b.unavailable, b.unknownTime, max(0, seconds-covered-b.unknownTime)}
+	}
+	switch {
+	case b.Recorded == 0 && covered == 0:
+		b.Status, b.Reason = StatusNoData, "NoObservations"
+		if !b.retainedFrom.IsZero() && !b.End.After(b.retainedFrom) {
+			b.Reason = "OutsideRetention"
+		}
+	case b.Degraded > 0 || b.Passed > 0 && b.Failed > 0 || b.impaired > 0 || b.available > 0 && b.unavailable > 0:
+		b.Status, b.Reason = StatusDegraded, "MixedEvidence"
+	case b.Failed > 0 || b.unavailable > 0:
+		b.Status, b.Reason = StatusUnavailable, "ConfirmedFailure"
+	case (b.Passed > 0 || b.available > 0) && b.Unknown <= b.Passed && (b.Coverage == nil || covered*2 >= seconds):
+		b.Status, b.Reason = StatusOperational, "OperationalEvidence"
+	default:
+		b.Status, b.Reason = StatusUnknown, "InsufficientEvidence"
+		if b.Outcomes.Blocked == b.Recorded {
+			b.Reason = "ExecutionBlocked"
+		} else if b.Outcomes.NotExecuted == b.Recorded {
+			b.Reason = "MonitoringUnavailable"
+		} else if b.Coverage != nil && covered*2 < seconds {
+			b.Reason = "ObservationGaps"
+		}
+	}
+	if b.requiredStatus != "" && b.requiredStatus != b.Status {
+		b.Status, b.Reason = b.requiredStatus, "RequiredMonitorEvidence"
+	}
 }
 
 func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now time.Time) ([]InternalStatusItem, bool, error) {
@@ -157,13 +253,15 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	r := statusRanges[StatusHistoryRange(filter.Range, filter.Days)]
 	start := timeline[0].Start
 	historyStart := start
+	var retentionCut time.Time
 	var retentionHours int
 	if err := d.QueryRow(ctx, "SELECT COALESCE(MAX(hours),0) FROM retention_policies WHERE dataset='health-executions' AND cleanup_enabled=TRUE").Scan(&retentionHours); err != nil {
 		return nil, false, err
 	}
-	if retentionHours > 0 && retentionHours <= int(r.size.Hours()*float64(r.count))+1 {
-		if cutoff := now.Add(-time.Duration(retentionHours) * time.Hour); cutoff.After(start) {
-			historyStart = cutoff
+	if retentionHours > 0 && retentionHours <= 87600 {
+		retentionCut = retentionCutoff(RetentionDataset{Key: "health-executions"}, now, retentionHours)
+		if retentionCut.After(start) {
+			historyStart = retentionCut
 		}
 	}
 	name := "COALESCE(NULLIF(hc.status_name,''),hc.name)"
@@ -183,14 +281,11 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 			AND scope.target_enabled`
 	}
 
-	publishedAt := `CASE WHEN hc.status_visibility='public' AND hc.status_published_revision=hc.updated_at
-		THEN hc.status_published_at END`
-	if !filter.Public && filter.AllMonitored && len(filter.CheckIDs) > 0 {
-		publishedAt = "NULL"
-	}
+	publishedAt := evidencePublishedAtSQL
 	selected := fmt.Sprintf(`SELECT hc.id, scope.service_id, scope.environment_id, hc.status_affects_overall AS affects,
 		%s AS name, hc.status_description AS description, %s AS category, hc.interval_seconds, hc.timeout_seconds,
 		scope.environment_name, COALESCE(NULLIF(scope.service_name,''),hc.name) AS service_name, hc.measurement_started_at,
+		COALESCE(json_extract(hc.metadata,'$.impact'),'') AS impact,
 		%s AS published_at,
 		(hc.enabled=1 AND scope.target_enabled AND scope.scheduling_enabled
 			AND (a.id IS NULL OR (? AND a.status='Enabled' AND a.readiness='Ready' AND a.heartbeat>?
@@ -231,58 +326,92 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 	selected += " ORDER BY category, name, hc.id LIMIT ?"
 	args = append(args, statusLimit+1)
 
-	epoch := "CAST(strftime('%s',hr.timestamp) AS INTEGER)"
-	operational := "CASE WHEN json_valid(hr.metadata) THEN json_extract(hr.metadata,'$.operationalHealth') END"
-	outcome := "CASE WHEN json_valid(hr.metadata) THEN json_extract(hr.metadata,'$.checkOutcome') END"
-	reason := "CASE WHEN json_valid(hr.metadata) THEN json_extract(hr.metadata,'$.reasonCode') END"
+	epoch := "CAST(strftime('%s',substr(hr.timestamp,1,19)) AS INTEGER)"
 	if d.provider == "postgres" {
-		epoch = "CAST(FLOOR(EXTRACT(EPOCH FROM alauda_admin_time(hr.timestamp))) AS BIGINT)"
-		operational = "(hr.metadata::jsonb ->> 'operationalHealth')"
-		outcome = "(hr.metadata::jsonb ->> 'checkOutcome')"
-		reason = "(hr.metadata::jsonb ->> 'reasonCode')"
+		epoch = "CAST(EXTRACT(EPOCH FROM CAST(substr(hr.timestamp,1,19) AS TIMESTAMP)) AS BIGINT)"
 	}
-	// Only explicit operational evidence counts. Legacy connectivity success
-	// and failed objectives alone cannot establish operational health.
-	status := fmt.Sprintf(`CASE
-		WHEN hr.error_type='policy_denied' OR %s IN ('Blocked','Unknown','NotExecuted') THEN 'Unknown'
-		WHEN %s='Healthy' THEN 'Operational'
-		WHEN %s='Degraded' THEN 'Degraded'
-		WHEN %s='Unhealthy' THEN 'Unavailable'
-		ELSE 'Unknown' END`, outcome, operational, operational, operational)
-	evidence := fmt.Sprintf(`COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),eligible.environment_id)=eligible.environment_id
-		AND hr.health_check_id=eligible.id AND julianday(hr.timestamp)<=julianday(?)
-		AND (eligible.measurement_started_at IS NULL OR julianday(hr.timestamp)>=julianday(eligible.measurement_started_at))
-		AND (eligible.published_at IS NULL OR julianday(hr.timestamp)>julianday(eligible.published_at))
-		AND COALESCE(%s,'') NOT IN ('Pending','Running','Cancelled','Canceled')
-		AND COALESCE(hr.error_type,'') NOT IN ('pending','running','cancelled','canceled','execution_cancelled','execution_canceled')
-		AND COALESCE(%s,'') <> 'ExecutionCancelled'`, outcome, reason)
-	bucketNumber := fmt.Sprintf("%s / %d", epoch, int64(r.size/time.Second))
-
-	query := fmt.Sprintf(`WITH eligible AS (%s), history AS (
-		  SELECT eligible.id, %s AS bucket, %s AS status, %s AS outcome
-		  FROM eligible JOIN health_results hr ON %s AND julianday(hr.timestamp)>=julianday(?)
-		), daily AS (
-		  SELECT id,bucket,SUM(CASE WHEN status='Operational' THEN 1 ELSE 0 END) AS passed,
-		  SUM(CASE WHEN status='Degraded' THEN 1 ELSE 0 END) AS degraded,
-		  SUM(CASE WHEN status='Unavailable' THEN 1 ELSE 0 END) AS failed,
-		  SUM(CASE WHEN status='Unknown' THEN 1 ELSE 0 END) AS unknown,
-		  SUM(CASE WHEN status<>'Unknown' AND outcome='Passed' THEN 1 ELSE 0 END) AS successful
-		  FROM history GROUP BY id,bucket
-		), latest AS (
-		  SELECT eligible.id, hr.timestamp AS observed_at, hr.expires_at, %s AS status
-		  FROM eligible JOIN health_results hr ON hr.id=(
-		    SELECT hr.id FROM health_results hr WHERE %s ORDER BY julianday(hr.timestamp) DESC, hr.id DESC LIMIT 1
-		  )
-		)
-		SELECT eligible.id,eligible.service_id,eligible.environment_id,eligible.name,eligible.description,
-		  eligible.category,eligible.affects,eligible.active,eligible.interval_seconds,
-		  eligible.timeout_seconds,eligible.service_name,eligible.environment_name,
-		  latest.observed_at,latest.expires_at,latest.status,daily.bucket,
-		  COALESCE(daily.passed,0),COALESCE(daily.degraded,0),COALESCE(daily.failed,0),COALESCE(daily.unknown,0),COALESCE(daily.successful,0)
-		FROM eligible LEFT JOIN daily ON daily.id=eligible.id LEFT JOIN latest ON latest.id=eligible.id
-		ORDER BY eligible.category,eligible.name,eligible.id,daily.bucket`, selected, bucketNumber, status, outcome, evidence, status, evidence)
-	endRaw := now.Format(time.RFC3339Nano)
-	rows, err := d.Query(ctx, query, append(args, endRaw, historyStart.Format(time.RFC3339Nano), endRaw)...)
+	instant := evidenceTimeSQL("hr.timestamp")
+	// The range CTE bounds both result loading and the overlap calculation.
+	// The extra day is the maximum supported inference from a recorded cadence.
+	bounds := make([]string, 0, len(timeline))
+	for i, bucket := range timeline {
+		bounds = append(bounds, "(CAST(? AS INTEGER),CAST(? AS DOUBLE PRECISION),CAST(? AS DOUBLE PRECISION))")
+		args = append(args, i, float64(bucket.Start.UnixNano())/1e9, float64(bucket.End.UnixNano())/1e9)
+	}
+	applicable := `COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),eligible.environment_id)=eligible.environment_id AND ` +
+		statusMeasurementSQL("eligible.measurement_started_at") + " AND " + statusPublicationSQL("eligible.published_at") + " AND " + completedEvidenceSQL
+	query := fmt.Sprintf(`WITH eligible AS (%s), bounds(bucket,starts,ends) AS (VALUES %s), instant(now_key) AS (VALUES (CAST(? AS TEXT))), normalized AS (
+	 SELECT eligible.id,hr.id AS result_id,hr.timestamp,hr.expires_at, %s AS observed_key,
+	 %s AS observed_second, %s + CAST(substr(%s,21,9) AS DOUBLE PRECISION)/1000000000 AS observed,
+	 %s AS status, %s AS outcome,
+	 %s AS cadence
+	 FROM eligible JOIN health_results hr ON hr.health_check_id=eligible.id
+	 WHERE julianday(hr.timestamp)>=julianday(?) AND %s < (SELECT now_key FROM instant) AND %s >= ? AND %s
+	), sequenced AS (
+	 SELECT normalized.*, LEAD(observed) OVER (PARTITION BY id ORDER BY observed_key,result_id) AS following
+	 FROM normalized
+	), observations AS (
+	 SELECT id, CAST(observed_second / %d AS INTEGER) AS bucket,
+	 SUM(CASE WHEN status='Operational' THEN 1 ELSE 0 END) AS passed,
+	 SUM(CASE WHEN status='Degraded' THEN 1 ELSE 0 END) AS degraded,
+	 SUM(CASE WHEN status='Unavailable' THEN 1 ELSE 0 END) AS failed,
+	 SUM(CASE WHEN status='Unknown' THEN 1 ELSE 0 END) AS unknown,
+	 SUM(CASE WHEN status<>'Unknown' AND outcome='Passed' THEN 1 ELSE 0 END) AS successful,
+	 SUM(CASE WHEN status<>'Unknown' AND outcome='Failed' THEN 1 ELSE 0 END) AS unsuccessful,
+	 SUM(CASE WHEN outcome='Passed' THEN 1 ELSE 0 END) AS executions_passed,
+	 SUM(CASE WHEN outcome='Failed' THEN 1 ELSE 0 END) AS executions_failed,
+	 SUM(CASE WHEN outcome='Unknown' THEN 1 ELSE 0 END) AS executions_unknown,
+	 SUM(CASE WHEN outcome='Blocked' THEN 1 ELSE 0 END) AS executions_blocked,
+	 SUM(CASE WHEN outcome='NotExecuted' THEN 1 ELSE 0 END) AS executions_skipped,
+	 SUM(CASE WHEN cadence<=0 OR cadence>86400 THEN 1 ELSE 0 END) AS unstamped,
+	 MIN(observed_key) AS first_observed, MAX(observed_key) AS last_observed
+	 FROM normalized WHERE observed_key>=? GROUP BY id,bucket
+	), segments AS (
+	 SELECT id,status,observed, CASE WHEN following < observed+cadence THEN following ELSE observed+cadence END AS until
+	 FROM sequenced WHERE cadence>0 AND cadence<=86400
+	), duration AS (
+ SELECT id,b AS bucket,
+	 SUM(CASE WHEN status='Operational' THEN span ELSE 0 END) AS available,
+	 SUM(CASE WHEN status='Degraded' THEN span ELSE 0 END) AS impaired,
+	 SUM(CASE WHEN status='Unavailable' THEN span ELSE 0 END) AS unavailable,
+	 SUM(CASE WHEN status='Unknown' THEN span ELSE 0 END) AS uncertain
+	 FROM (SELECT segments.*,bound.bucket AS b,
+	 (CASE WHEN until<bound.ends THEN until ELSE bound.ends END) -
+	 (CASE WHEN observed>bound.starts THEN observed ELSE bound.starts END) AS span
+ FROM segments JOIN bounds bound ON observed<bound.ends AND until>bound.starts AND until>observed) overlap
+ WHERE span>0 GROUP BY id,b
+	), current AS (
+	 SELECT eligible.id,
+	 (SELECT hr.timestamp FROM health_results hr WHERE hr.health_check_id=eligible.id AND %s < (SELECT now_key FROM instant) AND %s
+	 ORDER BY julianday(hr.timestamp) DESC, %s DESC,hr.id DESC LIMIT 1) AS last_completed,
+	 (SELECT hr.id FROM health_results hr WHERE hr.health_check_id=eligible.id AND julianday(hr.timestamp)>=julianday(?)
+	 AND %s < (SELECT now_key FROM instant) AND %s AND (%s)<>'Unknown'
+	 ORDER BY julianday(hr.timestamp) DESC, %s DESC,hr.id DESC LIMIT 1) AS current_result
+	 FROM eligible
+	)
+	SELECT eligible.id,eligible.service_id,eligible.environment_id,eligible.name,eligible.description,
+	 eligible.category,eligible.affects,eligible.active,eligible.interval_seconds,eligible.timeout_seconds,
+	 eligible.service_name,eligible.environment_name,eligible.impact,current.last_completed,
+	 hr.timestamp,hr.expires_at,%s,bounds.bucket,
+	 COALESCE(o.passed,0),COALESCE(o.degraded,0),COALESCE(o.failed,0),COALESCE(o.unknown,0),COALESCE(o.successful,0),COALESCE(o.unsuccessful,0),
+	 COALESCE(o.executions_passed,0),COALESCE(o.executions_failed,0),COALESCE(o.executions_unknown,0),
+	 COALESCE(o.executions_blocked,0),COALESCE(o.executions_skipped,0),COALESCE(o.unstamped,0),
+	 o.first_observed,o.last_observed, d.available,d.impaired,d.unavailable,d.uncertain
+	 FROM eligible CROSS JOIN bounds LEFT JOIN observations o ON o.id=eligible.id AND o.bucket=bounds.bucket+%d
+	 LEFT JOIN duration d ON d.id=eligible.id AND d.bucket=bounds.bucket
+	 JOIN current ON current.id=eligible.id LEFT JOIN health_results hr ON hr.id=current.current_result
+	 ORDER BY eligible.category,eligible.name,eligible.id,bounds.bucket`, selected, strings.Join(bounds, ","), instant, epoch, epoch, instant,
+		availabilityEvidenceSQL, monitoringOutcomeSQL, cadenceEvidenceSQL, instant, instant, applicable, int64(r.size/time.Second),
+		instant, applicable, instant, instant, applicable, availabilityEvidenceSQL, instant, availabilityEvidenceSQL,
+		start.Unix()/int64(r.size/time.Second))
+	loadStart := historyStart.Add(-maxEvidenceCadence)
+	if retentionCut.After(loadStart) {
+		loadStart = retentionCut
+	}
+	// The maximum persisted interval is an int32. The per-check freshness
+	// comparison below remains authoritative, even for infrequent monitors.
+	currentStart := now.Add(-time.Duration(1<<31)*time.Second - 5*time.Minute - filter.Tolerance)
+	rows, err := d.Query(ctx, query, append(args, evidenceTimeKey(now), loadStart.Format(time.RFC3339Nano), evidenceTimeKey(loadStart), evidenceTimeKey(historyStart), currentStart.Format(time.RFC3339Nano))...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -295,37 +424,58 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 		var item InternalStatusItem
 		var active bool
 		var interval, timeout int
-		var observedAt, expiresAt, currentStatus sql.NullString
-		var bucketNumber sql.NullInt64
+		var observedAt, conclusiveAt, expiresAt, currentStatus, first, lastObserved sql.NullString
+		var impact string
+		var index int
+		var available, impaired, unavailable, unknownTime sql.NullFloat64
 		var bucket StatusDay
 		if err := rows.Scan(&item.CheckID, &item.ServiceID, &item.EnvironmentID, &item.Name, &item.Description,
 			&item.Category, &item.AffectsOverall, &active, &interval, &timeout, &item.ServiceName, &item.EnvironmentName,
-			&observedAt, &expiresAt, &currentStatus, &bucketNumber, &bucket.Passed, &bucket.Degraded, &bucket.Failed, &bucket.Unknown, &bucket.Successful); err != nil {
+			&impact, &observedAt, &conclusiveAt, &expiresAt, &currentStatus, &index,
+			&bucket.Passed, &bucket.Degraded, &bucket.Failed, &bucket.Unknown, &bucket.Successful, &bucket.Unsuccessful,
+			&bucket.Outcomes.Passed, &bucket.Outcomes.Failed, &bucket.Outcomes.Unknown, &bucket.Outcomes.Blocked, &bucket.Outcomes.NotExecuted,
+			&bucket.unstamped, &first, &lastObserved, &available, &impaired, &unavailable, &unknownTime); err != nil {
 			return nil, false, err
 		}
 		if last != item.CheckID {
 			item.Status = StatusUnknown
+			item.CurrentReason = "NoObservations"
+			item.EvidenceChecks = []string{item.CheckID}
+			item.warning, item.informational = impact == "warning", impact == "informational"
 			observed, obsErr := time.Parse(time.RFC3339Nano, observedAt.String)
+			confirmed, confirmedErr := time.Parse(time.RFC3339Nano, conclusiveAt.String)
 			expires, expErr := time.Parse(time.RFC3339Nano, expiresAt.String)
 			if obsErr == nil {
 				item.LastCompletedCheck = &observed
+				item.CurrentReason = "InsufficientEvidence"
 			}
-			if active && obsErr == nil && interval > 0 && now.Before(observed.Add(time.Duration(interval+timeout)*time.Second+filter.Tolerance)) &&
+			if !active {
+				item.CurrentReason = "MonitoringInactive"
+			} else if confirmedErr == nil && interval > 0 && now.Before(confirmed.Add(time.Duration(interval+timeout)*time.Second+filter.Tolerance)) &&
 				(!expiresAt.Valid || expiresAt.String == "" || expErr == nil && now.Before(expires)) {
 				item.Status = currentStatus.String
+				item.CurrentReason = "RecentEvidence"
+			} else if confirmedErr == nil {
+				item.CurrentReason = "StaleObservations"
 			}
 			item.Days = append([]StatusDay(nil), timeline...)
 			items = append(items, item)
 			last, current = item.CheckID, &items[len(items)-1]
 		}
-		if bucketNumber.Valid {
-			index := int(bucketNumber.Int64 - start.Unix()/int64(r.size/time.Second))
-			if index < 0 || index >= len(timeline) {
-				continue
-			}
-			bucket.Date, bucket.Start, bucket.End = timeline[index].Date, timeline[index].Start, timeline[index].End
-			current.Days[index] = bucket
+		period := timeline[index]
+		bucket.Date, bucket.Start, bucket.End, bucket.Partial = period.Date, period.Start, period.End, period.Partial
+		if historyStart.After(start) {
+			bucket.retainedFrom = historyStart
 		}
+		if first.Valid {
+			bucket.FirstObservation, bucket.LastObservation = first.String+"Z", lastObserved.String+"Z"
+		}
+		bucket.stamped = bucket.Outcomes.Total() - bucket.unstamped
+		if available.Valid && bucket.stamped == 0 {
+			bucket.stamped = 1 // Fresh evidence carried across the interval boundary.
+		}
+		bucket.available, bucket.impaired, bucket.unavailable, bucket.unknownTime = available.Float64, impaired.Float64, unavailable.Float64, unknownTime.Float64
+		current.Days[index] = bucket
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err

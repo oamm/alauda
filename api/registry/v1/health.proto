@@ -31,6 +31,7 @@ message HealthCheck {
   map<string, string> metadata = 13;
   DirectHealthTarget direct_target = 14;
   string measurement_started_at = 15;
+  string execution_environment_id = 16;
 }
 
 message HealthResult {
@@ -70,6 +71,7 @@ message CreateHealthCheckRequest {
   map<string, string> tags = 11;
   map<string, string> metadata = 12;
   DirectHealthTarget direct_target = 13;
+  string execution_environment_id = 14;
 }
 message CreateHealthCheckResponse { HealthCheck health_check = 1; }
 message GetHealthCheckRequest { string id = 1; }
@@ -99,6 +101,7 @@ message UpdateHealthCheckRequest {
   DirectHealthTarget direct_target = 10;
   string instance_id = 11;
   string endpoint_id = 12;
+  string execution_environment_id = 13;
 }
 message UpdateHealthCheckResponse { HealthCheck health_check = 1; }
 message DeleteHealthCheckRequest { string id = 1; }

@@ -22,6 +22,27 @@ alauda services resolve Authentication.Grpc --environment stg --output value
 
 The shorthand uses the bare address as Instance name, Endpoint name `default`, kind `http`, and an empty path. Use `--path /` only when the root path should be part of the resolved URI. IPv6 and addresses that cannot form a resource key require explicit `--instance`. Repeating registration is an atomic UPSERT; IDs stay stable. Omitted mutable fields and endpoints are preserved. Only a new singleton with Primary omitted defaults to Primary. Promotion is explicit with `--primary-endpoint`; file `primary: false` is respected. See [PUBLIC_API.md](PUBLIC_API.md) for canonical reconciliation and lifecycle semantics.
 
+## Instance environment membership
+
+Repeat `--environment` on `services register` to set complete instance
+membership. The first key identifies the registration scope. A single
+environment flag preserves the memberships on an existing instance. The
+registration file accepts the same `environments` list.
+
+```sh
+alauda services register --name PostgreSQL --instance shared-db --address db.internal \
+  --environment development --environment staging --kind postgres --port 5432
+alauda services instances PostgreSQL --environment staging --output json
+alauda instance update INSTANCE_ID --address db.internal --port 5432 \
+  --environment-id DEVELOPMENT_ID --environment-id STAGING_ID
+```
+
+`instance register` supports `--service-id` with repeated `--environment-id`.
+`instance update` with environment IDs replaces the membership set. Removing
+an environment used by a configured Health Check first requires updating or
+removing the check. Named `alauda health checks create` and `run` commands use
+the requested environment as their execution context.
+
 ## Endpoint semantics
 
 Service is the logical resource; Instance is the running/network location; Endpoint is a consumable interface of that Instance. EndpointKind describes the interface and is passed with `--kind`. Address is hostname/IP only, port is separate, and path is accepted only for HTTP/HTTPS. PostgreSQL `db.internal:5432`, gRPC `lynx-authentication.lynx:81`, and HTTP `http://api.internal:8080/api` are value outputs, not stored addresses.
@@ -80,6 +101,30 @@ revisions. Use `references bind CHECK_ID --credential-id ID --credential-revisio
 with `--username-id ID --username-revision REV` where required. The check's
 operation determines how each reference is used. `references remove CHECK_ID`
 detaches the binding. Change the check's source explicitly to select None.
+
+## Secret cache administration
+
+The `security secret-cache` commands use the existing authenticated Settings API.
+Cache policy and invalidation require an unrestricted human administrator. The
+fresh test uses the current revision from the registered secret inventory and
+the existing secret-use permissions. Use Core's verified HTTPS listener for local secrets and providers
+with application-managed credentials.
+
+```sh
+alauda security secret-cache configuration --output json > cache-policy.json
+alauda security secret-cache configure --file cache-policy.json
+alauda security secret-cache show SECRET_ID
+alauda security secret-cache invalidate SECRET_ID
+alauda security secret-cache invalidate-all
+alauda security secret-cache test SECRET_ID --revision REV --environment-id ENVIRONMENT_ID
+```
+
+Edit the settings in `cache-policy.json` and retain the returned `revision`
+before running `configure`. A conflict requires reading the current revision
+before submitting again. The environment flag selects the mapped environment
+for an external secret shared across environments. Status is process-local.
+Invalidation advances the Core revision and leaves the registered definitions
+in place. The fresh test displays the masked outcome. [Cache behavior and troubleshooting](EXTERNAL_SECRET_PROVIDERS.md#secret-resolution-caching)
 
 ## Service Status
 

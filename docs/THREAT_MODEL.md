@@ -33,7 +33,7 @@ Direct Health Checks add an authorized destination without registering a depende
 
 External TLS trusts the last proxy to enforce client-side HTTPS, validate the host and overwrite forwarding headers. Core accepts application requests only from a configured proxy peer with one HTTPS protocol and the exact public authority. An optional single proxy-supplied client IP affects rate limits and audit attribution. No proxy metadata supplies a native TLS connection or client certificate. Direct requests are limited to unauthenticated health and readiness probes. The private HTTP hop exposes request data to parties able to observe or control that hop. Restrict it independently and keep trust ranges narrow. HTTP-only browser sessions require an explicit HTTP origin in production. Tests exercise untrusted IPs, incorrect schemes and hosts, list-form headers, cross-origin writes, and Secure cookies through an actual TLS reverse proxy.
 
-A shared Agent retains one machine identity. Migration 042 preserves each original grant. An authorized lifecycle operation covers every environment on the identity. Grant edits also check the new environments and the prior selection in the transaction. Core resolves the check environment from its deployment and verifies current membership, policy revision and the actual assigned check before accepting execution evidence. Removing an assigned environment requires detaching its check first. The Linux executor accepts only the environment in the operator-installed local definition. A stolen Agent identity can act within its current grants until revocation. A previously issued network operation can finish within its lease deadline. The dual-engine lease tests, TestAgentLifecycleTLS and TestAgentMultiEnvironmentProcess exercise these boundaries.
+A shared Agent retains one machine identity. Migration 042 preserves each original grant. An authorized lifecycle operation covers every environment on the identity. Grant edits also check the new environments and the prior selection in the transaction. Core resolves the check's persisted execution environment and verifies current grants, policy revision and the actual assigned check before accepting execution evidence. Removing an assigned environment requires detaching its check first. The Linux executor accepts only the environment in the operator-installed local definition. A stolen Agent identity can act within its current grants until revocation. A previously issued network operation can finish within its lease deadline. The dual-engine lease tests, TestAgentLifecycleTLS and TestAgentMultiEnvironmentProcess exercise these boundaries.
 
 Agent deletion is a transaction that invalidates invitations, machine credentials, sessions and jobs and records the deleting actor and assignment impact. Core locks the agent row within the caller's environment scope and rejects deletion while an assignment exists. The tombstone preserves historical job links. Reservations written by older versions remain in force. Deletion cannot recall an operation already in flight. TestAgentInvitationReplacementAndDeletion and the SQLite and PostgreSQL lease contracts check deletion races, scope and retained evidence. Copy-ready inline enrollment may expose the token to local history, process inspection or host command auditing until consumption or expiry. Use the hidden prompt or protected standard input to avoid that local exposure.
 
@@ -278,6 +278,8 @@ Removing a managed eligibility predicate can widen an existing grant. Migration 
 
 ### Service Status history and publication
 
+Historical drill-down and filtered outcome totals use the existing authenticated Health Results boundary and execution-time environment attribution. A requested monitor list narrows the authorized query. Public and preview projections share classification and remove evidence counts, reasons tied to internal infrastructure, monitor identifiers and private targets. Cached browser publication responses remain disabled.
+
 Anonymous history queries accept one fixed range and apply the same environment,
 component and revision-bound check approvals at every range. Current and historical
 status share the check approval cutoff with the internal projection for approved
@@ -290,3 +292,45 @@ public snapshot when refresh fails. Recipients can retain already published
 information and an in-flight request observes a database snapshot. Regression
 tests cover visibility, approval revocation, malformed query parameters and
 projection parity.
+## Shared instance membership
+
+A caller with access to one member environment could try to redirect a shared
+endpoint or execute a monitor approved in a different environment. Registry
+mutations verify every affected association in the transaction. The execution
+scope resolves the monitor's persisted environment and verifies live instance
+membership before applying the existing security and Agent controls. Scoped
+reads limit membership metadata to authorized environments. Deletion or
+editing cannot detach an environment used by a current monitor on a shared
+instance. Changing a monitor target starts a new evidence window and detaches
+its credential binding.
+
+An authorized administrator can deliberately share one destination and its
+configuration across environments. Environment-specific TLS identity, policy,
+and credential approval remain independent. Infrastructure changes made outside
+Core and already admitted bounded operations remain deployment responsibilities.
+
+## Core secret cache threats
+
+The cache extends the time that plaintext external credentials reside in Core
+memory. Treat a process memory dump as sensitive. Entries and active provider
+reads are bounded. Timer expiry, eviction and local invalidation clear owned
+mutable buffers. Copies used by drivers and the Go runtime may remain until
+reclaimed. Persistence, logs, metrics and diagnostics carry policy, stage
+outcomes and timestamps only.
+
+An attacker might try to reuse a cached value after changing a reference,
+binding, role, token, environment, provider credential or allowed destination.
+Consumption reuses live identity lookup and the existing credential and Network
+guards. Keys bind current revisions and authorization context. In-flight
+provider reads and waiters recheck those revisions before delivery, and local
+invalidation detaches an older fill. Independent replicas read the same
+revisioned metadata before use. A credential already delivered to an authorized
+service cannot be recalled. A revoked upstream credential can remain eligible
+until expiry when Core has no notification and the target still accepts it.
+
+A compromised or malfunctioning service can return authentication rejections
+to force additional provider traffic. Each execution can retry one recognized
+authentication rejection within its original deadline using the existing
+pinned transport. Redis and PostgreSQL retry before the fixed probe runs. HTTP
+retries are restricted to GET and HEAD. The provider transport's admission,
+concurrency and rate limits still apply. The cache keeps stale reuse disabled.

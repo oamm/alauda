@@ -177,6 +177,8 @@ export type ServiceDeployment = {
 };
 
 export type ServiceInstance = {
+  environmentIds?: string[];
+  serviceId?: string;
   id: string;
   deploymentId: string;
   name: string;
@@ -213,6 +215,7 @@ export type DirectHealthTarget = {
 };
 
 export type HealthCheck = {
+  executionEnvironmentId?: string;
   id: string;
   instanceId: string;
   endpointId?: string;
@@ -1050,17 +1053,19 @@ export async function createDeployment(input: {
 }
 
 export function listInstances(
-  deploymentId?: string,
+  deploymentId?: string, environmentId?: string,
 ): Promise<ServiceInstance[]> {
   return listTopologyPages<ServiceInstance>(
     "/registry.v1.InstanceService/ListInstances",
     "instances",
-    { deploymentId },
+    { deploymentId, environmentId },
   );
 }
 
 export async function createInstance(input: {
-  deploymentId: string;
+  deploymentId?: string;
+  serviceId?: string;
+  environmentIds?: string[];
   name: string;
   address: string;
   port: number;
@@ -1078,6 +1083,7 @@ export async function createInstance(input: {
 }
 
 export async function updateInstance(input: {
+  environments?: { environmentIds: string[] };
   id: string;
   address: string;
   port: number;
@@ -1108,6 +1114,7 @@ export async function deleteInstance(id: string): Promise<void> {
 }
 
 export async function registerServiceInstance(input: {
+  environments?: string[];
   service: string;
   environment: string;
   instance: {
@@ -1231,11 +1238,13 @@ export async function deleteEndpoint(id: string): Promise<void> {
 
 export async function listHealthChecks(
   instanceId?: string,
+  environmentId?: string,
 ): Promise<HealthCheck[]> {
   const response = await connectRequest<ListHealthChecksResponse>(
     "/registry.v1.HealthService/ListHealthChecks",
     {
       instanceId: instanceId || undefined,
+      environmentId,
       includeDisabled: true,
       pagination: { pageSize: 100 },
     },
@@ -1323,7 +1332,16 @@ export type HealthDiagnostic = {
   environmentId?: string;
   serviceId?: string;
   policy?: { decision: string; reasonCode: string; setting?: string; policyOrigin?: string; policyVersion?: string; matchedRuleId?: string; matchedRuleName?: string; connectedPeerVerification?: "Passed" | "Failed" };
-  stages: { name: string; status: string; reasonCode?: string; durationMs?: number }[];
+  stages: {
+    name: string; status: string; reasonCode?: string; durationMs?: number;
+    credentialResolutions?: {
+      role: string; refresh?: boolean;
+      resolution: { source: string; outcome: string; providerOutcome?: string; ageSeconds?: number; expiresInSeconds?: number; coalesced?: boolean };
+    }[];
+    credentialRefresh?: {
+      initialAuthentication: string; cacheInvalidated: boolean; resolution: string; authenticationRetry: string;
+    };
+  }[];
   recommendedActionCode?: string;
   executionId: string;
   configurationId?: string;
@@ -1338,6 +1356,7 @@ export type HealthPreview = {
 };
 
 export function testHealthCheck(input: {
+  executionEnvironmentId?: string;
   directTarget?: DirectHealthTarget;
   directCredentials?: {username?: string; secret: string};
   credentialMapping?: {credentialId:string;credentialRevision:string;usernameId:string;usernameRevision:string};
@@ -1384,6 +1403,7 @@ export async function saveHealthPolicy(service: string, input: {
 }
 
 export async function createHealthCheck(input: {
+  executionEnvironmentId?: string;
   instanceId: string;
   endpointId: string;
   directTarget?: DirectHealthTarget;
@@ -1420,6 +1440,7 @@ export async function getHealthCheck(id: string): Promise<HealthCheck> {
 }
 
 export async function updateHealthCheck(input: {
+  executionEnvironmentId?: string;
   id: string;
   instanceId?: string;
   endpointId?: string;
@@ -1484,6 +1505,7 @@ export async function listHealthResults(
 
 export type HealthResultRecord = {
   executionSource?: "Core" | "Agent";
+  outcome?: "Passed" | "Failed" | "Unknown" | "Blocked" | "NotExecuted";
   id: string;
   timestamp: string;
   serviceId: string;
@@ -1509,10 +1531,18 @@ export type HealthResultRecord = {
   errorMessage: string;
   metadata?: Record<string, string>;
 };
+export type HealthOutcomeSummary = {
+  passed: number;
+  failed: number;
+  unknown: number;
+  blocked: number;
+  notExecuted: number;
+  total: number;
+};
 export async function queryHealthResults(
   params: URLSearchParams,
   signal?: AbortSignal,
-): Promise<{ results: HealthResultRecord[]; nextPageToken: string }> {
+): Promise<{ results: HealthResultRecord[]; nextPageToken: string; summary?: HealthOutcomeSummary }> {
   const response = await authenticatedFetch(
     `${apiBaseUrl}/api/v1/health/results?${params}`,
     { headers: authHeaders(), signal },
@@ -1526,6 +1556,7 @@ export async function queryHealthResults(
     );
   return {
     results: payload.results,
+    summary: payload.summary,
     nextPageToken:
       typeof payload.nextPageToken === "string" ? payload.nextPageToken : "",
   };
@@ -1959,6 +1990,7 @@ export async function revokeSession(id: string): Promise<void> {
 }
 
 export type EnvironmentDeletionReview = {
+ sharedInstances?: number; reassignmentInstances?: number;
  sourceId:string;destinationId:string;name:string;key:string;enabled:boolean;
  services:number;instances:number;revision:string;blocked:boolean;
  dependencies:{kind:string;id:string;name:string;classification:string;reason:string;count?:number}[];

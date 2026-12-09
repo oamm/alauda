@@ -305,7 +305,8 @@ describe("Health result history", () => {
       ["Endpoint", "e1"],
       ["Monitor", "c1"],
       ["Monitor type", "HEALTH_CHECK_TYPE_HTTP"],
-      ["Result", "unhealthy"],
+      ["Result status", "unhealthy"],
+      ["Result", "Failed"],
       ["Order", "oldest"],
     ])
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -327,6 +328,7 @@ describe("Health result history", () => {
         checkId: "c1",
         port: "8080",
         status: "unhealthy",
+        outcome: "Failed",
         type: "HEALTH_CHECK_TYPE_HTTP",
         sort: "oldest",
         from: "2026-10-01T10:00:00.000Z",
@@ -440,7 +442,7 @@ describe("Health result history", () => {
     expect(window.location.search).not.toContain("pageToken");
     window.history.replaceState({}, "", "/health/results?status=healthy");
     fireEvent(window, new PopStateEvent("popstate"));
-    expect(screen.getByLabelText("Result")).toHaveValue("healthy");
+    expect(screen.getByLabelText("Result status")).toHaveValue("healthy");
   });
   it("provides structured result details and an accessible compact filter/table surface", async () => {
     const { container } = render(

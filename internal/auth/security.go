@@ -180,9 +180,13 @@ func (r *Repository) CreateSession(ctx context.Context, userID string, ttl time.
 }
 
 func (r *Repository) FindSessionBySecret(ctx context.Context, secret string) (*Session, *User, error) {
+	return r.findSession(ctx, HashToken(secret), true)
+}
+
+func (r *Repository) findSession(ctx context.Context, verifier string, touch bool) (*Session, *User, error) {
 	row := r.db.QueryRow(ctx, `SELECT s.id, s.user_id, s.created_at, s.last_activity_at, s.expires_at, s.revoked_at, s.user_agent, s.client_ip,
 		u.id, u.username, u.email, u.display_name, u.password_hash, u.role, u.enabled, u.must_change_password, u.tags, u.created_at, u.updated_at, u.last_login_at
-		FROM sessions s JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL WHERE s.secret_hash = ?`, HashToken(secret))
+		FROM sessions s JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL WHERE s.secret_hash = ?`, verifier)
 	var session Session
 	var user User
 	var created, activity, expires, revoked, tags, userCreated, userUpdated, lastLogin, userAgent, clientIP sql.NullString
@@ -205,7 +209,9 @@ func (r *Repository) FindSessionBySecret(ctx context.Context, secret string) (*S
 	if !user.Enabled || session.RevokedAt != nil || time.Now().UTC().After(session.ExpiresAt) {
 		return nil, nil, sql.ErrNoRows
 	}
-	_, _ = r.db.Exec(ctx, "UPDATE sessions SET last_activity_at = ? WHERE id = ?", time.Now().UTC().Format(time.RFC3339Nano), session.ID)
+	if touch {
+		_, _ = r.db.Exec(ctx, "UPDATE sessions SET last_activity_at = ? WHERE id = ?", time.Now().UTC().Format(time.RFC3339Nano), session.ID)
+	}
 	return &session, &user, nil
 }
 

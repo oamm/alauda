@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/company/service-registry/internal/address"
+	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/contract"
 	"github.com/company/service-registry/internal/discovery"
@@ -48,16 +49,17 @@ type publicRegistrationResponse struct {
 }
 
 type publicInstance struct {
-	ID          string            `json:"id,omitempty"`
-	Name        string            `json:"name"`
-	Address     string            `json:"address"`
-	Description string            `json:"description,omitempty"`
-	Enabled     bool              `json:"enabled"`
-	Healthy     bool              `json:"healthy"`
-	HealthState string            `json:"healthState"`
-	Endpoints   []publicEndpoint  `json:"endpoints,omitempty"`
-	Tags        map[string]string `json:"tags,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	ID             string            `json:"id,omitempty"`
+	EnvironmentIDs []string          `json:"environmentIds"`
+	Name           string            `json:"name"`
+	Address        string            `json:"address"`
+	Description    string            `json:"description,omitempty"`
+	Enabled        bool              `json:"enabled"`
+	Healthy        bool              `json:"healthy"`
+	HealthState    string            `json:"healthState"`
+	Endpoints      []publicEndpoint  `json:"endpoints,omitempty"`
+	Tags           map[string]string `json:"tags,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 type publicEndpoint struct {
@@ -226,6 +228,12 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		return
 	}
 	fields := map[string][]string{}
+	if input.Environment == "" && len(input.Environments) > 0 {
+		input.Environment = input.Environments[0]
+	}
+	if input.Environments != nil && (len(input.Environments) == 0 || len(input.Environments) > 256) {
+		fields["environments"] = []string{"Select 1–256 environments."}
+	}
 	if strings.TrimSpace(input.Environment) == "" {
 		fields["environment"] = []string{"Environment key is required."}
 	}
@@ -317,7 +325,32 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		publicError(w, 409, "environment_disabled", "Environment is disabled.", nil)
 		return
 	}
-	result, err := a.runtime.RegisterPublicRuntime(r.Context(), service.Id, env.Id, input)
+	ctx := r.Context()
+	principal, _ := auth.PrincipalFromContext(ctx)
+	machine := principal != nil && (principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation)
+	if machine {
+		ctx = storage.WithEnvironmentAccess(ctx, []string{env.Id})
+	}
+	if input.Environments != nil {
+		input.EnvironmentIDs = make([]string, 0, len(input.Environments))
+		for _, key := range input.Environments {
+			member, err := a.environments.GetByKey(ctx, key)
+			if err != nil {
+				publicLookupError(w, err, "environment_not_found", "Environment does not exist.")
+				return
+			}
+			if !environmentAllowed(r, member.Id) || machine && member.Id != env.Id {
+				publicStorageError(w, storage.ErrAdminPermission)
+				return
+			}
+			if !member.Enabled {
+				publicError(w, 409, "environment_disabled", "Environment is disabled.", nil)
+				return
+			}
+			input.EnvironmentIDs = append(input.EnvironmentIDs, member.Id)
+		}
+	}
+	result, err := a.runtime.RegisterPublicRuntime(ctx, service.Id, env.Id, input)
 	if err != nil {
 		var fields *storage.PublicRegistrationValidationError
 		if errors.As(err, &fields) {
@@ -330,7 +363,8 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		return
 	}
 	response := publicRegistrationResponse{Service: serviceKey, Environment: input.Environment, Instance: publicInstance{ID: result.Instance.Id, Name: result.Instance.Name, Address: result.Instance.Address, Description: result.Instance.Description, Enabled: result.Instance.Enabled, Tags: result.Instance.Tags, Metadata: result.Instance.Metadata}}
-	response.Instance.HealthState, err = a.effectiveHealth(r, result.Instance.Id, result.Instance.Enabled)
+	response.Instance.EnvironmentIDs = visibleEnvironmentIDs(r, result.Instance.EnvironmentIds)
+	response.Instance.HealthState, err = a.effectiveHealth(r, result.Instance.Id, env.Id, result.Instance.Enabled)
 	if err != nil {
 		publicStorageError(w, err)
 		return
@@ -351,6 +385,14 @@ func publicLookupError(w http.ResponseWriter, err error, code, detail string) {
 	}
 }
 func publicStorageError(w http.ResponseWriter, err error) {
+	if errors.Is(err, storage.ErrAdminInvalid) {
+		publicError(w, 400, "validation_failed", "Resource fields failed validation.", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAdminConflict) {
+		publicError(w, 409, "resource_conflict", "The requested resource conflicts with existing state.", nil)
+		return
+	}
 	if errors.Is(err, storage.ErrAdminPermission) {
 		publicError(w, 403, "permission_denied", "Credential authorization is required.", nil)
 		return
@@ -391,31 +433,43 @@ func (a *publicContractAPI) deregister(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	var instanceID string
-	err = a.db.QueryRow(r.Context(), `SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id
-		WHERE d.service_id=? AND d.environment_id=? AND d.deleted_at IS NULL AND i.name=? AND i.deleted_at IS NULL`, service.Id, env.Id, instanceName).Scan(&instanceID)
+	err = a.db.QueryRow(r.Context(), `SELECT i.id FROM service_instances i JOIN instance_environment_scope d ON d.instance_id=i.id
+		WHERE d.service_id=? AND d.environment_id=? AND i.name=?`, service.Id, env.Id, instanceName).Scan(&instanceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if err == nil {
-		err = storage.NewInstanceRepository(a.db).Delete(r.Context(), instanceID)
+		ctx := r.Context()
+		// An environment-addressed deregistration cannot delete shared infrastructure.
+		err = storage.NewInstanceRepository(a.db).Delete(storage.WithEnvironmentAccess(ctx, []string{env.Id}), instanceID)
 	}
 	if errors.Is(err, storage.ErrHealthCheckDependency) {
 		publicError(w, http.StatusConflict, "health_check_dependency", "Delete or change the targets of associated Health Checks before deregistering this instance.", nil)
 		return
 	}
 	if err != nil {
-		publicError(w, http.StatusInternalServerError, "server_error", "Failed to deregister instance.", nil)
+		publicStorageError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *publicContractAPI) effectiveHealth(r *http.Request, id string, enabled bool) (string, error) {
+func visibleEnvironmentIDs(r *http.Request, ids []string) []string {
+	visible := []string{}
+	for _, id := range ids {
+		if environmentAllowed(r, id) {
+			visible = append(visible, id)
+		}
+	}
+	return visible
+}
+
+func (a *publicContractAPI) effectiveHealth(r *http.Request, id, environment string, enabled bool) (string, error) {
 	if !enabled {
 		return "Disabled", nil
 	}
-	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), "")
+	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), environment)
 	return healthOrUnknown(snapshot.Instances[id]), err
 }
 
@@ -497,7 +551,7 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		publicLookupError(w, err, "service_not_found", "Service does not exist.")
 		return
 	}
-	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),e.id,e.name,e.kind,e.port,COALESCE(e.path,''),e.primary_endpoint FROM services s JOIN service_deployments d ON d.service_id=s.id AND d.environment_id=? AND d.deleted_at IS NULL JOIN service_instances si ON si.deployment_id=d.id AND si.deleted_at IS NULL AND si.enabled=1 JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=1 WHERE s.id=? AND s.deleted_at IS NULL ORDER BY si.name,e.name"
+	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),e.id,e.name,e.kind,e.port,COALESCE(e.path,''),e.primary_endpoint FROM services s JOIN instance_environment_scope d ON d.service_id=s.id AND d.environment_id=? JOIN service_instances si ON si.id=d.instance_id AND si.deleted_at IS NULL AND si.enabled=1 JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=1 WHERE s.id=? AND s.deleted_at IS NULL ORDER BY si.name,e.name"
 	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
 	if err != nil {
 		publicStorageError(w, err)
@@ -538,7 +592,7 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			idx = len(response.Instances)
 			indices[id] = idx
-			response.Instances = append(response.Instances, publicInstance{ID: id, Name: name, Address: host, Description: description, Enabled: true, Healthy: state == "Healthy", HealthState: state, Endpoints: []publicEndpoint{}})
+			response.Instances = append(response.Instances, publicInstance{ID: id, EnvironmentIDs: []string{env.Id}, Name: name, Address: host, Description: description, Enabled: true, Healthy: state == "Healthy", HealthState: state, Endpoints: []publicEndpoint{}})
 		}
 		response.Instances[idx].Endpoints = append(response.Instances[idx].Endpoints, publicEndpoint{ID: eid, Name: ename, Kind: strings.ToUpper(p), Port: port, Path: address.PublicPath(p, path), Primary: primary, Enabled: true, Address: host})
 	}

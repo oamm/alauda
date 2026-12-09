@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -58,6 +59,37 @@ func TestMiddlewareEnforcesScopes(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+}
+
+func TestCredentialAuthorityRejectsRevokedTokenDuringExecution(t *testing.T) {
+	repo := NewRepository(newMiddlewareTestDB(t))
+	user, err := repo.CreateUser(t.Context(), CreateUserInput{Username: "admin", Password: "fixture-password", Role: RoleAdministrator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := repo.CreateToken(t.Context(), CreateTokenInput{UserID: user.ID, Name: "execution", Scopes: []Scope{ScopeAdmin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Middleware(true, NewService(repo, time.Hour), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !secrets.ExecutionAuthority(r.Context()).Execute || secrets.RevalidateAuthority(r.Context()) != nil {
+			t.Fatal("live token could not authorize execution")
+		}
+		if err := repo.RevokeToken(r.Context(), token.Token.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := secrets.RevalidateAuthority(r.Context()); err != secrets.Code("SecretAccessDenied") {
+			t.Fatal("revoked token remained authorized within the admitted request", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings/secret-cache", nil)
+	req.Header.Set("Authorization", "Bearer "+token.Secret)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("request was not admitted initially: %d", res.Code)
 	}
 }
 

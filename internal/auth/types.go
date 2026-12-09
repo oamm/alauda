@@ -50,15 +50,16 @@ type CreatedApplicationKey struct {
 }
 
 type Principal struct {
-	UserID             string
-	Username           string
-	Role               Role
-	TokenID            string
-	ApplicationKeyID   string
-	Scopes             []Scope
-	EnvironmentIDs     []string
-	SessionID          string
-	MustChangePassword bool
+	UserID                string
+	Username              string
+	Role                  Role
+	TokenID               string
+	ApplicationKeyID      string
+	Scopes                []Scope
+	EnvironmentIDs        []string
+	SessionID             string
+	MustChangePassword    bool
+	AuthorizationRevision time.Time
 }
 
 type Session struct {

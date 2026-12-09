@@ -2,10 +2,8 @@ package api
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -114,6 +112,18 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 					values[key] = v
 				}
 			}
+			if ids, ok := fields["environmentIds"].([]any); ok {
+				for _, id := range ids {
+					if env, ok := id.(string); !ok || !environmentAllowed(r, env) {
+						deny()
+						return
+					}
+				}
+				checkedCreation := operation == "CreateInstance" && len(ids) > 0
+				if checkedCreation {
+					values["environmentId"] = ids[0].(string)
+				}
+			}
 			if direct, ok := fields["directTarget"].(map[string]any); ok {
 				if environmentID, ok := direct["environmentId"].(string); ok {
 					values["directEnvironmentId"] = environmentID
@@ -131,28 +141,42 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 				return true
 			}
 			checked = true
-			var env string
-			err := db.QueryRow(r.Context(), query, arg).Scan(&env)
-			if errors.Is(err, sql.ErrNoRows) {
-				problem.Write(w, 404, "resource_not_found", "Resource does not exist.", nil)
-				return false
-			}
+			rows, err := db.Query(r.Context(), query, arg)
 			if err != nil {
 				problem.Write(w, 500, "server_error", "Unable to authorize resource.", nil)
 				return false
 			}
-			if !environmentAllowed(r, env) {
+			defer rows.Close()
+			found, allowed := false, false
+			for rows.Next() {
+				var env string
+				if err := rows.Scan(&env); err != nil {
+					problem.Write(w, 500, "server_error", "Unable to authorize resource.", nil)
+					return false
+				}
+				found = true
+				allowed = allowed || environmentAllowed(r, env)
+			}
+			if rows.Err() != nil {
+				problem.Write(w, 500, "server_error", "Unable to authorize resource.", nil)
+				return false
+			}
+			if !found {
+				problem.Write(w, 404, "resource_not_found", "Resource does not exist.", nil)
+				return false
+			}
+			if !allowed {
 				deny()
 				return false
 			}
 			return true
 		}
-		joins := "SELECT d.environment_id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id "
+		joins := "SELECT d.environment_id FROM service_instances i JOIN instance_environment_scope d ON d.instance_id=i.id "
 		rules := []struct {
 			keys  []string
 			query string
 		}{
-			{[]string{"environmentId", "environment_id", "directEnvironmentId"}, "SELECT id FROM environments WHERE id=? AND deleted_at IS NULL"},
+			{[]string{"environmentId", "environment_id", "directEnvironmentId", "executionEnvironmentId"}, "SELECT id FROM environments WHERE id=? AND deleted_at IS NULL"},
 			{[]string{"environment", "environmentKey", "environment_key"}, "SELECT id FROM environments WHERE key=? AND deleted_at IS NULL"},
 			{[]string{"deploymentId", "deployment_id"}, "SELECT environment_id FROM service_deployments WHERE id=?"},
 			{[]string{"instanceId", "instance_id"}, joins + "WHERE i.id=?"},
@@ -223,7 +247,7 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 				return
 			}
 		}
-		safeCatalog := path == "/api/v1/services" || path == "/api/v1/environments" || strings.Contains(path, "EnvironmentService/List") || strings.Contains(path, "CatalogService/List")
+		safeCatalog := path == "/api/v1/services" || path == "/api/v1/environments" || strings.Contains(path, "EnvironmentService/List") || strings.Contains(path, "CatalogService/List") || path == "/registry.v1.InstanceService/ListInstances"
 		publicResource := strings.HasPrefix(path, "/api/v1/services/") || strings.HasPrefix(path, "/api/v1/discovery/")
 		healthProjection := path == internalStatusPath || path == "/api/v1/health/checks" || path == "/api/v1/health/results" || path == "/api/v1/health/status" || path == "/api/v1/health/providers" || path == "/registry.v1.HealthService/ListHealthChecks"
 		categoryRead := r.Method == http.MethodGet && (path == "/api/v1/service-categories" || strings.HasPrefix(path, "/api/v1/service-categories/"))
