@@ -1,11 +1,7 @@
-import { MetricCard } from "./Cards";
+import { Dashboard } from "./Dashboard";
 import { FormEvent, useState } from "react";
 import {
   Activity,
-  Bell,
-  Boxes,
-  Server,
-  TriangleAlert,
   Plus,
   ChevronRight,
 } from "lucide-react";
@@ -23,17 +19,16 @@ import {
   ServiceInstance,
   Service,
 } from "../api";
-import { ServiceCategoryIcon,ServiceIdentity } from "./ServiceCategoryIcon";
+import { ServiceIdentity } from "./ServiceCategoryIcon";
 import {
   formatActivityTimestamp,
-  formatAvailability,
   formatDuration,
   formatEventType,
   formatTimestamp,
 } from "../utils/format";
 import { ActionMenu } from "./ui/action-menu";
 import { Badge } from "./ui/badge";
-import { HealthStatus, StatusIndicator } from "./ui/status-indicator";
+import { StatusIndicator } from "./ui/status-indicator";
 import { Button } from "./ui/button";
 import { ContextualAction } from "./ui/contextual-actions";
 import {
@@ -41,7 +36,6 @@ import {
   EmptyState,
   FilterBar,
   SectionHeader,
-  ActivityList,
 } from "./ui/layout";
 import {
   DialogFeedback,
@@ -91,6 +85,9 @@ export type OperationalWorkspaceProps = {
  onEnvironmentDeleted?:(id:string)=>Promise<void>;
   view: "dashboard" | "environments" | "incidents" | "alerts" | "events";
   loading: boolean;
+  canViewAlerts?: boolean;
+  dashboardErrors?: Partial<Record<"health" | "incidents" | "events" | "availability" | "policies", boolean>>;
+  onDashboardServices?: (categoryId?: string, health?: string) => void;
   environments: Environment[];
   services: Service[];
   deployments: ServiceDeployment[];
@@ -181,155 +178,6 @@ export function OperationalWorkspace(props: OperationalWorkspaceProps) {
   if (props.view === "incidents") return <Incidents {...props} />;
   if (props.view === "alerts") return <Alerts {...props} />;
   return <Events {...props} />;
-}
-
-function Dashboard({
-  services,
-  instances,
-  incidents,
-  events,
-  availability,
-  alertPolicies,
-  onViewChange,
-  onSelectedIncident,
-  deployments,
-  healthStates,
-  instanceCounts,
-}: OperationalWorkspaceProps) {
-  const open = incidents.filter(
-    (incident) => incident.state === "INCIDENT_STATE_OPEN",
-  );
-  const states = { healthy: 0, degraded: 0, unhealthy: 0, unknown: 0 };
-  for (const service of services) {
-    const status = service.healthStatus?.toLowerCase();
-    if (status === "healthy" || status === "degraded" || status === "unhealthy")
-      states[status]++;
-    else states.unknown++;
-  }
-
-  return (
-    <div className="grid min-w-0 gap-4">
-      <div className="alauda-metrics" role="group" aria-label="Global metrics">
-        <MetricCard label="Services" value={services.length} icon={Boxes} />
-        <MetricCard label="Instances" value={instances.length} icon={Server} />
-        <MetricCard
-          label="Open incidents"
-          value={open.length}
-          icon={TriangleAlert}
-        />
-        <MetricCard
-          label="Alert policies"
-          value={alertPolicies.length}
-          icon={Bell}
-        />
-      </div>
-      <Card aria-label="Health summary">
-        <SectionHeader
-          title="Health summary"
-          description={
-            services.length > states.unknown || incidents.length
-              ? `24-hour availability · ${formatAvailability(availability.availability24h?.observedAvailabilityPercent)}`
-              : "Service states in the selected environment scope."
-          }
-        />
-        <div className="alauda-health-summary">
-          {Object.entries(states).map(([state, count]) => (
-            <div key={state}>
-              <HealthStatus variant="badge" status={state} />
-              <strong>{count}</strong>
-            </div>
-          ))}
-        </div>
-      </Card>
-      <CategoryHealthSummary services={services} deployments={deployments} instances={instances} healthStates={healthStates}
-        instanceCounts={instanceCounts} />
-      <Card>
-        <SectionHeader
-          title="Active incidents"
-          action={
-            <Button variant="link" onClick={() => onViewChange("incidents")}>
-              View incidents
-            </Button>
-          }
-        />
-        {!open.length ? (
-          <EmptyState
-            title="No active incidents"
-            description="No open incidents have been recorded in this scope."
-          />
-        ) : (
-          <Table aria-label="Active incidents">
-            <TableHeader>
-              <TableRow>
-                <TableHead>State</TableHead>
-                <TableHead>Reason</TableHead>
-                <TableHead>Service</TableHead>
-                <TableHead>Opened</TableHead>
-                <TableHead>Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {open.slice(0, 6).map((incident) => {
-                const service = services.find(
-                  (item) => item.id === incident.serviceId,
-                );
-                return (
-                  <TableRow key={incident.id}>
-                    <TableCell>
-                      <StatusIndicator domain="incident" status="open" />
-                    </TableCell>
-                    <TableCell>{incident.reason || "Open incident"}</TableCell>
-                    <TableCell>
-                      <ServiceIdentity service={service} fallback={incident.serviceId || incident.instanceId} />
-                    </TableCell>
-                    <TableCell className="alauda-timestamp">
-                      {formatTimestamp(incident.openedAt)}
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        variant="link"
-                        onClick={() => {
-                          onSelectedIncident(incident.id);
-                          onViewChange("incidents");
-                        }}
-                      >
-                        Details
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
-      <Card>
-        <SectionHeader
-          title="Recent events"
-          action={
-            <Button variant="link" onClick={() => onViewChange("events")}>
-              View events
-            </Button>
-          }
-        />
-        {!events.length ? (
-          <EmptyState
-            title="No recent activity"
-            description="No registry events have been recorded for this scope."
-          />
-        ) : (
-          <ActivityList
-            items={events.slice(0, 8).map((event) => ({
-              id: event.id,
-              time: formatActivityTimestamp(event.timestamp),
-              event: formatEventType(event.type),
-              context: event.message,
-            }))}
-          />
-        )}
-      </Card>
-    </div>
-  );
 }
 
 function Incidents({
@@ -1324,48 +1172,4 @@ function Events({
       </Card>
     </div>
   );
-}
-
-function CategoryHealthSummary({
-  services,deployments,instances,healthStates,instanceCounts,
-}: Pick<OperationalWorkspaceProps,"services"|"deployments"|"instances"|"healthStates"|"instanceCounts">) {
-  const stateByInstance=new Map((healthStates ?? []).map((state)=>[state.instanceId,state.monitored]));
-  const serviceByDeployment=new Map(deployments.map((deployment)=>[deployment.id,deployment.serviceId]));
-  const monitoring=new Map<string,{known:number;enabled:number;total:number}>();
-  for (const instance of instances) {
-    const id=serviceByDeployment.get(instance.deploymentId);
-    if (!id) continue;
-    const state=monitoring.get(id) ?? {known:0,enabled:0,total:0};
-    const monitored=stateByInstance.get(instance.id);
-    state.total++;
-    if (monitored!==undefined) state.known++;
-    if (monitored) state.enabled++;
-    monitoring.set(id,state);
-  }
-  const summary=new Map<string,{category:NonNullable<Service["category"]>;healthy:number;degraded:number;unhealthy:number;unknown:number;unmonitored:number;disabled:number}>();
-  for (const service of services) {
-    const {category}=service;
-    if (!category) continue;
-    const row=summary.get(category.id) ?? {category,healthy:0,degraded:0,unhealthy:0,unknown:0,unmonitored:0,disabled:0};
-    const status=service.healthStatus?.toLowerCase();
-    const checks=monitoring.get(service.id);
-    if (status==="healthy" || status==="degraded" || status==="unhealthy" || status==="disabled") row[status]++;
-    else if (instanceCounts?.get(service.id)===0 || checks && checks.known===checks.total && !checks.enabled) row.unmonitored++;
-    else row.unknown++;
-    summary.set(category.id,row);
-  }
-  if (!summary.size) return null;
-  return <Card>
-    <SectionHeader title="Health by category" />
-    <Table aria-label="Health by category">
-      <TableHeader><TableRow><TableHead>Category</TableHead>
-        {["Healthy","Degraded","Unhealthy","Unknown","Not monitored","Disabled"].map((label)=><TableHead key={label} numeric>{label}</TableHead>)}
-      </TableRow></TableHeader>
-      <TableBody>{[...summary.values()].sort((a,b)=>Number(a.category.key==="uncategorized")-Number(b.category.key==="uncategorized") || a.category.name.localeCompare(b.category.name))
-        .map(({category,healthy,degraded,unhealthy,unknown,unmonitored,disabled})=><TableRow key={category.id}>
-          <TableCell><span className="service-category-label"><ServiceCategoryIcon category={category} />{category.name}</span></TableCell>
-          {[healthy,degraded,unhealthy,unknown,unmonitored,disabled].map((count,index)=><TableCell key={index} numeric>{count.toLocaleString()}</TableCell>)}
-        </TableRow>)}</TableBody>
-    </Table>
-  </Card>;
 }

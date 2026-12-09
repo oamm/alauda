@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FilterX,
   Plus,
-  RefreshCw,
   Server,
   Terminal,
   Trash2,
@@ -555,15 +554,6 @@ export function Agents({
           </Button>
         )}
         <div className="agent-toolbar-actions">
-          <Button
-            variant="secondary"
-            loading={list.loading && !!list.data}
-            disabled={list.loading}
-            onClick={() => refresh((r) => r + 1)}
-          >
-            <RefreshCw size={16} aria-hidden="true" />
-            Refresh
-          </Button>
           <Button variant="primary" disabled={!mayEnroll} onClick={addAgent}>
             <Plus size={16} aria-hidden="true" />
             Add agent
@@ -653,7 +643,6 @@ export function Agents({
             title="No matching agents"
             description="Try a different search or status filter."
             icon={FilterX}
-            action={<Button onClick={clearFilters}>Clear filters</Button>}
           />
         ) : (
           <EmptyState
@@ -664,11 +653,6 @@ export function Agents({
                 : "Agents will appear here after an authorized administrator enrolls them."
             }
             icon={Server}
-            action={
-              mayEnroll ? (
-                <Button onClick={addAgent}>Add first agent</Button>
-              ) : undefined
-            }
           />
         ))}
       {rows.length > 0 && (

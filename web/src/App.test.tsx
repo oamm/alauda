@@ -551,6 +551,20 @@ describe("App", () => {
     expect(screen.getByText("Checkout service created")).toBeInTheDocument();
   });
 
+  it("keeps Dashboard inventory and activity visible when current health is unavailable", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      input.toString().includes("/api/v1/health/status")
+        ? Response.json({ detail: "Health unavailable" }, { status: 503 })
+        : original(input, init),
+    );
+    render(<App />);
+    expect(await screen.findByText("Current health is unavailable")).toBeVisible();
+    expect(screen.getByText("Checkout service created")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Services" })).toBeVisible();
+    expect(screen.getByText("Monitoring status unavailable")).toBeVisible();
+  });
+
   it.each(["/security", "/network/network-policies", "/security/policy-evaluator"])("guards the Viewer deep link %s without administrative requests", async route => {
     window.history.replaceState({}, "", route);
     const original = vi.mocked(fetch).getMockImplementation()!;
@@ -1037,7 +1051,7 @@ describe("App", () => {
     expect(
       screen.getByRole("dialog", { name: "Instance added" }),
     ).toHaveAccessibleDescription(/checkout-prod-02.*10.0.0.2/);
-    fireEvent.click(screen.getByRole("button", { name: "Configure health" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create health check" }));
     expect(screen.getByLabelText("Type")).toBeInTheDocument();
     expect(screen.getByText("Interval (seconds)")).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -1491,7 +1505,7 @@ describe("App", () => {
       within(dialog).getByText("No monitoring configured"),
     ).toBeInTheDocument();
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Configure health" }),
+      within(dialog).getByRole("button", { name: "Create health check" }),
     );
     expect(
       screen.queryByRole("dialog", { name: "checkout-a" }),
@@ -1505,10 +1519,9 @@ describe("App", () => {
   it("keeps the service scope on existing Health Checks deep links", async () => {
     window.history.replaceState({}, "", "/health/checks?serviceId=svc-1");
     render(<App />);
-    expect(await screen.findByRole("tab", { name: "Checks" })).toHaveAttribute("aria-selected", "true");
-    expect(window.location.pathname).toBe("/health/checks");
+    expect(await screen.findByRole("link", { name: "Monitors" })).toHaveAttribute("aria-current", "page");
+    expect(window.location.pathname).toBe("/health/monitors");
     expect(new URLSearchParams(window.location.search).get("serviceId")).toBe("svc-1");
-    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Checks")).toBeInTheDocument();
   });
 
   it("maps old Availability URLs to Health and preserves historical window values", async () => {
@@ -1655,21 +1668,30 @@ describe("App", () => {
 
   it("keeps monitoring/no-results empty states concise and creates monitoring in scope", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (input, init) =>
-      input.toString().includes("ListHealthChecks") ||
-      input.toString().includes("GetAvailability")
-        ? new Response("{}", { status: 200 })
-        : original(input, init),
-    );
+    let created = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = input.toString();
+      if (path.includes("CreateHealthCheck")) created = true;
+      if ((!created && path.includes("ListHealthChecks")) || path.includes("GetAvailability")) {
+        return new Response("{}", { status: 200 });
+      }
+      return original(input, init);
+    });
     window.history.replaceState({}, "", "/services/svc-1/health");
     render(<App />);
     await screen.findByText("No health checks configured");
+    const checks = screen.getByRole("region", { name: "Health checks" });
+    const create = screen.getByRole("button", { name: "Create health check" });
+    expect(checks.querySelector("header")).toContainElement(create);
+    expect(create).toHaveAttribute("data-variant", "primary");
+    expect(within(checks).getAllByRole("button")).toEqual([create]);
+    expect(within(checks).getByText(
+      "Create a health check to monitor this service's health and availability.",
+    )).toBeVisible();
     expect(screen.queryByText("No health results yet")).not.toBeInTheDocument();
     const availability = await screen.findByRole("group", { name: "Availability windows" });
     expect(within(availability).getAllByText("Insufficient monitoring data")).toHaveLength(3);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Configure monitoring" }),
-    );
+    fireEvent.click(create);
     const dialog = screen.getByRole("dialog", { name: "Create health check" });
     expect(
       within(dialog).getByRole("combobox", { name: "Instance" }),
@@ -1692,6 +1714,21 @@ describe("App", () => {
       instanceId: "inst-1",
       name: "readiness",
     });
+    expect(await within(checks).findByRole("table", { name: "Health checks" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create health check" })).toBe(create);
+  });
+
+  it("keeps health checks visible to viewers without offering creation", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      input.toString().includes("/api/v1/auth/me")
+        ? Response.json({ user: { id: "viewer", role: "Viewer" }, scopes: ["read"] })
+        : original(input, init),
+    );
+    window.history.replaceState({}, "", "/services/svc-1/health");
+    render(<App />);
+    expect(await screen.findByRole("table", { name: "Health checks" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Create health check" })).not.toBeInTheDocument();
   });
 
   it("runs checks, refreshes results and uses the returned current state", async () => {
@@ -1737,7 +1774,7 @@ describe("App", () => {
     ).toHaveLength(1);
   });
 
-  it("shows one current health state across the service list, detail and global Health", async () => {
+  it("shows service health and keeps registered instance coverage independent", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const path = input.toString();
@@ -1768,8 +1805,11 @@ describe("App", () => {
       "Instances2Monitored1Healthy0Unhealthy1Unknown1",
     );
     fireEvent.click(screen.getByRole("button", { name: "Health" }));
-    await waitFor(() => expect(screen.getByRole("group", { name: "Global health" })).toHaveTextContent("Unhealthy1"));
-    expect(screen.getByRole("group", { name: "Global health" })).toHaveTextContent("Unknown1");
+    fireEvent.click(await screen.findByRole("link", { name: "Coverage" }));
+    const coverage = await screen.findByRole("group", { name: "Instance coverage" });
+    expect(coverage).toHaveTextContent("Registered instances2");
+    expect(coverage).toHaveTextContent("Actively monitored1");
+    expect(coverage).toHaveTextContent("Not monitored1");
   });
 
   it("edits monitoring with the actual update-form values", async () => {
@@ -1873,7 +1913,7 @@ describe("App", () => {
       ),
     ).toHaveLength(5);
     fireEvent.click(screen.getByRole("button", { name: "View all results" }));
-    await screen.findByRole("heading", { name: "Results" });
+    expect(await screen.findByRole("link", { name: "Results" })).toHaveAttribute("aria-current", "page");
     expect(window.location.pathname).toBe("/health/results");
     expect(new URLSearchParams(window.location.search).get("serviceId")).toBe(
       "svc-1",

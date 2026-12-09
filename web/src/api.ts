@@ -22,6 +22,11 @@ export type Environment = {
   tags?: Record<string, string>;
 };
 
+export type ServiceMonitoringState = {
+  state: "Healthy" | "Degraded" | "Unhealthy" | "Unknown" | "Not monitored" | "Disabled";
+  monitored: boolean;
+};
+
 export type Service = {
   id: string;
   name: string;
@@ -30,6 +35,7 @@ export type Service = {
   tags?: Record<string, string>;
   metadata?: Record<string, string>;
   healthStatus?: "Healthy" | "Degraded" | "Unhealthy" | "Unknown" | "Disabled";
+  monitoring?: ServiceMonitoringState;
   discoveryInsights?: DiscoveryInsights;
   categoryId?: string;
   category?: ServiceCategoryIdentity;
@@ -227,6 +233,9 @@ export type HealthCheckRecord = HealthCheck & {
   targetSource?: "registered" | "direct";
   executionSource?: "Core" | "Agent";
   latestEvidence?: HealthEvidence;
+  monitorStatus?: "healthy" | "degraded" | "unhealthy" | "unknown" | "pending" | "disabled";
+  latestNetworkLatencyMs?: number;
+  agentName?: string;
   type: string;
   serviceId: string;
   service: string;
@@ -267,6 +276,9 @@ export type HealthStateView = {
   consecutiveFailures: number;
   lastCheckTime?: string;
   monitored?: boolean;
+  activeChecks?: number;
+  configuredChecks?: number;
+  enabledChecks?: number;
 };
 
 export type Incident = {
@@ -915,6 +927,10 @@ export async function getHealthStatus(environment?: string): Promise<{
   services: Record<string, string>;
   instances: Record<string, string>;
   monitored: Record<string, boolean>;
+  activeChecks?: Record<string, number>;
+  configuredChecks?: Record<string, number>;
+  enabledChecks?: Record<string, number>;
+  serviceMonitoring?: Record<string, ServiceMonitoringState>;
 }> {
   const query = new URLSearchParams();
   if (environment) query.set("environment", environment);
@@ -1235,6 +1251,7 @@ export async function queryHealthChecks(
   total: number;
   page: number;
   pageSize: number;
+  summary?: Record<string, number>;
 }> {
   const response = await authenticatedFetch(
     `${apiBaseUrl}/api/v1/health/checks?${params}`,
@@ -1242,7 +1259,10 @@ export async function queryHealthChecks(
   );
   if (!response.ok)
     throw await responseError(response, "Unable to load health checks");
-  return response.json();
+  const value = await response.json();
+  if (!value || !Array.isArray(value.items) || typeof value.total !== "number")
+    throw new Error("Invalid monitor catalog response.");
+  return value;
 }
 
 type HealthProviderField = { key: string; label: string; options?: string[]; default?: string };
@@ -1463,6 +1483,7 @@ export async function listHealthResults(
 }
 
 export type HealthResultRecord = {
+  executionSource?: "Core" | "Agent";
   id: string;
   timestamp: string;
   serviceId: string;
@@ -1562,6 +1583,7 @@ export async function resolveIncidentManually(
 }
 
 export async function getAvailability(input: {
+  healthCheckId?: string;
   environmentId?: string;
   serviceId?: string;
   deploymentId?: string;

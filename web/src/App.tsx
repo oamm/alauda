@@ -45,11 +45,11 @@ import {
 import { ActiveView } from "./types";
 import { pluralize } from "./utils/format";
 import { RuntimeTopology } from "./components/RuntimeTopology";
-import { HealthWorkspace } from "./views/HealthWorkspace";
+import { HealthNavigation, HealthWorkspace, type HealthView } from "./views/HealthWorkspace";
 import { ServicesWorkspace, serviceSections, type ServiceSection as ServiceTabPath } from "./components/ServicesWorkspace";
 import type { RelationshipDirection } from "./components/RelationshipIdentity";
 import { CategoriesWorkspace, type CategoryPermissions } from "./components/CategoriesWorkspace";
-import { OperationalWorkspace } from "./components/OperationalWorkspace";
+import { OperationalWorkspace, type OperationalWorkspaceProps } from "./components/OperationalWorkspace";
 import {
   AlertPolicy,
   APIError,
@@ -161,13 +161,27 @@ function newRegistrationEndpoint(overrides: Partial<EndpointFormValue> = {}) {
 function healthStateViews(
   snapshot: Awaited<ReturnType<typeof getHealthStatus>>,
 ): HealthStateView[] {
-  return Object.entries(snapshot.instances).map(([instanceId, status]) => ({
+  const instanceIds = new Set([...Object.keys(snapshot.instances), ...Object.keys(snapshot.configuredChecks ?? {})]);
+  return [...instanceIds].map((instanceId) => ({
     instanceId,
-    currentState: `HEALTH_STATE_${status.toUpperCase()}`,
+    currentState: `HEALTH_STATE_${(snapshot.instances[instanceId] ?? "Disabled").toUpperCase()}`,
     monitored: snapshot.monitored?.[instanceId] || false,
+    activeChecks: snapshot.activeChecks?.[instanceId],
+    configuredChecks: snapshot.configuredChecks?.[instanceId],
+    enabledChecks: snapshot.enabledChecks?.[instanceId],
     consecutiveSuccesses: 0,
     consecutiveFailures: 0,
   }));
+}
+
+function applyHealthSnapshot(service: Service, snapshot: Awaited<ReturnType<typeof getHealthStatus>>): Service {
+  return {
+    ...service,
+    healthStatus: (snapshot.services[service.id] || "Unknown") as Service["healthStatus"],
+    monitoring: snapshot.serviceMonitoring && (
+      snapshot.serviceMonitoring[service.id] ?? { state: "Not monitored", monitored: false }
+    ),
+  };
 }
 
 function AuthenticatedApp({
@@ -176,6 +190,8 @@ function AuthenticatedApp({
   canAdmin,
   canWriteCatalog,
   canWriteHealth,
+  canExecuteHealth,
+  canReadCredentialBindings,
   canResolveIncidents,
   canReadCatalog,
   categoryPermissions,
@@ -185,6 +201,8 @@ function AuthenticatedApp({
   canAdmin: boolean;
   canWriteCatalog: boolean;
   canWriteHealth: boolean;
+  canExecuteHealth: boolean;
+  canReadCredentialBindings: boolean;
   canResolveIncidents: boolean;
   canReadCatalog: boolean;
   categoryPermissions: CategoryPermissions;
@@ -199,6 +217,8 @@ function AuthenticatedApp({
   const [healthRoute, setHealthRoute] = useState(() =>
     healthRouteFor(window.location.pathname),
   );
+  const [monitorId, setMonitorId] = useState(() => monitorIdFor(window.location.pathname));
+  const [healthNavigationRevision, setHealthNavigationRevision] = useState(0);
   const healthResultsRoute =
     activeView === "health" && healthRoute === "results";
   const [environments, setEnvironments] = useState<Environment[]>([]);
@@ -219,6 +239,7 @@ function AuthenticatedApp({
     availability7d?: AvailabilitySummary;
     availability30d?: AvailabilitySummary;
   }>({});
+  const [dashboardErrors, setDashboardErrors] = useState<OperationalWorkspaceProps["dashboardErrors"]>();
   const [serviceAvailability, setServiceAvailability] = useState<{
     key: string;
     value?: {
@@ -230,7 +251,7 @@ function AuthenticatedApp({
   }>();
   const [serviceAvailabilityRetry, setServiceAvailabilityRetry] = useState(0);
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(() =>
-    initialPath.view === "services" ? readServiceEnvironment() : "",
+    initialPath.view === "services" || initialPath.view === "health" ? readServiceEnvironment() : "",
   );
   const [agentRefreshRevision, setAgentRefreshRevision] = useState(0);
   const [selectedServiceId, setSelectedServiceId] = useState(
@@ -286,7 +307,6 @@ function AuthenticatedApp({
   const [relationshipDirection, setRelationshipDirection] = useState(readRelationshipDirection);
   const [showCreateService, setShowCreateService] = useState(false);
   const [showAddRuntime, setShowAddRuntime] = useState(false);
-  const [healthStatusFilter, setHealthStatusFilter] = useState("all");
   const [selectedBulkServiceIds, setSelectedBulkServiceIds] = useState<
     string[]
   >([]);
@@ -634,27 +654,27 @@ function AuthenticatedApp({
       return loadCatalog("");
     }
     const includeOperationalData = parseApplicationPath(window.location.pathname).view !== "services";
+    const scope = { environmentId: environmentId || undefined };
     const [
       nextServices,
       nextStatus,
       nextHealthChecks,
-      nextIncidents,
-      nextEvents,
-      nextAvailability,
+      operational,
       nextChannels,
-      nextPolicies,
       nextDeployments,
       visibleInstances,
       visibleEndpoints,
     ] = await Promise.all([
       listServices(environmentKey),
-      getHealthStatus(environmentKey),
+      getHealthStatus(environmentKey).catch(() => undefined),
       listHealthChecks(),
-      includeOperationalData ? listIncidents({ environmentId: environmentId || undefined }) : undefined,
-      includeOperationalData ? listEvents({ environmentId: environmentId || undefined }) : undefined,
-      includeOperationalData ? getAvailability({ environmentId: environmentId || undefined }) : undefined,
+      includeOperationalData ? Promise.allSettled([
+        listIncidents(scope),
+        listEvents(scope),
+        getAvailability(scope),
+        canAdmin ? listAlertPolicies(scope) : Promise.resolve([]),
+      ]) : undefined,
       includeOperationalData && canAdmin ? listNotificationChannels() : undefined,
-      includeOperationalData && canAdmin ? listAlertPolicies({ environmentId: environmentId || undefined }) : undefined,
       listDeployments({ environmentId: environmentId || undefined }),
       listInstances(),
       listEndpoints(),
@@ -677,25 +697,29 @@ function AuthenticatedApp({
     }
     const instanceIds = new Set(nextInstances.map(({ id }) => id));
     const nextEndpoints = visibleEndpoints.filter(({ instanceId }) => instanceIds.has(instanceId));
-    setServices(
-      nextServices.map((service) => ({
-        ...service,
-        healthStatus: (nextStatus.services[service.id] ||
-          "Unknown") as Service["healthStatus"],
-      })),
-    );
+    setServices(nextStatus ? nextServices.map((service) => applyHealthSnapshot(service, nextStatus)) :
+      nextServices.map((service) => ({ ...service, healthStatus: "Unknown" })));
     setHealthChecks(nextHealthChecks);
-    if (includeOperationalData && nextIncidents && nextEvents && nextAvailability) {
-      setIncidents(nextIncidents);
-      setEvents(nextEvents);
-      setAvailability(nextAvailability);
+    if (operational) {
+      const [nextIncidents, nextEvents, nextAvailability, nextPolicies] = operational;
+      setIncidents(nextIncidents.status === "fulfilled" ? nextIncidents.value : []);
+      setEvents(nextEvents.status === "fulfilled" ? nextEvents.value : []);
+      setAvailability(nextAvailability.status === "fulfilled" ? nextAvailability.value : {});
       setNotificationChannels(nextChannels ?? []);
-      setAlertPolicies(nextPolicies ?? []);
+      setAlertPolicies(nextPolicies?.status === "fulfilled" ? nextPolicies.value : []);
+      setDashboardErrors({
+        health: !nextStatus,
+        incidents: nextIncidents.status === "rejected",
+        events: nextEvents.status === "rejected",
+        availability: nextAvailability.status === "rejected",
+        policies: nextPolicies?.status === "rejected",
+      });
       operationalScope.current = environmentId;
     } else {
       operationalScope.current = undefined;
+      setDashboardErrors({ health: !nextStatus });
     }
-    const nextHealthStates = healthStateViews(nextStatus);
+    const nextHealthStates = nextStatus ? healthStateViews(nextStatus) : [];
     setDeployments(scopedDeployments);
     setInstances(nextInstances);
     setEndpoints(nextEndpoints);
@@ -762,22 +786,17 @@ function AuthenticatedApp({
       }
       try {
         const snapshot = await getHealthStatus(environmentKey);
-        if (selectedEnvironmentId !== catalogScope.current) return;
-        setServices((current) =>
-          current.map((service) => ({
-            ...service,
-            healthStatus: (snapshot.services[service.id] ||
-              "Unknown") as Service["healthStatus"],
-          })),
-        );
+        if (controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
+        setServices((current) => current.map((service) => applyHealthSnapshot(service, snapshot)));
         setHealthStates(healthStateViews(snapshot));
+        setDashboardErrors((current) => current?.health ? { ...current, health: false } : current);
       } catch {
-        if (selectedEnvironmentId !== catalogScope.current) return;
+        if (controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
         setServices((current) =>
-          current.map((service) => ({ ...service, healthStatus: "Unknown" })),
+          current.map((service) => ({ ...service, healthStatus: "Unknown", monitoring: undefined })),
         );
         setHealthStates([]);
-        setError("Current health is unavailable.");
+        setDashboardErrors((current) => ({ ...current, health: true }));
       }
     }, 30_000);
     return () => {
@@ -862,6 +881,12 @@ function AuthenticatedApp({
           : path.view,
       );
       setHealthRoute(healthRouteFor(window.location.pathname));
+      setMonitorId(monitorIdFor(window.location.pathname));
+      setHealthNavigationRevision((value) => value + 1);
+      if (path.view === "health") {
+        const environment = readServiceEnvironment();
+        if (environment !== catalogScope.current) void handleEnvironmentChange(environment);
+      }
       if (path.view === "services") {
         const environment = readServiceEnvironment();
         if (environment !== catalogScope.current) void handleEnvironmentChange(environment);
@@ -884,8 +909,8 @@ function AuthenticatedApp({
     if ((activeView === "security" || activeView === "network" || activeView === "settings" || activeView === "service-status") &&
       parseApplicationPath(window.location.pathname).view === activeView) return;
     const nextPath =
-      activeView === "health" && healthRoute !== "overview"
-        ? `/health/${healthRoute}`
+      activeView === "health"
+        ? `/health/${healthRoute}${healthRoute === "monitors" && monitorId ? "/" + encodeURIComponent(monitorId) : ""}`
         : applicationPath(
             activeView,
             serviceDetailOpen ? selectedServiceId : "",
@@ -895,7 +920,7 @@ function AuthenticatedApp({
       const href = serviceHref(serviceDetailOpen ? selectedServiceId : "", serviceTab);
       if (window.location.pathname + window.location.search !== href) window.history.replaceState({}, "", href);
     } else if (window.location.pathname !== nextPath) {
-      window.history.replaceState({}, "", nextPath);
+      window.history.replaceState({}, "", nextPath + (activeView === "health" ? window.location.search : ""));
     }
   }, [
     activeView,
@@ -904,6 +929,7 @@ function AuthenticatedApp({
     serviceTab,
     relationshipDirection,
     healthRoute,
+    monitorId,
     categoryIds,
     selectedEnvironmentId,
   ]);
@@ -927,18 +953,29 @@ function AuthenticatedApp({
     if (checkId) params.set("checkId", checkId);
     if (instanceId) params.set("instanceId", instanceId);
     if (environmentId) params.set("environmentId", environmentId);
-    setActiveView("health");
-    setHealthRoute("results");
-    window.history.pushState(
-      {},
-      "",
-      `/health/results${params.size ? `?${params}` : ""}`,
-    );
+    navigateHealth("results", params, "", environmentId,
+      monitorId && activeView === "health" ? window.location.pathname + window.location.search : undefined);
   }
+
+  function navigateHealth(view: HealthView, params = new URLSearchParams(), detailId = "", environmentId = selectedEnvironmentId, returnTo?: string) {
+    if (environmentId) params.set("environmentId", environmentId);
+    else params.delete("environmentId");
+    const href = "/health/" + view + (detailId ? "/" + encodeURIComponent(detailId) : "") + (params.size ? "?" + params : "");
+    if (window.location.pathname + window.location.search !== href) window.history.pushState({ returnTo }, "", href);
+    setHealthRoute(view);
+    setMonitorId(detailId);
+    setHealthNavigationRevision((value) => value + 1);
+    setActiveView("health");
+    setServiceDetailOpen(false);
+    if (environmentId !== catalogScope.current) void handleEnvironmentChange(environmentId);
+  }
+
   function navigateTo(view: ActiveView) {
     if (!canAdmin && (view === "alerts" || view === "security" || view === "network" || view === "settings" || view === "agents")) return;
     if (view==="categories" && !categoryPermissions.read) return;
-    setHealthRoute("overview");
+    if (view === "health") { navigateHealth("monitors"); return; }
+    setHealthRoute("monitors");
+    setMonitorId("");
     setActiveView(view);
     if (view === "services") restoreExplorer();
     else setServiceDetailOpen(false);
@@ -989,8 +1026,14 @@ function AuthenticatedApp({
 
   async function navigateServiceHealth(serviceId: string, environmentId: string) {
     if (environmentId !== selectedEnvironmentId) void handleEnvironmentChange(environmentId);
-    setHealthRoute("overview");
+    setHealthRoute("monitors");
+    setMonitorId("");
     openService(serviceId, "health", relationshipDirection, environmentId);
+  }
+
+  function navigateServiceInstances(serviceId: string, environmentId: string) {
+    if (environmentId !== selectedEnvironmentId) void handleEnvironmentChange(environmentId);
+    openService(serviceId, "instances", relationshipDirection, environmentId);
   }
 
   useEffect(() => {
@@ -1066,10 +1109,7 @@ function AuthenticatedApp({
       description: "Edit the associated checks to change their targets, or delete the checks. Then retry Registry deletion.",
       confirmLabel: "Review health checks",
       run: async () => {
-        setActiveView("health");
-        setHealthRoute("checks");
-        setServiceDetailOpen(false);
-        window.history.pushState({}, "", `/health/checks?${new URLSearchParams(filter)}`);
+        navigateHealth("monitors", new URLSearchParams(filter));
       },
     });
   }
@@ -1385,6 +1425,7 @@ function AuthenticatedApp({
       async () => {
         await deleteHealthCheck(check.id);
         notify.success("Health check deleted", check.name);
+        if (monitorIdFor(window.location.pathname) === check.id) navigateHealth("monitors", new URLSearchParams(window.location.search));
         await refreshCatalog();
       },
     );
@@ -1928,7 +1969,8 @@ function AuthenticatedApp({
     activeView !== "security" && activeView !== "network" &&
     activeView !== "settings" && activeView !== "agents" &&
     activeView !== "categories" && activeView !== "service-status" &&
-    !healthResultsRoute;
+    activeView !== "health";
+  const displayedError = error || (dashboardErrors?.health && activeView === "services" ? "Current health is unavailable." : "");
 
   return (
     <PolicyAccess.Provider value={canAdmin ? {environments,services} : null}>
@@ -1942,11 +1984,7 @@ function AuthenticatedApp({
           ? services.find((service) => service.id === selectedServiceId)
               ?.displayName ||
             services.find((service) => service.id === selectedServiceId)?.name
-          : activeView === "health" && healthRoute !== "overview"
-            ? healthRoute === "results"
-              ? "Results"
-              : "Checks"
-            : undefined
+          : undefined
       }
       contextSection={activeView === "services" && serviceDetailOpen && hasSelectedService
         ? serviceSections[serviceTab]
@@ -1958,17 +1996,16 @@ function AuthenticatedApp({
       refreshing={refreshing}
       selectedEnvironmentId={selectedEnvironmentId}
       onEnvironmentChange={(environmentId) => {
-        if (healthResultsRoute) {
+        if (activeView === "health") {
           const params = new URLSearchParams(window.location.search);
-          for (const field of ["environmentId", "instanceId", "endpointId", "checkId", "pageToken"]) params.delete(field);
-          if (environmentId) params.set("environmentId", environmentId);
-          window.history.pushState({}, "", `/health/results${params.size ? `?${params}` : ""}`);
-          window.dispatchEvent(new PopStateEvent("popstate"));
+          for (const field of ["environmentId", "instanceId", "endpointId", "checkId", "serviceId", "pageToken", "page"]) params.delete(field);
+          navigateHealth(healthRoute, params, "", environmentId);
+          return;
         }
         return handleEnvironmentChange(environmentId);
       }}
       onRefresh={() => {
-        if (healthResultsRoute) setHealthResultsRefresh((current) => current + 1);
+        if (activeView === "health") setHealthResultsRefresh((current) => current + 1);
         if (activeView==="categories") setCategoryReload((value)=>value+1);
         else if (activeView === "agents") setAgentRefreshRevision(value => value + 1);
         else void refreshCatalog();
@@ -1992,12 +2029,12 @@ function AuthenticatedApp({
           onConfirm={() => void confirmDeletion()}
         />
       ) : null}
-      {error &&
+      {displayedError &&
       !healthResultsRoute &&
       activeView !== "categories" &&
-      !(activeView === "services" && error === catalogError) ? (
-        <Alert tone="danger" title={error}>
-          {!services.length || error.includes("unavailable") ? (
+      !(activeView === "services" && displayedError === catalogError) ? (
+        <Alert tone="danger" title={displayedError}>
+          {!services.length || displayedError.includes("unavailable") ? (
             <FormButton
               onClick={() => void refreshCatalog()}
               disabled={refreshing}
@@ -2011,20 +2048,26 @@ function AuthenticatedApp({
       {loading && hideWorkspace ? <LoadingState /> : null}
       <div hidden={hideWorkspace} className="alauda-view">
         {activeView === "dashboard" ? (
-          <OperationalWorkspace {...operationalProps} view="dashboard" />
+          <OperationalWorkspace
+            {...operationalProps}
+            view="dashboard"
+            loading={!catalogReady}
+            canViewAlerts={canAdmin}
+            dashboardErrors={dashboardErrors}
+            onDashboardServices={(categoryId, health) => {
+              setServiceSearch("");
+              setServiceTagFilter("");
+              setDiscoveryActivity("all");
+              setServiceHealthFilter(health ?? "all");
+              setCategoryIds(categoryId ? [categoryId] : []);
+              navigateTo("services");
+            }}
+          />
         ) : activeView === "services" ? (
           <ServicesWorkspace
             onHealthSaved={() => loadCatalog(selectedEnvironmentId)}
             onHealthResults={navigateHealthResults}
-            onHealthChecks={(serviceId) => {
-              setActiveView("health");
-              setHealthRoute("checks");
-              window.history.pushState(
-                {},
-                "",
-                `/health/checks?serviceId=${encodeURIComponent(serviceId)}`,
-              );
-            }}
+            onHealthChecks={(serviceId) => navigateHealth("monitors", new URLSearchParams({ serviceId }))}
             error={error}
             environments={environments}
             services={catalogReady ? services : []}
@@ -2191,83 +2234,69 @@ function AuthenticatedApp({
         ) : activeView === "environments" ? (
           <OperationalWorkspace {...operationalProps} view="environments" />
         ) : activeView === "health" ? (
-          healthResultsRoute ? (
-            <Suspense fallback={<LoadingState label="Loading health results" />}>
-            <HealthResultsPage
-              environmentId={selectedEnvironmentId}
-              refreshRevision={healthResultsRefresh}
-              services={services}
-              environments={environments}
-              instances={instances}
-              endpoints={endpoints}
-              checks={healthChecks}
-              deployments={deployments}
-              onService={(serviceId, environmentId) =>
-                void navigateServiceHealth(serviceId, environmentId)
-              }
-              onInstance={(instanceId, serviceId, environmentId) =>
-                navigateHealthResults(
-                  serviceId,
-                  undefined,
-                  instanceId,
-                  environmentId,
-                )
-              }
-              onBack={() => {
-                const serviceId = new URLSearchParams(
-                  window.location.search,
-                ).get("serviceId");
-                if (serviceId) {
-                  openService(serviceId, "health");
-                  setHealthRoute("overview");
-                  setActiveView("services");
-                  window.history.pushState(
-                    {},
-                    "",
-                    `/services/${encodeURIComponent(serviceId)}/health`,
-                  );
-                } else navigateTo("health");
-              }}
-            />
-            </Suspense>
-          ) : (
-            <HealthWorkspace
-              view={healthRoute === "checks" ? "checks" : "overview"}
-              onViewChange={(view) => {
-                setHealthRoute(view);
-                const path = view === "checks" ? "/health/checks" : "/health";
-                if (window.location.pathname !== path)
-                  window.history.pushState({}, "", path);
-              }}
-              services={services}
-              environments={environments}
-              deployments={deployments}
-              endpoints={endpoints}
-              error={error}
-              instances={instances}
-              healthChecks={healthChecks}
-              healthStates={healthStates}
-              selectedEnvironmentId={selectedEnvironmentId}
-              healthStatusFilter={healthStatusFilter}
-              setHealthStatusFilter={setHealthStatusFilter}
-              onRun={handleRunHealthCheck}
-              onDelete={handleDeleteHealthCheck}
-              onSaved={() => loadCatalog(selectedEnvironmentId)}
-              loading={loading}
-              onServiceHealth={(serviceId, environmentId) =>
-                void navigateServiceHealth(serviceId, environmentId)
-              }
-              onInstanceResults={(instanceId, serviceId, environmentId) =>
-                navigateHealthResults(
-                  serviceId,
-                  undefined,
-                  instanceId,
-                  environmentId,
-                )
-              }
-              onResults={(checkId) => navigateHealthResults(undefined, checkId)}
-            />
-          )
+          <>
+            <HealthNavigation view={healthRoute} environmentId={selectedEnvironmentId} onNavigate={(view) => navigateHealth(view)} />
+            {healthResultsRoute ? (
+              <Suspense fallback={<LoadingState label="Loading health results" />}>
+                <HealthResultsPage
+                  key={healthNavigationRevision}
+                  environmentId={selectedEnvironmentId}
+                  refreshRevision={healthResultsRefresh}
+                  services={services}
+                  environments={environments}
+                  instances={instances}
+                  endpoints={endpoints}
+                  checks={healthChecks}
+                  deployments={deployments}
+                  onService={(serviceId, environmentId) => void navigateServiceHealth(serviceId, environmentId)}
+                  onCheck={(id) => navigateHealth("monitors", new URLSearchParams(), id)}
+                  onInstance={(_instanceId, serviceId, environmentId) => navigateServiceInstances(serviceId, environmentId)}
+                  onBack={() => {
+                    const previous = window.history.state?.returnTo;
+                    if (typeof previous === "string" && previous.startsWith("/health/monitors/")) {
+                      const url = new URL(previous, window.location.origin);
+                      navigateHealth("monitors", url.searchParams, monitorIdFor(url.pathname));
+                      return;
+                    }
+                    const serviceId = new URLSearchParams(window.location.search).get("serviceId");
+                    if (serviceId) void navigateServiceHealth(serviceId, selectedEnvironmentId);
+                    else navigateHealth("monitors");
+                  }}
+                />
+              </Suspense>
+            ) : (
+              <HealthWorkspace
+                key={healthNavigationRevision}
+                view={healthRoute === "coverage" ? "coverage" : monitorId ? "detail" : "monitors"}
+                monitorId={monitorId}
+                canWrite={canWriteHealth}
+                canExecute={canExecuteHealth}
+                canReadCredentialBindings={canReadCredentialBindings}
+                categories={categoryCatalogue?.categories ?? []}
+                services={services}
+                environments={environments}
+                deployments={deployments}
+                endpoints={endpoints}
+                instances={instances}
+                healthChecks={healthChecks}
+                healthStates={healthStates}
+                selectedEnvironmentId={selectedEnvironmentId}
+                refreshVersion={catalogRevision + healthResultsRefresh}
+                coverageError={catalogError || (dashboardErrors?.health ? "Current monitoring configuration could not be loaded." : undefined)}
+                loading={!catalogReady}
+                onRun={handleRunHealthCheck}
+                onDelete={handleDeleteHealthCheck}
+                onSaved={() => loadCatalog(selectedEnvironmentId)}
+                onMonitor={(id) => navigateHealth("monitors", new URLSearchParams(window.location.search), id)}
+                onBack={() => navigateHealth("monitors", new URLSearchParams(window.location.search))}
+                onServiceHealth={(serviceId, environmentId) => void navigateServiceHealth(serviceId, environmentId)}
+                onServiceInstances={navigateServiceInstances}
+                onAssociatedMonitors={(instanceId, serviceId) => navigateHealth("monitors",
+                  new URLSearchParams({ instanceId, ...(serviceId ? { serviceId } : {}) }))}
+                onResults={(checkId) => navigateHealthResults(undefined, checkId)}
+              />
+            )}
+          </>
         ) : activeView === "incidents" ? (
           <OperationalWorkspace {...operationalProps} view="incidents" />
         ) : activeView === "alerts" ? (
@@ -2382,10 +2411,17 @@ function readRelationshipDirection(): RelationshipDirection {
   return new URLSearchParams(window.location.search).get("direction") === "outgoing" ? "dependencies" : "consumers";
 }
 
-function healthRouteFor(pathname: string): "overview" | "checks" | "results" {
-  if (pathname === "/health/results") return "results";
-  if (pathname === "/health/checks") return "checks";
-  return "overview";
+function healthRouteFor(pathname: string): HealthView {
+  const section = pathname.split("/")[2];
+  if (section === "results") return "results";
+  if (section === "coverage" || section === "overview") return "coverage";
+  return "monitors";
+}
+
+function monitorIdFor(pathname: string) {
+  const [, workspace, section, id] = pathname.split("/");
+  if (workspace !== "health" || section !== "monitors" || !id) return "";
+  try { return decodeURIComponent(id); } catch { return ""; }
 }
 
 function parseApplicationPath(pathname: string): {
@@ -2635,6 +2671,8 @@ function SessionApp() {
   const [canAdmin, setCanAdmin] = useState(false);
   const [canWriteCatalog, setCanWriteCatalog] = useState(false);
   const [canWriteHealth, setCanWriteHealth] = useState(false);
+  const [canExecuteHealth, setCanExecuteHealth] = useState(false);
+  const [canReadCredentialBindings, setCanReadCredentialBindings] = useState(false);
   const [canResolveIncidents, setCanResolveIncidents] = useState(false);
   const [canReadCatalog, setCanReadCatalog] = useState(false);
   const [categoryPermissions,setCategoryPermissions]=useState(()=>categoryCapabilities([]));
@@ -2652,6 +2690,8 @@ function SessionApp() {
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
         setCanDeleteEnvironment(response.user.role==="Administrator" && !!response.scopes?.includes("admin") && !response.environmentIds?.length);
         setCanResolveIncidents(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "incident.resolve")));
+        setCanReadCredentialBindings(!response.environmentIds?.length && Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "secrets.use")));
+        setCanExecuteHealth(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "health.execute")));
         setCanWriteHealth(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "health.write")));
         setCategoryPermissions(categoryCapabilities(response.scopes ?? []));
         setCanReadCatalog(
@@ -2735,6 +2775,8 @@ function SessionApp() {
         canAdmin={canAdmin}
         canWriteCatalog={canWriteCatalog}
         canWriteHealth={canWriteHealth}
+        canExecuteHealth={canExecuteHealth}
+        canReadCredentialBindings={canReadCredentialBindings}
         canResolveIncidents={canResolveIncidents}
         canReadCatalog={canReadCatalog}
         categoryPermissions={categoryPermissions}

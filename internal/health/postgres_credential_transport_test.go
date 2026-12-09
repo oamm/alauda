@@ -21,7 +21,7 @@ type postgresReferenceStore struct {
 	username secrets.Entry
 }
 
-func (s *postgresReferenceStore) SecretEntry(_ context.Context, id string) (secrets.Entry, error) {
+func (s *postgresReferenceStore) SecretEntry(_ context.Context, id string, _ ...string) (secrets.Entry, error) {
 	if id == s.username.Reference.ID {
 		return s.username, nil
 	}
@@ -129,7 +129,7 @@ func TestCredentialedPostgresTransportAgainstLocalServers(t *testing.T) {
 						return secrets.Entry{Provider: provider, Reference: secrets.Reference{ID: id, Name: id, ProviderID: provider.ID, GroupID: "group", Reusable: true, Path: "/", Key: key, Enabled: true, Revision: 1}}
 					}
 					store.entry, store.username = entry("password", "PASSWORD"), entry("username", "USERNAME")
-					store.binding = secrets.Binding{CheckID: "check", Revision: "approval", GroupID: "group", Configuration: CredentialFingerprint(target), Destination: dest,
+					store.binding = secrets.Binding{CheckID: "check", Revision: "approval", GroupID: "group", UsernameGroupID: "group", Configuration: CredentialFingerprint(target), Destination: dest,
 						CredentialID: store.entry.Reference.ID, UsernameID: store.username.Reference.ID,
 						CredentialStamp: store.entry.DefinitionStamp(), UsernameStamp: store.username.DefinitionStamp()}
 				}

@@ -53,7 +53,7 @@ func (r *EnvironmentRepository) lifecycleTx(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 	if r.db.provider == "postgres" {
-		_, err = tx.ExecContext(ctx, `LOCK TABLE environments,services,service_deployments,service_instances,endpoints,health_checks,health_check_leases,health_secret_bindings,secret_providers,secret_references,secret_groups,network_policy_rules,monitoring_agents,monitoring_agent_environments,monitoring_agent_jobs,scoped_health_policies,health_reporter_bindings,application_keys,api_tokens,application_settings,alert_policies,incidents IN SHARE ROW EXCLUSIVE MODE`)
+		_, err = tx.ExecContext(ctx, `LOCK TABLE environments,services,service_deployments,service_instances,endpoints,health_checks,health_check_leases,health_secret_bindings,secret_providers,secret_references,secret_groups,secret_group_members,network_policy_rules,monitoring_agents,monitoring_agent_environments,monitoring_agent_jobs,scoped_health_policies,health_reporter_bindings,application_keys,api_tokens,application_settings,alert_policies,incidents IN SHARE ROW EXCLUSIVE MODE`)
 		if err != nil {
 			tx.Rollback()
 			return nil, err
@@ -184,7 +184,10 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 			return out, err
 		}
 	}
-	if err = scan(`SELECT r.id,r.name,r.document,p.document,COALESCE(CAST(g.enabled AS TEXT),'1') FROM secret_references r JOIN secret_providers p ON p.id=r.provider_id LEFT JOIN secret_groups g ON g.id=r.group_id WHERE r.environment_id=? ORDER BY r.id`, []any{id}, func(v []string) {
+	if err = scan(`SELECT r.id,r.name,r.document,COALESCE(p.document,'{}'),COALESCE(CAST(g.enabled AS TEXT),'1')
+		FROM secret_references r LEFT JOIN secret_providers p ON p.id=r.provider_id
+		LEFT JOIN secret_group_members m ON m.secret_id=r.id AND r.service_id<>''
+		LEFT JOIN secret_groups g ON g.id=m.group_id WHERE r.environment_id=? ORDER BY r.id`, []any{id}, func(v []string) {
 		evidence = append(evidence, v)
 		var ref secrets.Reference
 		var provider secrets.Provider
@@ -192,11 +195,17 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 			add("secretReference", v[0], v[1], "blocking", "Repair this stored reference configuration before deletion.", 1)
 			return
 		}
-		if ref.Enabled && provider.Enabled && (v[4] == "1" || v[4] == "true") {
-			add("secretReference", v[0], v[1], "resolution", "Disable or remove this source-scoped reference through Secret Providers; its credential authority is never transferred.", 1)
+		if ref.Enabled && (ref.Source == "Local" || provider.Enabled) && (v[4] == "1" || v[4] == "true") {
+			add("secretReference", v[0], v[1], "resolution", "Disable or remove this source-scoped secret through Secrets. Its credential authority stays in the source environment.", 1)
 		} else {
 			add("secretReference", v[0], v[1], "retained", "Disabled source credential metadata is retained without transfer or destination authority.", 1)
 		}
+	}); err != nil {
+		return out, err
+	}
+	if err = scan(`SELECT id,name FROM secret_groups WHERE environment_id=? AND enabled>0 ORDER BY id`, []any{id}, func(v []string) {
+		evidence = append(evidence, v)
+		add("secretGroup", v[0], v[1], "resolution", "Disable or remove this source-scoped group before deleting the environment.", 1)
 	}); err != nil {
 		return out, err
 	}

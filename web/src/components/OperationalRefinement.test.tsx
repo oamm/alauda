@@ -1,6 +1,5 @@
 import { WorkspaceShell } from "../test/WorkspaceShell";
 import { Toaster } from "./ui/sonner";
-import { useState } from "react";
 import {
   fireEvent,
   render,
@@ -14,7 +13,7 @@ import { EnvironmentForm } from "./EnvironmentForm";
 import { EnvironmentsWorkspace } from "./EnvironmentsWorkspace";
 import { HealthWorkspace } from "../views/HealthWorkspace";
 import { environmentTier } from "../lib/environment-form";
-import { healthOverviewRows } from "../lib/health-overview";
+import { monitoringCoverageRows } from "../views/MonitoringCoverage";
 import {
   listEnvironments,
   listEnvironmentTopology,
@@ -114,8 +113,8 @@ const checks = [
   },
 ] as HealthCheck[];
 const states = [
-  { instanceId: "i1", currentState: "HEALTH_STATE_HEALTHY" },
-  { instanceId: "i2", currentState: "HEALTH_STATE_UNHEALTHY" },
+  { instanceId: "i1", currentState: "HEALTH_STATE_HEALTHY", monitored: true },
+  { instanceId: "i2", currentState: "HEALTH_STATE_UNHEALTHY", monitored: true },
 ] as HealthStateView[];
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -432,183 +431,55 @@ describe("Environments management", () => {
 });
 
 const healthProps = {
-  instances,
-  healthStates: states,
-  healthChecks: checks,
-  endpoints: [],
+  instances, healthStates: states, healthChecks: checks, endpoints: [], categories: [],
   services: [
     { id: "s1", name: "lynx", displayName: "Lynx" },
     { id: "s2", name: "other", displayName: "Other" },
   ] as Service[],
-  environments,
-  deployments,
-  selectedEnvironmentId: "",
-  error: "",
-  onRun: vi.fn(async () => {}),
-  onDelete: vi.fn(),
-  onSaved: saved,
-  onResults: vi.fn(),
-  onServiceHealth: vi.fn(),
-  onInstanceResults: vi.fn(),
+  environments, deployments, selectedEnvironmentId: "", canWrite: true, canExecute: true, refreshVersion: 0,
+  onRun: vi.fn(async () => {}), onDelete: vi.fn(), onSaved: saved,
+  onResults: vi.fn(), onServiceHealth: vi.fn(), onAssociatedMonitors: vi.fn(), onMonitor: vi.fn(), onBack: vi.fn(),
 };
-function Health({ selectedEnvironmentId = "" }: { selectedEnvironmentId?: string }) {
-  const [status, setStatus] = useState("all");
-  return (
-    <WorkspaceShell view="health">
-      <HealthWorkspace
-      {...healthProps}
-      selectedEnvironmentId={selectedEnvironmentId}
-      healthStatusFilter={status}
-      setHealthStatusFilter={setStatus}
-      />
-    </WorkspaceShell>
-  );
-}
-describe("Global operational health", () => {
-  it("paginates larger loaded catalogs and resets pagination for filtering", () => {
-    const many = Array.from({ length: 26 }, (_, index) => ({
-      ...instances[0],
-      id: `node-${index}`,
-      name: `node-${index}`,
-    }));
-    render(
-      <HealthWorkspace
-        {...healthProps}
-        instances={many}
-        healthStatusFilter="all"
-        setHealthStatusFilter={() => {}}
-      />,
-    );
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      26,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      2,
-    );
-    fireEvent.change(screen.getByLabelText("Search"), {
-      target: { value: "node-0" },
-    });
-    expect(
-      within(screen.getByRole("table")).getByRole("button", { name: "node-0" }),
-    ).toBeInTheDocument();
+
+describe("Health workspace", () => {
+  it("lists configured monitors of both association types and opens the shared editor", async () => {
+    const monitor = { ...checks[0], instanceId: "", id: "c1", name: "API health", targetSource: "registered", service: "Lynx",
+      environment: "Staging", executionSource: "Core", monitorStatus: "pending" };
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(
+      url.includes("/health/checks") ? response({
+        items: [monitor, { ...monitor, id: "direct-1", name: "Gateway check", targetSource: "direct", service: "" }],
+        page: 1, pageSize: 25, total: 2, summary: { pending: 2 },
+      }) : response({ providers: [] }),
+    )));
+    render(<WorkspaceShell view="health"><HealthWorkspace {...healthProps} view="monitors" /></WorkspaceShell>);
+    expect(await screen.findByRole("button", { name: "Gateway check" })).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Monitors" })).getByText("Standalone")).toBeInTheDocument();
+    expect(screen.getByText("Associated · Lynx")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Gateway check" }));
+    expect(healthProps.onMonitor).toHaveBeenCalledWith("direct-1");
+    expect(screen.getAllByRole("button", { name: "Create health check" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Create health check" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
-  it("keeps overview controls, context rows and menus accessible", async () => {
-    const { container } = render(<Health />);
-    const report = await axe.run(container, {
-      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
+
+  it("counts each registered instance once and excludes standalone monitors", () => {
+    const rows = monitoringCoverageRows({
+      ...healthProps,
+      healthChecks: [...checks, { ...checks[0], id: "copy" }, { ...checks[0], id: "standalone", instanceId: "" }],
     });
+    expect(rows).toHaveLength(instances.length);
+    expect(rows.find(({ instance }) => instance.id === "i1")).toMatchObject({ configured: 2, state: "Monitored" });
+    expect(rows.find(({ instance }) => instance.id === "i3")).toMatchObject({ configured: 0, state: "Not monitored" });
+  });
+
+  it("keeps coverage accessible and opens the scoped shared editor", async () => {
+    const { container } = render(<HealthWorkspace {...healthProps} view="coverage" />);
+    const report = await axe.run(container, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } });
     expect(report.violations).toEqual([]);
-  });
-  it("shows five summary metrics and contextual rows without duplicate Health headings", () => {
-    render(<Health />);
-    expect(screen.getAllByRole("heading", { name: "Health" })).toHaveLength(1);
-    const summary = screen.getByRole("group", { name: "Global health" });
-    expect(within(summary).getByText("Checks")).toBeInTheDocument();
-    const table = screen.getByRole("table");
-    expect(within(table).getAllByText("Lynx")).toHaveLength(3);
-    expect(within(table).getByText("Staging")).toBeInTheDocument();
-    expect(
-      within(table).getByText("No health check configured"),
-    ).toBeInTheDocument();
-    expect(within(table).getByText("Monitoring disabled")).toBeInTheDocument();
-  });
-  it("combines status, service and search with the global environment scope", () => {
-    const { rerender } = render(<Health />);
-    fireEvent.change(screen.getByLabelText("Status"), {
-      target: { value: "unhealthy" },
-    });
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(
-      2,
-    );
-    rerender(<Health selectedEnvironmentId="env2" />);
-    fireEvent.change(screen.getByLabelText("Service"), {
-      target: { value: "s2" },
-    });
-    fireEvent.change(screen.getByLabelText("Search"), {
-      target: { value: "host-two" },
-    });
-    expect(
-      within(screen.getByRole("table")).getByRole("button", {
-        name: "node-two",
-      }),
-    ).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Search"), {
-      target: { value: "missing" },
-    });
-    expect(screen.getByText("No health targets")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
-    expect(screen.getByRole("table")).toBeInTheDocument();
-  });
-  it("links instance rows to existing service health and scopes result navigation", async () => {
-    render(<Health />);
-    fireEvent.click(
-      within(screen.getByRole("table")).getByRole("button", {
-        name: "node-one",
-      }),
-    );
-    expect(healthProps.onServiceHealth).toHaveBeenCalledWith("s1", "env1");
-    menu("Actions for node-one");
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "View results" }),
-    );
-    await waitFor(() =>
-      expect(healthProps.onInstanceResults).toHaveBeenCalledWith(
-        "i1",
-        "s1",
-        "env1",
-      ),
-    );
-  });
-  it("runs the one enabled check from the row menu", async () => {
-    render(<Health />);
-    menu("Actions for node-one");
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Run check" }));
-    await waitFor(() => expect(healthProps.onRun).toHaveBeenCalledWith("c1"));
-  });
-  it("uses the canonical scoped form for instance monitoring setup", async () => {
-    render(<Health />);
     menu("Actions for node-three");
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Configure monitoring" }),
-    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add health check" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByLabelText("Check name")).toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole("combobox", { name: "Service" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(dialog).queryByRole("combobox", { name: "Instance" }),
-    ).not.toBeInTheDocument();
-  });
-  it("retains Checks and canonical Results navigation", () => {
-    render(<Health />);
-    fireEvent.click(screen.getByRole("button", { name: "Results" }));
-    expect(healthProps.onResults).toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
-    expect(
-      screen.getByRole("button", { name: "Create health check" }),
-    ).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create health check" }),
-    );
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-  });
-  it("reports unavailable state without claiming checks never executed", () => {
-    const rows = healthOverviewRows({ ...healthProps, healthStates: [] });
-    expect(rows[0].reason).toBe("Current state unavailable");
-    expect(rows[0].status).toBe("unknown");
-  });
-  it("shows an empty operational state without an empty table", () => {
-    render(
-      <HealthWorkspace
-        {...healthProps}
-        instances={[]}
-        healthStatusFilter="all"
-        setHealthStatusFilter={() => {}}
-      />,
-    );
-    expect(screen.getByText("No health targets")).toBeInTheDocument();
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox", { name: "Instance" })).not.toBeInTheDocument();
   });
 });

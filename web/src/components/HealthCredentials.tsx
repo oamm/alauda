@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
 import { restRequest } from "../api";
 import { FormField, Select } from "./ui";
-import { Choice as OptionChoice, errorText, send, settingsURL, useAdminData } from "./AdministrationUI";
+import { Choice, errorText, send, settingsURL, useAdminData } from "./AdministrationUI";
+
 type Selection = {
   credentialId: string;
   credentialRevision: string;
+  groupId: string;
   usernameId: string;
   usernameRevision: string;
+  usernameGroupId: string;
 };
-type Binding = Selection & { revision: string };
-type Choice = {
-  providerEnvironment?: string;
+type Binding = Partial<Selection> & { revision: string };
+type SecretChoice = {
   groupId?: string;
   groupName?: string;
   id: string;
@@ -19,17 +21,10 @@ type Choice = {
   name: string;
   operation: string;
   provider: string;
-  destination: {
-    database?: string;
-    environmentId?: string;
-    host?: string;
-    port?: number;
-    operation?: string;
-    executionSource?: string;
-    protocol?: string;
-  };
+  destination: { database?: string };
 };
 type BindingState = {
+  choices?: SecretChoice[];
   binding: Binding;
   stale: boolean;
   configurationRevision: string;
@@ -37,131 +32,70 @@ type BindingState = {
 };
 const url = settingsURL + "/secret-bindings";
 const empty: Selection = {
-  credentialId: "",
-  credentialRevision: "",
-  usernameId: "",
-  usernameRevision: "",
+  credentialId: "", credentialRevision: "", groupId: "",
+  usernameId: "", usernameRevision: "", usernameGroupId: "",
 };
-export function useCheckCredentials(
-  checkId: string,
-  input: object,
-  active: boolean,
-  wasExternal: boolean,
-) {
-  const saved = useAdminData<BindingState>(
-    checkId && (active || wasExternal) ? url + "/" + checkId : "",
-  );
+const token = (id: string, group = "") => id ? group + "/" + id : "";
+
+export function useRegisteredCredentialBinding(checkId: string, revision = 0) {
+  return useAdminData<BindingState>(checkId ? url + "/" + encodeURIComponent(checkId) : "", revision);
+}
+
+export function useCheckCredentials(checkId: string, input: object, active: boolean, wasExternal: boolean) {
+  const saved = useRegisteredCredentialBinding(active || wasExternal ? checkId : "");
   const [override, setOverride] = useState<Selection>();
   const original = saved.data?.binding;
   const selection = override ?? {
     credentialId: original?.credentialId || "",
     credentialRevision: original?.credentialRevision || "",
+    groupId: original?.groupId || "",
     usernameId: original?.usernameId || "",
     usernameRevision: original?.usernameRevision || "",
+    usernameGroupId: original?.usernameGroupId || "",
   };
   const query = active ? JSON.stringify(input) : "";
-  const [result, setResult] = useState<{
-    query: string;
-    items: Choice[];
-    error?: string;
-    groupCount?: number;
-    enabledReferenceCount?: number;
-  }>();
+  const [result, setResult] = useState<{ query: string; items: SecretChoice[]; error?: string }>();
   useEffect(() => {
     if (!query) return;
     const abort = new AbortController();
-    send<{
-      items: Choice[];
-      groupCount?: number;
-      enabledReferenceCount?: number;
-    }>(url + "/choices", "POST", JSON.parse(query), abort.signal).then(
-      (r) => {
-        if (!abort.signal.aborted) setResult({ query, ...r });
-      },
-      (e) => {
-        if (!abort.signal.aborted)
-          setResult({ query, items: [], error: errorText(e) });
-      },
+    send<{ items: SecretChoice[] }>(url + "/choices", "POST", JSON.parse(query), abort.signal).then(
+      (r) => { if (!abort.signal.aborted) setResult({ query, items: r.items }); },
+      (e) => { if (!abort.signal.aborted) setResult({ query, items: [], error: errorText(e) }); },
     );
     return () => abort.abort();
   }, [query]);
   const choices = result?.query === query ? result.items : [];
-  const [groupOverride, setGroupOverride] = useState<string>();
-  const groupId =
-    groupOverride ??
-    choices.find(
-      (c) => c.role === "credential" && c.id === selection.credentialId,
-    )?.groupId ??
-    "";
-  const current = choices.find(
-    (c) =>
-      c.role === "credential" &&
-      (c.groupId || "") === groupId &&
-      c.id === selection.credentialId &&
-      c.revision === selection.credentialRevision,
+  const passwordChoices = choices.filter((item) => item.role === "credential");
+  const current = passwordChoices.find((item) =>
+    item.id === selection.credentialId && (item.groupId || "") === selection.groupId && item.revision === selection.credentialRevision,
   );
-  const groupContext = choices.find(
-    (c) => c.groupId === groupId && c.role === "credential",
+  const operation = (current ?? passwordChoices[0])?.operation;
+  const requiresUsername = operation === "HttpsBasic" || operation === "PostgresSelectOne";
+  const users = choices.filter((item) =>
+    item.role === "username" && item.operation === operation && item.destination.database === (current ?? passwordChoices[0])?.destination.database,
   );
-  const users = choices.filter(
-    (c) =>
-      c.role === "username" &&
-      (c.groupId || "") === (groupContext?.groupId || current?.groupId || "") &&
-      c.operation === (groupContext?.operation || current?.operation) &&
-      c.destination.database ===
-        (groupContext || current)?.destination.database,
+  const selectedUser = users.some((item) =>
+    item.id === selection.usernameId && (item.groupId || "") === selection.usernameGroupId && item.revision === selection.usernameRevision,
   );
   useEffect(() => {
-    if (
-      !active ||
-      result?.query !== query ||
-      result.error ||
-      !selection.usernameId
-    )
-      return;
-    if (
-      current &&
-      !users.some(
-        (c) =>
-          c.id === selection.usernameId &&
-          c.revision === selection.usernameRevision,
-      )
-    )
-      setOverride({ ...selection, usernameId: "", usernameRevision: "" });
-  }, [active, query, result, current, users, selection]);
-  const valid = Boolean(
-    current &&
-    (!selection.usernameId ||
-      users.some(
-        (c) =>
-          c.id === selection.usernameId &&
-          c.revision === selection.usernameRevision,
-      )) &&
-    (!["HttpsBasic", "PostgresSelectOne"].includes(current.operation) ||
-      selection.usernameId),
-  );
-  const set = (role: "credential" | "username", id: string) => {
-    const c = choices.find((c) => c.id === id && c.role === role);
-    setOverride({
-      ...selection,
-      [role + "Id"]: id,
-      [role + "Revision"]: c?.revision ?? "",
-    });
-  };
+    if (current && selection.usernameId && !users.length && result?.query === query && !result?.error)
+      setOverride({ ...selection, usernameId: "", usernameRevision: "", usernameGroupId: "" });
+  }, [current, selection, users.length, result, query]);
+  const valid = Boolean(current && (selection.usernameId ? selectedUser : !requiresUsername));
+  function set(role: "credential" | "username", id: string, group = "") {
+    const item = choices.find((candidate) => candidate.id === id && (candidate.groupId || "") === group && candidate.role === role);
+    if (role === "credential")
+      setOverride({ ...selection, credentialId: item?.id ?? "", credentialRevision: item?.revision ?? "", groupId: item?.groupId ?? "" });
+    else
+      setOverride({ ...selection, usernameId: item?.id ?? "", usernameRevision: item?.revision ?? "", usernameGroupId: item?.groupId ?? "" });
+  }
   async function persist(id: string, mode: string, wasExternal: boolean) {
     if (mode !== "ExternalSecretProvider" && !wasExternal) return;
     if (mode === "ExternalSecretProvider" && !valid)
-      throw new Error(
-        "Select eligible references for the current group and operation.",
-      );
+      throw new Error("Select eligible secrets for the current operation.");
     const state = await restRequest<BindingState>(url + "/" + id);
-    if (
-      (checkId && !saved.data) ||
-      (state.binding.revision || "") !== (saved.data?.binding.revision || "")
-    )
-      throw new Error(
-        "The credential binding changed. Reopen this check to review it.",
-      );
+    if ((checkId && !saved.data) || (state.binding.revision || "") !== (saved.data?.binding.revision || ""))
+      throw new Error("The credential binding changed. Reopen this check to review it.");
     if (mode === "ExternalSecretProvider")
       await send(url + "/" + id, "PUT", {
         ...selection,
@@ -170,195 +104,75 @@ export function useCheckCredentials(
         checkUpdatedAt: state.checkUpdatedAt,
       });
     else if (state.binding.revision)
-      await send(url + "/" + id, "DELETE", {
-        revision: state.binding.revision,
-      });
+      await send(url + "/" + id, "DELETE", { revision: state.binding.revision });
   }
   return {
     selection,
-    groupId,
-    selectGroup: (id: string) => {
-      setGroupOverride(id);
-      setOverride({ ...empty });
-    },
-    dirty:
-      !!override &&
-      (Object.keys(empty) as (keyof Selection)[]).some(
-        (key) => override[key] !== (saved.data?.binding[key] || ""),
-      ),
-    set,
+    reset: () => setOverride({ ...empty }),
+    dirty: !!override && (Object.keys(empty) as (keyof Selection)[]).some((key) => override[key] !== (original?.[key] || "")),
     choices,
-    groupContext,
+    passwordChoices,
     current,
+    operation,
     users,
+    selectedUser,
+    requiresUsername,
+    set,
     valid,
     persist,
     stale: saved.data?.stale,
     error: result?.query === query ? result.error : undefined,
-    emptyMessage:
-      result?.query === query && result.groupCount === 0
-        ? "No secret groups configured. Create a group in Secret Groups."
-        : result?.query === query && result.enabledReferenceCount === 0
-          ? "No enabled group references. Enable a group and its references."
-          : "No eligible enabled references. Check group and provider state, environment mappings and execution authorization.",
     loading: active && result?.query !== query,
   };
 }
-export function CredentialFields({
-  binding,
-  mode,
-  change,
-  disabled,
-  directAvailable,
-  externalAvailable,
-}: {
+
+function choiceOptions(choices: SecretChoice[]) {
+  return choices.map((item) => ({
+    value: token(item.id, item.groupId),
+    label: item.groupName ? item.groupName + " / " + item.name : item.name + (item.provider ? " · " + item.provider : ""),
+  }));
+}
+
+export function CredentialFields({ binding, mode, change, disabled, directAvailable, externalAvailable }: {
   binding: ReturnType<typeof useCheckCredentials>;
   mode: string;
-  change: (s: string) => void;
+  change: (value: string) => void;
   disabled: boolean;
   directAvailable?: boolean;
   externalAvailable?: boolean;
 }) {
-  const [legacy, setLegacy] = useState(false);
-  const legacyMode = legacy || (!!binding.current && !binding.current.groupId);
-  const available = binding.choices.filter(
-    (c) =>
-      c.role === "credential" &&
-      (legacyMode
-        ? !c.groupId
-        : !!binding.groupId && c.groupId === binding.groupId),
-  );
-  const groups = [
-    ...new Map(
-      binding.choices
-        .filter((c) => c.role === "credential" && c.groupId)
-        .map((c) => [c.groupId!, c.groupName! + " \u00b7 " + c.provider]),
-    ).entries(),
-  ];
-  return (
-    <section className="health-form-section" aria-label="Authentication">
-      <h3>Authentication</h3>
-      <FormField label="Credential source">
-        <Select
-          value={
-            mode === "ExternalSecretProvider" && legacyMode ? "Legacy" : mode
-          }
-          disabled={disabled}
-          onChange={(e) => {
-            setLegacy(e.target.value === "Legacy");
-            binding.selectGroup("");
-            change(
-              e.target.value === "Legacy"
-                ? "ExternalSecretProvider"
-                : e.target.value,
-            );
-          }}
-        >
-          <option value="None">None</option>
-          {(directAvailable || mode === "Direct") && (
-            <option value="Direct" disabled={!directAvailable}>
-              Direct credentials
-            </option>
-          )}
-          <option value="ExternalSecretProvider" disabled={!externalAvailable}>
-            Secret Provider
-          </option>
-          {legacyMode && binding.current && (
-            <option value="Legacy" disabled={!externalAvailable}>
-              Existing approved references
-            </option>
-          )}
-        </Select>
-      </FormField>
-      {mode === "ExternalSecretProvider" ? (
-        <>
-          {!legacyMode && (
-            <OptionChoice
-              label="Secret group (required)"
-              disabled={disabled || binding.loading}
-              value={binding.groupId}
-              set={binding.selectGroup}
-              placeholder="Select a secret group"
-              choices={groups.map(([id, name]) => ({ value: id, label: name }))}
-            />
-          )}
-          <OptionChoice
-            label={
-              (binding.groupContext || binding.current)?.operation ===
-              "HttpsBearer"
-                ? "Bearer token"
-                : (binding.groupContext || binding.current)?.operation ===
-                    "HttpsApiKey"
-                  ? "API key"
-                  : "Password / credential (required)"
-            }
-            disabled={disabled || binding.loading}
-            placeholder="Select a reference"
-            value={
-              binding.selection.credentialId && !binding.current
-                ? "stale"
-                : binding.selection.credentialId
-            }
-            set={(id) => binding.set("credential", id)}
-            choices={[
-              ...(binding.selection.credentialId && !binding.current
-                ? [
-                    {
-                      value: "stale",
-                      label: "Review previous selection",
-                      disabled: true,
-                    },
-                  ]
-                : []),
-              ...available.map((item) => ({
-                value: item.id,
-                label: item.name,
-              })),
-            ]}
-          />
-          {(binding.users.length > 0 ||
-            binding.selection.usernameId ||
-            ["HttpsBasic", "PostgresSelectOne"].includes(
-              (binding.groupContext || binding.current)?.operation ?? "",
-            )) && (
-            <OptionChoice
-              label={
-                ["HttpsBasic", "PostgresSelectOne"].includes(
-                  (binding.groupContext || binding.current)?.operation ?? "",
-                )
-                  ? "Username (required)"
-                  : "Username (optional)"
-              }
-              disabled={disabled}
-              value={binding.selection.usernameId}
-              set={(id) => binding.set("username", id)}
-              placeholder="Select username reference"
-              choices={binding.users.map((item) => ({
-                value: item.id,
-                label: item.name,
-              }))}
-            />
-          )}
-          {(binding.loading ||
-            binding.error ||
-            !available.length ||
-            binding.stale) && (
-            <p className="health-form-description" role="status">
-              {binding.error ||
-                (binding.loading
-                  ? "Checking approved references…"
-                  : binding.stale
-                    ? "The previous approval changed. Review the references and save again."
-                    : binding.emptyMessage)}
-            </p>
-          )}
-          {binding.current && !binding.valid && (
-            <p className="health-form-description">
-              Review the username mapping for this operation.
-            </p>
-          )}
-        </>
-      ) : null}
-    </section>
-  );
+  const operation = binding.operation;
+  function select(role: "credential" | "username", value: string) {
+    const [group, id] = value.split("/");
+    binding.set(role, id || "", group);
+  }
+  const missingPassword = binding.selection.credentialId && !binding.current;
+  const missingUser = binding.selection.usernameId && !binding.selectedUser;
+  return <section className="health-form-section" aria-label="Authentication">
+    <h3>Authentication</h3>
+    <FormField label="Credential source">
+      <Select value={mode} disabled={disabled} onChange={(event) => { binding.reset(); change(event.target.value); }}>
+        <option value="None">None</option>
+        {(directAvailable || mode === "Direct") && <option value="Direct" disabled={!directAvailable}>Direct credentials</option>}
+        <option value="ExternalSecretProvider" disabled={!externalAvailable}>Registered secrets</option>
+      </Select>
+    </FormField>
+    {mode === "ExternalSecretProvider" && <>
+      <Choice label={operation === "HttpsBearer" ? "Bearer token" : operation === "HttpsApiKey" ? "API key" : "Password / credential"}
+        disabled={disabled || binding.loading} placeholder="Select a secret"
+        value={missingPassword ? "stale" : token(binding.selection.credentialId, binding.selection.groupId)}
+        set={(value) => select("credential", value)}
+        choices={[...(missingPassword ? [{ value: "stale", label: "Review previous selection", disabled: true }] : []), ...choiceOptions(binding.passwordChoices)]} />
+      {(binding.users.length > 0 || binding.selection.usernameId || binding.requiresUsername) && <Choice
+        label={binding.requiresUsername ? "Username (required)" : "Username (optional)"}
+        disabled={disabled || binding.loading} placeholder="Select a secret"
+        value={missingUser ? "stale" : token(binding.selection.usernameId, binding.selection.usernameGroupId)}
+        set={(value) => select("username", value)}
+        choices={[...(missingUser ? [{ value: "stale", label: "Review previous selection", disabled: true }] : []), ...choiceOptions(binding.users)]} />}
+      {(binding.loading || binding.error || !binding.passwordChoices.length || binding.stale) && <p className="health-form-description" role="status">
+        {binding.error || (binding.loading ? "Checking eligible secrets…" : binding.stale ? "The binding has changed. Review the selected secrets and save again." :
+          "No eligible secrets for this target and operation.")}
+      </p>}
+    </>}
+  </section>;
 }

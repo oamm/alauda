@@ -151,12 +151,14 @@ func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
 				return filter, false
 			}
 			filter.Range = value
-		case "environmentId", "categoryId":
+		case "environmentId", "categoryId", "checkId":
 			if !statusFilterID.MatchString(value) {
 				return filter, false
 			}
 			if key == "environmentId" {
 				filter.Environment = value
+			} else if key == "checkId" {
+				filter.CheckIDs = []string{value}
 			} else {
 				filter.Category = value
 			}
@@ -169,7 +171,7 @@ func internalStatusFilter(r *http.Request) (storage.StatusFilter, bool) {
 			return filter, false
 		}
 	}
-	return filter, true
+	return filter, len(filter.CheckIDs) == 0 || filter.AllMonitored
 }
 
 func registerServiceStatus(mux, secureMux *http.ServeMux, db *storage.Database, cfg *config.Config, operational *storage.OperationalSettings, tlsManager *servertls.Manager) {

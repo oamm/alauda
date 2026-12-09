@@ -76,9 +76,7 @@ export function ServiceStatusWorkspace({
             forceMount
             hidden={tab !== configuration}
           >
-            {loadedConfiguration && (
-              <PublicStatusSettings onPreview={() => navigate(preview)} />
-            )}
+            {loadedConfiguration && <PublicStatusSettings />}
           </TabsContent>
         )}
         {admin && (

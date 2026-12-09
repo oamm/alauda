@@ -426,7 +426,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                 iconElement={<ServiceCategoryIcon category={selectedService.category} size={20} />}
                 title={selectedService.displayName || selectedService.name}
                 headingRef={detailHeading}
-                status={<HealthStatus variant="badge" status={selectedService.healthStatus} />}
+                status={<HealthStatus variant="badge" status={selectedService.monitoring?.state ?? selectedService.healthStatus} />}
                 description={selectedService.description}
                 compactDescription
                 metadata={<span className="service-cockpit-metadata" role="group" aria-label="Service scope">
@@ -597,12 +597,12 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     onDelete={props.handleDeleteHealthCheck}
                     onRun={props.handleRunHealthCheck}
                     onSaved={props.onHealthSaved}
-                    onConfigure={(instance) => {
+                    onConfigure={props.canConfigureHealth ? (instance) => {
                       setHealthInstanceContext(undefined);
                       props.onConfigureInstance?.(instance);
                       props.setEditingHealthCheckId("new");
                       props.setHealthTargetInstanceId(instance.id);
-                    }}
+                    } : undefined}
                   />
                 )}
                 {(section === "incidents" || section === "events") && (
@@ -1002,18 +1002,17 @@ function InstanceDetails(
                     title="Endpoints"
                     divider={false}
                     action={
-                      endpoints.length ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            props.setError("");
-                            props.startAddEndpoint(instance);
-                          }}
-                        >
-                          <Plus size={14} />
-                          Add endpoint
-                        </Button>
-                      ) : undefined
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          props.setError("");
+                          props.startAddEndpoint(instance);
+                        }}
+                      >
+                        <Plus size={16} aria-hidden="true" />
+                        Add endpoint
+                      </Button>
                     }
                   >
                     {endpoints.length ? (
@@ -1092,18 +1091,6 @@ function InstanceDetails(
                         variant="section"
                         title="No endpoints yet"
                         description="Add an endpoint for this instance."
-                        action={
-                          <Button
-                            size="sm"
-                            onClick={() => {
-                              props.setError("");
-                              props.startAddEndpoint(instance);
-                            }}
-                          >
-                            <Plus size={14} />
-                            Add endpoint
-                          </Button>
-                        }
                       />
                     )}
                   </Section>
@@ -1132,10 +1119,11 @@ function InstanceDetails(
                       <EmptyState
                         variant="section"
                         title="No monitoring configured"
-                        description="Configure a health check for this instance."
+                        description="Create a health check to monitor this instance."
                         action={
                           <Button size="sm" onClick={configureHealth}>
-                            Configure health
+                            <Plus size={16} aria-hidden="true" />
+                            Create health check
                           </Button>
                         }
                       />
@@ -1626,7 +1614,8 @@ function RegisteredInstanceSuccess(
           <DialogFooter>
             {!configured ? (
               <Button onClick={() => setConfiguring(true)}>
-                Configure health
+                <Plus size={16} aria-hidden="true" />
+                Create health check
               </Button>
             ) : null}
             <Button variant="primary" onClick={props.closeRuntimeDialog}>

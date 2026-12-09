@@ -47,7 +47,7 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 	args := []any{from.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
 	environment := "COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)"
 	if req.GetHealthCheckId() != "" {
-		query += " AND hr.instance_id IS NULL AND hr.health_check_id=? AND " + environment + "=hc.direct_environment_id"
+		query += " AND hr.health_check_id=? AND COALESCE(hr.instance_id,'')=COALESCE(hc.instance_id,'') AND " + environment + "=COALESCE(hc.direct_environment_id,d.environment_id)"
 		args = append(args, req.GetHealthCheckId())
 	} else {
 		query += " AND hr.instance_id IS NOT NULL AND " + environment + "=d.environment_id"

@@ -1,4 +1,5 @@
 import {SecretGroups} from "./SecretGroups";
+import { Secrets } from "./Secrets";
 import { useEffect, useState, type FormEvent } from "react";
 import { Lock, Shield } from "lucide-react";
 import { AdministrationLayout, administrationRoute, useAdministrationLocation } from "./AdministrationLayout";
@@ -519,7 +520,7 @@ function RetentionWorkspace({
           onClick={() => setSelect(true)}
           disabled={!previewOptions.length}
         >
-          Preview impact
+          Preview cleanup impact
         </Button>
       </div>
       <AdminTable
@@ -564,7 +565,7 @@ function RetentionWorkspace({
                   onSelect: () => setEditor({ policy, preview: false }),
                 },
                 {
-                  label: "Preview impact",
+                  label: "Preview cleanup impact",
                   onSelect: () => setEditor({ policy, preview: true }),
                 },
               ]}
@@ -579,12 +580,6 @@ function RetentionWorkspace({
           enabled. Operational state and administrative audit are protected.
         </p>
         <div className="admin-actions justify-end">
-          <Button
-            onClick={() => setSelect(true)}
-            disabled={!previewOptions.length}
-          >
-            Review cleanup impact
-          </Button>
           <Button onClick={onConfigure} disabled={!schedule}>
             Configure cleanup
           </Button>
@@ -1067,7 +1062,7 @@ function Maintenance({
           <h2>Cleanup scheduler</h2>
           <div className="admin-actions">
             <Button onClick={configure} disabled={!schedule}>
-              Configure
+              Configure cleanup
             </Button>
             <Button
               onClick={() => {
@@ -1225,11 +1220,18 @@ export function SettingsWorkspace() {
     if (schedule.data) setEditing(schedule.data);
   };
   return (
-    <AdministrationLayout area="settings" description={tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." : tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments."  : undefined}>
+    <AdministrationLayout area="settings" description={
+      tab === "tls" ? "Configure the Core listener, certificate trust, and renewal." :
+      tab === "secret-providers" ? "Connect Infisical projects to explicitly mapped environments." :
+      tab === "secrets" ? "Manage reusable secrets and external secret references." :
+      tab === "secret-groups" ? "Organize reusable secrets into named collections." :
+      undefined
+    }>
       {tab === "general" && <GeneralSettings />}
       {tab === "agent-identity" && <AgentIdentitySettings />}
       {tab === "tls" && <ServerTLSSettings />}
       {tab === "secret-providers" && <SecretProviders key="providers" />}
+      {tab === "secrets" && <Secrets />}
       {tab === "secret-groups" && <SecretGroups />}
       {tab === "retention" && (
         <RetentionWorkspace

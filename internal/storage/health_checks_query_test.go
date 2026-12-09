@@ -61,3 +61,84 @@ func TestQueryHealthChecksCatalogFiltersAndPaginates(t *testing.T) {
 		t.Fatalf("healthy latest-result filter = %+v, error %v; want seed only", healthy, err)
 	}
 }
+
+func TestMonitorProjectionAndHistory(t *testing.T) {
+	for _, provider := range []string{"sqlite", "postgres"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := t.Context()
+			var db *Database
+			if provider == "postgres" {
+				db = postgresContractDB(t, ctx)
+			} else {
+				db = newTestDatabase(t)
+				t.Cleanup(func() { db.Close() })
+			}
+			repo := NewHealthRepository(db)
+			registered := createTestHealthCheck(t, ctx, db)
+			target, err := repo.GetHealthCheckTarget(ctx, registered.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			create := func(name string, enabled bool) *registryv1.HealthCheck {
+				t.Helper()
+				check, err := repo.CreateHealthCheck(ctx, &registryv1.CreateHealthCheckRequest{
+					Name: name, Enabled: enabled, Type: registered.Type, IntervalSeconds: 60, TimeoutSeconds: 3,
+					DirectTarget: &registryv1.DirectHealthTarget{EnvironmentId: target.EnvironmentID, Address: "gateway.example.test", Port: 443},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return check
+			}
+			pending, disabled, blocked := create("pending", true), create("disabled", false), create("blocked", true)
+			for _, sample := range []struct {
+				check                  *registryv1.HealthCheck
+				source, outcome, state string
+			}{{registered, "Core", "Passed", "Healthy"}, {blocked, "Agent", "Blocked", "Unknown"}} {
+				result := resultAt(sample.outcome == "Passed", time.Now().UTC().Add(-time.Second))
+				result.Metadata = map[string]string{"checkOutcome": sample.outcome, "operationalHealth": sample.state, "executionSource": sample.source}
+				if _, err := repo.RecordHealthResult(ctx, sample.check, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := map[string]string{registered.Id: "healthy", pending.Id: "pending", disabled.Id: "disabled", blocked.Id: "unknown"}
+			catalog, err := repo.QueryHealthChecks(ctx, HealthChecksQuery{EnvironmentID: target.EnvironmentID, Summarize: true})
+			if err != nil || catalog.Total != len(want) {
+				t.Fatalf("scoped monitor catalog: %+v %v", catalog, err)
+			}
+			for _, row := range catalog.Items {
+				if state := want[row.ID]; row.MonitorStatus != state || catalog.Summary[state] != 1 {
+					t.Errorf("monitor state for %s is %s, want %s", row.Name, row.MonitorStatus, state)
+				}
+			}
+			filtered, err := repo.QueryHealthChecks(ctx, HealthChecksQuery{CheckID: pending.Id, TargetSource: "direct", MonitorStatus: "pending", Type: pending.Type.String(), ExecutionSource: "Core", Summarize: true})
+			if err != nil || filtered.Total != 1 || filtered.Items[0].ID != pending.Id {
+				t.Fatalf("combined filters: %+v %v", filtered, err)
+			}
+			restricted := WithEnvironmentAccess(ctx, []string{"denied"})
+			catalog, err = repo.QueryHealthChecks(restricted, HealthChecksQuery{CheckID: pending.Id, AllowedEnvironmentIDs: []string{"denied"}, Summarize: true})
+			if err != nil || catalog.Total != 0 || catalog.Summary["pending"] != 0 {
+				t.Fatalf("out-of-scope count: %+v %v", catalog, err)
+			}
+			snapshot, err := repo.CurrentHealth(ctx, target.EnvironmentID)
+			if err != nil || snapshot.ConfiguredChecks[registered.InstanceId] != 1 || snapshot.ActiveChecks[registered.InstanceId] != 1 || len(snapshot.ConfiguredChecks) != 1 {
+				t.Fatalf("standalone checks affected instance coverage: %+v %v", snapshot, err)
+			}
+			results, _, err := repo.QueryHealthResults(ctx, HealthResultsQuery{CheckID: blocked.Id, ExecutionSource: "Agent"})
+			if err != nil || len(results) != 1 || results[0].ExecutionSource != "Agent" || results[0].InstanceID != "" {
+				t.Fatalf("Agent history did not retain standalone association: %+v %v", results, err)
+			}
+			availability, err := NewAvailabilityRepository(db).GetAvailability(ctx, &registryv1.GetAvailabilityRequest{HealthCheckId: registered.Id, EnvironmentId: target.EnvironmentID})
+			if err != nil || availability.GetAvailability_24H().ObservedAvailabilityPercent == nil {
+				t.Fatalf("associated monitor did not have scoped availability: %v %v", availability, err)
+			}
+			if _, err := NewAvailabilityRepository(db).GetAvailability(restricted, &registryv1.GetAvailabilityRequest{HealthCheckId: registered.Id}); err == nil {
+				t.Fatal("out-of-scope monitor availability was readable")
+			}
+			projection, _, err := db.ServiceStatus(ctx, StatusFilter{AllMonitored: true, CheckIDs: []string{blocked.Id}, Range: "24h"}, time.Now())
+			if err != nil || len(projection) != 1 || projection[0].RecordedResults != 1 || projection[0].Status != StatusUnknown {
+				t.Fatalf("blocked execution must remain unknown in the scoped timeline: %+v %v", projection, err)
+			}
+		})
+	}
+}

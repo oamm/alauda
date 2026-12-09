@@ -183,11 +183,15 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 			AND scope.target_enabled`
 	}
 
+	publishedAt := `CASE WHEN hc.status_visibility='public' AND hc.status_published_revision=hc.updated_at
+		THEN hc.status_published_at END`
+	if !filter.Public && filter.AllMonitored && len(filter.CheckIDs) > 0 {
+		publishedAt = "NULL"
+	}
 	selected := fmt.Sprintf(`SELECT hc.id, scope.service_id, scope.environment_id, hc.status_affects_overall AS affects,
 		%s AS name, hc.status_description AS description, %s AS category, hc.interval_seconds, hc.timeout_seconds,
 		scope.environment_name, COALESCE(NULLIF(scope.service_name,''),hc.name) AS service_name, hc.measurement_started_at,
-		CASE WHEN hc.status_visibility='public' AND hc.status_published_revision=hc.updated_at
-			THEN hc.status_published_at END AS published_at,
+		%s AS published_at,
 		(hc.enabled=1 AND scope.target_enabled AND scope.scheduling_enabled
 			AND (a.id IS NULL OR (? AND a.status='Enabled' AND a.readiness='Ready' AND a.heartbeat>?
 				AND (a.identity_mode='Legacy' OR a.certificate_expires>?)
@@ -197,7 +201,7 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 		LEFT JOIN service_categories c ON c.id=scope.category_id
 		LEFT JOIN monitoring_agents a ON a.assigned_check=hc.id
 		WHERE hc.deleted_at IS NULL AND %s
-		AND (hc.endpoint_id IS NULL OR hc.endpoint_id='' OR scope.endpoint_id<>'')`, name, category, scope)
+		AND (hc.endpoint_id IS NULL OR hc.endpoint_id='' OR scope.endpoint_id<>'')`, name, category, publishedAt, scope)
 	args := []any{!filter.DisableAgents, now.Unix() - agentHeartbeatWindow, now.Unix()}
 	if !filter.Public {
 		selected, args = appendEnvironmentAccess(ctx, selected, "scope.environment_id", args)

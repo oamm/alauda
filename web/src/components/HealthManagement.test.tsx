@@ -303,8 +303,8 @@ describe("Health result history", () => {
       ["Environment", "env1"],
       ["Instance", "i1"],
       ["Endpoint", "e1"],
-      ["Health check", "c1"],
-      ["Check type", "HEALTH_CHECK_TYPE_HTTP"],
+      ["Monitor", "c1"],
+      ["Monitor type", "HEALTH_CHECK_TYPE_HTTP"],
       ["Result", "unhealthy"],
       ["Order", "oldest"],
     ])
@@ -537,7 +537,7 @@ describe("Canonical health-check editor", () => {
       metadata: { operation: id === "redis" ? "redis-ping" : id === "postgres" ? "postgres-readiness" : "http-request",
         authenticationMode: "ExternalSecretProvider", tlsMode: "verify-full" } }}
       onSaved={vi.fn()} onCancel={vi.fn()} />);
-    expect(await screen.findByLabelText("Secret group (required)")).toBeVisible();
+    expect(await screen.findByLabelText("Password / credential")).toBeVisible();
     expect(screen.getByLabelText("Credential source")).toHaveValue("ExternalSecretProvider");
   });
 

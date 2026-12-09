@@ -78,7 +78,7 @@ it("leaves the provider untouched for a new credentialless check", async () => {
   expect(read).not.toHaveBeenCalled();
 });
 
-it("maps stable references within one group and clears incompatible mappings after group changes", async () => {
+it("maps group aliases and independent secrets in the same credential binding", async () => {
   const groupChoice = {
     ...choice,
     groupId: "g1",
@@ -87,7 +87,7 @@ it("maps stable references within one group and clears incompatible mappings aft
   read.mockResolvedValue({
     items: [
       groupChoice,
-      { ...groupChoice, id: "username", role: "username" },
+      { ...groupChoice, id: "username", role: "username", groupId: undefined, groupName: undefined },
       {
         ...groupChoice,
         id: "other",
@@ -100,17 +100,16 @@ it("maps stable references within one group and clears incompatible mappings aft
     useCheckCredentials("", { instanceId: "a" }, true, false),
   );
   await waitFor(() => expect(result.current.loading).toBe(false));
-  act(() => result.current.selectGroup("g1"));
-  act(() => result.current.set("credential", "key"));
+  act(() => result.current.set("credential", "key", "g1"));
   expect(result.current.valid).toBe(true); // Redis password-only is supported.
   act(() => result.current.set("username", "username"));
   expect(result.current.selection.usernameId).toBe("username");
-  act(() => result.current.selectGroup("g2"));
-  expect(result.current.selection.credentialId).toBe("");
-  expect(result.current.selection.usernameId).toBe("");
-  expect(result.current.valid).toBe(false);
-  act(() => result.current.set("credential", "other"));
-  expect(result.current.users).toHaveLength(0);
+  expect(result.current.selection.groupId).toBe("g1");
+  expect(result.current.selection.usernameGroupId).toBe("");
+  act(() => result.current.set("credential", "other", "g2"));
+  expect(result.current.selection.groupId).toBe("g2");
+  expect(result.current.selection.usernameId).toBe("username");
+  expect(result.current.valid).toBe(true);
 });
 
 it("keeps an eligible group and credential across protocols and drops a hidden username", async () => {
@@ -134,13 +133,12 @@ it("keeps an eligible group and credential across protocols and drops a hidden u
     { initialProps: { type: "redis" } },
   );
   await waitFor(() => expect(result.current.loading).toBe(false));
-  act(() => result.current.selectGroup("g"));
-  act(() => result.current.set("credential", "key"));
-  act(() => result.current.set("username", "user"));
+  act(() => result.current.set("credential", "key", "g"));
+  act(() => result.current.set("username", "user", "g"));
   rerender({ type: "https" });
   await waitFor(() => expect(result.current.loading).toBe(false));
   await waitFor(() => expect(result.current.selection.usernameId).toBe(""));
-  expect(result.current.groupId).toBe("g");
+  expect(result.current.selection.groupId).toBe("g");
   expect(result.current.selection.credentialId).toBe("key");
   expect(result.current.valid).toBe(true);
 });
@@ -153,19 +151,11 @@ it("exposes a choice API failure independently of an empty result", async () => 
   expect(result.current.valid).toBe(false);
 });
 
-it.each([
-  [0, 0, "No secret groups configured"],
-  [1, 0, "No enabled group references"],
-  [1, 2, "No eligible enabled references"],
-])(
-  "explains empty eligibility for %s groups and %s references",
-  async (groupCount, enabledReferenceCount, message) => {
-    read.mockResolvedValue({ items: [], groupCount, enabledReferenceCount });
-    const { result } = renderHook(() =>
-      useCheckCredentials("", {}, true, false),
-    );
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.emptyMessage).toContain(message);
-    expect(result.current.error).toBeUndefined();
-  },
-);
+it("represents an empty eligible-secret list without an API failure", async () => {
+  read.mockResolvedValue({ items: [] });
+  const { result } = renderHook(() => useCheckCredentials("", {}, true, false));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.choices).toEqual([]);
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.valid).toBe(false);
+});

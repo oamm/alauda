@@ -58,6 +58,39 @@
   font-size: 17px;
   font-weight: 600;
 }
+.secret-inventory .admin-metric {
+  height: auto;
+  min-height: 64px;
+  padding: var(--space-3);
+}
+.secret-inventory .admin-table {
+  min-width: 40rem;
+  color: var(--text);
+}
+.secret-inventory .admin-table :is(th, td):first-child {
+  min-width: 10rem;
+}
+.secret-inventory .admin-table strong {
+  color: var(--text);
+}
+.secret-inventory .admin-table td:nth-child(3) {
+  overflow-wrap: normal;
+}
+.secret-mappings .secret-mapping-alias {
+  width: 7.5rem;
+}
+@media (max-width: 620px) {
+  .secret-inventory .admin-metrics[data-count="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+  .secret-inventory .admin-metric {
+    padding-inline: var(--space-2);
+  }
+  .secret-mappings .secret-mapping-alias {
+    width: 6rem;
+  }
+}
 .admin-metric small,
 .admin-metric > span,
 .admin-secondary,

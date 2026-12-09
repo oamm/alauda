@@ -10,6 +10,7 @@ import (
 
 type HealthResultsQuery struct {
 	Outcome                                                                                   string
+	ExecutionSource                                                                           string
 	From, To, Search, ServiceID, EnvironmentID, InstanceID, EndpointID, CheckID, Type, Status string
 	Port, PageSize, Offset                                                                    int
 	Oldest                                                                                    bool
@@ -17,30 +18,31 @@ type HealthResultsQuery struct {
 }
 
 type HealthResultRecord struct {
-	ID             string            `json:"id"`
-	Timestamp      string            `json:"timestamp"`
-	ServiceID      string            `json:"serviceId"`
-	Service        string            `json:"service"`
-	EnvironmentID  string            `json:"environmentId"`
-	Environment    string            `json:"environment"`
-	InstanceID     string            `json:"instanceId"`
-	Instance       string            `json:"instance"`
-	EndpointID     string            `json:"endpointId"`
-	Endpoint       string            `json:"endpoint"`
-	Kind           int32             `json:"kind"`
-	Port           int32             `json:"port"`
-	Address        string            `json:"address"`
-	CheckID        string            `json:"checkId"`
-	Check          string            `json:"check"`
-	Type           string            `json:"type"`
-	Path           string            `json:"path"`
-	ExpectedStatus string            `json:"expectedStatus"`
-	Success        bool              `json:"success"`
-	LatencyMS      *int32            `json:"latencyMs"`
-	StatusCode     *int32            `json:"statusCode"`
-	ErrorType      string            `json:"errorType"`
-	ErrorMessage   string            `json:"errorMessage"`
-	Metadata       map[string]string `json:"metadata,omitempty"`
+	ID              string            `json:"id"`
+	Timestamp       string            `json:"timestamp"`
+	ServiceID       string            `json:"serviceId"`
+	Service         string            `json:"service"`
+	EnvironmentID   string            `json:"environmentId"`
+	Environment     string            `json:"environment"`
+	InstanceID      string            `json:"instanceId"`
+	Instance        string            `json:"instance"`
+	EndpointID      string            `json:"endpointId"`
+	Endpoint        string            `json:"endpoint"`
+	Kind            int32             `json:"kind"`
+	Port            int32             `json:"port"`
+	Address         string            `json:"address"`
+	CheckID         string            `json:"checkId"`
+	Check           string            `json:"check"`
+	Type            string            `json:"type"`
+	Path            string            `json:"path"`
+	ExpectedStatus  string            `json:"expectedStatus"`
+	Success         bool              `json:"success"`
+	LatencyMS       *int32            `json:"latencyMs"`
+	StatusCode      *int32            `json:"statusCode"`
+	ErrorType       string            `json:"errorType"`
+	ErrorMessage    string            `json:"errorMessage"`
+	Metadata        map[string]string `json:"metadata,omitempty"`
+	ExecutionSource string            `json:"executionSource,omitempty"`
 }
 
 func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResultsQuery) ([]HealthResultRecord, string, error) {
@@ -79,6 +81,11 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 	if q.Outcome != "" {
 		where = append(where, "json_extract(hr.metadata, '$.checkOutcome') = ?")
 		args = append(args, q.Outcome)
+	}
+	const executionSource = "NULLIF(json_extract(hr.metadata,'$.executionSource'),'')"
+	if q.ExecutionSource != "" {
+		where = append(where, executionSource+" = ?")
+		args = append(args, q.ExecutionSource)
 	}
 	if q.Status != "" {
 		where = append(where, healthResultStatusSQL+" = ?")
@@ -135,6 +142,9 @@ func (r *HealthRepository) QueryHealthResults(ctx context.Context, q HealthResul
 		var fields map[string]string
 		_ = json.Unmarshal([]byte(metadata), &fields)
 		_ = json.Unmarshal([]byte(resultMetadata), &item.Metadata)
+		if source := item.Metadata["executionSource"]; source == "Core" || source == "Agent" {
+			item.ExecutionSource = source
+		}
 		if _, recorded := item.Metadata["registryTargetPath"]; !recorded && fields["path"] != "" {
 			item.Path = fields["path"]
 		}

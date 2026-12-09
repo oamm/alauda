@@ -1882,7 +1882,7 @@ function NetworkPolicies({
               />
             ))}
             <Button size="sm" variant="link" onClick={clearFilters}>
-              Clear all
+              Clear filters
             </Button>
           </div>
         )}
@@ -1893,18 +1893,9 @@ function NetworkPolicies({
         )}
         <AdminTable
           label="Outbound network policies"
-          empty={
-            chips.length ? (
-              <>
-                No policies match these filters.{" "}
-                <Button variant="link" onClick={clearFilters}>
-                  Clear filters
-                </Button>
-              </>
-            ) : (
-              "No user-managed rules configured."
-            )
-          }
+          empty={chips.length
+            ? "No policies match these filters."
+            : "No user-managed rules configured."}
           loading={page.loading}
           error={page.error}
           columns={[

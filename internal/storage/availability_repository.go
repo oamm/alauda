@@ -25,12 +25,16 @@ func NewAvailabilityRepository(db *Database) *AvailabilityRepository {
 
 func (r *AvailabilityRepository) GetAvailability(ctx context.Context, req *registryv1.GetAvailabilityRequest) (*registryv1.GetAvailabilityResponse, error) {
 	if req.GetHealthCheckId() != "" {
-		check, err := NewHealthRepository(r.db).GetHealthCheck(ctx, req.GetHealthCheckId())
+		_, err := NewHealthRepository(r.db).GetHealthCheck(ctx, req.GetHealthCheckId())
 		if err != nil {
 			return nil, err
 		}
-		if check.DirectTarget == nil || req.ServiceId != "" || req.DeploymentId != "" || req.InstanceId != "" ||
-			req.EnvironmentId != "" && req.EnvironmentId != check.DirectTarget.EnvironmentId {
+		var environment string
+		if err := r.db.QueryRow(ctx, "SELECT environment_id FROM health_check_scope WHERE check_id=?", req.GetHealthCheckId()).Scan(&environment); err != nil {
+			return nil, err
+		}
+		if req.ServiceId != "" || req.DeploymentId != "" || req.InstanceId != "" ||
+			req.EnvironmentId != "" && req.EnvironmentId != environment {
 			return nil, ErrAdminInvalid
 		}
 	}

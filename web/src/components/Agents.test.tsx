@@ -242,11 +242,11 @@ it("explains disabled monitoring and keeps enrollment gated", async () => {
 it("distinguishes an API failure from a permission denial and supports retry", async () => {
   api.mockRejectedValueOnce(new APIError("Network unavailable", 503));
   api.mockRejectedValueOnce(new APIError("Scope required", 403));
-  render(<Agents environments={environments} />);
+  const { rerender } = render(<Agents environments={environments} />);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Agents unavailable",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  rerender(<Agents environments={environments} refreshRevision={1} />);
   expect(await screen.findByText("Permission required")).toBeVisible();
   expect(screen.queryByText("No registered agents")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();

@@ -5,7 +5,7 @@ import {
   replaceAdministrationSearch,
   useAdministrationLocation,
 } from "./AdministrationLayout";
-import { useContext, useEffect, useState, type FormEvent } from "react";
+import { useContext, useEffect, useState } from "react";
 import { PolicyAccess, DetailDrawer } from "./NetworkSecurity";
 import {
   registrationExplanation,
@@ -19,7 +19,6 @@ import {
   errorText,
   date,
   send,
-  settingsURL,
   useAdminData,
   useAdminPage,
   options,
@@ -41,7 +40,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "./ui";
-import { restRequest } from "../api";
 
 import {
   InfisicalMark,
@@ -62,380 +60,24 @@ import {
   type Provider,
 } from "./SecretProviderEditor";
 import "./secret-providers.css";
-const references = settingsURL + "/secret-references";
-type Destination = {
-  environmentId: string;
-  serviceId: string;
-  executionSource: string;
-  host: string;
-  port: number;
-  protocol: string;
-  operation: string;
-  endpointPath: string;
-  database: string;
-};
-type Reference = {
-  id: string;
-  name: string;
-  providerId: string;
-  projectId: string;
-  providerEnvironment: string;
-  secretPath: string;
-  secretName: string;
-  role: string;
-  enabled: boolean;
-  revision: number;
-  approval?: string;
-  destination: Destination;
-  usedBy?: number;
-};
-const newReference: Reference = {
-  id: "",
-  name: "",
-  providerId: "",
-  projectId: "",
-  providerEnvironment: "",
-  secretPath: "/",
-  secretName: "",
-  role: "credential",
-  enabled: true,
-  revision: 0,
-  destination: {
-    environmentId: "",
-    serviceId: "",
-    executionSource: "Core",
-    host: "",
-    port: 6379,
-    protocol: "redis",
-    operation: "RedisPing",
-    endpointPath: "",
-    database: "",
-  },
-};
-const operations: Record<string, string> = {
-  RedisPing: "Redis · AUTH and PING",
-  PostgresSelectOne: "PostgreSQL · SELECT 1",
-  HttpsBearer: "HTTP request · Bearer",
-  HttpsBasic: "HTTP request · Basic",
-  HttpsApiKey: "HTTP request · X-API-Key",
-};
+import { secretsPath as references, type RegisteredSecret } from "./Secrets";
 function providerStatus(p: Provider, now: number) {
   return p.lastVerifiedAt && now - Date.parse(p.lastVerifiedAt) <= 300000
     ? verificationState(p.verification)
     : "Not verified";
 }
 
-function ReferenceEditor({
-  initial,
-  connections,
-  canTest,
-  onClose,
-  onSaved,
-}: {
-  initial: Reference;
-  connections: Provider[];
-  canTest: boolean;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const access = useContext(PolicyAccess);
-  const [item, setItem] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const field = (key: string, val: string | number | boolean) =>
-    setItem({ ...item, [key]: val });
-  const dest = (patch: Partial<Destination>) =>
-    setItem({ ...item, destination: { ...item.destination, ...patch } });
-  const provider = connections.find((p) => p.id === item.providerId);
-  const environmentChoices = (
-    provider ? providerMappings(provider) : []
-  ).flatMap((m) => {
-    const env = access?.environments.find((e) => e.id === m.environmentId);
-    return env && m.providerEnvironment
-      ? [{ value: env.id, label: env.name, remote: m.providerEnvironment }]
-      : [];
-  });
-  const mapped = environmentChoices.find(
-    (e) => e.value === item.destination.environmentId,
-  );
-  const [verification, setVerification] = useState("");
-  async function verify() {
-    if (busy) return;
-    setBusy(true);
-    setVerification("");
-    setError("");
-    try {
-      const result = await send<{ result: string }>(
-        references + "/" + item.id + "/test",
-        "POST",
-        { revision: item.revision },
-      );
-      setVerification(result.result);
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!provider || !mapped || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await send(
-        references + (item.id ? "/" + item.id : ""),
-        item.id ? "PUT" : "POST",
-        {
-          ...item,
-          projectId: provider.projectId,
-          providerEnvironment: mapped.remote,
-        },
-      );
-      onSaved();
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        className="secret-reference-dialog"
-        dismissDirty={item !== initial}
-        dismissLocked={busy}
-      >
-        <DialogHeader>
-          <DialogTitle>{item.id ? "Edit" : "Add"} secret reference</DialogTitle>
-          <DialogDescription>
-            Only secret references are stored by Alauda. Secret values are
-            retrieved at execution time.
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={submit}>
-          <DialogBody>
-            <fieldset className="admin-stack secret-editor-fields" disabled={busy}>
-              <section className="secret-section">
-                <h3>Reference identity</h3>
-                <div className="admin-form-row">
-                  <Field
-                    label="Display name"
-                    value={item.name}
-                    set={(v) => field("name", v)}
-                    required
-                    maxLength={100}
-                  />
-                  <Choice
-                    label="Use as"
-                    value={item.role}
-                    choices={options("credential", "username")}
-                    set={(v) => field("role", v)}
-                  />
-                </div>
-              </section>
-              <section className="secret-section">
-                <h3>Provider and environment</h3>
-                <div className="admin-form-row">
-                  <Choice
-                    label="Secret provider"
-                    required
-                    placeholder="Select provider"
-                    value={item.providerId}
-                    choices={connections.map((p) => ({
-                      value: p.id,
-                      label: p.name,
-                    }))}
-                    set={(id) =>
-                      setItem({
-                        ...item,
-                        providerId: id,
-                        projectId: "",
-                        providerEnvironment: "",
-                        destination: { ...item.destination, environmentId: "" },
-                      })
-                    }
-                  />
-                  <Choice
-                    label="Alauda environment"
-                    required
-                    placeholder="Select mapped environment"
-                    disabled={!provider}
-                    value={item.destination.environmentId}
-                    choices={environmentChoices}
-                    set={(environmentId) => dest({ environmentId })}
-                  />
-                </div>
-                {provider && (
-                  <small className="admin-secondary">
-                    {provider.name} · Project {provider.projectId}
-                    {mapped && ` · ${mapped.label} → ${mapped.remote}`}
-                  </small>
-                )}
-              </section>
-              <section className="secret-section">
-                <h3>Secret location</h3>
-                {provider?.pathScope && provider.pathScope !== "/" && (
-                  <small className="admin-secondary">
-                    Allowed folder: {provider.pathScope}
-                  </small>
-                )}
-                <div className="admin-form-row">
-                  <Field
-                    label="Secret path"
-                    required
-                    value={item.secretPath}
-                    set={(v) => field("secretPath", v)}
-                  />
-                  <Field
-                    label="Secret key"
-                    required
-                    value={item.secretName}
-                    set={(v) => field("secretName", v)}
-                  />
-                </div>
-              </section>
-              <details className="secret-advanced" open={!item.id}>
-                <summary>Authorized health check destination</summary>
-                <div className="secret-section">
-                  <p>Health Check · Alauda Core · Verified TLS</p>
-                  <Choice
-                    label="Service"
-                    required
-                    placeholder="Select service"
-                    choices={(access?.services ?? []).map((s) => ({
-                      value: s.id,
-                      label: s.name,
-                    }))}
-                    value={item.destination.serviceId}
-                    set={(serviceId) => dest({ serviceId })}
-                  />
-                  <Choice
-                    label="Authorized operation"
-                    value={item.destination.operation}
-                    choices={Object.entries(operations).map(
-                      ([value, label]) => ({
-                        value,
-                        label,
-                      }),
-                    )}
-                    set={(op) =>
-                      dest({
-                        operation: op,
-                        protocol:
-                          op === "RedisPing"
-                            ? "redis"
-                            : op === "PostgresSelectOne"
-                              ? "postgres"
-                              : "https",
-                        port:
-                          op === "RedisPing"
-                            ? 6379
-                            : op === "PostgresSelectOne"
-                              ? 5432
-                              : 443,
-                        endpointPath: op.startsWith("Https") ? "/healthz" : "",
-                        database: op === "PostgresSelectOne" ? "postgres" : "",
-                      })
-                    }
-                  />
-                  <div className="admin-form-row">
-                    <Field
-                      label="Exact hostname or IP"
-                      required
-                      value={item.destination.host}
-                      set={(host) => dest({ host })}
-                    />
-                    <Field
-                      label="Port"
-                      type="number"
-                      required
-                      value={item.destination.port}
-                      set={(v) => dest({ port: Number(v) })}
-                    />
-                  </div>
-                  {item.destination.protocol === "https" && (
-                    <Field
-                      label="Allowed endpoint path"
-                      required
-                      value={item.destination.endpointPath}
-                      set={(endpointPath) => dest({ endpointPath })}
-                    />
-                  )}
-                  {item.destination.protocol === "postgres" && (
-                    <Field
-                      label="Database name"
-                      required
-                      value={item.destination.database}
-                      set={(database) => dest({ database })}
-                    />
-                  )}
-                </div>
-              </details>
-              <label className="alauda-choice">
-                <input
-                  type="checkbox"
-                  className="alauda-checkbox"
-                  checked={item.enabled}
-                  onChange={(e) => field("enabled", e.target.checked)}
-                />{" "}
-                Enabled
-              </label>
-              {error && (
-                <DialogFeedback title="Secret reference operation failed" message={error} />
-              )}
-              {!provider && (
-                <p>
-                  Select an enabled connection with a usable deployment profile.
-                </p>
-              )}
-            </fieldset>
-          </DialogBody>
-          {item === initial && !error && verification && verification !== "Passed" && (
-            <DialogFeedback title="Secret reference verification failed" message={verification} />
-          )}
-          <DialogFooter>
-            {item === initial && !error && verification === "Passed" && (
-              <span role="status">{verification}</span>
-            )}
-            <DialogCancel disabled={busy} onClick={onClose}>
-              Cancel
-            </DialogCancel>
-            {item.id && canTest && (
-              <Button
-                variant="secondary"
-                disabled={busy || item !== initial || !item.enabled}
-                onClick={() => void verify()}
-              >
-                Test access
-              </Button>
-            )}
-            <Button variant="primary" type="submit" disabled={busy || !mapped}>
-              {item.id ? "Save changes" : "Add reference"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
 function SecretDetails({
   item,
   audit,
   close,
 }: {
-  item: Provider | Reference;
+  item: Provider;
   audit: boolean;
   close: () => void;
 }) {
-  const ref = "destination" in item;
   const usage = useAdminData<{ items: string[] }>(
-    (ref ? references : providers) + "/" + item.id + "/usages",
+    providers + "/" + item.id + "/usages",
   );
   const history = useAdminData<
     Page<{
@@ -450,27 +92,7 @@ function SecretDetails({
       ? "/api/v1/security/audit?resourceId=" + item.id + "&pageSize=25"
       : "",
   );
-  const values = ref
-    ? [
-        ["Project", item.projectId],
-        ["Provider environment", item.providerEnvironment],
-        ["Secret path", item.secretPath],
-        ["Secret name", item.secretName],
-        ["Purpose", "Health Check"],
-        ["Service", item.destination.serviceId],
-        ["Alauda environment", item.destination.environmentId],
-        ["Execution", item.destination.executionSource],
-        [
-          "Approved target",
-          item.destination.host + ":" + item.destination.port,
-        ],
-        ["Operation", operations[item.destination.operation]],
-        [
-          "Endpoint or database",
-          item.destination.endpointPath || item.destination.database || "—",
-        ],
-      ]
-    : [
+  const values = [
         ["Provider URL", item.endpoint],
         ["Authentication profile", item.profileId],
         [
@@ -520,7 +142,7 @@ function SecretDetails({
     </DetailDrawer>
   );
 }
-export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
+export function SecretProviders() {
   const location = useAdministrationLocation();
   const query = new URLSearchParams(
     administrationRoute("settings", location).path.split("?")[1],
@@ -529,8 +151,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
     [search, setSearch] = useState(""),
     [status, setStatus] = useState(""),
     [environment, setEnv] = useState(""),
-    [providerFilter, filterProvider] = useState(query.get("provider") ?? ""),
-    [editor, setEditor] = useState<Provider | Reference>(),
+    [editor, setEditor] = useState<Provider>(),
     [replacement, setReplacement] = useState<Provider>(),
     [removal, setRemoval] = useState<Provider>(),
     [message, setMessage] = useState(""),
@@ -543,14 +164,12 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
       run: () => Promise<void>;
     }>(),
     [busy, setBusy] = useState(false);
-  const [detail, setDetail] = useState<Provider | Reference>();
+  const [detail, setDetail] = useState<Provider>();
   function confirm(next: typeof confirmation) {
     setMessage("");
     setConfirmation(next);
   }
   const actionsTarget = useContext(ContextualActionsContext);
-  const linkedProvider = query.get("provider") ?? "";
-  useEffect(() => filterProvider(linkedProvider), [linkedProvider]);
   function closeGuide() {
     setGuide(false);
     if (query.has("guide")) {
@@ -562,11 +181,6 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
     setSearch("");
     setStatus("");
     setEnv("");
-    if (query.has("provider")) {
-      query.delete("provider");
-      replaceAdministrationSearch(query);
-    }
-    filterProvider("");
   }
   const access = useContext(PolicyAccess);
   useEffect(() => {
@@ -590,7 +204,6 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
   const custody = profileList.data?.credentialManagement;
   const registration = custody?.registrationAvailable ?? direct.length > 0;
   const runtimeDirect = custody?.runtimeDirect === true;
-  const resolutionEnabled = profileList.data?.resolutionEnabled;
   const providerUsable = (p: Provider) =>
     p.profileId === runtimeProfileId
       ? runtimeDirect && p.credentialStatus === "Configured"
@@ -598,53 +211,15 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
   const removalUsages = useAdminData<{ items: string[] }>(
     removal ? providers + "/" + removal.id + "/usages" : "",
   );
-  const removalReferences = useAdminData<Page<Reference>>(
+  const removalReferences = useAdminData<Page<RegisteredSecret>>(
     removal
       ? references +
           "?" +
           new URLSearchParams({ provider: removal.id, pageSize: "8" })
       : "",
   );
-  const p = useAdminPage<Provider>(
-      refs ? "" : providers,
-      { search, environment, status },
-      revision,
-    ),
-    r = useAdminPage<Reference>(
-      refs ? references : "",
-      { search, environment, status, provider: providerFilter },
-      revision,
-    );
-  const [providerPages, setProviderPages] = useState<{
-    revision: number;
-    previous: Provider[];
-    token: string;
-  }>();
-  const page = providerPages?.revision === revision ? providerPages : undefined;
-  const connections = useAdminData<Page<Provider>>(
-    refs
-      ? providers +
-          "?pageSize=100&pageToken=" +
-          encodeURIComponent(page?.token ?? "")
-      : "",
-    revision,
-  );
-  const connectionOptions = [
-    ...(page?.previous ?? []),
-    ...(connections.data?.items ?? []),
-  ];
-  const eligible = connectionOptions.filter(
-    (p) =>
-      p.enabled &&
-      !["Not configured", "Credentials unavailable"].includes(
-        p.credentialStatus ?? "",
-      ) &&
-      providerUsable(p),
-  );
-  const url = refs ? references : providers,
-    manage = caps.includes(
-      refs ? "secrets.references.manage" : "secrets.providers.manage",
-    );
+  const p = useAdminPage<Provider>(providers, { search, environment, status }, revision);
+  const manage = caps.includes("secrets.providers.manage");
   const reload = () => refresh((n) => n + 1);
   async function act(work: () => Promise<void>) {
     if (busy) return;
@@ -660,77 +235,28 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
       setBusy(false);
     }
   }
-  function menu(item: Provider | Reference) {
-    const path = url + "/" + item.id;
-    const ref = "destination" in item;
-    return (
+  function menu(item: Provider) {
+    const path = providers + "/" + item.id;
+      return (
       <ActionMenu
         label={"Actions for " + item.name}
         items={[
           { label: "View details", onSelect: () => setDetail(item) },
           { label: "Edit", disabled: !manage, onSelect: () => setEditor(item) },
           {
-            label: ref ? "Test access" : "Test connection",
+            label: "Test connection",
             disabled:
               !manage ||
               !item.enabled ||
-              busy ||
-              (ref
-                ? !caps.includes("secrets.use") || resolutionEnabled === false
-                : !providerUsable(item)),
+              busy || !providerUsable(item),
             onSelect: () =>
               void act(async () => {
                 const res = await send<ConnectionTest>(path + "/test", "POST", {
                   revision: item.revision,
                 });
-                if (ref) setMessage(item.name + " · " + res.result);
-                else setConnectionTest({result: res, provider: item});
+                setConnectionTest({result: res, provider: item});
               }),
           },
-          ...(ref
-            ? [
-                {
-                  label: "Approve destination binding",
-                  disabled:
-                    !caps.includes("secrets.bindings.approve") || !item.enabled,
-                  onSelect: () =>
-                    confirm({
-                      title: "Approve destination binding?",
-                      detail: [
-                        item.projectId,
-                        item.providerEnvironment,
-                        item.secretPath,
-                        item.secretName,
-                        "→",
-                        item.destination.host + ":" + item.destination.port,
-                        operations[item.destination.operation],
-                        item.destination.endpointPath ||
-                          item.destination.database,
-                      ].join(" "),
-                      run: async () => {
-                        await send(path + "/approve", "POST", {
-                          revision: item.revision,
-                        });
-                      },
-                    }),
-                },
-                {
-                  label: "View usages",
-                  onSelect: () =>
-                    void act(async () => {
-                      const res = await restRequest<{ items: string[] }>(
-                        path + "/usages",
-                      );
-                      setMessage(
-                        res.items.length
-                          ? "Referencing Health Checks · " +
-                              res.items.join(", ")
-                          : "No Health Checks use this reference.",
-                      );
-                    }),
-                },
-              ]
-            : [
                 ...(item.credentialSource === "Direct"
                   ? [
                       {
@@ -759,26 +285,25 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                     ]
                   : []),
                 {
-                  label: "View groups",
+                  label: "View secrets",
                   onSelect: () => {
                     navigateAdministration(
                       "settings",
-                      "secret-groups",
+                      "secrets",
                       new URLSearchParams({ provider: item.id }).toString(),
                     );
                   },
                 },
-              ]),
           {
             label: item.enabled ? "Disable" : "Enable",
             disabled:
               !manage ||
               busy ||
-              (!ref && !item.enabled && !providerUsable(item)),
+              (!item.enabled && !providerUsable(item)),
             onSelect: () =>
               void act(async () => {
                 await send(path, "PUT", {
-                  ...(ref ? item : providerInput(item)),
+                  ...providerInput(item),
                   enabled: !item.enabled,
                 });
               }),
@@ -807,36 +332,23 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
       {actionsTarget ? (
         <ContextualAction
           icon={Plus}
-          label={refs ? "Add reference" : "Add provider"}
-          disabled={!manage || busy || (refs && eligible.length === 0)}
-          onClick={() => setEditor(refs ? newReference : newProvider)}
+          label="Add provider"
+          disabled={!manage || busy}
+          onClick={() => setEditor(newProvider)}
         />
       ) : (
         <Button
           className="secret-add-provider"
           variant="primary"
-          disabled={!manage || busy || (refs && eligible.length === 0)}
-          onClick={() => setEditor(refs ? newReference : newProvider)}
+          disabled={!manage || busy}
+          onClick={() => setEditor(newProvider)}
         >
           <Plus size={16} aria-hidden="true" />{" "}
-          {refs ? "Add reference" : "Add provider"}
+          Add provider
         </Button>
       )}
       <div className="admin-filters secret-filter-bar">
         <Field label="Search" value={search} set={setSearch} />
-        {refs && (
-          <Choice
-            label="Provider"
-            placeholder="All providers"
-            value={providerFilter}
-            set={filterProvider}
-            choices={connectionOptions.map((p) => ({
-              value: p.id,
-              label: p.name,
-            }))}
-          />
-        )}
-
         <Choice
           label="Environment"
           value={environment}
@@ -855,22 +367,8 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
           set={setStatus}
         />
       </div>
-      {refs && connections.data?.nextPageToken && (
-        <Button
-          onClick={() =>
-            setProviderPages({
-              revision,
-              previous: connectionOptions,
-              token: connections.data!.nextPageToken,
-            })
-          }
-        >
-          Load more provider options
-        </Button>
-      )}
       {message && <p role="status">{message}</p>}
-      {!refs &&
-        custody &&
+      {custody &&
         (custody.keyStatus === "Recovery required" ||
           custody.reason === "CustodyUnavailable") && (
           <Alert tone="warning" title="Stored credentials are unavailable">
@@ -883,84 +381,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
             </Button>
           </Alert>
         )}
-      {refs && connections.error && (
-        <Alert tone="danger" title="Provider options unavailable">
-          {connections.error}
-        </Alert>
-      )}
-      {refs &&
-      !r.loading &&
-      !r.error &&
-      !connections.loading &&
-      !connections.error &&
-      !profileList.loading &&
-      !profileList.error &&
-      r.data?.items.length === 0 &&
-      !search &&
-      !environment &&
-      !status &&
-      !providerFilter ? (
-        <div className="secret-empty">
-          <InfisicalMark />
-          <h3>
-            {eligible.length
-              ? "No secret references yet"
-              : "Connect a secret provider first"}
-          </h3>
-          {!eligible.length && (
-            <Button
-              variant="secondary"
-              onClick={() =>
-                navigateAdministration("settings", "secret-providers")
-              }
-            >
-              Configure a secret provider
-            </Button>
-          )}
-        </div>
-      ) : refs ? (
-        <>
-          <AdminTable
-            label="Secret references"
-            columns={[
-              "Reference",
-              "Provider",
-              "Environment",
-              "Secret path",
-              "Secret key",
-              "Status",
-              "Actions",
-            ]}
-            loading={r.loading}
-            error={r.error}
-            rows={(r.data?.items ?? []).map((i) => [
-              i.name,
-              connectionOptions.find((p) => p.id === i.providerId)?.name ??
-                i.providerId,
-              env(i.destination.environmentId),
-              i.secretPath,
-              i.secretName,
-              <State
-                value={
-                  !i.enabled
-                    ? "Disabled"
-                    : connectionOptions.some(
-                          (p) =>
-                            p.id === i.providerId &&
-                            (!p.enabled || !providerUsable(p)),
-                        )
-                      ? "Unavailable"
-                      : i.approval
-                        ? "Approved"
-                        : "Approval required"
-                }
-              />,
-              menu(i),
-            ])}
-          />
-          {r.pagination}
-        </>
-      ) : !p.loading &&
+      {!p.loading &&
         !p.error &&
         p.data?.items.length === 0 &&
         !search &&
@@ -1054,9 +475,8 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
           {p.pagination}
         </>
       )}
-      {!(refs ? r.loading || r.error : p.loading || p.error) &&
-        (refs ? r.data : p.data)?.items.length === 0 &&
-        (search || environment || status || providerFilter) && (
+      {!p.loading && !p.error && p.data?.items.length === 0 &&
+        (search || environment || status) && (
           <Button variant="link" onClick={clearFilters}>
             Clear filters
           </Button>
@@ -1068,8 +488,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
           close={() => setDetail(undefined)}
         />
       )}
-      {editor &&
-        ("profileId" in editor ? (
+      {editor && (
           <ProviderEditor
             initial={editor}
             profiles={managed}
@@ -1089,22 +508,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
               reload();
             }}
           />
-        ) : (
-          <ReferenceEditor
-            canTest={
-              caps.includes("secrets.use") &&
-              manage &&
-              resolutionEnabled !== false
-            }
-            initial={editor}
-            connections={eligible}
-            onClose={() => setEditor(undefined)}
-            onSaved={() => {
-              setEditor(undefined);
-              reload();
-            }}
-          />
-        ))}
+        )}
       {guide && <ProviderSetupGuide close={closeGuide} />}
       {replacement && (
         <ProviderEditor
@@ -1158,7 +562,7 @@ export function SecretProviders({ refs = false }: { refs?: boolean } = {}) {
                       ·{" "}
                       <a
                         href={
-                          "/settings/secret-groups?provider=" +
+                          "/settings/secrets?provider=" +
                           encodeURIComponent(removal.id)
                         }
                         target="_blank"

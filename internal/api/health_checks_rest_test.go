@@ -15,7 +15,7 @@ func TestHealthChecksRESTValidationAndEmptyResult(t *testing.T) {
 	mux := http.NewServeMux()
 	registerHealthChecksREST(mux, storage.NewHealthRepository(db))
 
-	for _, query := range []string{"page=0", "page=bad", "pageSize=10", "pageSize=bad", "enabled=maybe"} {
+	for _, query := range []string{"page=0", "page=bad", "pageSize=10", "pageSize=bad", "enabled=maybe", "targetSource=unsupported", "executionSource=Other", "monitorStatus=Not%20monitored", "summary=maybe"} {
 		t.Run(query, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/health/checks?"+query, nil))

@@ -1,0 +1,157 @@
+.dashboard,
+.dashboard-grid,
+.dashboard-metrics {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+}
+.dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dashboard-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dashboard-card,
+.dashboard-metric { min-width: 0; padding: var(--space-4); }
+.dashboard-metric {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.dashboard-metric > div,
+.dashboard-list li > div {
+  display: grid;
+  min-width: 0;
+  justify-items: start;
+}
+.dashboard-metric strong,
+.dashboard-coverage dd {
+  font: var(--type-kpi);
+  font-variant-numeric: tabular-nums;
+}
+.dashboard-metric-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--radius-panel);
+  background: var(--surface-muted);
+  color: var(--accent);
+}
+.dashboard-distribution {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+.dashboard-donut {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 6.5rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.dashboard-donut > span {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  width: 72%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--surface);
+  font: var(--type-table-cell);
+}
+.dashboard-donut strong { font: var(--type-section); }
+.dashboard-health-legend,
+.dashboard-list,
+.dashboard-categories {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dashboard-health-legend {
+  max-width: 25rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-4);
+}
+.dashboard-health-legend li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-1);
+  font: var(--type-table-cell);
+  min-height: 1.5rem;
+}
+.dashboard-coverage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-4);
+  margin: 0;
+}
+.dashboard-coverage > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  border-radius: var(--radius-panel);
+  background: var(--surface-muted);
+  padding: var(--space-3);
+}
+.dashboard-coverage dd { margin: 0; }
+.dashboard-muted,
+.dashboard-coverage .dashboard-coverage-note,
+.dashboard-category-distribution small,
+.dashboard-list time,
+.dashboard-list li div > span {
+  color: var(--text-secondary);
+  font: var(--type-table-cell);
+}
+.dashboard-muted { margin: 0; }
+.dashboard-categories li,
+.dashboard-list li {
+  display: grid;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.dashboard-categories li {
+  grid-template-columns: minmax(6rem, 12rem) minmax(0, 1fr) max-content;
+}
+.dashboard-list li { grid-template-columns: minmax(0, 1fr) auto; }
+.dashboard-categories li:last-child,
+.dashboard-list li:last-child { border-bottom: 0; }
+.dashboard-category {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.dashboard-category svg { flex: none; }
+.dashboard-category-distribution { display: grid; gap: var(--space-1); }
+.dashboard-segments {
+  display: flex;
+  height: 0.55rem;
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+}
+.dashboard-segments span { flex-basis: 0; }
+.dashboard .dashboard-row-meta { justify-items: end; text-align: right; }
+.dashboard-list li,
+.dashboard-category,
+.dashboard-category-distribution { overflow-wrap: anywhere; }
+.dashboard-card > .alauda-empty-state[data-variant="section"] { padding: var(--space-2) 0; }
+
+@media (max-width: 1040px) {
+  .dashboard-health-legend { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 740px) {
+  .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
+  .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .dashboard,
+  .dashboard-grid,
+  .dashboard-metrics { gap: var(--space-3); }
+  .dashboard-card,
+  .dashboard-metric { padding: var(--space-3); }
+  .dashboard-metric-icon { width: var(--control-sm); height: var(--control-sm); }
+  .dashboard-categories li { grid-template-columns: minmax(5rem, 8rem) minmax(0, 1fr) max-content; }
+}

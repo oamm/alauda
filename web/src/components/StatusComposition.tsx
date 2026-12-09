@@ -112,10 +112,8 @@ function move<T>(values: T[], from: number, to: number) {
 }
 export function StatusCompositionFields({
   initial,
-  onPreview,
 }: {
   initial: StatusSettings;
-  onPreview?: () => void;
 }) {
   const formId = useId();
   const access = useContext(PolicyAccess),
@@ -480,14 +478,7 @@ export function StatusCompositionFields({
         setDropTarget("");
       }}
     >
-      <div className="status-settings-heading">
-        <h2>Status page configuration</h2>
-        {onPreview && (
-          <Button variant="secondary" onClick={onPreview}>
-            Preview saved page
-          </Button>
-        )}
-      </div>
+      <h2>Status page configuration</h2>
       <fieldset disabled={busy} className="status-settings-grid">
         <Card
           className="composition-card"
@@ -687,18 +678,20 @@ export function StatusCompositionFields({
                     <th scope="row">{service.serviceName}</th>
                     <td>{service.environmentName}</td>
                     <td>
-                      <Checkbox
-                        aria-label={"Include " + name + " internally"}
-                        checked={!!component && component.internal !== false}
-                        disabled={busy}
-                        onCheckedChange={(checked) =>
-                          component
-                            ? updateComponent(component, {
-                                internal: checked === true,
-                              })
-                            : add(service)
-                        }
-                      />
+                      {component ? (
+                        <Checkbox
+                          aria-label={"Include " + name + " internally"}
+                          checked={component.internal !== false}
+                          disabled={busy}
+                          onCheckedChange={(checked) =>
+                            updateComponent(component, {
+                              internal: checked === true,
+                            })
+                          }
+                        />
+                      ) : (
+                        <small>Add to layout first</small>
+                      )}
                     </td>
                     <td>
                       <Checkbox
@@ -720,9 +713,6 @@ export function StatusCompositionFields({
                       />
                       {!environmentApproved && (
                         <small>Approve environment first</small>
-                      )}
-                      {environmentApproved && !component && (
-                        <small>Add to layout first</small>
                       )}
                     </td>
                   </tr>
