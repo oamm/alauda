@@ -63,6 +63,12 @@ func TestRegisteredLocalSecretLifecycle(t *testing.T) {
 	request("GET", referencesPath, nil, true, true, 200)
 	request("POST", idPath+"/test", map[string]any{"revision": ref.Revision}, true, false, 401)
 	test(ref.Revision, "Available")
+	var cache secrets.CacheMetadata
+	if err := json.Unmarshal(request("GET", idPath+"/cache", nil, true, true, 200), &cache); err != nil || cache.Status != "Disabled" {
+		t.Fatal("local custody value should bypass cache", cache, err)
+	}
+	request("DELETE", idPath+"/cache", nil, true, true, 204)
+	test(ref.Revision, "Available")
 	entry, err := f.db.SecretEntry(t.Context(), ref.ID)
 	if err != nil || entry.Envelope == "" || strings.Contains(entry.Envelope, first) || entry.Provider.ID != "" {
 		t.Fatal("local-only ciphertext was not persisted", err)

@@ -998,7 +998,7 @@ describe("App", () => {
       screen.getByRole("dialog", { name: "Add instance" }),
     ).toHaveAccessibleDescription(/Checkout/);
     expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Environment")).toHaveValue("env-1");
+    expect(screen.getByRole("button", { name: "Environments" })).toHaveTextContent("Production");
     fireEvent.change(screen.getByLabelText("Instance name"), {
       target: { value: "checkout-prod-03" },
     });
@@ -1015,6 +1015,43 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
     expect(screen.getByLabelText("Instance name")).toHaveValue("");
+  });
+
+  it("registers multiple environments using editable technology defaults", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = input.toString();
+      if (path.startsWith("/api/v1/environments?")) {
+        const { environments } = mockResponse(path, init) as { environments: unknown[] };
+        return Response.json({ environments: [...environments, { id: "env-stage", key: "stage", name: "Staging", enabled: true }] });
+      }
+      if (path.startsWith("/api/v1/services?")) {
+        const { services } = mockResponse(path, init) as { services: Array<{ id: string }> };
+        return Response.json({ services: services.map((service) => ({ ...service, metadata: { "alauda.technology": "postgres" } })) });
+      }
+      if (path === "/api/v1/health/providers") return Response.json({ providers: [], technologies: [{ id: "postgres", providers: ["postgres"], suggestedPorts: [5432] }] });
+      return original(input, init);
+    });
+    window.history.replaceState({}, "", "/services/svc-1/instances");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add instance" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add instance" }));
+    await waitFor(() => expect(dialog.getByLabelText("Port")).toHaveValue(5432));
+    fireEvent.click(dialog.getByRole("button", { name: "Environments" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Staging" }));
+    expect(dialog.getByText("Shared across 2 environments.")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("listbox", { name: "Environments" }), { key: "Escape" });
+    fireEvent.change(dialog.getByLabelText("Instance name"), { target: { value: "shared-db" } });
+    fireEvent.change(dialog.getByLabelText("Address / hostname"), { target: { value: "db.example" } });
+    fireEvent.change(dialog.getByLabelText("Port"), { target: { value: "5433" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Add instance" }));
+    await waitFor(() => {
+      const request = vi.mocked(fetch).mock.calls.find(([url, init]) => url.toString().endsWith("/checkout/instances") && init?.method === "POST");
+      expect(request).toBeDefined();
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.environments).toEqual(["prod", "stage"]);
+      expect(body.endpoints[0]).toMatchObject({ kind: "POSTGRES", port: 5433 });
+    });
   });
 
   it("configures optional health monitoring after adding an instance", async () => {
@@ -1106,7 +1143,7 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
     fireEvent.click(screen.getByRole("link", { name: "Instances" }));
     expect(
-      screen.getByRole("table", { name: "Instances in Production" }),
+      screen.getByRole("table", { name: "Instances" }),
     ).toHaveTextContent("checkout-a");
     expect(screen.queryByText("/healthz")).not.toBeInTheDocument();
     expect(

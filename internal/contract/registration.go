@@ -3,12 +3,14 @@ package contract
 import "encoding/json"
 
 type Registration struct {
-	Service     string          `json:"-" yaml:"service"`
-	Environment string          `json:"environment" yaml:"environment"`
-	Instance    InstancePatch   `json:"instance" yaml:"instance"`
-	Endpoints   []EndpointPatch `json:"endpoints" yaml:"endpoints"`
-	Mode        string          `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Replace     bool            `json:"replaceEndpoints,omitempty" yaml:"replaceEndpoints,omitempty"`
+	Service        string          `json:"-" yaml:"service"`
+	Environment    string          `json:"environment" yaml:"environment"`
+	Environments   []string        `json:"environments,omitempty" yaml:"environments,omitempty"`
+	EnvironmentIDs []string        `json:"-" yaml:"-"`
+	Instance       InstancePatch   `json:"instance" yaml:"instance"`
+	Endpoints      []EndpointPatch `json:"endpoints" yaml:"endpoints"`
+	Mode           string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Replace        bool            `json:"replaceEndpoints,omitempty" yaml:"replaceEndpoints,omitempty"`
 }
 type InstancePatch struct {
 	Name        string            `json:"name" yaml:"name"`

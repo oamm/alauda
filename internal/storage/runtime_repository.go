@@ -40,6 +40,9 @@ func (r *RuntimeRepository) RegisterRuntime(ctx context.Context, req *registryv1
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockHealthAssociations(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	deployment, err := r.resolveDeployment(ctx, tx, req.GetServiceId(), req.GetEnvironmentId())
 	if err != nil {
@@ -111,6 +114,9 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockHealthAssociations(ctx, tx); err != nil {
+		return nil, err
+	}
 	deployment, err := r.resolveDeployment(ctx, tx, serviceID, environmentID)
 	if err != nil {
 		return nil, err
@@ -119,14 +125,16 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 		return nil, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	selectInstance := `SELECT id, deployment_id, name, address, port, description, enabled, tags, metadata, created_at, updated_at, last_seen_at FROM service_instances WHERE deployment_id=? AND name=?`
-	existing, err := scanInstance(tx.QueryRowContext(ctx, selectInstance, deployment.Id, patch.Instance.Name))
+	selectInstance := `SELECT id, deployment_id, name, address, port, description, enabled, tags, metadata, created_at, updated_at, last_seen_at FROM service_instances`
+	existing, err := scanInstance(tx.QueryRowContext(ctx, selectInstance+` WHERE name=? AND ((deleted_at IS NOT NULL AND deployment_id=?) OR EXISTS(SELECT 1 FROM instance_environment_scope m WHERE m.instance_id=service_instances.id AND m.deployment_id=?)) ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END LIMIT 1`, patch.Instance.Name, deployment.Id, deployment.Id))
 	newInstance := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !newInstance {
 		return nil, err
 	}
 	if newInstance {
 		existing = &registryv1.ServiceInstance{Name: patch.Instance.Name, Enabled: true}
+	} else if err := instanceMutationAllowed(ctx, tx, existing.Id); err != nil {
+		return nil, err
 	}
 	actor, audited := ctx.Value(registryActorKey{}).(AdminActor)
 	var before registrySnapshot
@@ -254,6 +262,18 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 	if err != nil {
 		return nil, err
 	}
+	if patch.EnvironmentIDs != nil {
+		deployments, err := r.environmentDeployments(ctx, tx, serviceID, patch.EnvironmentIDs)
+		if err != nil {
+			return nil, err
+		}
+		if deployments[environmentID] == "" {
+			return nil, ErrAdminInvalid
+		}
+		if err := setInstanceEnvironments(ctx, tx, existing, deployments); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Replace {
 		_, err = tx.ExecContext(ctx, `UPDATE endpoints SET deleted_at=?,updated_at=? WHERE instance_id=? AND deleted_at IS NULL`, now, now, existing.Id)
 		if err != nil {
@@ -294,7 +314,12 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 	if err != nil {
 		return nil, err
 	}
-	existing, err = scanInstance(tx.QueryRowContext(ctx, selectInstance, deployment.Id, patch.Instance.Name))
+	existing, err = scanInstance(tx.QueryRowContext(ctx, selectInstance+" WHERE id=?", existing.Id))
+	if err != nil {
+		return nil, err
+	}
+	existing.ServiceId = serviceID
+	existing.EnvironmentIds, err = instanceEnvironmentIDs(ctx, tx.QueryContext, existing.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +451,7 @@ func (r *RuntimeRepository) resolveDeployment(ctx context.Context, tx transactio
 	return scanDeployment(row)
 }
 
-func (r *RuntimeRepository) createRuntimeInstance(ctx context.Context, tx transaction, deploymentID string, req *registryv1.RuntimeInstanceRegistration) (*registryv1.ServiceInstance, error) {
+func (r *RuntimeRepository) createRuntimeInstance(ctx context.Context, tx *Tx, deploymentID string, req *registryv1.RuntimeInstanceRegistration) (*registryv1.ServiceInstance, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	id := uuid.NewString()
 	tagsJSON, err := json.Marshal(req.GetTags())
@@ -456,7 +481,11 @@ func (r *RuntimeRepository) createRuntimeInstance(ctx context.Context, tx transa
 		FROM service_instances
 		WHERE id = ? AND deleted_at IS NULL
 	`, id)
-	return scanInstance(row)
+	item, err := scanInstance(row)
+	if err == nil {
+		err = addInitialInstanceEnvironment(ctx, tx, item)
+	}
+	return item, err
 }
 
 func (r *RuntimeRepository) createRuntimeEndpoint(ctx context.Context, tx transaction, instanceID string, req *registryv1.RuntimeEndpointRegistration, primary bool) (*registryv1.Endpoint, error) {

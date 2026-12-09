@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Activity,
@@ -10,7 +10,7 @@ import {
   Minus,
   RefreshCw,
 } from "lucide-react";
-import { getPublicServiceStatus, restRequest } from "../api";
+import { getPublicServiceStatus, restRequest, type HealthOutcomeSummary } from "../api";
 import {
   Alert,
   Button,
@@ -35,15 +35,15 @@ type Bucket = {
   status: Status | "No data";
   startUtc?: string;
   endUtc?: string;
-  successfulChecks?: number;
-  failedChecks?: number;
-  unknownResults?: number;
-  passed?: number;
-  degraded?: number;
-  failed?: number;
-  unknown?: number;
-  covered?: boolean;
   checkSuccessRate?: number;
+  conclusiveRate?: number;
+  monitoringCoverage?: number;
+  outcomes?: Omit<HealthOutcomeSummary, "total">;
+  recordedResults?: number;
+  partial?: boolean;
+  reason?: string;
+  explanation?: string;
+  evidenceStartUtc?: string;
 };
 export type StatusItem = {
   name: string;
@@ -52,18 +52,19 @@ export type StatusItem = {
   status: Status;
   days: Bucket[];
   checkSuccessRate?: number;
-  coveredDays: number;
+  monitoringCoverage?: number;
+  historicalAvailability?: number;
   conclusiveRate?: number;
-  conclusiveResults?: number;
-  recordedResults?: number;
   lastCompletedCheckUtc?: string;
 };
 type StatusRow = StatusItem & {
   componentId?: string;
   checkId: string;
+  evidenceCheckIds?: string[];
   serviceId: string;
   environmentId: string;
 };
+export type StatusEvidenceInterval = { from: string; to: string; checks: string[] };
 export type Snapshot<T> = {
   title: string;
   emptyReason?: string;
@@ -277,16 +278,37 @@ function intervalLabel(bucket: Bucket) {
   );
 }
 
-function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
+const evidenceReasons: Record<string, string> = {
+  NoObservations: "No monitoring observations are available for this interval.",
+  OutsideRetention: "This interval falls outside the configured retention window.",
+  InsufficientEvidence: "Available observations are insufficient to determine availability.",
+  ExecutionBlocked: "The recorded checks were blocked before they could establish service availability.",
+  MonitoringUnavailable: "The checks were recorded without executing the monitor.",
+  ObservationGaps: "Too little of the interval was supported by fresh observations.",
+  MixedEvidence: "The interval contains confirmed impairment or both healthy and unhealthy evidence.",
+  OperationalEvidence: "The available conclusive observations support normal operation.",
+  ConfirmedFailure: "The monitor confirmed a service interruption in this interval.",
+  RequiredMonitorEvidence: "The component status reflects evidence from its representative monitors, including any required monitor that lacked evidence or failed.",
+};
+
+function StatusHistory({ item, range, diagnostic, openEvidence }: {
+  item: StatusItem;
+  range: string;
+  diagnostic: boolean;
+  openEvidence?: (bucket: Bucket) => void;
+}) {
   const [cursor, setCursor] = useState<number>();
   const [focused, setFocused] = useState<number>();
   const [hover, setHover] = useState<number>();
-  const active = hover ?? focused;
+  const [pinned, setPinned] = useState<number>();
+  const actionId = useId();
+  const active = pinned ?? hover ?? focused;
   const selectedIndex = Math.min(
     cursor ?? item.days.length - 1,
     item.days.length - 1,
   );
   const detail = active === undefined ? undefined : item.days[active];
+  const showEvidenceAction = Boolean(openEvidence && detail?.startUtc && detail?.endUtc && detail.recordedResults);
   const rangeLabel =
     statusRanges.find((entry) => entry.value === range)?.label ?? "History";
   return (
@@ -297,6 +319,7 @@ function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
           if (!open) {
             setFocused(undefined);
             setHover(undefined);
+            setPinned(undefined);
           }
         }}
       >
@@ -318,6 +341,7 @@ function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
                 data-status={bucket.status}
                 aria-label={intervalLabel(bucket) + ", " + bucket.status}
                 aria-expanded={active === index}
+                aria-controls={showEvidenceAction && active === index ? actionId : undefined}
                 tabIndex={index === selectedIndex ? 0 : -1}
                 onMouseEnter={() => setHover(index)}
                 onFocus={() => {
@@ -329,12 +353,22 @@ function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
                   setHover(undefined);
                   setCursor(index);
                   setFocused(index);
+                  setPinned((current) => current === index ? undefined : index);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
                     setFocused(undefined);
                     setHover(undefined);
+                    setPinned(undefined);
                     return;
+                  }
+                  if (event.key === "Tab" && !event.shiftKey && pinned === index) {
+                    const action = document.getElementById(event.currentTarget.getAttribute("aria-controls") ?? "");
+                    if (action) {
+                      event.preventDefault();
+                      action.focus();
+                      return;
+                    }
                   }
                   const positions: Record<string, number> = {
                     ArrowLeft: index - 1,
@@ -371,31 +405,24 @@ function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
             >
               <strong>{intervalLabel(detail)}</strong>
               <StatusLabel status={detail.status} />
-              {detail.status === "No data" ? (
-                <p>No recorded evidence in this interval.</p>
-              ) : (
+              {detail.partial && <small>Interval in progress</small>}
+              <p>{detail.explanation || evidenceReasons[detail.reason ?? ""] ||
+                (detail.status === "No data" ? evidenceReasons.NoObservations : evidenceReasons.InsufficientEvidence)}</p>
+              {diagnostic && (
                 <dl>
-                  <div>
-                    <dt>Successful checks</dt>
-                    <dd>
-                      {detail.successfulChecks ??
-                        (detail.passed ?? 0) + (detail.degraded ?? 0)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Failed checks</dt>
-                    <dd>{detail.failedChecks ?? detail.failed ?? 0}</dd>
-                  </div>
-                  <div>
-                    <dt>Unknown results</dt>
-                    <dd>{detail.unknownResults ?? detail.unknown ?? 0}</dd>
-                  </div>
-                  <div>
-                    <dt>Check success rate</dt>
-                    <dd>{percent(detail.checkSuccessRate)}</dd>
-                  </div>
+                  <div><dt>Recorded results</dt><dd>{detail.recordedResults ?? 0}</dd></div>
+                  <div><dt>Passed</dt><dd>{detail.outcomes?.passed ?? 0}</dd></div>
+                  <div><dt>Failed</dt><dd>{detail.outcomes?.failed ?? 0}</dd></div>
+                  <div><dt>Unknown</dt><dd>{detail.outcomes?.unknown ?? 0}</dd></div>
+                  <div><dt>Blocked</dt><dd>{detail.outcomes?.blocked ?? 0}</dd></div>
+                  <div><dt>Not executed</dt><dd>{detail.outcomes?.notExecuted ?? 0}</dd></div>
+                  <div><dt>Check success</dt><dd>{percent(detail.checkSuccessRate)}</dd></div>
+                  <div><dt>Conclusive results</dt><dd>{percent(detail.conclusiveRate)}</dd></div>
+                  <div><dt>Monitoring coverage</dt><dd>{percent(detail.monitoringCoverage)}</dd></div>
                 </dl>
               )}
+              {showEvidenceAction &&
+                <Button id={actionId} size="sm" onClick={() => openEvidence?.(detail)}>View matching results</Button>}
             </Popover.Content>
           </Popover.Portal>
         )}
@@ -425,18 +452,13 @@ function StatusHistory({ item, range }: { item: StatusItem; range: string }) {
         <span>Now</span>
       </div>
       <div className="service-status-history-footer">
-        <span>
-          Check success rate <strong>{percent(item.checkSuccessRate)}</strong>
-        </span>
-        <span>
-          Conclusive results <strong>{percent(item.conclusiveRate)}</strong>
-          {Boolean(item.recordedResults) && (
-            <small>
-              {" "}
-              ({item.conclusiveResults} of {item.recordedResults} recorded
-              results)
-            </small>
-          )}
+        {diagnostic && <>
+          <span title="Passed checks divided by conclusive checks in the selected range">Check success <strong>{percent(item.checkSuccessRate)}</strong></span>
+          <span title="Conclusive checks divided by completed recorded results">Conclusive results <strong>{percent(item.conclusiveRate)}</strong></span>
+          <span title="Share of the displayed interval supported by fresh operational evidence">Monitoring coverage <strong>{percent(item.monitoringCoverage)}</strong></span>
+        </>}
+        <span title="Operational time divided by the displayed interval when it has complete monitoring evidence">
+          Historical availability <strong>{item.historicalAvailability == null ? "Insufficient evidence" : percent(item.historicalAvailability)}</strong>
         </span>
       </div>
     </>
@@ -451,6 +473,8 @@ export function StatusPresentation<T extends StatusItem>({
   heading = true,
   filtered = false,
   openComponent,
+  inspectInterval,
+  diagnostic = false,
 }: {
   snapshot: Snapshot<T>;
   controls?: ReactNode;
@@ -459,6 +483,8 @@ export function StatusPresentation<T extends StatusItem>({
   heading?: boolean;
   filtered?: boolean;
   openComponent?: (item: T) => void;
+  inspectInterval?: (item: T, bucket: Bucket) => void;
+  diagnostic?: boolean;
 }) {
   const [limit, setLimit] = useState(25);
   const groups = new Map<string, T[]>();
@@ -580,7 +606,7 @@ export function StatusPresentation<T extends StatusItem>({
                       )}
                     </h3>
                     {item.description && <p>{item.description}</p>}
-                    {item.lastCompletedCheckUtc ? (
+                    {diagnostic && (item.lastCompletedCheckUtc ? (
                       <p>
                         Last check{" "}
                         <time
@@ -602,7 +628,7 @@ export function StatusPresentation<T extends StatusItem>({
                       </p>
                     ) : (
                       access && <p>Last check —</p>
-                    )}
+                    ))}
                   </div>
                   <div className="service-status-actions">
                     <StatusLabel status={item.status} />
@@ -612,6 +638,8 @@ export function StatusPresentation<T extends StatusItem>({
                 <StatusHistory
                   item={item}
                   range={statusRangeValue(snapshot.range, snapshot.days)}
+                  diagnostic={diagnostic}
+                  openEvidence={inspectInterval ? (bucket) => inspectInterval(item, bucket) : undefined}
                 />
               </article>
             ))}
@@ -740,7 +768,7 @@ export function InternalServiceStatus({
 }: {
   environment: string;
   categories: { id: string; name: string }[];
-  onHistory: (service: string, check: string, environment: string) => void;
+  onHistory: (service: string, check: string, environment: string, interval?: StatusEvidenceInterval) => void;
   onService?: (service: string, environment: string) => void;
 }) {
   const [range, setRange] = useState("");
@@ -840,6 +868,12 @@ export function InternalServiceStatus({
           controls={controls}
           heading={false}
           filtered={Boolean(querySearch || category)}
+          diagnostic
+          inspectInterval={(item, bucket) => {
+            if (bucket.startUtc && bucket.endUtc) onHistory(item.serviceId, "", item.environmentId, {
+              from: bucket.evidenceStartUtc ?? bucket.startUtc, to: bucket.endUtc, checks: item.evidenceCheckIds ?? [item.checkId],
+            });
+          }}
           openComponent={
             onService
               ? (item: StatusRow) =>

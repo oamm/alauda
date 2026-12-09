@@ -92,7 +92,7 @@ func (r *HealthRepository) ReconcileHealthPolicies(ctx context.Context) error {
 
 func reconcileHealthPolicies(ctx context.Context, tx transaction) error {
 	_, err := tx.ExecContext(ctx, `WITH ranked AS (
-		SELECT i.id AS instance_id, e.id AS endpoint_id,p.*,
+		SELECT i.id AS instance_id, e.id AS endpoint_id,d.environment_id AS execution_env,p.*,
 			CASE WHEN p.endpoint_name='' OR e.id IS NOT NULL THEN p.enabled ELSE FALSE END AS active,
 			ROW_NUMBER() OVER (PARTITION BY i.id,p.name ORDER BY CASE WHEN p.environment_id='' THEN 1 ELSE 0 END,p.id) AS precedence
 		FROM scoped_health_policies p
@@ -104,15 +104,15 @@ func reconcileHealthPolicies(ctx context.Context, tx transaction) error {
 			WHERE moved.id=p.id||'-'||i.id AND COALESCE(moved.instance_id,'')<>i.id)
 	)
 	INSERT INTO health_checks(id,instance_id,endpoint_id,name,type,enabled,interval_seconds,timeout_seconds,
-		failures_before_unhealthy,successes_before_healthy,description,tags,metadata,created_at,updated_at,inherited_policy_id)
+		failures_before_unhealthy,successes_before_healthy,description,tags,metadata,created_at,updated_at,inherited_policy_id,execution_environment_id)
 	SELECT id||'-'||instance_id,instance_id,endpoint_id,name,type,active,interval_seconds,timeout_seconds,
-		failures_before_unhealthy,successes_before_healthy,description,'{}',metadata,updated_at,updated_at,id
+		failures_before_unhealthy,successes_before_healthy,description,'{}',metadata,updated_at,updated_at,id,execution_env
 	FROM ranked WHERE precedence=1
 	ON CONFLICT(instance_id,name) DO UPDATE SET endpoint_id=excluded.endpoint_id,type=excluded.type,enabled=excluded.enabled,
 		interval_seconds=excluded.interval_seconds,timeout_seconds=excluded.timeout_seconds,
 		failures_before_unhealthy=excluded.failures_before_unhealthy,successes_before_healthy=excluded.successes_before_healthy,
 		description=excluded.description,metadata=excluded.metadata,updated_at=excluded.updated_at,inherited_policy_id=excluded.inherited_policy_id
-	WHERE health_checks.inherited_policy_id IS NOT NULL AND health_checks.deleted_at IS NULL
+	WHERE health_checks.inherited_policy_id IS NOT NULL AND health_checks.deleted_at IS NULL AND health_checks.execution_environment_id=excluded.execution_environment_id
 	AND (health_checks.inherited_policy_id<>excluded.inherited_policy_id OR
 		health_checks.updated_at<>excluded.updated_at OR health_checks.enabled<>excluded.enabled OR
 		COALESCE(health_checks.endpoint_id,'')<>COALESCE(excluded.endpoint_id,''))`)

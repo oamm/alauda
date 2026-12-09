@@ -160,7 +160,7 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 		writeJSON(w, 200, data)
 		return
 	}
-	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),si.enabled,si.tags,si.metadata FROM service_instances si JOIN service_deployments d ON d.id=si.deployment_id WHERE d.service_id=? AND d.environment_id=? AND d.deleted_at IS NULL AND si.deleted_at IS NULL"
+	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),si.enabled,si.tags,si.metadata FROM service_instances si JOIN instance_environment_scope d ON d.instance_id=si.id WHERE d.service_id=? AND d.environment_id=? AND si.deleted_at IS NULL"
 	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
 	if err != nil {
 		publicStorageError(w, err)
@@ -206,6 +206,14 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 	if err != nil {
 		publicStorageError(w, err)
 		return
+	}
+	for index := range items {
+		ids, err := a.db.InstanceEnvironmentIDs(r.Context(), items[index].ID)
+		if err != nil {
+			publicStorageError(w, err)
+			return
+		}
+		items[index].EnvironmentIDs = visibleEnvironmentIDs(r, ids)
 	}
 	if len(parts) >= 3 && len(items) == 0 {
 		publicError(w, 404, "instance_not_found", "Instance does not exist.", nil)

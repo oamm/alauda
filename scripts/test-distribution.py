@@ -211,6 +211,20 @@ agents:
                 api("/api/v1/security/network-policies/" + restored["id"], {"version": restored["version"]}, method="DELETE", expected=200)
                 assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
 
+            docker("exec", core, "alauda", "security", "secret-cache", "--help")
+            cache_policy = cli("security", "secret-cache", "configuration")
+            assert cache_policy["enabled"] and cache_policy["defaultTTLSeconds"] == 300
+            assert cache_policy["maxEntries"] == 1000 and not cache_policy["allowExpiredSecrets"]
+            cli("security", "secret-cache", "configuration", credential="invalid-fixture-token", expected=3)
+            cache_file = root / "secret-cache.json"
+            cache_file.write_text(json.dumps({**cache_policy, "defaultTTLSeconds": 60}), encoding="utf-8")
+            docker("cp", str(cache_file), core + ":/tmp/secret-cache.json")
+            updated_cache_policy = cli("security", "secret-cache", "configure", "--file", "/tmp/secret-cache.json")
+            assert updated_cache_policy["revision"] == cache_policy["revision"] + 1
+            assert updated_cache_policy["defaultTTLSeconds"] == 60
+            invalidated_cache_policy = cli("security", "secret-cache", "invalidate-all")
+            assert invalidated_cache_policy == {**updated_cache_policy, "revision": updated_cache_policy["revision"] + 1}
+
             cli("health", "checks", "create", *check_args, "--name", "ping", "--endpoint", "default",
                 "--type", "redis", "--interval-seconds", "86400", "--set", "operation=redis-ping", "--set", "tlsMode=disable")
             denied = cli("health", "checks", "run", *check_args, "--name", "ping")
@@ -300,6 +314,7 @@ agents:
             saved_after_restart = cli("security", "network-policies", "show", restart_rule["id"])
             assert saved_after_restart["version"] == restart_rule["version"] and not saved_after_restart["enabled"]
             assert cli("security", "network-policies", "configuration")["policyVersion"] == restart_revision
+            assert cli("security", "secret-cache", "configuration") == invalidated_cache_policy
             assert all(row["id"] != allow["id"] for row in cli("security", "network-policies", "list", "--page-size", "100")["items"])
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             if transport == "https":
@@ -308,7 +323,7 @@ agents:
                     raise AssertionError("Private TLS CA unexpectedly trusted without provisioning")
                 except urllib.error.URLError:
                     pass
-            print(f"PASS {database}/{transport}: shipped CLI auth, registry, unmonitored discovery, Redis, lifecycle, identity, restart" +
+            print(f"PASS {database}/{transport}: shipped CLI auth, registry, unmonitored discovery, Redis, lifecycle, identity, secret cache policy, restart" +
                   (", previous-release upgrade" if previous_image else ""), flush=True)
         finally:
             for _, process in tunnels.values():

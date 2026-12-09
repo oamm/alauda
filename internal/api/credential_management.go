@@ -254,6 +254,7 @@ func (a secretAdmin) removeCredentials(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, storage.ErrAdminInvalid) {
 		publicError(w, 409, "ProviderDisableRequired", "Disable the application-managed provider before removing credentials.", nil)
 	} else if !adminError(w, err) {
+		a.runtime.Cache.ForgetProvider(p.ID, p.Revision)
 		writeJSON(w, 200, a.providerView(p))
 	}
 }

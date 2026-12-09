@@ -98,7 +98,7 @@ func queryParameter(name string, required bool, schema schemaMap) schemaMap {
 func publicSpecResponses(code, schema string) schemaMap {
 	responses := schemaMap{}
 	if code == "204" {
-		responses[code] = schemaMap{"description": "Deregistered or already absent"}
+		responses[code] = schemaMap{"description": "Successful response with no content"}
 	} else {
 		responses[code] = schemaMap{"description": "Successful response", "content": schemaMap{"application/json": schemaMap{"schema": schemaRef(schema)}}}
 	}
@@ -126,9 +126,11 @@ func buildPublicOpenAPI() schemaMap {
 	delete(createProps, "id")
 	schemas["HealthCheckCreate"] = objectSchema(createProps, "name", "endpoint", "type")
 	schemas["Instance"].(schemaMap)["properties"].(schemaMap)["healthState"] = schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}
-	registration["required"] = []string{"environment", "instance"}
+	registration["required"] = []string{"instance"}
+	registration["anyOf"] = []schemaMap{{"required": []string{"environment"}}, {"required": []string{"environments"}}}
 	rp := registration["properties"].(schemaMap)
 	rp["environment"] = key
+	rp["environments"] = schemaMap{"type": "array", "items": key, "minItems": 1, "maxItems": 256, "uniqueItems": true, "description": "Complete environment membership by key. The first key selects the registration scope when environment is omitted."}
 	rp["mode"] = schemaMap{"type": "string", "enum": []string{"upsert"}, "default": "upsert"}
 	rp["replaceEndpoints"] = schemaMap{"type": "boolean", "default": false}
 	kindEnum := []string{"HTTP", "HTTPS", "GRPC", "POSTGRES", "REDIS", "TCP", "UDP", "CUSTOM"}
@@ -437,7 +439,10 @@ func buildPublicOpenAPI() schemaMap {
 		queryParameter("search", false, schemaMap{"type": "string", "maxLength": 256}),
 		queryParameter("page", false, schemaMap{"type": "integer", "minimum": 1}), queryParameter("pageSize", false, schemaMap{"type": "integer", "enum": []int{25, 50, 100}}),
 		queryParameter("targetSource", false, schemaMap{"type": "string", "enum": []string{"registered", "direct"}}))
-	schemas["HealthExecutionHistory"] = objectSchema(schemaMap{"results": arraySchema(dtoSchema(reflect.TypeOf(storage.HealthResultRecord{}))), "nextPageToken": stringSchema()}, "results", "nextPageToken")
+	integer := schemaMap{"type": "integer", "minimum": 0}
+	outcomes := objectSchema(schemaMap{"passed": integer, "failed": integer, "unknown": integer, "blocked": integer, "notExecuted": integer, "total": integer}, "passed", "failed", "unknown", "blocked", "notExecuted", "total")
+	outcomes["description"] = "Outcome counts over all matching authorized records, independent of pagination."
+	schemas["HealthExecutionHistory"] = objectSchema(schemaMap{"results": arraySchema(dtoSchema(reflect.TypeOf(storage.HealthResultRecord{}))), "nextPageToken": stringSchema(), "summary": outcomes}, "results", "nextPageToken", "summary")
 	add("/api/v1/health/results", "get", "List authorized historical executions for registered and direct checks", "health.read", "HealthExecutionHistory", "200", "", false, false)
 	history := paths["/api/v1/health/results"].(schemaMap)["get"].(schemaMap)
 	history["parameters"] = append(history["parameters"].([]any), sourceParameter,
@@ -445,6 +450,7 @@ func buildPublicOpenAPI() schemaMap {
 		queryParameter("instanceId", false, key), queryParameter("endpointId", false, key), queryParameter("type", false, stringSchema()),
 		queryParameter("status", false, stringSchema()), queryParameter("outcome", false, stringSchema()), queryParameter("port", false, schemaMap{"type": "integer"}),
 		queryParameter("from", false, dateTime), queryParameter("to", false, dateTime), queryParameter("search", false, stringSchema()),
+		queryParameter("evidenceChecks", false, schemaMap{"type": "string", "description": "Comma-separated IDs of representative checks for a historical interval. Requires environmentId and inclusive from / exclusive to bounds."}),
 		queryParameter("sort", false, schemaMap{"type": "string", "enum": []string{"newest", "oldest"}}),
 		queryParameter("pageSize", false, schemaMap{"type": "integer", "minimum": 1, "maximum": 100}), queryParameter("pageToken", false, stringSchema()))
 	add("/api/v1/security/health-credentials/{id}", "get", "Read direct health credential configuration status over native HTTPS", "admin", "HealthCredentialStatus", "200", "", false, false)
@@ -583,7 +589,7 @@ func buildPublicOpenAPI() schemaMap {
 	}
 
 	schemas["Resolve"].(schemaMap)["example"] = schemaMap{"service": "Authentication.Grpc", "environment": "stg", "instance": schemaMap{"name": "lynx-authentication.lynx", "address": "lynx-authentication.lynx", "healthState": "Healthy"}, "endpoint": schemaMap{"name": "default", "kind": "HTTP", "port": 81, "path": "/", "primary": true, "enabled": true}, "resolvedValue": "http://lynx-authentication.lynx:81/"}
-	exampleInstance := publicInstance{Name: "lynx-authentication.lynx", Address: "lynx-authentication.lynx", Enabled: true, HealthState: "Unknown"}
+	exampleInstance := publicInstance{Name: "lynx-authentication.lynx", Address: "lynx-authentication.lynx", Enabled: true, HealthState: "Unknown", EnvironmentIDs: []string{"19fb2f11-f29a-4190-9ec6-00744c6086b5"}}
 	exampleEndpoint := publicEndpoint{Name: "default", Kind: "HTTP", Port: 81, Path: "/", Primary: true, Enabled: true, Address: "lynx-authentication.lynx"}
 	exampleInstance.Endpoints = []publicEndpoint{exampleEndpoint}
 	schemas["RegistrationResponse"].(schemaMap)["example"] = publicRegistrationResponse{Service: "Authentication.Grpc", Environment: "stg", Instance: exampleInstance, Endpoints: []publicEndpoint{exampleEndpoint}}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAdministrationLocation } from "./AdministrationLayout";
-import { InternalServiceStatus, PublicServiceStatus } from "./ServiceStatus";
+import { InternalServiceStatus, PublicServiceStatus, type StatusEvidenceInterval } from "./ServiceStatus";
 import { PublicStatusSettings } from "./StatusPublication";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui";
 
@@ -20,7 +20,7 @@ export function ServiceStatusWorkspace({
   admin: boolean;
   environment: string;
   categories: { id: string; name: string }[];
-  onHistory: (service: string, check: string, environment: string) => void;
+  onHistory: (service: string, check: string, environment: string, interval?: StatusEvidenceInterval) => void;
   onService: (service: string, environment: string) => void;
   theme: { dark: boolean; toggle: () => void };
 }) {

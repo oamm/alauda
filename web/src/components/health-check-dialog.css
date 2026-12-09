@@ -292,10 +292,6 @@
   .health-evidence-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.health-outcomes { display:grid; gap:6px; font-size:12px; }
-.health-outcomes-bar { display:flex; height:6px; border-radius:8px; overflow:hidden; }
-.health-outcomes ul { display:flex; flex-wrap:wrap; gap:4px 12px; padding:0; margin:0; list-style:none; }
-.health-outcomes li { display:flex; gap:4px; align-items:center; }
 
 .health-editor-panels>.health-diagnostics{overflow:visible;align-self:start}
 .credential-consumption{padding:12px;background:var(--surface-muted);border:1px solid var(--border);border-radius:8px;font-size:12px}

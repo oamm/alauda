@@ -247,3 +247,19 @@ manual and scheduled execution, removal, and rejection after revocation.
 Inspect the configured flag and audit outcome. Preserve encrypted backups as
 sensitive material. Agents and the standalone executor have no credential
 delivery capability.
+
+## Secret cache rollout
+
+Upgrade Core replicas together to apply migration 050. Verify the effective
+policy with `alauda security secret-cache configuration` over the authorized
+management listener. In an isolated fixture, warm an authorized external
+reference, check cached execution during a provider outage, and run the masked
+fresh test in the same environment. Invalidate the reference and verify that
+a cold outage reports Unknown with service authentication unexecuted. Exercise
+rotation against a test target and confirm a single authentication retry.
+
+Check policy persistence and invalidation through the shipped CLI in
+`scripts/test-distribution.py`. Validate execution and authorization boundaries
+with the Go cache, health, API and storage race suites. Review stage details,
+audit records and metrics for credential disclosure. Cache values start empty
+after restart. [Runtime policy and troubleshooting](EXTERNAL_SECRET_PROVIDERS.md#secret-resolution-caching)

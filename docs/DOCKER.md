@@ -35,12 +35,16 @@ Check readiness with `docker exec alauda registry probe`. Export the public `ca.
 Use `scripts/update-production.py` for a standalone Core with managed HTTPS, PostgreSQL, a named `/data` volume, and read-only configuration files on Docker's default bridge. Run it on the Linux Docker host or supply an existing SSH target. Use an installed PostgreSQL image matching the database major version and a root-owned GPG passphrase file with mode `0600`.
 
 ```sh
-python scripts/update-production.py v0.18.0 --ssh-target root@registry.example \
+python scripts/update-production.py v0.18.1 --ssh-target root@registry.example \
   --origin https://registry.example:9700 --postgres-image postgres:17-alpine \
   --backup-directory /root/alauda-upgrades --backup-key /root/.config/alauda/backup-key
 ```
 
-The updater reads the digest from the published stable release, checks its version and revision on the Docker host, and creates encrypted database, data volume, and configuration backups. It restores and starts the candidate on an isolated network before taking production offline for the cutover. It checks the existing HTTPS identity and anonymous access boundary, and retains the previous container. Use `--rehearse-only` to stop after the restore rehearsal. Upgrades that change the database schema require the release-specific migration procedure.
+The updater reads the digest from the published stable release, checks its version and revision on the Docker host, and creates encrypted database, data volume, and configuration backups. It restores and starts the candidate on an isolated network before taking production offline for the cutover. It checks the existing HTTPS identity and anonymous access boundary, and retains the previous container. Use `--rehearse-only` to stop after the restore rehearsal.
+
+For v0.17.0 to v0.18.0, the updater verifies that migration 049 is the sole addition to the migration journal and checks the existing secret providers, references, groups, memberships, and bindings against the migrated data. If cutover fails after the schema changes, use the encrypted cutover backup to recover v0.17.0. Other schema-changing upgrades require their release-specific migration procedure.
+
+For v0.18.0 to v0.18.1, the updater expects exactly migrations 050 and 051. It checks that every existing instance and registered monitor retains its environment, and verifies the original instances, endpoints, Network policy, and credential configuration. After a schema-changing cutover, use the matching encrypted cutover backup to restore v0.18.0.
 
 ## Enable Agent enrollment
 

@@ -14,7 +14,7 @@ const healthCheckFields = `hc.id,COALESCE(hc.instance_id,''),hc.endpoint_id,hc.n
 	COALESCE(hc.description,''),hc.tags,hc.metadata`
 
 const directCheckFields = `,hc.direct_environment_id,hc.direct_address,hc.direct_port,hc.direct_path,
-	COALESCE(hc.measurement_started_at,'')`
+	COALESCE(hc.measurement_started_at,''),COALESCE(hc.execution_environment_id,'')`
 
 const healthCheckTargetFields = healthCheckFields + directCheckFields + `,
 	scope.service_id,scope.environment_id,scope.address,scope.port,scope.path,hc.updated_at`
@@ -52,7 +52,7 @@ func (r *HealthRepository) ResolveHealthTarget(ctx context.Context, check *v1.He
 func resolveHealthTarget(ctx context.Context, lookup healthTargetLookup, check *v1.HealthCheck, requireActive bool) (HealthCheckTarget, error) {
 	t := HealthCheckTarget{Check: check}
 	if direct := check.GetDirectTarget(); direct != nil {
-		if check.InstanceId != "" || check.EndpointId != "" {
+		if check.InstanceId != "" || check.EndpointId != "" || check.ExecutionEnvironmentId != "" {
 			return t, ErrAdminInvalid
 		}
 		policyTarget := health.Target{Check: check, Address: direct.Address, Port: direct.Port, Path: direct.Path, EnvironmentID: direct.EnvironmentId}
@@ -73,9 +73,20 @@ func resolveHealthTarget(ctx context.Context, lookup healthTargetLookup, check *
 	if check.InstanceId == "" {
 		return t, ErrAdminInvalid
 	}
+	environment := check.ExecutionEnvironmentId
+	if environment == "" {
+		var count int
+		if err := lookup(ctx, `SELECT COUNT(*),COALESCE(MIN(environment_id),'') FROM instance_environment_scope WHERE instance_id=?`, check.InstanceId).Scan(&count, &environment); err != nil {
+			return t, err
+		}
+		if count != 1 {
+			return t, errors.Join(ErrAdminInvalid, errors.New("Select an execution environment for this instance."))
+		}
+	}
 	query := `SELECT d.service_id,d.environment_id,i.address,COALESCE(ep.port,i.port),COALESCE(ep.path,'')
 		FROM service_instances i
-		JOIN service_deployments d ON i.deployment_id=d.id AND d.deleted_at IS NULL
+		JOIN instance_environment_scope m ON m.instance_id=i.id AND m.environment_id=?
+		JOIN service_deployments d ON d.id=m.deployment_id
 		JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 		JOIN environments e ON e.id=d.environment_id AND e.deleted_at IS NULL
 		LEFT JOIN endpoints ep ON ep.instance_id=i.id AND ep.id=? AND ep.deleted_at IS NULL
@@ -83,7 +94,7 @@ func resolveHealthTarget(ctx context.Context, lookup healthTargetLookup, check *
 	if requireActive {
 		query += " AND i.enabled=TRUE AND d.health_enabled=TRUE AND e.enabled=TRUE AND (ep.id IS NULL OR ep.enabled=TRUE)"
 	}
-	query, args := appendEnvironmentAccess(ctx, query, "d.environment_id", []any{check.EndpointId, check.InstanceId, check.EndpointId})
+	query, args := appendEnvironmentAccess(ctx, query, "d.environment_id", []any{environment, check.EndpointId, check.InstanceId, check.EndpointId})
 	err := lookup(ctx, query, args...).Scan(&t.ServiceID, &t.EnvironmentID, &t.Address, &t.Port, &t.Path)
 	return t, err
 }

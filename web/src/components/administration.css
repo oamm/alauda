@@ -63,6 +63,24 @@
   min-height: 64px;
   padding: var(--space-3);
 }
+.secret-cache-settings {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.secret-cache-settings > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.secret-cache-settings > p {
+  margin-top: var(--space-2);
+}
+.secret-cache-settings > form {
+  margin-top: var(--space-3);
+  display: grid;
+  gap: var(--space-3);
+}
 .secret-inventory .admin-table {
   min-width: 40rem;
   color: var(--text);

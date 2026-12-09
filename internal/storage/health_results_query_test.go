@@ -24,7 +24,10 @@ func TestQueryHealthResultsFiltersOrderingPaginationAndContext(t *testing.T) {
 	}
 	start := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < 4; i++ {
-		if _, err := repo.RecordHealthResult(ctx, check, resultAt(i%2 == 0, start.Add(time.Duration(i)*time.Hour))); err != nil {
+		result := resultAt(i%2 == 0, start.Add(time.Duration(i)*time.Hour))
+		result.Metadata["executionSource"] = "Core"
+		result.Metadata["checkOutcome"] = []string{"Passed", "Failed", "Passed", "Blocked"}[i]
+		if _, err := repo.RecordHealthResult(ctx, check, result); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,14 +71,24 @@ func TestQueryHealthResultsFiltersOrderingPaginationAndContext(t *testing.T) {
 			t.Fatalf("status %s: %d %v", state, len(found), err)
 		}
 	}
-	combined := HealthResultsQuery{From: "2026-10-07T06:00:00-07:00", To: "2026-10-07T14:00:00Z", ServiceID: context.ServiceID, EnvironmentID: context.EnvironmentID, InstanceID: context.InstanceID, EndpointID: context.EndpointID, CheckID: context.CheckID, Type: context.Type, Port: 9090, Status: "healthy", AllowedEnvironmentIDs: []string{context.EnvironmentID}}
+	combined := HealthResultsQuery{From: "2026-10-07T06:00:00-07:00", To: "2026-10-07T14:00:00.000000001Z", ServiceID: context.ServiceID, EnvironmentID: context.EnvironmentID, InstanceID: context.InstanceID, EndpointID: context.EndpointID, CheckID: context.CheckID, Type: context.Type, Port: 9090, Status: "healthy", AllowedEnvironmentIDs: []string{context.EnvironmentID}}
 	found, _, err := repo.QueryHealthResults(ctx, combined)
 	if err != nil || len(found) != 1 || found[0].Timestamp != "2026-10-07T14:00:00Z" {
-		t.Fatalf("combined inclusive timezone filter: %+v %v", found, err)
+		t.Fatalf("combined timezone filter: %+v %v", found, err)
+	}
+	combined.To = "2026-10-07T14:00:00Z"
+	if _, _, summary, err := repo.HealthResultsWithSummary(ctx, combined); err != nil || summary.Total() != 0 {
+		t.Fatalf("exclusive boundary counted a result: %+v %v", summary, err)
+	}
+	for _, offset := range []int{0, 1, 70} {
+		page, _, summary, err := repo.HealthResultsWithSummary(ctx, HealthResultsQuery{PageSize: 1, Offset: offset, Search: "endpoint-ready", ExecutionSource: "Core", AllowedEnvironmentIDs: []string{context.EnvironmentID}})
+		if err != nil || len(page) > 1 || summary != (OutcomeCounts{Passed: 2, Failed: 1, Blocked: 1}) {
+			t.Fatalf("summary depends on pagination: %+v %v", summary, err)
+		}
 	}
 	for _, q := range []HealthResultsQuery{{Port: 8080}, {ServiceID: "missing"}, {AllowedEnvironmentIDs: []string{"not-authorized"}}, {EnvironmentID: context.EnvironmentID, AllowedEnvironmentIDs: []string{"not-authorized"}}} {
-		found, _, err := repo.QueryHealthResults(ctx, q)
-		if err != nil || len(found) != 0 {
+		found, _, summary, err := repo.HealthResultsWithSummary(ctx, q)
+		if err != nil || len(found) != 0 || summary.Total() != 0 {
 			t.Fatalf("unmatched/restricted query %+v: %+v %v", q, found, err)
 		}
 	}

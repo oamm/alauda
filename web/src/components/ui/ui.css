@@ -410,13 +410,51 @@ textarea.alauda-control:read-only {
 .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(2) { flex: 0 1 200px; }
 .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(3) { flex: 0 1 154px; }
 .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(4) { flex: 1 1 200px; }
+.health-results-surface > .alauda-filter-bar > .alauda-filter-advanced[data-expanded="true"] {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
 @media (width < 768px) {
-  .health-results-surface .alauda-time-range { flex: 1 1 220px; }
+  .health-results-surface .alauda-time-range { flex: 1 0 100%; }
+  .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(2),
+  .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(3) { flex: 1 1 40%; }
+  .health-results-surface > .alauda-filter-bar > .alauda-field:nth-child(4) { flex-basis: 44%; }
 }
 .health-results-surface > [aria-label="Active filters"] {
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
 }
+.health-outcomes {
+  display: grid;
+  gap: 9px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.health-outcomes ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px clamp(12px, 3vw, 34px);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.health-outcomes li { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.health-outcomes li strong { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+.health-outcomes small { color: var(--text-secondary); font-size: 12px; }
+.health-results-mobile { padding-inline: 12px; }
+.health-outcomes-bar { display: flex; height: 7px; border-radius: 4px; overflow: hidden; }
+.health-outcomes-bar span { min-width: 0; }
+.health-outcomes-bar [data-outcome="passed"] { background: var(--success-segment); }
+.health-outcomes-bar [data-outcome="failed"] { background: var(--danger-segment); }
+.health-outcomes-bar [data-outcome="unknown"] { background: var(--unknown-segment); }
+.health-outcomes-bar [data-outcome="blocked"] { background: var(--warning-segment); }
+.health-outcomes-bar [data-outcome="notExecuted"] { background: var(--no-data-stripe); }
 .health-results-table {
   table-layout: fixed;
 }
@@ -513,20 +551,28 @@ textarea.alauda-control:read-only {
     display: none;
   }
 }
-.alauda-filter-chip > button {
+.alauda-filter-chip > button,
+.alauda-badge > .alauda-badge-remove {
   display: inline-grid;
   width: 20px;
   height: 20px;
+  min-height: 0;
   flex: 0 0 20px;
   place-items: center;
   border: 0;
   border-radius: 4px;
+  padding: 0;
   background: transparent;
   color: var(--text-muted);
 }
-.alauda-filter-chip > button:hover {
+.alauda-filter-chip > button:hover,
+.alauda-badge > .alauda-badge-remove:hover:not(:disabled) {
   background: var(--surface);
   color: var(--text);
+}
+.alauda-badge > .alauda-badge-remove:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 .alauda-menu-item {
   padding: var(--space-2) var(--space-3);

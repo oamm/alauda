@@ -1,3 +1,4 @@
+import { environmentIdsForInstance } from "../lib/instance-environments";
 import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -91,10 +92,9 @@ export function EnvironmentsWorkspace(props: {
     const deployments = counts.deployments.filter(
       (d) => d.environmentId === environment.id,
     );
-    const ids = new Set(deployments.map((d) => d.id));
     return {
       services: new Set(deployments.map((d) => d.serviceId)).size,
-      instances: counts.instances.filter((i) => ids.has(i.deploymentId)).length,
+      instances: counts.instances.filter((i) => environmentIdsForInstance(i, counts.deployments).includes(environment.id)).length,
     };
   };
   const actions = (environment: Environment) => (

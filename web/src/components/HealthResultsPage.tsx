@@ -6,6 +6,7 @@ import {
   listHealthProviders,
   queryHealthResults,
   type HealthResultRecord,
+  type HealthOutcomeSummary,
   type Service,
   type Environment,
   type ServiceInstance,
@@ -50,6 +51,7 @@ import {
   ResourceRow,
   Pagination,
 } from "./ui";
+import { environmentIdsForInstance } from "../lib/instance-environments";
 
 function relativeTime(value: string) {
   const delta = Math.round((Date.now() - Date.parse(value)) / 60000);
@@ -76,6 +78,7 @@ export function HealthResultsPage(props: Props) {
   const [data, setData] = useState<{
     results: HealthResultRecord[];
     nextPageToken: string;
+    summary?: HealthOutcomeSummary;
   }>({ results: [], nextPageToken: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -91,8 +94,11 @@ export function HealthResultsPage(props: Props) {
   }>();
   const refresh = props.refreshRevision ?? 0;
   const environmentId = props.environmentId ?? "";
-  const requestScope = environmentId + "|" + search;
   const params = new URLSearchParams(search);
+  const matchingFilters = new URLSearchParams(params);
+  matchingFilters.delete("pageToken");
+  matchingFilters.delete("pageSize");
+  const requestScope = environmentId + "|" + matchingFilters;
   const backToMonitor = typeof window.history.state?.returnTo === "string";
   const range = readTimeRange(params);
   const zone = readTimeZone(params.get("timeZone"));
@@ -128,6 +134,7 @@ export function HealthResultsPage(props: Props) {
     else next.delete(key);
     next.delete("pageToken");
     if (key === "serviceId" || key === "environmentId") {
+      next.delete("evidenceChecks");
       next.delete("instanceId");
       next.delete("endpointId");
       next.delete("checkId");
@@ -182,9 +189,10 @@ export function HealthResultsPage(props: Props) {
         activeRange,
         activeZone,
         anchor.current.now,
+        "exclusive",
       );
       for (const field of absoluteFields) {
-        const value = bounds[field];
+        const value = query.has("evidenceChecks") && activeRange.type === "absolute" ? query.get(field) : bounds[field];
         if (value) query.set(field, value);
         else query.delete(field);
       }
@@ -197,6 +205,7 @@ export function HealthResultsPage(props: Props) {
     }
     query.delete("timeRange");
     query.delete("timeZone");
+    if (!query.has("from") || !query.has("to")) query.delete("evidenceChecks");
     queryHealthResults(query, controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) {
@@ -229,9 +238,9 @@ export function HealthResultsPage(props: Props) {
       (value) => value.id === instance.deploymentId,
     );
     return (
-      (!get("serviceId") || deployment?.serviceId === get("serviceId")) &&
+      (!get("serviceId") || (instance.serviceId ?? deployment?.serviceId) === get("serviceId")) &&
       (!get("environmentId") ||
-        deployment?.environmentId === get("environmentId"))
+        environmentIdsForInstance(instance, props.deployments).includes(get("environmentId")))
     );
   });
   const scopedEndpoints = props.endpoints.filter(
@@ -244,6 +253,7 @@ export function HealthResultsPage(props: Props) {
       check.directTarget ? !get("serviceId") && !get("instanceId") && !get("endpointId") &&
         (!get("environmentId") || check.directTarget.environmentId === get("environmentId")) :
       scopedInstances.some((instance) => instance.id === check.instanceId) &&
+      (!get("environmentId") || !check.executionEnvironmentId || check.executionEnvironmentId === get("environmentId")) &&
       (!get("instanceId") || check.instanceId === get("instanceId")) &&
       (!get("endpointId") || check.endpointId === get("endpointId")),
   );
@@ -255,7 +265,7 @@ export function HealthResultsPage(props: Props) {
     "type",
     "checkId",
     "sort",
-    "outcome",
+    "status",
     "executionSource",
   ].filter((key) => params.get(key));
   const token = Number(get("pageToken") || 0);
@@ -274,7 +284,7 @@ export function HealthResultsPage(props: Props) {
           <option value="">
             {key === "serviceId"
               ? "All services"
-              : key === "status"
+              : key === "outcome"
                 ? "All results"
                 : "All"}
           </option>
@@ -322,8 +332,10 @@ export function HealthResultsPage(props: Props) {
     props.checks.find((item) => item.id === get("checkId"))?.name ||
       get("checkId"),
   );
-  chip("status", "Result", get("status"));
+  chip("outcome", "Result", get("outcome") ? resolveStatus("evidence", get("outcome")).label : "");
+  chip("status", "Result status", get("status"));
   chip("executionSource", "Source", get("executionSource"));
+  chip("evidenceChecks", "Evidence", get("evidenceChecks") ? `${get("evidenceChecks").split(",").length} selected monitors` : "");
   chip("search", "Search", get("search"));
   return (
     <div className="grid min-w-0 gap-4">
@@ -355,18 +367,7 @@ export function HealthResultsPage(props: Props) {
               name: s.displayName || s.name,
             })),
           )}
-          {select("status", "Result", [
-            {
-              id: "healthy",
-              name: resolveStatus("execution", "healthy").label,
-            },
-            {
-              id: "unhealthy",
-              name: resolveStatus("execution", "unhealthy").label,
-            },
-            { id: "degraded", name: "Degraded" },
-            { id: "unknown", name: "Unknown" },
-          ])}
+          {select("outcome", "Result", outcomeOptions.map(([id]) => ({ id, name: resolveStatus("evidence", id).label })))}
           <FormField label="Search">
             <SearchInput
               value={get("search")}
@@ -406,13 +407,10 @@ export function HealthResultsPage(props: Props) {
               <option value="oldest">Oldest first</option>
             </Select>
           </FormField>
-          <FormField label="Check outcome">
-            <Select value={get("outcome")} onChange={event=>update("outcome",event.target.value)}>
-              <option value="">Any outcome</option>
-              {["Passed","Failed","Unknown","Blocked","NotExecuted"].map(value=>
-                <option value={value} key={value}>{resolveStatus("evidence",value).label}</option>)}
-            </Select>
-          </FormField>
+          {select("status", "Result status", [
+            { id: "healthy", name: "Healthy" }, { id: "unhealthy", name: "Unhealthy" },
+            { id: "degraded", name: "Degraded" }, { id: "unknown", name: "Unknown" },
+          ])}
         </FilterBar>
         {chips.length || range.type !== "all" ? (
           <div
@@ -432,6 +430,7 @@ export function HealthResultsPage(props: Props) {
             </Button>
           </div>
         ) : null}
+        {(!loading || loadedScope === requestScope) && !error && data.summary && <CheckOutcomeSummary summary={data.summary} />}
         {loading && loadedScope !== requestScope ? (
           <>
             <TableSkeleton />
@@ -456,7 +455,6 @@ export function HealthResultsPage(props: Props) {
           />
         ) : (
           <>
-            <CheckOutcomeSummary results={data.results} />
             <div className="hidden min-w-0 md:block">
               <Table
                 aria-label="Health result history"
@@ -501,7 +499,7 @@ export function HealthResultsPage(props: Props) {
                       </TableCell>
                       <TableCell>{result.executionSource || diagnosticFromMetadata(result.metadata)?.executionSource.type || "—"}</TableCell>
                       <TableCell>
-                        <HealthExecutionStatus result={result} />
+                        <ResultOutcome result={result} />
                       </TableCell>
                       <TableCell numeric>
                         <span
@@ -537,7 +535,7 @@ export function HealthResultsPage(props: Props) {
                 </TableBody>
               </Table>
             </div>
-            <div className="md:hidden">
+            <div className="health-results-mobile md:hidden">
               <ResourceList label="Health result history">
                 {data.results.map((result) => (
                   <ResourceRow
@@ -584,7 +582,7 @@ export function HealthResultsPage(props: Props) {
                       </>
                     }
                     status={
-                      <HealthExecutionStatus result={result} />
+                      <ResultOutcome result={result} />
                     }
                     action={
                       <IconButton
@@ -605,7 +603,7 @@ export function HealthResultsPage(props: Props) {
         <Pagination
           mode="cursor"
           page={Math.floor(token / size) + 1}
-          range={`${first}–${last}${hasNext ? "+" : ""}`}
+          range={data.summary ? `${first}–${last} of ${data.summary.total.toLocaleString()}` : `${first}–${last}${hasNext ? "+" : ""}`}
           canPrevious={!!token}
           canNext={hasNext}
           disabled={loading}
@@ -650,6 +648,10 @@ export function HealthResultsPage(props: Props) {
   );
 }
 
+function ResultOutcome({ result }: { result: HealthResultRecord }) {
+  return result.outcome ? <StatusIndicator domain="evidence" status={result.outcome} /> : <HealthExecutionStatus result={result} />;
+}
+
 function TableSkeleton() {
   return (
     <div
@@ -673,25 +675,22 @@ function TableSkeleton() {
 }
 
 
-function CheckOutcomeSummary({results}:{results:HealthResultRecord[]}){
-  const counts=new Map<string,number>();
-  for(const result of results){
-    const evidence=diagnosticFromMetadata(result.metadata)?.evidence;
-    if(evidence)counts.set(evidence.checkOutcome,1+(counts.get(evidence.checkOutcome)??0));
-  }
-  if(!counts.size)return null;
-  const options=[
-    ["Passed","var(--success-indicator)"],["Failed","var(--danger-indicator)"],
-    ["Unknown","var(--text-muted)"],["Blocked","var(--warning-indicator)"],["NotExecuted","var(--border)"],
-  ];
-  const measured=[...counts.values()].reduce((sum,count)=>sum+count,0);
-  return <section aria-label="Check outcomes on this page" className="health-outcomes">
-    <span>Check outcomes on this page</span>
-    <div aria-hidden="true" className="health-outcomes-bar">
-      {options.filter(([status])=>counts.has(status)).map(([status,color])=>
-        <span key={status} style={{backgroundColor:color,flex:counts.get(status)}}/>)}
-    </div>
-    <ul>{options.map(([status])=><li key={status}><StatusIndicator domain="evidence" status={status}/> {counts.get(status)??0}</li>)}
-      {measured<results.length&&<li>Evidence unavailable {"\u00b7"} {results.length-measured}</li>}</ul>
+const outcomeOptions = [
+  ["Passed", "passed"], ["Failed", "failed"], ["Unknown", "unknown"],
+  ["Blocked", "blocked"], ["NotExecuted", "notExecuted"],
+] as const;
+
+function CheckOutcomeSummary({ summary }: { summary: HealthOutcomeSummary }) {
+  return <section aria-label="Filtered check outcomes" className="health-outcomes">
+    <ul>{outcomeOptions.map(([status, key]) => <li key={status}>
+      <StatusIndicator domain="evidence" status={status} />
+      <strong>{summary[key].toLocaleString()}</strong>
+    </li>)}</ul>
+    {summary.total > 0 && <div aria-hidden="true" className="health-outcomes-bar">
+      {outcomeOptions.filter(([,key]) => summary[key] > 0).map(([status, key]) =>
+        <span key={key} data-outcome={key} style={{ flex: summary[key] }}
+          title={`${resolveStatus("evidence", status).label} · ${summary[key].toLocaleString()} (${(100 * summary[key] / summary.total).toLocaleString(undefined, { maximumFractionDigits: 2 })}%)`} />)}
+    </div>}
+    <small>{summary.total.toLocaleString()} matching results</small>
   </section>;
 }

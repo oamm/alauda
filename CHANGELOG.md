@@ -1,5 +1,15 @@
 # Alauda changelog
 
+## [0.18.1](docs/releases/v0.18.1.md) (2026-12-09)
+
+- Reuse authorized external secrets through a bounded Core memory cache. Configure absolute TTL globally or per secret, invalidate cached values, and test providers directly from Secrets or the CLI.
+- Register a service instance in several environments while keeping one instance ID, endpoint configuration, and monitoring history. Checks retain their own execution environment and access rules.
+- Summarize Health Results across all filtered pages and show the canonical execution outcomes in the table.
+- Classify Service Status history from retained evidence. Distinguish inconclusive checks, missing data, confirmed failures, and stale observations. Inspect the evidence for an interval from the administrative timeline.
+- Publish simplified availability history and keep operational diagnostics in the authenticated view.
+
+Migrations 050 and 051 initialize the cache policy, backfill existing instance memberships, and preserve the original execution environment of registered health checks.
+
 ## [0.18.0](docs/releases/v0.18.0.md) (2026-12-09)
 
 - Make Monitors the default Health view. Inspect registered and standalone checks in a shared detail view with hourly history and scoped execution results.

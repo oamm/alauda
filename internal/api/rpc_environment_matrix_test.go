@@ -29,7 +29,7 @@ func TestAllRPCResourceReferencesEnforceEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := f.db.Exec(context.Background(), `INSERT INTO health_checks(id,instance_id,endpoint_id,name,type,enabled,interval_seconds,timeout_seconds,failures_before_unhealthy,successes_before_healthy,tags,metadata,created_at,updated_at) VALUES('matrix-check',?,?,'check',1,1,30,5,3,2,'{}','{}',?,?)`, out.Instance.ID, out.Endpoints[0].ID, now, now); err != nil {
+	if _, err := f.db.Exec(context.Background(), `INSERT INTO health_checks(id,instance_id,endpoint_id,name,type,enabled,interval_seconds,timeout_seconds,failures_before_unhealthy,successes_before_healthy,tags,metadata,created_at,updated_at,execution_environment_id) VALUES('matrix-check',?,?,'check',1,1,30,5,3,2,'{}','{}',?,?,?)`, out.Instance.ID, out.Endpoints[0].ID, now, now, f.environmentID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.db.Exec(context.Background(), `INSERT INTO incidents(id,instance_id,deployment_id,environment_id,service_id,state,opened_at,reason,created_at) VALUES('matrix-incident',?,?,?,?,'OPEN',?,'test',?)`, out.Instance.ID, deploymentID, f.environmentID, f.serviceID, now, now); err != nil {

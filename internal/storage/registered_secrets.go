@@ -13,6 +13,9 @@ import (
 
 func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, ref secrets.Reference, seal func(string, string) (string, error)) (secrets.Reference, error) {
 	ref.Name, ref.Description = strings.TrimSpace(ref.Name), strings.TrimSpace(ref.Description)
+	if ref.CacheTTLSeconds != nil && (ref.Source != "External" || !secrets.ValidCacheTTL(ref.CacheTTLSeconds)) {
+		return ref, ErrAdminInvalid
+	}
 	if ref.Name == "" || !statusText(ref.Name, 100) || !statusText(ref.Description, 500) {
 		return ref, ErrAdminInvalid
 	}
@@ -40,7 +43,7 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 	ref = secrets.Reference{
 		ID: ref.ID, Name: ref.Name, Description: ref.Description, Environment: ref.Environment,
 		Source: ref.Source, Enabled: ref.Enabled, ProviderID: ref.ProviderID, Path: ref.Path,
-		Key: ref.Key, Reusable: true, Revision: prior + 1, DefinitionRevision: 1,
+		Key: ref.Key, Reusable: true, Revision: prior + 1, DefinitionRevision: 1, CacheTTLSeconds: ref.CacheTTLSeconds,
 	}
 	ref.Lifecycle, err = secretLifecycle(ctx, tx, actor, ref.ID, true)
 	if err != nil {

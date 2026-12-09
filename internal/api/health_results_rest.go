@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -20,6 +21,19 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 		v := r.URL.Query()
 		q := storage.HealthResultsQuery{From: v.Get("from"), To: v.Get("to"), Search: v.Get("search"), ServiceID: v.Get("serviceId"), EnvironmentID: v.Get("environmentId"), InstanceID: v.Get("instanceId"), EndpointID: v.Get("endpointId"), CheckID: v.Get("checkId"), Type: v.Get("type"), Status: v.Get("status"), Outcome: v.Get("outcome"), PageSize: 25}
 		q.ExecutionSource = v.Get("executionSource")
+		if raw := v.Get("evidenceChecks"); raw != "" {
+			q.EvidenceChecks = strings.Split(raw, ",")
+			if len(q.EvidenceChecks) > 250 || q.From == "" || q.To == "" || q.EnvironmentID == "" {
+				writeAPIError(w, 400, "Evidence requires a check list, environment and interval")
+				return
+			}
+			for _, id := range q.EvidenceChecks {
+				if !statusFilterID.MatchString(id) {
+					writeAPIError(w, 400, "Invalid evidence check ID")
+					return
+				}
+			}
+		}
 		if q.ExecutionSource != "" && q.ExecutionSource != "Core" && q.ExecutionSource != "Agent" {
 			writeAPIError(w, 400, "Invalid execution source")
 			return
@@ -78,7 +92,7 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 		if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
 			q.AllowedEnvironmentIDs = principal.EnvironmentIDs
 		}
-		items, next, err := repo.QueryHealthResults(r.Context(), q)
+		items, next, counts, err := repo.HealthResultsWithSummary(r.Context(), q)
 		if err != nil {
 			writeAPIError(w, 500, "Failed to query health results")
 			return
@@ -87,11 +101,19 @@ func registerHealthResultsREST(mux *http.ServeMux, repo *storage.HealthRepositor
 			sanitizeHealthMetadata(r.Context(), items[i].Metadata)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
-			Results       []storage.HealthResultRecord `json:"results"`
-			NextPageToken string                       `json:"nextPageToken"`
-		}{items, next})
+		_ = json.NewEncoder(w).Encode(healthResultsResponse{items, next, healthResultsSummary{counts, counts.Total()}})
 	})
+}
+
+type healthResultsSummary struct {
+	storage.OutcomeCounts
+	Total int `json:"total"`
+}
+
+type healthResultsResponse struct {
+	Results       []storage.HealthResultRecord `json:"results"`
+	NextPageToken string                       `json:"nextPageToken"`
+	Summary       healthResultsSummary         `json:"summary"`
 }
 
 func registerServiceMonitoringOverview(mux *http.ServeMux, services *storage.ServiceRepository, repo *storage.HealthRepository) {

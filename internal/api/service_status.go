@@ -43,42 +43,47 @@ type statusOverview struct {
 // Public and internal DTOs deliberately use different item types. An anonymous
 // response cannot serialize internal IDs even if the storage projection grows.
 type publicStatusDay struct {
-	Date             string    `json:"date"`
-	Status           string    `json:"status"`
-	Covered          bool      `json:"covered"`
-	CheckSuccessRate *float64  `json:"checkSuccessRate,omitempty"`
-	Start            time.Time `json:"startUtc"`
-	End              time.Time `json:"endUtc"`
-	Successful       int       `json:"successfulChecks"`
-	Failed           int       `json:"failedChecks"`
-	Unknown          int       `json:"unknownResults"`
+	Date        string    `json:"date"`
+	Status      string    `json:"status"`
+	Start       time.Time `json:"startUtc"`
+	End         time.Time `json:"endUtc"`
+	Partial     bool      `json:"partial,omitempty"`
+	Explanation string    `json:"explanation"`
 }
 
 type publicStatusItem struct {
-	Name               string            `json:"name"`
-	Description        string            `json:"description,omitempty"`
-	Category           string            `json:"category,omitempty"`
-	Status             string            `json:"status"`
-	Days               []publicStatusDay `json:"days"`
-	CheckSuccessRate   *float64          `json:"checkSuccessRate,omitempty"`
-	CoveredDays        int               `json:"coveredDays"`
-	ConclusiveRate     *float64          `json:"conclusiveRate,omitempty"`
-	ConclusiveResults  int               `json:"conclusiveResults"`
-	RecordedResults    int               `json:"recordedResults"`
-	LastCompletedCheck *time.Time        `json:"lastCompletedCheckUtc,omitempty"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description,omitempty"`
+	Category     string            `json:"category,omitempty"`
+	Status       string            `json:"status"`
+	Days         []publicStatusDay `json:"days"`
+	Availability *float64          `json:"historicalAvailability,omitempty"`
 }
 
 func publicStatusProjection(row storage.StatusItem) publicStatusItem {
 	item := publicStatusItem{Name: row.Name, Description: row.Description, Category: row.Category, Status: row.Status,
-		CheckSuccessRate: row.CheckSuccessRate, CoveredDays: row.CoveredDays, Days: make([]publicStatusDay, 0, len(row.Days)),
-		ConclusiveRate: row.ConclusiveRate, ConclusiveResults: row.ConclusiveResults, RecordedResults: row.RecordedResults, LastCompletedCheck: row.LastCompletedCheck}
+		Availability: row.Availability, Days: make([]publicStatusDay, 0, len(row.Days))}
 	for _, day := range row.Days {
 		out := publicStatusDay{Date: day.Date, Status: day.Status, Start: day.Start, End: day.End,
-			Successful: day.Successful, Failed: day.Unsuccessful, Unknown: day.Unknown,
-			Covered: day.CheckSuccessRate != nil, CheckSuccessRate: day.CheckSuccessRate}
+			Partial: day.Partial, Explanation: publicIntervalExplanation(day.Status)}
 		item.Days = append(item.Days, out)
 	}
 	return item
+}
+
+func publicIntervalExplanation(status string) string {
+	switch status {
+	case storage.StatusOperational:
+		return "Monitoring observations indicate normal service operation."
+	case storage.StatusDegraded:
+		return "Monitoring observations indicate reduced service availability."
+	case storage.StatusUnavailable:
+		return "Monitoring observations confirmed a service interruption."
+	case storage.StatusNoData:
+		return "No monitoring observations are available for this interval."
+	default:
+		return "Available observations are insufficient to determine service availability."
+	}
 }
 
 type publicStatusDTO struct {

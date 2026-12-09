@@ -151,12 +151,12 @@ func TestServiceStatusPublicBoundary(t *testing.T) {
 	}
 	for key := range page.Items[0] {
 		switch key {
-		case "name", "description", "category", "status", "days", "coveredDays", "checkSuccessRate", "conclusiveRate", "conclusiveResults", "recordedResults", "lastCompletedCheckUtc":
+		case "name", "description", "category", "status", "days", "historicalAvailability":
 		default:
 			t.Fatalf("public response leaked %s", key)
 		}
 	}
-	for _, forbidden := range []string{publicID, internalID, hiddenID, instance.Id, f.environmentID, "private-instance", "private-address.invalid", "Internal only", "private-check-name", "<script>", `"failed":`} {
+	for _, forbidden := range []string{publicID, internalID, hiddenID, instance.Id, f.environmentID, "private-instance", "private-address.invalid", "Internal only", "private-check-name", "<script>", `"failed":`, `"outcomes":`, `"checkSuccessRate":`, `"conclusiveRate":`, `"lastCompletedCheckUtc":`} {
 		if strings.Contains(w.Body.String(), forbidden) {
 			t.Fatalf("unexpected public data: %s", forbidden)
 		}

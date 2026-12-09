@@ -1,6 +1,6 @@
 # Alauda Public API
 
-The stable public model is `Service -> Environment -> Instance -> Endpoint -> Health Check`. Deployment records, UUID relationships, and repository identifiers are internal implementation details. Service catalog records include canonical `healthStatus`; Instance records include canonical `healthState` and `healthy=true` only for Healthy. See [HEALTH_STATE.md](HEALTH_STATE.md).
+Services own instances. An instance can belong to several environments and keeps one set of endpoints. Each registered Health Check targets the instance or one of its endpoints and runs in one environment. Deployment records are internal implementation details. Service catalog records include canonical `healthStatus`. Instance records include canonical `healthState` and `healthy=true` only for Healthy. See [HEALTH_STATE.md](HEALTH_STATE.md).
 
 ## Authentication
 
@@ -15,6 +15,37 @@ Legacy `read` maps to public read capabilities; legacy `write` maps to registry/
 Environment restrictions apply at the backend boundary, including legacy REST and Connect RPCs. Catalog restrictions are applied before pagination. Scoped credentials must supply an explicit authorized Environment or scoped resource filter for legacy operations that cannot enumerate safely; global mutations and notification administration are unavailable to Environment-scoped credentials. Public discovery always requires an Environment key. Existing legacy contracts remain, but authorization bypasses are not compatibility guarantees.
 
 ## Registration
+
+Registration accepts `environments`, a list of distinct environment keys that
+replaces the instance's memberships. The optional `environment` key selects
+the lookup scope and must appear in the list when both fields are present.
+With only `environments`, its first key selects the lookup scope. With only
+`environment`, an existing instance keeps its memberships and a new instance
+receives that one membership. The registered instance and its endpoints retain
+their IDs. Instance names are unique within a service and environment.
+
+```json
+{
+  "environment": "development",
+  "environments": ["development", "staging"],
+  "instance": {"name": "shared-postgres", "address": "postgres.internal"},
+  "endpoints": [{"name": "database", "kind": "POSTGRES", "port": 5432}]
+}
+```
+
+List and detail responses expose caller-visible `environmentIds` for the
+registry instance. Discovery selects candidates in the requested environment.
+An environment-addressed deregistration can retire a single-membership
+instance. Manage shared instances from the instance editor or the
+`UpdateInstance` RPC. Updating shared infrastructure requires authority for
+every affected environment. Runtime writer credentials are limited to their
+assigned service and environment.
+
+The environment in a named Health Check URL is its execution context. Lists
+and executions use checks configured for that context. For Connect clients,
+`CreateHealthCheck` accepts `executionEnvironmentId` and requires it when the
+instance has multiple memberships. `UpdateHealthCheck` can change the context
+explicitly. Core clears the previous credential binding on a target change.
 
 ## Endpoint semantics
 

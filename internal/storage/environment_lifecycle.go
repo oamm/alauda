@@ -22,16 +22,18 @@ type EnvironmentDependency struct {
 	Count          int    `json:"count,omitempty"`
 }
 type EnvironmentDeletionReview struct {
-	SourceID      string                  `json:"sourceId"`
-	DestinationID string                  `json:"destinationId"`
-	Name          string                  `json:"name"`
-	Key           string                  `json:"key"`
-	Enabled       bool                    `json:"enabled"`
-	Services      int                     `json:"services"`
-	Instances     int                     `json:"instances"`
-	Revision      string                  `json:"revision"`
-	Dependencies  []EnvironmentDependency `json:"dependencies"`
-	Blocked       bool                    `json:"blocked"`
+	SourceID              string                  `json:"sourceId"`
+	DestinationID         string                  `json:"destinationId"`
+	Name                  string                  `json:"name"`
+	Key                   string                  `json:"key"`
+	Enabled               bool                    `json:"enabled"`
+	Services              int                     `json:"services"`
+	Instances             int                     `json:"instances"`
+	SharedInstances       int                     `json:"sharedInstances"`
+	ReassignmentInstances int                     `json:"reassignmentInstances"`
+	Revision              string                  `json:"revision"`
+	Dependencies          []EnvironmentDependency `json:"dependencies"`
+	Blocked               bool                    `json:"blocked"`
 }
 type EnvironmentDeletionInput struct {
 	DestinationID string `json:"destinationId"`
@@ -53,7 +55,7 @@ func (r *EnvironmentRepository) lifecycleTx(ctx context.Context) (*Tx, error) {
 		return nil, err
 	}
 	if r.db.provider == "postgres" {
-		_, err = tx.ExecContext(ctx, `LOCK TABLE environments,services,service_deployments,service_instances,endpoints,health_checks,health_check_leases,health_secret_bindings,secret_providers,secret_references,secret_groups,secret_group_members,network_policy_rules,monitoring_agents,monitoring_agent_environments,monitoring_agent_jobs,scoped_health_policies,health_reporter_bindings,application_keys,api_tokens,application_settings,alert_policies,incidents IN SHARE ROW EXCLUSIVE MODE`)
+		_, err = tx.ExecContext(ctx, `LOCK TABLE environments,services,service_deployments,service_instances,instance_environments,endpoints,health_checks,health_check_leases,health_secret_bindings,secret_providers,secret_references,secret_groups,secret_group_members,network_policy_rules,monitoring_agents,monitoring_agent_environments,monitoring_agent_jobs,scoped_health_policies,health_reporter_bindings,application_keys,api_tokens,application_settings,alert_policies,incidents IN SHARE ROW EXCLUSIVE MODE`)
 		if err != nil {
 			tx.Rollback()
 			return nil, err
@@ -109,9 +111,31 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	err := scan(`SELECT d.id,s.name,d.service_id,d.updated_at FROM service_deployments d JOIN services s ON s.id=d.service_id WHERE d.environment_id=? AND d.deleted_at IS NULL ORDER BY d.id`, []any{id}, func(v []string) {
 		out.Services++
 		evidence = append(evidence, v)
-		add("deployment", v[0], v[1], "transferable", "Registry association moves; service and resource identifiers stay unchanged.", 1)
+		add("deployment", v[0], v[1], "transferable", "The environment association is retired or reassigned with its remaining instances.", 1)
 	})
 	if err != nil {
+		return out, err
+	}
+	shared := map[string]bool{}
+	err = scan(`SELECT i.id,i.name,i.updated_at,i.address,CAST((SELECT COUNT(*) FROM instance_environment_scope other WHERE other.instance_id=i.id) AS TEXT)
+        FROM service_instances i JOIN instance_environment_scope m ON m.instance_id=i.id WHERE m.environment_id=? ORDER BY i.id`, []any{id}, func(v []string) {
+		out.Instances++
+		evidence = append(evidence, v)
+		if v[4] != "1" {
+			shared[v[0]] = true
+			out.SharedInstances++
+			add("sharedInstance", v[0], v[1], "retained", "The instance remains in its other environments.", 1)
+		} else {
+			out.ReassignmentInstances++
+			add("instance", v[0], v[1], "transferable", "The last environment association requires a destination.", 1)
+		}
+	})
+	if err != nil {
+		return out, err
+	}
+	if err = scan(`SELECT instance_id,environment_id FROM instance_environment_scope
+        WHERE instance_id IN (SELECT instance_id FROM instance_environment_scope WHERE environment_id=?)
+        ORDER BY instance_id,environment_id`, []any{id}, func(v []string) { evidence = append(evidence, v) }); err != nil {
 		return out, err
 	}
 	if destination != "" {
@@ -124,24 +148,19 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 			return out, err
 		}
 		evidence = append(evidence, enabled, destUpdated)
-		err = scan(`SELECT dst.id,s.name FROM service_deployments src JOIN service_deployments dst ON dst.service_id=src.service_id AND dst.environment_id=? JOIN services s ON s.id=src.service_id WHERE src.environment_id=? AND src.deleted_at IS NULL ORDER BY dst.id`, []any{destination, id}, func(v []string) {
+		err = scan(`SELECT dst.id,s.name FROM service_deployments src JOIN service_deployments dst ON dst.service_id=src.service_id AND dst.environment_id=?
+            JOIN services s ON s.id=src.service_id WHERE src.environment_id=? AND src.deleted_at IS NULL AND EXISTS (
+                SELECT 1 FROM instance_environment_scope m WHERE m.deployment_id=src.id AND
+                (SELECT COUNT(*) FROM instance_environment_scope other WHERE other.instance_id=m.instance_id)=1)
+            ORDER BY dst.id`, []any{destination, id}, func(v []string) {
 			evidence = append(evidence, v)
-			add("destinationConflict", v[0], v[1], "blocking", "This service already has a deployment in the destination (including retained deployments). Choose another destination or resolve that registration explicitly; deployments are never merged.", 1)
+			add("destinationConflict", v[0], v[1], "blocking", "This service already has a deployment in the destination. Choose another destination or move its instances explicitly.", 1)
 		})
 		if err != nil {
 			return out, err
 		}
-	} else if out.Services > 0 {
-		add("destination", "", "Destination environment", "blocking", "Select a destination for the registered services and instances.", 0)
-	}
-	err = scan(`SELECT i.id,i.name,i.updated_at,i.address,COALESCE(i.deleted_at,'') FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL ORDER BY i.id`, []any{id}, func(v []string) {
-		if v[4] == "" {
-			out.Instances++
-		}
-		evidence = append(evidence, v)
-	})
-	if err != nil {
-		return out, err
+	} else if out.ReassignmentInstances > 0 {
+		add("destination", "", "Destination environment", "blocking", "Select a destination for instances losing their last environment.", 0)
 	}
 	err = scan(`SELECT e.id,e.updated_at,e.name,CAST(e.port AS TEXT),COALESCE(e.path,'') FROM endpoints e JOIN service_instances i ON i.id=e.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL ORDER BY e.id`, []any{id}, func(v []string) { evidence = append(evidence, v) })
 	if err != nil {
@@ -154,6 +173,10 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 		evidence = append(evidence, v)
 		if v[6] == "" {
 			add("directHealthCheck", v[0], v[1], "resolution", "Move or delete this direct Health Check before removing its environment.", 1)
+		} else if shared[v[6]] {
+			add("executionEnvironment", v[0], v[1], "resolution", "Change this Health Check's execution environment or delete the check before detaching the instance.", 1)
+		} else {
+			add("registeredHealthCheck", v[0], v[1], "transferable", "This check will run in the explicitly reviewed destination after reassignment.", 1)
 		}
 		var m map[string]string
 		_ = json.Unmarshal([]byte(v[3]), &m)
@@ -382,29 +405,37 @@ func (r *EnvironmentRepository) DeleteReviewed(ctx context.Context, actor AdminA
 		return review, ErrEnvironmentDependencies
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if review.Services > 0 {
-		// Capture historical context in the existing observation metadata before
-		// changing the live association. PostgreSQL and SQLite use native JSON writes.
-		sqlSet := `json_set(CASE WHEN json_type(metadata)='object' THEN metadata ELSE '{}' END,'$.registryEnvironmentId',?)`
-		if tx.provider == "postgres" {
-			sqlSet = `jsonb_set(CASE WHEN jsonb_typeof(metadata::jsonb)='object' THEN metadata::jsonb ELSE '{}'::jsonb END,'{registryEnvironmentId}',to_jsonb(?::text),true)::text`
-		}
-		query := `UPDATE health_results SET metadata=` + sqlSet + ` WHERE instance_id IN (SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL) AND COALESCE(json_extract(metadata,'$.registryEnvironmentId'),'')=''`
-		if _, err = tx.ExecContext(ctx, query, id, id); err != nil {
+	if err := freezeInstanceResultEnvironments(ctx, tx, "", id); err != nil {
+		return review, err
+	}
+	if err := detachSharedEnvironment(ctx, tx, id); err != nil {
+		return review, err
+	}
+	if review.ReassignmentInstances > 0 {
+		// The reviewed transfer applies only to instances losing their last membership.
+		if _, err = tx.ExecContext(ctx, `UPDATE health_checks SET execution_environment_id=?,updated_at=?
+            WHERE execution_environment_id=? AND instance_id IN (SELECT instance_id FROM instance_environment_scope WHERE environment_id=?)`, in.DestinationID, now, id, id); err != nil {
 			return review, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE health_checks SET updated_at=? WHERE instance_id IN (SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL)`, now, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE health_check_evaluations SET status='Unknown',failures=0,successes=0 WHERE check_id IN
+            (SELECT id FROM health_checks WHERE execution_environment_id=? AND instance_id IN (SELECT instance_id FROM instance_environment_scope WHERE environment_id=?))`, in.DestinationID, id); err != nil {
 			return review, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE health_check_evaluations SET status='Unknown',failures=0,successes=0 WHERE check_id IN (SELECT h.id FROM health_checks h JOIN service_instances i ON i.id=h.instance_id JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL)`, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE health_states SET current_state='HEALTH_STATE_UNKNOWN',consecutive_successes=0,consecutive_failures=0,last_check_time=NULL,updated_at=?
+            WHERE instance_id IN (SELECT instance_id FROM instance_environment_scope WHERE environment_id=?)`, now, id); err != nil {
 			return review, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE health_states SET current_state='HEALTH_STATE_UNKNOWN',consecutive_successes=0,consecutive_failures=0,last_check_time=NULL,updated_at=? WHERE instance_id IN (SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND d.deleted_at IS NULL)`, now, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE service_deployments SET environment_id=?,updated_at=? WHERE environment_id=? AND deleted_at IS NULL
+            AND EXISTS(SELECT 1 FROM instance_environment_scope m WHERE m.deployment_id=service_deployments.id)`, in.DestinationID, now, id); err != nil {
 			return review, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE service_deployments SET environment_id=?,updated_at=? WHERE environment_id=? AND deleted_at IS NULL`, in.DestinationID, now, id); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_environments SET environment_id=? WHERE environment_id=? AND instance_id IN
+            (SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND i.deleted_at IS NULL)`, in.DestinationID, id, in.DestinationID); err != nil {
 			return review, err
 		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE service_deployments SET deleted_at=?,updated_at=? WHERE environment_id=? AND deleted_at IS NULL`, now, now, id); err != nil {
+		return review, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE environments SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
 		return review, err
@@ -417,7 +448,7 @@ func (r *EnvironmentRepository) DeleteReviewed(ctx context.Context, actor AdminA
 	if err = createEventTx(ctx, tx, &v1.Event{Type: "environment.deleted", ResourceType: "environment", ResourceId: id, EnvironmentId: id, Actor: actor.Name, ActorId: actor.ID, Message: "Environment removed from registry", Metadata: metadata}); err != nil {
 		return review, err
 	}
-	if review.Services > 0 {
+	if review.ReassignmentInstances > 0 {
 		if err = createEventTx(ctx, tx, &v1.Event{Type: "registry.reassigned", ResourceType: "environment", ResourceId: in.DestinationID, EnvironmentId: in.DestinationID, Actor: actor.Name, ActorId: actor.ID, Message: "Registry environment associations reassigned", Metadata: metadata}); err != nil {
 			return review, err
 		}

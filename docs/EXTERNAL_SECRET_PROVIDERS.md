@@ -206,3 +206,67 @@ En caso de `SecretBindingRevisionMismatch`, actualice los detalles de proveedor 
 ## Autorización de red
 
 En **Network / Network policies**, configure una regla exacta de **Secret provider HTTPS** para el hostname, puerto, entorno y ejecutor Core. Los destinos privados requieren autorización de la dirección. Las restricciones independientes del despliegue, DNS y TLS siguen vigentes. Consulte la [migración de instalaciones anteriores](NETWORK_AUTHORIZATION.md).
+## Secret resolution caching
+
+Core keeps successfully resolved external secret values in a bounded in-memory
+cache shared by scheduled checks, manual execution, incident recovery and
+connection previews. Discovery clients, including the SDK and CLI, continue
+to call Core and resolve endpoint metadata independently of secret providers.
+Agents and the standalone executor remain credentialless. Each Core process
+has its own cache. Local encrypted secrets and direct monitoring credentials
+continue to open their custody envelopes for each use.
+
+Manage the live policy in **Settings → Secrets → Secret caching** or with the
+[Alauda CLI](CLI.md#secret-cache-administration). The defaults enable caching
+with a 300-second TTL, a capacity of 1,000 entries per process, and one
+authentication refresh. The TTL accepts 0–86,400 seconds. Capacity accepts
+1–10,000 entries. A registered external secret can inherit the default, set a
+custom TTL, or select **Do not cache**. Inherited TTL zero disables inherited
+caching. Global disable takes precedence over every override. Group members
+apply their own TTLs.
+
+TTL begins when resolution succeeds. Cache hits leave expiry unchanged. Any
+credential or lease deadline returned by an adapter caps the effective TTL.
+Infisical individual reads currently return static values to this adapter.
+Its machine authentication token is separate from the returned secret. Stale
+reuse is unavailable because individual reads give Core no reliable upstream
+revocation or lease evidence. The policy only accepts `allowExpiredSecrets`
+set to `false` and `staleGraceSeconds` set to `0`.
+
+Cache keys bind the registered definition, provider and credential revisions,
+secret location, mapped environment, execution binding, group and current
+authorization scope. Core checks live credentials for the caller, verifies
+the exact consumer binding and applies the shared Network policy before use.
+The service connection still goes through peer pinning and the configured TLS
+checks. Compatible requests share one bounded provider read. Each waiter keeps
+its own deadline. At capacity Core evicts the oldest insertion. Expired values
+are cleared automatically, with bounded metadata available for inspection.
+
+Policy updates and **Invalidate all cached secrets** advance a shared policy
+revision. Per-secret invalidation advances that secret's cache revision without
+deleting the definition or changing its binding. Secret, provider, binding and
+group changes invalidate the corresponding authorizations or cache identities.
+The receiving Core clears obsolete values in memory for administrative cache,
+secret, provider, group and binding operations. Other replicas enforce the new
+revision or grant at their next admission. Unused bytes on those replicas can
+remain resident until expiry. In-flight reads recheck the current authorization
+and revisions before delivery. Core clears mutable buffers where practical.
+Process memory still contains live credentials and remains a security boundary.
+
+On a recognized rejection of a cached credential, Core discards the rejected
+generation and can resolve the group again for one authentication retry within
+the original execution deadline. Redis retries `AUTH` before `PING`. PostgreSQL
+retries session authentication before the fixed `SELECT 1`. HTTP/HTTPS retries
+GET or HEAD after a 401. Permission denials, transport errors and failed result
+assertions do not trigger retries. A refresh failure retains the original
+authentication rejection and records the refresh outcome in stage details.
+
+Use **Cache and test resolution** from a registered secret's actions to inspect
+this Core process's metadata, invalidate its cached values, or test provider
+resolution for a selected environment. **Test resolution** always checks the
+provider for an external reference, returns a masked outcome and leaves the
+execution cache untouched. During a provider outage, **Technical details** in
+the health execution shows whether secret resolution used memory, contacted the
+provider, or attempted a refresh. A timeout without a valid value leaves
+authentication unexecuted and service health Unknown. Compare the resolved
+environment and provider's Network policy before changing the binding.

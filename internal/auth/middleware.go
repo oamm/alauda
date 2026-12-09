@@ -107,9 +107,32 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 		if actor == "" {
 			actor = principal.TokenID
 		}
-		ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: actor, Execute: actor != "" && HasScope(principal.Scopes, "secrets.execute") && HasScope(principal.Scopes, "secrets.use")})
+		if actor != "" && HasScope(principal.Scopes, "secrets.use") {
+			scope := executionScope(principal)
+			ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: actor, Execute: HasScope(principal.Scopes, "secrets.execute"), Scope: scope})
+			lookup := service.authenticateToken
+			if principal.SessionID != "" {
+				lookup = service.authenticateSession
+			} else if principal.ApplicationKeyID != "" {
+				lookup = service.authenticateApplicationKey
+			}
+			verifier := HashToken(secret)
+			ctx = secrets.WithAuthorityGuard(ctx, func(ctx context.Context) error {
+				current, err := lookup(ctx, verifier, false)
+				if err != nil || current.MustChangePassword || executionScope(current) != scope {
+					return secrets.Code("SecretAccessDenied")
+				}
+				return nil
+			})
+		} else {
+			ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: actor})
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func executionScope(principal *Principal) string {
+	return secrets.Digest([]any{principal.UserID, principal.ApplicationKeyID, principal.TokenID, principal.SessionID, principal.Role, principal.Scopes, principal.EnvironmentIDs, principal.AuthorizationRevision})
 }
 
 func RequiredScope(method, path string) Scope {

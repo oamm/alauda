@@ -152,7 +152,7 @@ func (r *HealthRepository) RecordObservations(ctx context.Context, key, source, 
 		}
 		if check.TargetInstanceID != "" {
 			var valid bool
-			query := `SELECT EXISTS(SELECT 1 FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id AND d.deleted_at IS NULL
+			query := `SELECT EXISTS(SELECT 1 FROM service_instances i JOIN instance_environment_scope d ON d.instance_id=i.id
 			 WHERE i.id=? AND i.enabled=TRUE AND i.deleted_at IS NULL AND d.service_id=? AND d.environment_id=?
 			 AND (?='' OR EXISTS(SELECT 1 FROM endpoints e WHERE e.id=? AND e.instance_id=i.id AND e.enabled=TRUE AND e.deleted_at IS NULL)))`
 			if err = tx.QueryRowContext(ctx, query, check.TargetInstanceID, serviceID, envID, check.TargetEndpointID, check.TargetEndpointID).Scan(&valid); err != nil {

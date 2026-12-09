@@ -35,7 +35,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var instanceID string
-	err := a.db.QueryRow(r.Context(), `SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.service_id=? AND d.environment_id=? AND i.name=? AND d.deleted_at IS NULL AND i.deleted_at IS NULL`, svc.Id, env.Id, parts[2]).Scan(&instanceID)
+	err := a.db.QueryRow(r.Context(), `SELECT i.id FROM service_instances i JOIN instance_environment_scope d ON d.instance_id=i.id WHERE d.service_id=? AND d.environment_id=? AND i.name=? AND i.deleted_at IS NULL`, svc.Id, env.Id, parts[2]).Scan(&instanceID)
 	if err != nil {
 		publicLookupError(w, err, "instance_not_found", "Instance does not exist.")
 		return
@@ -51,7 +51,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		var id string
-		err = a.db.QueryRow(r.Context(), `SELECT id FROM health_checks WHERE instance_id=? AND name=? AND deleted_at IS NULL`, instanceID, parts[4]).Scan(&id)
+		err = a.db.QueryRow(r.Context(), `SELECT h.id FROM health_checks h JOIN health_check_scope scope ON scope.check_id=h.id WHERE h.instance_id=? AND h.name=? AND scope.environment_id=?`, instanceID, parts[4], env.Id).Scan(&id)
 		if err != nil {
 			publicLookupError(w, err, "health_check_not_found", "Health Check does not exist.")
 			return
@@ -81,7 +81,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicStorageError(w, err)
 			return
 		}
-		state, err := a.effectiveHealth(r, instanceID, true)
+		state, err := a.effectiveHealth(r, instanceID, env.Id, true)
 		if err != nil {
 			publicStorageError(w, err)
 			return
@@ -147,7 +147,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
 			return
 		}
-		item, err := repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
+		item, err := repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, ExecutionEnvironmentId: env.Id, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
 		if err != nil {
 			publicStorageError(w, err)
 			return
@@ -165,7 +165,7 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	checks, next, err := repo.ListHealthChecks(r.Context(), &v1.ListHealthChecksRequest{InstanceId: instanceID, IncludeDisabled: true}, size, r.URL.Query().Get("pageToken"))
+	checks, next, err := repo.ListHealthChecks(r.Context(), &v1.ListHealthChecksRequest{InstanceId: instanceID, EnvironmentId: env.Id, IncludeDisabled: true}, size, r.URL.Query().Get("pageToken"))
 	if err != nil {
 		publicStorageError(w, err)
 		return

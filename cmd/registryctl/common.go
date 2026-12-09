@@ -192,6 +192,12 @@ func newHTTPClient() *http.Client {
 	}
 }
 
+func newNoRedirectHTTPClient() *http.Client {
+	client := newHTTPClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
+}
+
 type authTransport struct {
 	token string
 	base  http.RoundTripper

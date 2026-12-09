@@ -82,7 +82,7 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 			return secrets.Code("InvalidProtocolResponse")
 		}
 		if string(line) != "+OK\r\n" {
-			if bytes.HasPrefix(line, []byte("-WRONGPASS ")) || bytes.HasPrefix(line, []byte("-ERR ")) {
+			if bytes.HasPrefix(line, []byte("-WRONGPASS ")) || bytes.Equal(line, []byte("-ERR invalid password\r\n")) {
 				x.diag.detected()
 				return secrets.Code("CredentialRejected")
 			}
@@ -143,9 +143,12 @@ func runCredentialOperation(ctx context.Context, x execution, c net.Conn, d secr
 		pg, err := pgconn.ConnectConfig(ctx, cfg)
 		if err != nil {
 			var pe *pgconn.PgError
-			if errors.As(err, &pe) && strings.HasPrefix(pe.Code, "28") {
+			if errors.As(err, &pe) && pe.Code == "28P01" {
 				x.diag.detected()
 				return secrets.Code("CredentialRejected")
+			}
+			if pe != nil && strings.HasPrefix(pe.Code, "28") {
+				return secrets.Code("SecretAccessDenied")
 			}
 			return secrets.Code("OperationalCheckUnavailable")
 		}

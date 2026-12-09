@@ -23,8 +23,8 @@ func (h *instanceHandler) RegisterRuntime(ctx context.Context, req *connect.Requ
 }
 
 func (h *instanceHandler) CreateInstance(ctx context.Context, req *connect.Request[registryv1.CreateInstanceRequest]) (*connect.Response[registryv1.CreateInstanceResponse], error) {
-	if req.Msg.GetDeploymentId() == "" || req.Msg.GetName() == "" || req.Msg.GetAddress() == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("deployment_id, name, and address are required"))
+	if req.Msg.GetDeploymentId() == "" && (req.Msg.GetServiceId() == "" || len(req.Msg.GetEnvironmentIds()) == 0) || req.Msg.GetName() == "" || req.Msg.GetAddress() == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("service, environments, name, and address are required"))
 	}
 	item, err := h.repo.Create(ctx, req.Msg)
 	if err != nil {
@@ -54,9 +54,9 @@ func (h *instanceHandler) ListInstances(ctx context.Context, req *connect.Reques
 		pageToken = req.Msg.GetPagination().GetPageToken()
 	}
 
-	items, nextToken, err := h.repo.List(ctx, req.Msg.GetDeploymentId(), int(pageSize), pageToken)
+	items, nextToken, err := h.repo.ListScoped(ctx, req.Msg.GetDeploymentId(), req.Msg.GetEnvironmentId(), int(pageSize), pageToken)
 	if err != nil {
-		return nil, safeConnectError(connect.CodeInternal, err)
+		return nil, safeConnectError(codeForStorageError(err), err)
 	}
 
 	return connect.NewResponse(&registryv1.ListInstancesResponse{
@@ -77,7 +77,7 @@ func (h *instanceHandler) UpdateInstance(ctx context.Context, req *connect.Reque
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, safeConnectError(connect.CodeNotFound, err)
 		}
-		return nil, safeConnectError(connect.CodeInternal, err)
+		return nil, safeConnectError(codeForStorageError(err), err)
 	}
 	return connect.NewResponse(&registryv1.UpdateInstanceResponse{Instance: item}), nil
 }
@@ -87,7 +87,7 @@ func (h *instanceHandler) DeleteInstance(ctx context.Context, req *connect.Reque
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
 	}
 	if err := h.repo.Delete(ctx, req.Msg.GetId()); err != nil {
-		return nil, safeConnectError(connect.CodeInternal, err)
+		return nil, safeConnectError(codeForStorageError(err), err)
 	}
 	return connect.NewResponse(&registryv1.DeleteInstanceResponse{}), nil
 }

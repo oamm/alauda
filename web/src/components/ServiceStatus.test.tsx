@@ -67,7 +67,8 @@ it("renders approved content as text and supports keyboard exploration of unknow
   expect(screen.getByText("<script>Fixture component</script>")).toBeVisible();
   expect(container.querySelector("script")).toBeNull();
   expect(screen.getByText("Monitoring status unknown")).toBeVisible();
-  expect(screen.getByText("100%")).toBeVisible();
+  expect(screen.getByText("Insufficient evidence")).toBeVisible();
+  expect(screen.queryByText("Check success")).not.toBeInTheDocument();
   const history = within(
     screen.getByRole("group", { name: /monitoring history/ }),
   );
@@ -75,7 +76,7 @@ it("renders approved content as text and supports keyboard exploration of unknow
     name: /UTC, Unknown$/,
   });
   unknown.focus();
-  expect(await screen.findByText("Unknown results")).toBeVisible();
+  expect(await screen.findByText(/insufficient to determine availability/)).toBeVisible();
   fireEvent.keyDown(unknown, { key: "ArrowLeft" });
   expect(history.getByRole("button", { name: /Operational/ })).toHaveFocus();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
@@ -111,6 +112,9 @@ it("sends bounded filters through the existing authenticated client and links to
       checkId: "c1",
       serviceId: "s1",
       environmentId: "env1",
+      evidenceCheckIds: ["c1", "c2"],
+      days: [{ date: "2026-06-04", status: "Unknown", startUtc: "2026-06-04T15:55:00Z", endUtc: "2026-06-04T16:00:00.123456789Z",
+        reason: "ExecutionBlocked", recordedResults: 2, outcomes: { blocked: 2 } }],
     })),
   });
   render(
@@ -123,6 +127,12 @@ it("sends bounded filters through the existing authenticated client and links to
   await screen.findByText("Monitoring status unknown");
   fireEvent.click(screen.getByRole("button", { name: /View health history/ }));
   expect(onHistory).toHaveBeenCalledWith("s1", "c1", "env1");
+  fireEvent.click(screen.getByRole("button", { name: /UTC, Unknown$/ }));
+  expect(await screen.findByText(/were blocked before/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "View matching results" }));
+  expect(onHistory).toHaveBeenCalledWith("s1", "", "env1", {
+    from: "2026-06-04T15:55:00Z", to: "2026-06-04T16:00:00.123456789Z", checks: ["c1", "c2"],
+  });
   fireEvent.change(screen.getByLabelText("Category"), {
     target: { value: "cat1" },
   });

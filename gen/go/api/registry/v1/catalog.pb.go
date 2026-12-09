@@ -499,21 +499,23 @@ func (x *ServiceDeployment) GetUpdatedAt() *timestamppb.Timestamp {
 }
 
 type ServiceInstance struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	DeploymentId  string                 `protobuf:"bytes,2,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Address       string                 `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"`
-	Port          int32                  `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`
-	Description   string                 `protobuf:"bytes,6,opt,name=description,proto3" json:"description,omitempty"`
-	Enabled       bool                   `protobuf:"varint,7,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Tags          map[string]string      `protobuf:"bytes,8,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Metadata      map[string]string      `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	LastSeenAt    *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	DeploymentId   string                 `protobuf:"bytes,2,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Address        string                 `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"`
+	Port           int32                  `protobuf:"varint,5,opt,name=port,proto3" json:"port,omitempty"`
+	Description    string                 `protobuf:"bytes,6,opt,name=description,proto3" json:"description,omitempty"`
+	Enabled        bool                   `protobuf:"varint,7,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Tags           map[string]string      `protobuf:"bytes,8,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Metadata       map[string]string      `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt      *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	LastSeenAt     *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=last_seen_at,json=lastSeenAt,proto3" json:"last_seen_at,omitempty"`
+	EnvironmentIds []string               `protobuf:"bytes,13,rep,name=environment_ids,json=environmentIds,proto3" json:"environment_ids,omitempty"`
+	ServiceId      string                 `protobuf:"bytes,14,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ServiceInstance) Reset() {
@@ -628,6 +630,20 @@ func (x *ServiceInstance) GetLastSeenAt() *timestamppb.Timestamp {
 		return x.LastSeenAt
 	}
 	return nil
+}
+
+func (x *ServiceInstance) GetEnvironmentIds() []string {
+	if x != nil {
+		return x.EnvironmentIds
+	}
+	return nil
+}
+
+func (x *ServiceInstance) GetServiceId() string {
+	if x != nil {
+		return x.ServiceId
+	}
+	return ""
 }
 
 type Endpoint struct {
@@ -1851,17 +1867,19 @@ func (*DeleteDeploymentResponse) Descriptor() ([]byte, []int) {
 }
 
 type CreateInstanceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DeploymentId  string                 `protobuf:"bytes,1,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Address       string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
-	Port          int32                  `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
-	Description   string                 `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
-	Enabled       bool                   `protobuf:"varint,6,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Tags          map[string]string      `protobuf:"bytes,7,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Metadata      map[string]string      `protobuf:"bytes,8,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	DeploymentId   string                 `protobuf:"bytes,1,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	Name           string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Address        string                 `protobuf:"bytes,3,opt,name=address,proto3" json:"address,omitempty"`
+	Port           int32                  `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
+	Description    string                 `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	Enabled        bool                   `protobuf:"varint,6,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Tags           map[string]string      `protobuf:"bytes,7,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Metadata       map[string]string      `protobuf:"bytes,8,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	EnvironmentIds []string               `protobuf:"bytes,9,rep,name=environment_ids,json=environmentIds,proto3" json:"environment_ids,omitempty"`
+	ServiceId      string                 `protobuf:"bytes,10,opt,name=service_id,json=serviceId,proto3" json:"service_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CreateInstanceRequest) Reset() {
@@ -1948,6 +1966,20 @@ func (x *CreateInstanceRequest) GetMetadata() map[string]string {
 		return x.Metadata
 	}
 	return nil
+}
+
+func (x *CreateInstanceRequest) GetEnvironmentIds() []string {
+	if x != nil {
+		return x.EnvironmentIds
+	}
+	return nil
+}
+
+func (x *CreateInstanceRequest) GetServiceId() string {
+	if x != nil {
+		return x.ServiceId
+	}
+	return ""
 }
 
 type CreateInstanceResponse struct {
@@ -2398,6 +2430,7 @@ type ListInstancesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Pagination    *PaginationRequest     `protobuf:"bytes,1,opt,name=pagination,proto3" json:"pagination,omitempty"`
 	DeploymentId  string                 `protobuf:"bytes,2,opt,name=deployment_id,json=deploymentId,proto3" json:"deployment_id,omitempty"`
+	EnvironmentId string                 `protobuf:"bytes,3,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2442,6 +2475,13 @@ func (x *ListInstancesRequest) GetPagination() *PaginationRequest {
 func (x *ListInstancesRequest) GetDeploymentId() string {
 	if x != nil {
 		return x.DeploymentId
+	}
+	return ""
+}
+
+func (x *ListInstancesRequest) GetEnvironmentId() string {
+	if x != nil {
+		return x.EnvironmentId
 	}
 	return ""
 }
@@ -2507,6 +2547,7 @@ type UpdateInstanceRequest struct {
 	Enabled       bool                   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Tags          map[string]string      `protobuf:"bytes,6,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Metadata      map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Environments  *InstanceEnvironments  `protobuf:"bytes,8,opt,name=environments,proto3" json:"environments,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2590,6 +2631,57 @@ func (x *UpdateInstanceRequest) GetMetadata() map[string]string {
 	return nil
 }
 
+func (x *UpdateInstanceRequest) GetEnvironments() *InstanceEnvironments {
+	if x != nil {
+		return x.Environments
+	}
+	return nil
+}
+
+type InstanceEnvironments struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	EnvironmentIds []string               `protobuf:"bytes,1,rep,name=environment_ids,json=environmentIds,proto3" json:"environment_ids,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InstanceEnvironments) Reset() {
+	*x = InstanceEnvironments{}
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InstanceEnvironments) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InstanceEnvironments) ProtoMessage() {}
+
+func (x *InstanceEnvironments) ProtoReflect() protoreflect.Message {
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InstanceEnvironments.ProtoReflect.Descriptor instead.
+func (*InstanceEnvironments) Descriptor() ([]byte, []int) {
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *InstanceEnvironments) GetEnvironmentIds() []string {
+	if x != nil {
+		return x.EnvironmentIds
+	}
+	return nil
+}
+
 type UpdateInstanceResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Instance      *ServiceInstance       `protobuf:"bytes,1,opt,name=instance,proto3" json:"instance,omitempty"`
@@ -2599,7 +2691,7 @@ type UpdateInstanceResponse struct {
 
 func (x *UpdateInstanceResponse) Reset() {
 	*x = UpdateInstanceResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[38]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2611,7 +2703,7 @@ func (x *UpdateInstanceResponse) String() string {
 func (*UpdateInstanceResponse) ProtoMessage() {}
 
 func (x *UpdateInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[38]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2624,7 +2716,7 @@ func (x *UpdateInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateInstanceResponse.ProtoReflect.Descriptor instead.
 func (*UpdateInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{38}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *UpdateInstanceResponse) GetInstance() *ServiceInstance {
@@ -2643,7 +2735,7 @@ type DeleteInstanceRequest struct {
 
 func (x *DeleteInstanceRequest) Reset() {
 	*x = DeleteInstanceRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[39]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2655,7 +2747,7 @@ func (x *DeleteInstanceRequest) String() string {
 func (*DeleteInstanceRequest) ProtoMessage() {}
 
 func (x *DeleteInstanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[39]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2668,7 +2760,7 @@ func (x *DeleteInstanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteInstanceRequest.ProtoReflect.Descriptor instead.
 func (*DeleteInstanceRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{39}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *DeleteInstanceRequest) GetId() string {
@@ -2686,7 +2778,7 @@ type DeleteInstanceResponse struct {
 
 func (x *DeleteInstanceResponse) Reset() {
 	*x = DeleteInstanceResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[40]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2698,7 +2790,7 @@ func (x *DeleteInstanceResponse) String() string {
 func (*DeleteInstanceResponse) ProtoMessage() {}
 
 func (x *DeleteInstanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[40]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2711,7 +2803,7 @@ func (x *DeleteInstanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteInstanceResponse.ProtoReflect.Descriptor instead.
 func (*DeleteInstanceResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{40}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{41}
 }
 
 type CreateEndpointRequest struct {
@@ -2731,7 +2823,7 @@ type CreateEndpointRequest struct {
 
 func (x *CreateEndpointRequest) Reset() {
 	*x = CreateEndpointRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[41]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2743,7 +2835,7 @@ func (x *CreateEndpointRequest) String() string {
 func (*CreateEndpointRequest) ProtoMessage() {}
 
 func (x *CreateEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[41]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2756,7 +2848,7 @@ func (x *CreateEndpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEndpointRequest.ProtoReflect.Descriptor instead.
 func (*CreateEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{41}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CreateEndpointRequest) GetInstanceId() string {
@@ -2831,7 +2923,7 @@ type CreateEndpointResponse struct {
 
 func (x *CreateEndpointResponse) Reset() {
 	*x = CreateEndpointResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[42]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2843,7 +2935,7 @@ func (x *CreateEndpointResponse) String() string {
 func (*CreateEndpointResponse) ProtoMessage() {}
 
 func (x *CreateEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[42]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2856,7 +2948,7 @@ func (x *CreateEndpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEndpointResponse.ProtoReflect.Descriptor instead.
 func (*CreateEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{42}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *CreateEndpointResponse) GetEndpoint() *Endpoint {
@@ -2875,7 +2967,7 @@ type GetEndpointRequest struct {
 
 func (x *GetEndpointRequest) Reset() {
 	*x = GetEndpointRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[43]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2887,7 +2979,7 @@ func (x *GetEndpointRequest) String() string {
 func (*GetEndpointRequest) ProtoMessage() {}
 
 func (x *GetEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[43]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2900,7 +2992,7 @@ func (x *GetEndpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetEndpointRequest.ProtoReflect.Descriptor instead.
 func (*GetEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{43}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetEndpointRequest) GetId() string {
@@ -2919,7 +3011,7 @@ type GetEndpointResponse struct {
 
 func (x *GetEndpointResponse) Reset() {
 	*x = GetEndpointResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[44]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2931,7 +3023,7 @@ func (x *GetEndpointResponse) String() string {
 func (*GetEndpointResponse) ProtoMessage() {}
 
 func (x *GetEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[44]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2944,7 +3036,7 @@ func (x *GetEndpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetEndpointResponse.ProtoReflect.Descriptor instead.
 func (*GetEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{44}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GetEndpointResponse) GetEndpoint() *Endpoint {
@@ -2964,7 +3056,7 @@ type ListEndpointsRequest struct {
 
 func (x *ListEndpointsRequest) Reset() {
 	*x = ListEndpointsRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[45]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2976,7 +3068,7 @@ func (x *ListEndpointsRequest) String() string {
 func (*ListEndpointsRequest) ProtoMessage() {}
 
 func (x *ListEndpointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[45]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2989,7 +3081,7 @@ func (x *ListEndpointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEndpointsRequest.ProtoReflect.Descriptor instead.
 func (*ListEndpointsRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{45}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ListEndpointsRequest) GetPagination() *PaginationRequest {
@@ -3016,7 +3108,7 @@ type ListEndpointsResponse struct {
 
 func (x *ListEndpointsResponse) Reset() {
 	*x = ListEndpointsResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[46]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3028,7 +3120,7 @@ func (x *ListEndpointsResponse) String() string {
 func (*ListEndpointsResponse) ProtoMessage() {}
 
 func (x *ListEndpointsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[46]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3041,7 +3133,7 @@ func (x *ListEndpointsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEndpointsResponse.ProtoReflect.Descriptor instead.
 func (*ListEndpointsResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{46}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListEndpointsResponse) GetEndpoints() []*Endpoint {
@@ -3075,7 +3167,7 @@ type UpdateEndpointRequest struct {
 
 func (x *UpdateEndpointRequest) Reset() {
 	*x = UpdateEndpointRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[47]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3087,7 +3179,7 @@ func (x *UpdateEndpointRequest) String() string {
 func (*UpdateEndpointRequest) ProtoMessage() {}
 
 func (x *UpdateEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[47]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3100,7 +3192,7 @@ func (x *UpdateEndpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEndpointRequest.ProtoReflect.Descriptor instead.
 func (*UpdateEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{47}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UpdateEndpointRequest) GetId() string {
@@ -3175,7 +3267,7 @@ type UpdateEndpointResponse struct {
 
 func (x *UpdateEndpointResponse) Reset() {
 	*x = UpdateEndpointResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[48]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3187,7 +3279,7 @@ func (x *UpdateEndpointResponse) String() string {
 func (*UpdateEndpointResponse) ProtoMessage() {}
 
 func (x *UpdateEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[48]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3200,7 +3292,7 @@ func (x *UpdateEndpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateEndpointResponse.ProtoReflect.Descriptor instead.
 func (*UpdateEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{48}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *UpdateEndpointResponse) GetEndpoint() *Endpoint {
@@ -3219,7 +3311,7 @@ type DeleteEndpointRequest struct {
 
 func (x *DeleteEndpointRequest) Reset() {
 	*x = DeleteEndpointRequest{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[49]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3231,7 +3323,7 @@ func (x *DeleteEndpointRequest) String() string {
 func (*DeleteEndpointRequest) ProtoMessage() {}
 
 func (x *DeleteEndpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[49]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3244,7 +3336,7 @@ func (x *DeleteEndpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEndpointRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEndpointRequest) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{49}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DeleteEndpointRequest) GetId() string {
@@ -3262,7 +3354,7 @@ type DeleteEndpointResponse struct {
 
 func (x *DeleteEndpointResponse) Reset() {
 	*x = DeleteEndpointResponse{}
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[50]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3274,7 +3366,7 @@ func (x *DeleteEndpointResponse) String() string {
 func (*DeleteEndpointResponse) ProtoMessage() {}
 
 func (x *DeleteEndpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_registry_v1_catalog_proto_msgTypes[50]
+	mi := &file_api_registry_v1_catalog_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3287,7 +3379,7 @@ func (x *DeleteEndpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEndpointResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEndpointResponse) Descriptor() ([]byte, []int) {
-	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{50}
+	return file_api_registry_v1_catalog_proto_rawDescGZIP(), []int{51}
 }
 
 var File_api_registry_v1_catalog_proto protoreflect.FileDescriptor
@@ -3356,7 +3448,7 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf2\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xba\x05\n" +
 	"\x0fServiceInstance\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
 	"\rdeployment_id\x18\x02 \x01(\tR\fdeploymentId\x12\x12\n" +
@@ -3373,7 +3465,10 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12<\n" +
 	"\flast_seen_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"lastSeenAt\x1a7\n" +
+	"lastSeenAt\x12'\n" +
+	"\x0fenvironment_ids\x18\r \x03(\tR\x0eenvironmentIds\x12\x1d\n" +
+	"\n" +
+	"service_id\x18\x0e \x01(\tR\tserviceId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -3510,7 +3605,7 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"deployment\")\n" +
 	"\x17DeleteDeploymentRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x1a\n" +
-	"\x18DeleteDeploymentResponse\"\xc0\x03\n" +
+	"\x18DeleteDeploymentResponse\"\x88\x04\n" +
 	"\x15CreateInstanceRequest\x12#\n" +
 	"\rdeployment_id\x18\x01 \x01(\tR\fdeploymentId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -3519,7 +3614,11 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\vdescription\x18\x05 \x01(\tR\vdescription\x12\x18\n" +
 	"\aenabled\x18\x06 \x01(\bR\aenabled\x12@\n" +
 	"\x04tags\x18\a \x03(\v2,.registry.v1.CreateInstanceRequest.TagsEntryR\x04tags\x12L\n" +
-	"\bmetadata\x18\b \x03(\v20.registry.v1.CreateInstanceRequest.MetadataEntryR\bmetadata\x1a7\n" +
+	"\bmetadata\x18\b \x03(\v20.registry.v1.CreateInstanceRequest.MetadataEntryR\bmetadata\x12'\n" +
+	"\x0fenvironment_ids\x18\t \x03(\tR\x0eenvironmentIds\x12\x1d\n" +
+	"\n" +
+	"service_id\x18\n" +
+	" \x01(\tR\tserviceId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -3571,17 +3670,18 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\x12GetInstanceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"O\n" +
 	"\x13GetInstanceResponse\x128\n" +
-	"\binstance\x18\x01 \x01(\v2\x1c.registry.v1.ServiceInstanceR\binstance\"{\n" +
+	"\binstance\x18\x01 \x01(\v2\x1c.registry.v1.ServiceInstanceR\binstance\"\xa2\x01\n" +
 	"\x14ListInstancesRequest\x12>\n" +
 	"\n" +
 	"pagination\x18\x01 \x01(\v2\x1e.registry.v1.PaginationRequestR\n" +
 	"pagination\x12#\n" +
-	"\rdeployment_id\x18\x02 \x01(\tR\fdeploymentId\"\x94\x01\n" +
+	"\rdeployment_id\x18\x02 \x01(\tR\fdeploymentId\x12%\n" +
+	"\x0eenvironment_id\x18\x03 \x01(\tR\renvironmentId\"\x94\x01\n" +
 	"\x15ListInstancesResponse\x12:\n" +
 	"\tinstances\x18\x01 \x03(\v2\x1c.registry.v1.ServiceInstanceR\tinstances\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\x97\x03\n" +
+	"pagination\"\xde\x03\n" +
 	"\x15UpdateInstanceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
@@ -3589,13 +3689,16 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12\x18\n" +
 	"\aenabled\x18\x05 \x01(\bR\aenabled\x12@\n" +
 	"\x04tags\x18\x06 \x03(\v2,.registry.v1.UpdateInstanceRequest.TagsEntryR\x04tags\x12L\n" +
-	"\bmetadata\x18\a \x03(\v20.registry.v1.UpdateInstanceRequest.MetadataEntryR\bmetadata\x1a7\n" +
+	"\bmetadata\x18\a \x03(\v20.registry.v1.UpdateInstanceRequest.MetadataEntryR\bmetadata\x12E\n" +
+	"\fenvironments\x18\b \x01(\v2!.registry.v1.InstanceEnvironmentsR\fenvironments\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"R\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"?\n" +
+	"\x14InstanceEnvironments\x12'\n" +
+	"\x0fenvironment_ids\x18\x01 \x03(\tR\x0eenvironmentIds\"R\n" +
 	"\x16UpdateInstanceResponse\x128\n" +
 	"\binstance\x18\x01 \x01(\v2\x1c.registry.v1.ServiceInstanceR\binstance\"'\n" +
 	"\x15DeleteInstanceRequest\x12\x0e\n" +
@@ -3698,7 +3801,7 @@ func file_api_registry_v1_catalog_proto_rawDescGZIP() []byte {
 	return file_api_registry_v1_catalog_proto_rawDescData
 }
 
-var file_api_registry_v1_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 79)
+var file_api_registry_v1_catalog_proto_msgTypes = make([]protoimpl.MessageInfo, 80)
 var file_api_registry_v1_catalog_proto_goTypes = []any{
 	(*Service)(nil),                     // 0: registry.v1.Service
 	(*ServiceCategoryIdentity)(nil),     // 1: registry.v1.ServiceCategoryIdentity
@@ -3738,172 +3841,174 @@ var file_api_registry_v1_catalog_proto_goTypes = []any{
 	(*ListInstancesRequest)(nil),        // 35: registry.v1.ListInstancesRequest
 	(*ListInstancesResponse)(nil),       // 36: registry.v1.ListInstancesResponse
 	(*UpdateInstanceRequest)(nil),       // 37: registry.v1.UpdateInstanceRequest
-	(*UpdateInstanceResponse)(nil),      // 38: registry.v1.UpdateInstanceResponse
-	(*DeleteInstanceRequest)(nil),       // 39: registry.v1.DeleteInstanceRequest
-	(*DeleteInstanceResponse)(nil),      // 40: registry.v1.DeleteInstanceResponse
-	(*CreateEndpointRequest)(nil),       // 41: registry.v1.CreateEndpointRequest
-	(*CreateEndpointResponse)(nil),      // 42: registry.v1.CreateEndpointResponse
-	(*GetEndpointRequest)(nil),          // 43: registry.v1.GetEndpointRequest
-	(*GetEndpointResponse)(nil),         // 44: registry.v1.GetEndpointResponse
-	(*ListEndpointsRequest)(nil),        // 45: registry.v1.ListEndpointsRequest
-	(*ListEndpointsResponse)(nil),       // 46: registry.v1.ListEndpointsResponse
-	(*UpdateEndpointRequest)(nil),       // 47: registry.v1.UpdateEndpointRequest
-	(*UpdateEndpointResponse)(nil),      // 48: registry.v1.UpdateEndpointResponse
-	(*DeleteEndpointRequest)(nil),       // 49: registry.v1.DeleteEndpointRequest
-	(*DeleteEndpointResponse)(nil),      // 50: registry.v1.DeleteEndpointResponse
-	nil,                                 // 51: registry.v1.Service.TagsEntry
-	nil,                                 // 52: registry.v1.Service.MetadataEntry
-	nil,                                 // 53: registry.v1.ServiceDeployment.TagsEntry
-	nil,                                 // 54: registry.v1.ServiceDeployment.MetadataEntry
-	nil,                                 // 55: registry.v1.ServiceInstance.TagsEntry
-	nil,                                 // 56: registry.v1.ServiceInstance.MetadataEntry
-	nil,                                 // 57: registry.v1.Endpoint.TagsEntry
-	nil,                                 // 58: registry.v1.Endpoint.MetadataEntry
-	nil,                                 // 59: registry.v1.CreateServiceRequest.TagsEntry
-	nil,                                 // 60: registry.v1.CreateServiceRequest.MetadataEntry
-	nil,                                 // 61: registry.v1.UpdateServiceRequest.TagsEntry
-	nil,                                 // 62: registry.v1.UpdateServiceRequest.MetadataEntry
-	nil,                                 // 63: registry.v1.CreateDeploymentRequest.TagsEntry
-	nil,                                 // 64: registry.v1.CreateDeploymentRequest.MetadataEntry
-	nil,                                 // 65: registry.v1.UpdateDeploymentRequest.TagsEntry
-	nil,                                 // 66: registry.v1.UpdateDeploymentRequest.MetadataEntry
-	nil,                                 // 67: registry.v1.CreateInstanceRequest.TagsEntry
-	nil,                                 // 68: registry.v1.CreateInstanceRequest.MetadataEntry
-	nil,                                 // 69: registry.v1.RuntimeInstanceRegistration.TagsEntry
-	nil,                                 // 70: registry.v1.RuntimeInstanceRegistration.MetadataEntry
-	nil,                                 // 71: registry.v1.RuntimeEndpointRegistration.TagsEntry
-	nil,                                 // 72: registry.v1.RuntimeEndpointRegistration.MetadataEntry
-	nil,                                 // 73: registry.v1.UpdateInstanceRequest.TagsEntry
-	nil,                                 // 74: registry.v1.UpdateInstanceRequest.MetadataEntry
-	nil,                                 // 75: registry.v1.CreateEndpointRequest.TagsEntry
-	nil,                                 // 76: registry.v1.CreateEndpointRequest.MetadataEntry
-	nil,                                 // 77: registry.v1.UpdateEndpointRequest.TagsEntry
-	nil,                                 // 78: registry.v1.UpdateEndpointRequest.MetadataEntry
-	(*timestamppb.Timestamp)(nil),       // 79: google.protobuf.Timestamp
-	(EndpointKind)(0),                   // 80: registry.v1.EndpointKind
-	(*PaginationRequest)(nil),           // 81: registry.v1.PaginationRequest
-	(*PaginationResponse)(nil),          // 82: registry.v1.PaginationResponse
+	(*InstanceEnvironments)(nil),        // 38: registry.v1.InstanceEnvironments
+	(*UpdateInstanceResponse)(nil),      // 39: registry.v1.UpdateInstanceResponse
+	(*DeleteInstanceRequest)(nil),       // 40: registry.v1.DeleteInstanceRequest
+	(*DeleteInstanceResponse)(nil),      // 41: registry.v1.DeleteInstanceResponse
+	(*CreateEndpointRequest)(nil),       // 42: registry.v1.CreateEndpointRequest
+	(*CreateEndpointResponse)(nil),      // 43: registry.v1.CreateEndpointResponse
+	(*GetEndpointRequest)(nil),          // 44: registry.v1.GetEndpointRequest
+	(*GetEndpointResponse)(nil),         // 45: registry.v1.GetEndpointResponse
+	(*ListEndpointsRequest)(nil),        // 46: registry.v1.ListEndpointsRequest
+	(*ListEndpointsResponse)(nil),       // 47: registry.v1.ListEndpointsResponse
+	(*UpdateEndpointRequest)(nil),       // 48: registry.v1.UpdateEndpointRequest
+	(*UpdateEndpointResponse)(nil),      // 49: registry.v1.UpdateEndpointResponse
+	(*DeleteEndpointRequest)(nil),       // 50: registry.v1.DeleteEndpointRequest
+	(*DeleteEndpointResponse)(nil),      // 51: registry.v1.DeleteEndpointResponse
+	nil,                                 // 52: registry.v1.Service.TagsEntry
+	nil,                                 // 53: registry.v1.Service.MetadataEntry
+	nil,                                 // 54: registry.v1.ServiceDeployment.TagsEntry
+	nil,                                 // 55: registry.v1.ServiceDeployment.MetadataEntry
+	nil,                                 // 56: registry.v1.ServiceInstance.TagsEntry
+	nil,                                 // 57: registry.v1.ServiceInstance.MetadataEntry
+	nil,                                 // 58: registry.v1.Endpoint.TagsEntry
+	nil,                                 // 59: registry.v1.Endpoint.MetadataEntry
+	nil,                                 // 60: registry.v1.CreateServiceRequest.TagsEntry
+	nil,                                 // 61: registry.v1.CreateServiceRequest.MetadataEntry
+	nil,                                 // 62: registry.v1.UpdateServiceRequest.TagsEntry
+	nil,                                 // 63: registry.v1.UpdateServiceRequest.MetadataEntry
+	nil,                                 // 64: registry.v1.CreateDeploymentRequest.TagsEntry
+	nil,                                 // 65: registry.v1.CreateDeploymentRequest.MetadataEntry
+	nil,                                 // 66: registry.v1.UpdateDeploymentRequest.TagsEntry
+	nil,                                 // 67: registry.v1.UpdateDeploymentRequest.MetadataEntry
+	nil,                                 // 68: registry.v1.CreateInstanceRequest.TagsEntry
+	nil,                                 // 69: registry.v1.CreateInstanceRequest.MetadataEntry
+	nil,                                 // 70: registry.v1.RuntimeInstanceRegistration.TagsEntry
+	nil,                                 // 71: registry.v1.RuntimeInstanceRegistration.MetadataEntry
+	nil,                                 // 72: registry.v1.RuntimeEndpointRegistration.TagsEntry
+	nil,                                 // 73: registry.v1.RuntimeEndpointRegistration.MetadataEntry
+	nil,                                 // 74: registry.v1.UpdateInstanceRequest.TagsEntry
+	nil,                                 // 75: registry.v1.UpdateInstanceRequest.MetadataEntry
+	nil,                                 // 76: registry.v1.CreateEndpointRequest.TagsEntry
+	nil,                                 // 77: registry.v1.CreateEndpointRequest.MetadataEntry
+	nil,                                 // 78: registry.v1.UpdateEndpointRequest.TagsEntry
+	nil,                                 // 79: registry.v1.UpdateEndpointRequest.MetadataEntry
+	(*timestamppb.Timestamp)(nil),       // 80: google.protobuf.Timestamp
+	(EndpointKind)(0),                   // 81: registry.v1.EndpointKind
+	(*PaginationRequest)(nil),           // 82: registry.v1.PaginationRequest
+	(*PaginationResponse)(nil),          // 83: registry.v1.PaginationResponse
 }
 var file_api_registry_v1_catalog_proto_depIdxs = []int32{
-	51, // 0: registry.v1.Service.tags:type_name -> registry.v1.Service.TagsEntry
-	52, // 1: registry.v1.Service.metadata:type_name -> registry.v1.Service.MetadataEntry
-	79, // 2: registry.v1.Service.created_at:type_name -> google.protobuf.Timestamp
-	79, // 3: registry.v1.Service.updated_at:type_name -> google.protobuf.Timestamp
+	52, // 0: registry.v1.Service.tags:type_name -> registry.v1.Service.TagsEntry
+	53, // 1: registry.v1.Service.metadata:type_name -> registry.v1.Service.MetadataEntry
+	80, // 2: registry.v1.Service.created_at:type_name -> google.protobuf.Timestamp
+	80, // 3: registry.v1.Service.updated_at:type_name -> google.protobuf.Timestamp
 	2,  // 4: registry.v1.Service.discovery_insights:type_name -> registry.v1.DiscoveryInsights
 	1,  // 5: registry.v1.Service.category:type_name -> registry.v1.ServiceCategoryIdentity
-	79, // 6: registry.v1.DiscoveryInsights.last_discovered_at:type_name -> google.protobuf.Timestamp
+	80, // 6: registry.v1.DiscoveryInsights.last_discovered_at:type_name -> google.protobuf.Timestamp
 	3,  // 7: registry.v1.DiscoveryInsights.consumer_insights:type_name -> registry.v1.ConsumerInsights
-	53, // 8: registry.v1.ServiceDeployment.tags:type_name -> registry.v1.ServiceDeployment.TagsEntry
-	54, // 9: registry.v1.ServiceDeployment.metadata:type_name -> registry.v1.ServiceDeployment.MetadataEntry
-	79, // 10: registry.v1.ServiceDeployment.created_at:type_name -> google.protobuf.Timestamp
-	79, // 11: registry.v1.ServiceDeployment.updated_at:type_name -> google.protobuf.Timestamp
-	55, // 12: registry.v1.ServiceInstance.tags:type_name -> registry.v1.ServiceInstance.TagsEntry
-	56, // 13: registry.v1.ServiceInstance.metadata:type_name -> registry.v1.ServiceInstance.MetadataEntry
-	79, // 14: registry.v1.ServiceInstance.created_at:type_name -> google.protobuf.Timestamp
-	79, // 15: registry.v1.ServiceInstance.updated_at:type_name -> google.protobuf.Timestamp
-	79, // 16: registry.v1.ServiceInstance.last_seen_at:type_name -> google.protobuf.Timestamp
-	80, // 17: registry.v1.Endpoint.kind:type_name -> registry.v1.EndpointKind
-	57, // 18: registry.v1.Endpoint.tags:type_name -> registry.v1.Endpoint.TagsEntry
-	58, // 19: registry.v1.Endpoint.metadata:type_name -> registry.v1.Endpoint.MetadataEntry
-	59, // 20: registry.v1.CreateServiceRequest.tags:type_name -> registry.v1.CreateServiceRequest.TagsEntry
-	60, // 21: registry.v1.CreateServiceRequest.metadata:type_name -> registry.v1.CreateServiceRequest.MetadataEntry
+	54, // 8: registry.v1.ServiceDeployment.tags:type_name -> registry.v1.ServiceDeployment.TagsEntry
+	55, // 9: registry.v1.ServiceDeployment.metadata:type_name -> registry.v1.ServiceDeployment.MetadataEntry
+	80, // 10: registry.v1.ServiceDeployment.created_at:type_name -> google.protobuf.Timestamp
+	80, // 11: registry.v1.ServiceDeployment.updated_at:type_name -> google.protobuf.Timestamp
+	56, // 12: registry.v1.ServiceInstance.tags:type_name -> registry.v1.ServiceInstance.TagsEntry
+	57, // 13: registry.v1.ServiceInstance.metadata:type_name -> registry.v1.ServiceInstance.MetadataEntry
+	80, // 14: registry.v1.ServiceInstance.created_at:type_name -> google.protobuf.Timestamp
+	80, // 15: registry.v1.ServiceInstance.updated_at:type_name -> google.protobuf.Timestamp
+	80, // 16: registry.v1.ServiceInstance.last_seen_at:type_name -> google.protobuf.Timestamp
+	81, // 17: registry.v1.Endpoint.kind:type_name -> registry.v1.EndpointKind
+	58, // 18: registry.v1.Endpoint.tags:type_name -> registry.v1.Endpoint.TagsEntry
+	59, // 19: registry.v1.Endpoint.metadata:type_name -> registry.v1.Endpoint.MetadataEntry
+	60, // 20: registry.v1.CreateServiceRequest.tags:type_name -> registry.v1.CreateServiceRequest.TagsEntry
+	61, // 21: registry.v1.CreateServiceRequest.metadata:type_name -> registry.v1.CreateServiceRequest.MetadataEntry
 	0,  // 22: registry.v1.CreateServiceResponse.service:type_name -> registry.v1.Service
 	0,  // 23: registry.v1.GetServiceResponse.service:type_name -> registry.v1.Service
-	81, // 24: registry.v1.ListServicesRequest.pagination:type_name -> registry.v1.PaginationRequest
+	82, // 24: registry.v1.ListServicesRequest.pagination:type_name -> registry.v1.PaginationRequest
 	0,  // 25: registry.v1.ListServicesResponse.services:type_name -> registry.v1.Service
-	82, // 26: registry.v1.ListServicesResponse.pagination:type_name -> registry.v1.PaginationResponse
-	61, // 27: registry.v1.UpdateServiceRequest.tags:type_name -> registry.v1.UpdateServiceRequest.TagsEntry
-	62, // 28: registry.v1.UpdateServiceRequest.metadata:type_name -> registry.v1.UpdateServiceRequest.MetadataEntry
+	83, // 26: registry.v1.ListServicesResponse.pagination:type_name -> registry.v1.PaginationResponse
+	62, // 27: registry.v1.UpdateServiceRequest.tags:type_name -> registry.v1.UpdateServiceRequest.TagsEntry
+	63, // 28: registry.v1.UpdateServiceRequest.metadata:type_name -> registry.v1.UpdateServiceRequest.MetadataEntry
 	0,  // 29: registry.v1.UpdateServiceResponse.service:type_name -> registry.v1.Service
-	63, // 30: registry.v1.CreateDeploymentRequest.tags:type_name -> registry.v1.CreateDeploymentRequest.TagsEntry
-	64, // 31: registry.v1.CreateDeploymentRequest.metadata:type_name -> registry.v1.CreateDeploymentRequest.MetadataEntry
+	64, // 30: registry.v1.CreateDeploymentRequest.tags:type_name -> registry.v1.CreateDeploymentRequest.TagsEntry
+	65, // 31: registry.v1.CreateDeploymentRequest.metadata:type_name -> registry.v1.CreateDeploymentRequest.MetadataEntry
 	4,  // 32: registry.v1.CreateDeploymentResponse.deployment:type_name -> registry.v1.ServiceDeployment
 	4,  // 33: registry.v1.GetDeploymentResponse.deployment:type_name -> registry.v1.ServiceDeployment
-	81, // 34: registry.v1.ListDeploymentsRequest.pagination:type_name -> registry.v1.PaginationRequest
+	82, // 34: registry.v1.ListDeploymentsRequest.pagination:type_name -> registry.v1.PaginationRequest
 	4,  // 35: registry.v1.ListDeploymentsResponse.deployments:type_name -> registry.v1.ServiceDeployment
-	82, // 36: registry.v1.ListDeploymentsResponse.pagination:type_name -> registry.v1.PaginationResponse
-	65, // 37: registry.v1.UpdateDeploymentRequest.tags:type_name -> registry.v1.UpdateDeploymentRequest.TagsEntry
-	66, // 38: registry.v1.UpdateDeploymentRequest.metadata:type_name -> registry.v1.UpdateDeploymentRequest.MetadataEntry
+	83, // 36: registry.v1.ListDeploymentsResponse.pagination:type_name -> registry.v1.PaginationResponse
+	66, // 37: registry.v1.UpdateDeploymentRequest.tags:type_name -> registry.v1.UpdateDeploymentRequest.TagsEntry
+	67, // 38: registry.v1.UpdateDeploymentRequest.metadata:type_name -> registry.v1.UpdateDeploymentRequest.MetadataEntry
 	4,  // 39: registry.v1.UpdateDeploymentResponse.deployment:type_name -> registry.v1.ServiceDeployment
-	67, // 40: registry.v1.CreateInstanceRequest.tags:type_name -> registry.v1.CreateInstanceRequest.TagsEntry
-	68, // 41: registry.v1.CreateInstanceRequest.metadata:type_name -> registry.v1.CreateInstanceRequest.MetadataEntry
+	68, // 40: registry.v1.CreateInstanceRequest.tags:type_name -> registry.v1.CreateInstanceRequest.TagsEntry
+	69, // 41: registry.v1.CreateInstanceRequest.metadata:type_name -> registry.v1.CreateInstanceRequest.MetadataEntry
 	5,  // 42: registry.v1.CreateInstanceResponse.instance:type_name -> registry.v1.ServiceInstance
-	69, // 43: registry.v1.RuntimeInstanceRegistration.tags:type_name -> registry.v1.RuntimeInstanceRegistration.TagsEntry
-	70, // 44: registry.v1.RuntimeInstanceRegistration.metadata:type_name -> registry.v1.RuntimeInstanceRegistration.MetadataEntry
-	80, // 45: registry.v1.RuntimeEndpointRegistration.kind:type_name -> registry.v1.EndpointKind
-	71, // 46: registry.v1.RuntimeEndpointRegistration.tags:type_name -> registry.v1.RuntimeEndpointRegistration.TagsEntry
-	72, // 47: registry.v1.RuntimeEndpointRegistration.metadata:type_name -> registry.v1.RuntimeEndpointRegistration.MetadataEntry
+	70, // 43: registry.v1.RuntimeInstanceRegistration.tags:type_name -> registry.v1.RuntimeInstanceRegistration.TagsEntry
+	71, // 44: registry.v1.RuntimeInstanceRegistration.metadata:type_name -> registry.v1.RuntimeInstanceRegistration.MetadataEntry
+	81, // 45: registry.v1.RuntimeEndpointRegistration.kind:type_name -> registry.v1.EndpointKind
+	72, // 46: registry.v1.RuntimeEndpointRegistration.tags:type_name -> registry.v1.RuntimeEndpointRegistration.TagsEntry
+	73, // 47: registry.v1.RuntimeEndpointRegistration.metadata:type_name -> registry.v1.RuntimeEndpointRegistration.MetadataEntry
 	29, // 48: registry.v1.RegisterRuntimeRequest.instance:type_name -> registry.v1.RuntimeInstanceRegistration
 	30, // 49: registry.v1.RegisterRuntimeRequest.endpoints:type_name -> registry.v1.RuntimeEndpointRegistration
 	4,  // 50: registry.v1.RegisterRuntimeResponse.deployment:type_name -> registry.v1.ServiceDeployment
 	5,  // 51: registry.v1.RegisterRuntimeResponse.instance:type_name -> registry.v1.ServiceInstance
 	6,  // 52: registry.v1.RegisterRuntimeResponse.endpoints:type_name -> registry.v1.Endpoint
 	5,  // 53: registry.v1.GetInstanceResponse.instance:type_name -> registry.v1.ServiceInstance
-	81, // 54: registry.v1.ListInstancesRequest.pagination:type_name -> registry.v1.PaginationRequest
+	82, // 54: registry.v1.ListInstancesRequest.pagination:type_name -> registry.v1.PaginationRequest
 	5,  // 55: registry.v1.ListInstancesResponse.instances:type_name -> registry.v1.ServiceInstance
-	82, // 56: registry.v1.ListInstancesResponse.pagination:type_name -> registry.v1.PaginationResponse
-	73, // 57: registry.v1.UpdateInstanceRequest.tags:type_name -> registry.v1.UpdateInstanceRequest.TagsEntry
-	74, // 58: registry.v1.UpdateInstanceRequest.metadata:type_name -> registry.v1.UpdateInstanceRequest.MetadataEntry
-	5,  // 59: registry.v1.UpdateInstanceResponse.instance:type_name -> registry.v1.ServiceInstance
-	80, // 60: registry.v1.CreateEndpointRequest.kind:type_name -> registry.v1.EndpointKind
-	75, // 61: registry.v1.CreateEndpointRequest.tags:type_name -> registry.v1.CreateEndpointRequest.TagsEntry
-	76, // 62: registry.v1.CreateEndpointRequest.metadata:type_name -> registry.v1.CreateEndpointRequest.MetadataEntry
-	6,  // 63: registry.v1.CreateEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
-	6,  // 64: registry.v1.GetEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
-	81, // 65: registry.v1.ListEndpointsRequest.pagination:type_name -> registry.v1.PaginationRequest
-	6,  // 66: registry.v1.ListEndpointsResponse.endpoints:type_name -> registry.v1.Endpoint
-	82, // 67: registry.v1.ListEndpointsResponse.pagination:type_name -> registry.v1.PaginationResponse
-	80, // 68: registry.v1.UpdateEndpointRequest.kind:type_name -> registry.v1.EndpointKind
-	77, // 69: registry.v1.UpdateEndpointRequest.tags:type_name -> registry.v1.UpdateEndpointRequest.TagsEntry
-	78, // 70: registry.v1.UpdateEndpointRequest.metadata:type_name -> registry.v1.UpdateEndpointRequest.MetadataEntry
-	6,  // 71: registry.v1.UpdateEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
-	7,  // 72: registry.v1.CatalogService.CreateService:input_type -> registry.v1.CreateServiceRequest
-	9,  // 73: registry.v1.CatalogService.GetService:input_type -> registry.v1.GetServiceRequest
-	11, // 74: registry.v1.CatalogService.ListServices:input_type -> registry.v1.ListServicesRequest
-	13, // 75: registry.v1.CatalogService.UpdateService:input_type -> registry.v1.UpdateServiceRequest
-	15, // 76: registry.v1.CatalogService.DeleteService:input_type -> registry.v1.DeleteServiceRequest
-	41, // 77: registry.v1.EndpointService.CreateEndpoint:input_type -> registry.v1.CreateEndpointRequest
-	43, // 78: registry.v1.EndpointService.GetEndpoint:input_type -> registry.v1.GetEndpointRequest
-	45, // 79: registry.v1.EndpointService.ListEndpoints:input_type -> registry.v1.ListEndpointsRequest
-	47, // 80: registry.v1.EndpointService.UpdateEndpoint:input_type -> registry.v1.UpdateEndpointRequest
-	49, // 81: registry.v1.EndpointService.DeleteEndpoint:input_type -> registry.v1.DeleteEndpointRequest
-	17, // 82: registry.v1.DeploymentService.CreateDeployment:input_type -> registry.v1.CreateDeploymentRequest
-	19, // 83: registry.v1.DeploymentService.GetDeployment:input_type -> registry.v1.GetDeploymentRequest
-	21, // 84: registry.v1.DeploymentService.ListDeployments:input_type -> registry.v1.ListDeploymentsRequest
-	23, // 85: registry.v1.DeploymentService.UpdateDeployment:input_type -> registry.v1.UpdateDeploymentRequest
-	25, // 86: registry.v1.DeploymentService.DeleteDeployment:input_type -> registry.v1.DeleteDeploymentRequest
-	31, // 87: registry.v1.InstanceService.RegisterRuntime:input_type -> registry.v1.RegisterRuntimeRequest
-	27, // 88: registry.v1.InstanceService.CreateInstance:input_type -> registry.v1.CreateInstanceRequest
-	33, // 89: registry.v1.InstanceService.GetInstance:input_type -> registry.v1.GetInstanceRequest
-	35, // 90: registry.v1.InstanceService.ListInstances:input_type -> registry.v1.ListInstancesRequest
-	37, // 91: registry.v1.InstanceService.UpdateInstance:input_type -> registry.v1.UpdateInstanceRequest
-	39, // 92: registry.v1.InstanceService.DeleteInstance:input_type -> registry.v1.DeleteInstanceRequest
-	8,  // 93: registry.v1.CatalogService.CreateService:output_type -> registry.v1.CreateServiceResponse
-	10, // 94: registry.v1.CatalogService.GetService:output_type -> registry.v1.GetServiceResponse
-	12, // 95: registry.v1.CatalogService.ListServices:output_type -> registry.v1.ListServicesResponse
-	14, // 96: registry.v1.CatalogService.UpdateService:output_type -> registry.v1.UpdateServiceResponse
-	16, // 97: registry.v1.CatalogService.DeleteService:output_type -> registry.v1.DeleteServiceResponse
-	42, // 98: registry.v1.EndpointService.CreateEndpoint:output_type -> registry.v1.CreateEndpointResponse
-	44, // 99: registry.v1.EndpointService.GetEndpoint:output_type -> registry.v1.GetEndpointResponse
-	46, // 100: registry.v1.EndpointService.ListEndpoints:output_type -> registry.v1.ListEndpointsResponse
-	48, // 101: registry.v1.EndpointService.UpdateEndpoint:output_type -> registry.v1.UpdateEndpointResponse
-	50, // 102: registry.v1.EndpointService.DeleteEndpoint:output_type -> registry.v1.DeleteEndpointResponse
-	18, // 103: registry.v1.DeploymentService.CreateDeployment:output_type -> registry.v1.CreateDeploymentResponse
-	20, // 104: registry.v1.DeploymentService.GetDeployment:output_type -> registry.v1.GetDeploymentResponse
-	22, // 105: registry.v1.DeploymentService.ListDeployments:output_type -> registry.v1.ListDeploymentsResponse
-	24, // 106: registry.v1.DeploymentService.UpdateDeployment:output_type -> registry.v1.UpdateDeploymentResponse
-	26, // 107: registry.v1.DeploymentService.DeleteDeployment:output_type -> registry.v1.DeleteDeploymentResponse
-	32, // 108: registry.v1.InstanceService.RegisterRuntime:output_type -> registry.v1.RegisterRuntimeResponse
-	28, // 109: registry.v1.InstanceService.CreateInstance:output_type -> registry.v1.CreateInstanceResponse
-	34, // 110: registry.v1.InstanceService.GetInstance:output_type -> registry.v1.GetInstanceResponse
-	36, // 111: registry.v1.InstanceService.ListInstances:output_type -> registry.v1.ListInstancesResponse
-	38, // 112: registry.v1.InstanceService.UpdateInstance:output_type -> registry.v1.UpdateInstanceResponse
-	40, // 113: registry.v1.InstanceService.DeleteInstance:output_type -> registry.v1.DeleteInstanceResponse
-	93, // [93:114] is the sub-list for method output_type
-	72, // [72:93] is the sub-list for method input_type
-	72, // [72:72] is the sub-list for extension type_name
-	72, // [72:72] is the sub-list for extension extendee
-	0,  // [0:72] is the sub-list for field type_name
+	83, // 56: registry.v1.ListInstancesResponse.pagination:type_name -> registry.v1.PaginationResponse
+	74, // 57: registry.v1.UpdateInstanceRequest.tags:type_name -> registry.v1.UpdateInstanceRequest.TagsEntry
+	75, // 58: registry.v1.UpdateInstanceRequest.metadata:type_name -> registry.v1.UpdateInstanceRequest.MetadataEntry
+	38, // 59: registry.v1.UpdateInstanceRequest.environments:type_name -> registry.v1.InstanceEnvironments
+	5,  // 60: registry.v1.UpdateInstanceResponse.instance:type_name -> registry.v1.ServiceInstance
+	81, // 61: registry.v1.CreateEndpointRequest.kind:type_name -> registry.v1.EndpointKind
+	76, // 62: registry.v1.CreateEndpointRequest.tags:type_name -> registry.v1.CreateEndpointRequest.TagsEntry
+	77, // 63: registry.v1.CreateEndpointRequest.metadata:type_name -> registry.v1.CreateEndpointRequest.MetadataEntry
+	6,  // 64: registry.v1.CreateEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
+	6,  // 65: registry.v1.GetEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
+	82, // 66: registry.v1.ListEndpointsRequest.pagination:type_name -> registry.v1.PaginationRequest
+	6,  // 67: registry.v1.ListEndpointsResponse.endpoints:type_name -> registry.v1.Endpoint
+	83, // 68: registry.v1.ListEndpointsResponse.pagination:type_name -> registry.v1.PaginationResponse
+	81, // 69: registry.v1.UpdateEndpointRequest.kind:type_name -> registry.v1.EndpointKind
+	78, // 70: registry.v1.UpdateEndpointRequest.tags:type_name -> registry.v1.UpdateEndpointRequest.TagsEntry
+	79, // 71: registry.v1.UpdateEndpointRequest.metadata:type_name -> registry.v1.UpdateEndpointRequest.MetadataEntry
+	6,  // 72: registry.v1.UpdateEndpointResponse.endpoint:type_name -> registry.v1.Endpoint
+	7,  // 73: registry.v1.CatalogService.CreateService:input_type -> registry.v1.CreateServiceRequest
+	9,  // 74: registry.v1.CatalogService.GetService:input_type -> registry.v1.GetServiceRequest
+	11, // 75: registry.v1.CatalogService.ListServices:input_type -> registry.v1.ListServicesRequest
+	13, // 76: registry.v1.CatalogService.UpdateService:input_type -> registry.v1.UpdateServiceRequest
+	15, // 77: registry.v1.CatalogService.DeleteService:input_type -> registry.v1.DeleteServiceRequest
+	42, // 78: registry.v1.EndpointService.CreateEndpoint:input_type -> registry.v1.CreateEndpointRequest
+	44, // 79: registry.v1.EndpointService.GetEndpoint:input_type -> registry.v1.GetEndpointRequest
+	46, // 80: registry.v1.EndpointService.ListEndpoints:input_type -> registry.v1.ListEndpointsRequest
+	48, // 81: registry.v1.EndpointService.UpdateEndpoint:input_type -> registry.v1.UpdateEndpointRequest
+	50, // 82: registry.v1.EndpointService.DeleteEndpoint:input_type -> registry.v1.DeleteEndpointRequest
+	17, // 83: registry.v1.DeploymentService.CreateDeployment:input_type -> registry.v1.CreateDeploymentRequest
+	19, // 84: registry.v1.DeploymentService.GetDeployment:input_type -> registry.v1.GetDeploymentRequest
+	21, // 85: registry.v1.DeploymentService.ListDeployments:input_type -> registry.v1.ListDeploymentsRequest
+	23, // 86: registry.v1.DeploymentService.UpdateDeployment:input_type -> registry.v1.UpdateDeploymentRequest
+	25, // 87: registry.v1.DeploymentService.DeleteDeployment:input_type -> registry.v1.DeleteDeploymentRequest
+	31, // 88: registry.v1.InstanceService.RegisterRuntime:input_type -> registry.v1.RegisterRuntimeRequest
+	27, // 89: registry.v1.InstanceService.CreateInstance:input_type -> registry.v1.CreateInstanceRequest
+	33, // 90: registry.v1.InstanceService.GetInstance:input_type -> registry.v1.GetInstanceRequest
+	35, // 91: registry.v1.InstanceService.ListInstances:input_type -> registry.v1.ListInstancesRequest
+	37, // 92: registry.v1.InstanceService.UpdateInstance:input_type -> registry.v1.UpdateInstanceRequest
+	40, // 93: registry.v1.InstanceService.DeleteInstance:input_type -> registry.v1.DeleteInstanceRequest
+	8,  // 94: registry.v1.CatalogService.CreateService:output_type -> registry.v1.CreateServiceResponse
+	10, // 95: registry.v1.CatalogService.GetService:output_type -> registry.v1.GetServiceResponse
+	12, // 96: registry.v1.CatalogService.ListServices:output_type -> registry.v1.ListServicesResponse
+	14, // 97: registry.v1.CatalogService.UpdateService:output_type -> registry.v1.UpdateServiceResponse
+	16, // 98: registry.v1.CatalogService.DeleteService:output_type -> registry.v1.DeleteServiceResponse
+	43, // 99: registry.v1.EndpointService.CreateEndpoint:output_type -> registry.v1.CreateEndpointResponse
+	45, // 100: registry.v1.EndpointService.GetEndpoint:output_type -> registry.v1.GetEndpointResponse
+	47, // 101: registry.v1.EndpointService.ListEndpoints:output_type -> registry.v1.ListEndpointsResponse
+	49, // 102: registry.v1.EndpointService.UpdateEndpoint:output_type -> registry.v1.UpdateEndpointResponse
+	51, // 103: registry.v1.EndpointService.DeleteEndpoint:output_type -> registry.v1.DeleteEndpointResponse
+	18, // 104: registry.v1.DeploymentService.CreateDeployment:output_type -> registry.v1.CreateDeploymentResponse
+	20, // 105: registry.v1.DeploymentService.GetDeployment:output_type -> registry.v1.GetDeploymentResponse
+	22, // 106: registry.v1.DeploymentService.ListDeployments:output_type -> registry.v1.ListDeploymentsResponse
+	24, // 107: registry.v1.DeploymentService.UpdateDeployment:output_type -> registry.v1.UpdateDeploymentResponse
+	26, // 108: registry.v1.DeploymentService.DeleteDeployment:output_type -> registry.v1.DeleteDeploymentResponse
+	32, // 109: registry.v1.InstanceService.RegisterRuntime:output_type -> registry.v1.RegisterRuntimeResponse
+	28, // 110: registry.v1.InstanceService.CreateInstance:output_type -> registry.v1.CreateInstanceResponse
+	34, // 111: registry.v1.InstanceService.GetInstance:output_type -> registry.v1.GetInstanceResponse
+	36, // 112: registry.v1.InstanceService.ListInstances:output_type -> registry.v1.ListInstancesResponse
+	39, // 113: registry.v1.InstanceService.UpdateInstance:output_type -> registry.v1.UpdateInstanceResponse
+	41, // 114: registry.v1.InstanceService.DeleteInstance:output_type -> registry.v1.DeleteInstanceResponse
+	94, // [94:115] is the sub-list for method output_type
+	73, // [73:94] is the sub-list for method input_type
+	73, // [73:73] is the sub-list for extension type_name
+	73, // [73:73] is the sub-list for extension extendee
+	0,  // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_api_registry_v1_catalog_proto_init() }
@@ -3914,14 +4019,14 @@ func file_api_registry_v1_catalog_proto_init() {
 	file_api_registry_v1_common_proto_init()
 	file_api_registry_v1_catalog_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_registry_v1_catalog_proto_msgTypes[13].OneofWrappers = []any{}
-	file_api_registry_v1_catalog_proto_msgTypes[47].OneofWrappers = []any{}
+	file_api_registry_v1_catalog_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_registry_v1_catalog_proto_rawDesc), len(file_api_registry_v1_catalog_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   79,
+			NumMessages:   80,
 			NumExtensions: 0,
 			NumServices:   4,
 		},

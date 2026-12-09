@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -146,6 +147,13 @@ func (r *DeploymentRepository) Delete(ctx context.Context, id string) error {
 	}
 	if err = guardHealthAssociation(ctx, tx, "deployment_id", id); err != nil {
 		return err
+	}
+	var used bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_environment_scope WHERE deployment_id=?)`, id).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return fmt.Errorf("%w: detach or reassign the instance environments first", ErrAdminConflict)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = tx.ExecContext(ctx, `

@@ -41,6 +41,7 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 		})
 	}
 	a.registerGroups(route)
+	a.registerCache(route)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		route(method+" /api/v1/security/health-credentials/{id}", a.healthCredentials)
 	}
@@ -257,6 +258,7 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err := a.db.SaveSecretProviderWithCredentials(ctx, actor, p, profile, del, seal)
 		if !adminError(w, err) {
+			a.runtime.Cache.ForgetProvider(out.ID, p.Revision+1)
 			writeJSON(w, 200, a.providerView(out))
 		}
 		return
@@ -324,6 +326,7 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := a.db.SaveSecretReference(ctx, actor, ref, profile, action)
 	if !adminError(w, err) {
+		a.runtime.Cache.ForgetDefinition(out.ID, ref.Revision+1)
 		writeJSON(w, 200, out)
 	}
 }
@@ -490,6 +493,7 @@ func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !adminError(w, a.db.SaveSecretBinding(ctx, adminActor(r), secrets.Binding{CheckID: id}, input.Revision, true)) {
+			a.runtime.Cache.ForgetBinding(input.Revision)
 			writeJSON(w, 200, map[string]string{"authenticationMode": "None"})
 		}
 		return
@@ -554,6 +558,7 @@ func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !adminError(w, a.db.SaveSecretBinding(ctx, adminActor(r), input, input.Revision, false)) {
+		a.runtime.Cache.ForgetBinding(input.Revision)
 		writeJSON(w, 200, map[string]string{"authenticationMode": "ExternalSecretProvider"})
 	}
 }

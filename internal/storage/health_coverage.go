@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -37,24 +36,25 @@ type observationIntervals struct {
 
 func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.GetAvailabilityRequest, from, end time.Time) (observationIntervals, error) {
 	const maxSamples = 10000
-	query := `SELECT hr.health_check_id,hr.timestamp,hr.success,hr.metadata,hc.metadata,hc.interval_seconds,COALESCE(hr.error_type,'')
+	query := `SELECT hr.health_check_id,hr.timestamp,` + availabilityEvidenceSQL + `,
+		COALESCE(json_extract(hc.metadata,'$.impact'),''),` + cadenceEvidenceSQL + `
 		FROM health_results hr
 		JOIN health_checks hc ON hc.id=hr.health_check_id
 		LEFT JOIN service_instances i ON i.id=hr.instance_id
 		LEFT JOIN service_deployments d ON d.id=i.deployment_id
-		WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?)
-		AND (hc.measurement_started_at IS NULL OR julianday(hr.timestamp)>=julianday(hc.measurement_started_at))`
-	args := []any{from.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)}
+		WHERE julianday(hr.timestamp)>=julianday(?) AND julianday(hr.timestamp)<=julianday(?) AND ` + evidenceTimeSQL("hr.timestamp") + ` < ?
+		AND ` + statusMeasurementSQL("hc.measurement_started_at") + ` AND ` + completedEvidenceSQL
+	args := []any{from.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), evidenceTimeKey(end)}
 	environment := "COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),d.environment_id)"
 	if req.GetHealthCheckId() != "" {
-		query += " AND hr.health_check_id=? AND COALESCE(hr.instance_id,'')=COALESCE(hc.instance_id,'') AND " + environment + "=COALESCE(hc.direct_environment_id,d.environment_id)"
+		query += " AND hr.health_check_id=? AND COALESCE(hr.instance_id,'')=COALESCE(hc.instance_id,'') AND " + environment + "=COALESCE(hc.direct_environment_id,hc.execution_environment_id)"
 		args = append(args, req.GetHealthCheckId())
 	} else {
-		query += " AND hr.instance_id IS NOT NULL AND " + environment + "=d.environment_id"
+		query += " AND hr.instance_id IS NOT NULL AND " + environment + "=hc.execution_environment_id"
 	}
 	for _, filter := range []struct{ column, value string }{
 		{environment, req.GetEnvironmentId()}, {"d.service_id", req.GetServiceId()},
-		{"d.id", req.GetDeploymentId()}, {"i.id", req.GetInstanceId()},
+		{"(SELECT dep.id FROM service_deployments dep WHERE dep.service_id=d.service_id AND dep.environment_id=" + environment + ")", req.GetDeploymentId()}, {"i.id", req.GetInstanceId()},
 	} {
 		if filter.value != "" {
 			query += " AND " + filter.column + "=?"
@@ -71,10 +71,9 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 	next := map[string]time.Time{}
 	var read int
 	for rows.Next() {
-		var check, raw, resultMeta, checkMeta, errorType string
+		var check, raw, status, impact string
 		var intervalSeconds int
-		var succeeded bool
-		if err := rows.Scan(&check, &raw, &succeeded, &resultMeta, &checkMeta, &intervalSeconds, &errorType); err != nil {
+		if err := rows.Scan(&check, &raw, &status, &impact, &intervalSeconds); err != nil {
 			return spans, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, raw)
@@ -91,28 +90,17 @@ func (r *AvailabilityRepository) observationSpans(ctx context.Context, req *v1.G
 			limit = following
 		}
 		next[check] = at
-		if errorType == "policy_denied" {
+		if impact == "informational" || intervalSeconds <= 0 || time.Duration(intervalSeconds)*time.Second > maxEvidenceCadence || !limit.After(at) {
 			continue
 		}
-		var result, config map[string]string
-		_ = json.Unmarshal([]byte(resultMeta), &result)
-		_ = json.Unmarshal([]byte(checkMeta), &config)
-		if config["impact"] == "informational" || !limit.After(at) {
-			continue
-		}
-		status := result["status"]
-		if value := result["operationalHealth"]; value != "" {
-			status = value
-			succeeded = value == "Healthy"
-		}
-		if status == "Unknown" || status == "Pending" || status == "Disabled" {
+		if status == StatusUnknown {
 			continue
 		}
 		span := availabilityInterval{start: at, end: limit}
 		spans.covered = append(spans.covered, span)
-		if !succeeded || status == "Unhealthy" || status == "Degraded" {
+		if status != StatusOperational {
 			spans.disrupted = append(spans.disrupted, span)
-			if status != "Degraded" {
+			if status == StatusUnavailable && impact != "warning" {
 				spans.failed = append(spans.failed, span)
 			}
 		}

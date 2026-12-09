@@ -127,10 +127,11 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	 ep.enabled, ep.deleted_at, ep.port, si.port,
 	 CASE WHEN hr.error_type='policy_denied' THEN NULL ELSE hr.success END, hr.timestamp, hr.metadata, hc.metadata, evaluation.status
 	 FROM service_instances si
-	 JOIN service_deployments d ON d.id=si.deployment_id AND d.deleted_at IS NULL
+	 JOIN instance_environment_scope m ON m.instance_id=si.id
+     JOIN service_deployments d ON d.id=m.deployment_id
 	 JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 	 JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL
-	 LEFT JOIN health_checks hc ON hc.instance_id=si.id AND hc.deleted_at IS NULL
+	 LEFT JOIN health_checks hc ON hc.instance_id=si.id AND hc.execution_environment_id=d.environment_id AND hc.deleted_at IS NULL
 	 LEFT JOIN endpoints ep ON ep.id=hc.endpoint_id
 	 LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 	 LEFT JOIN health_results hr ON hc.enabled=1 AND hr.id=(SELECT latest.id FROM health_results latest
@@ -180,6 +181,9 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		if counts == nil {
 			counts = &instanceHealthCounts{serviceID: service, enabled: enabled, healthOn: healthOn, environmentEnabled: environmentEnabled}
 			instances[instance] = counts
+		} else {
+			counts.healthOn = counts.healthOn || healthOn
+			counts.environmentEnabled = counts.environmentEnabled || environmentEnabled
 		}
 		if !checkID.Valid {
 			continue

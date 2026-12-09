@@ -39,17 +39,18 @@ func (d *directTargetInput) target() *v1.DirectHealthTarget {
 }
 
 type healthPreviewInput struct {
-	CredentialMapping *credentialMapping     `json:"credentialMapping,omitempty"`
-	DirectCredentials *directCredentialInput `json:"directCredentials,omitempty"`
-	CheckID           string                 `json:"checkId,omitempty"`
-	InstanceID        string                 `json:"instanceId"`
-	EndpointID        string                 `json:"endpointId,omitempty"`
-	DirectTarget      *directTargetInput     `json:"directTarget,omitempty"`
-	Type              string                 `json:"type"`
-	TimeoutSeconds    int32                  `json:"timeoutSeconds"`
-	IntervalSeconds   int32                  `json:"intervalSeconds,omitempty"`
-	ExecutionSource   string                 `json:"executionSource,omitempty"`
-	Metadata          map[string]string      `json:"metadata,omitempty"`
+	ExecutionEnvironmentID string                 `json:"executionEnvironmentId,omitempty"`
+	CredentialMapping      *credentialMapping     `json:"credentialMapping,omitempty"`
+	DirectCredentials      *directCredentialInput `json:"directCredentials,omitempty"`
+	CheckID                string                 `json:"checkId,omitempty"`
+	InstanceID             string                 `json:"instanceId"`
+	EndpointID             string                 `json:"endpointId,omitempty"`
+	DirectTarget           *directTargetInput     `json:"directTarget,omitempty"`
+	Type                   string                 `json:"type"`
+	TimeoutSeconds         int32                  `json:"timeoutSeconds"`
+	IntervalSeconds        int32                  `json:"intervalSeconds,omitempty"`
+	ExecutionSource        string                 `json:"executionSource,omitempty"`
+	Metadata               map[string]string      `json:"metadata,omitempty"`
 }
 
 func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor *health.Executor, agentsEnabled bool) {
@@ -120,7 +121,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			publicError(w, 400, "validation_failed", err.Error(), fields)
 			return
 		}
-		check := &v1.HealthCheck{InstanceId: input.InstanceID, EndpointId: input.EndpointID, DirectTarget: input.DirectTarget.target(),
+		check := &v1.HealthCheck{InstanceId: input.InstanceID, EndpointId: input.EndpointID, ExecutionEnvironmentId: input.ExecutionEnvironmentID, DirectTarget: input.DirectTarget.target(),
 			Type: typ, Metadata: input.Metadata, TimeoutSeconds: input.TimeoutSeconds, IntervalSeconds: input.IntervalSeconds}
 		target, err := repo.ResolveHealthTarget(r.Context(), check, true)
 		if err != nil {
@@ -144,7 +145,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 		}
 		if input.CheckID != "" {
 			saved, err := repo.CredentialConfigurationTarget(r.Context(), input.CheckID)
-			if err != nil || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID ||
+			if err != nil || saved.EnvironmentID != target.EnvironmentID || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID ||
 				!proto.Equal(saved.Check.DirectTarget, check.DirectTarget) {
 				publicError(w, 400, "invalid_check", "Saved credentials are only available for the saved target. Test changed targets with draft credentials.", nil)
 				return

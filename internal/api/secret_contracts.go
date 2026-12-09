@@ -42,6 +42,8 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 	referenceInput["value"] = schemaMap{"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 8192,
 		"description": "Local value on creation or explicit replacement over native Core HTTPS."}
 	referenceInput["source"] = schemaMap{"type": "string", "enum": []string{"Local", "External"}}
+	referenceInput["cacheTTLSeconds"] = schemaMap{"type": "integer", "nullable": true, "minimum": 0, "maximum": secrets.MaxCacheTTLSeconds,
+		"description": "External secret override. Omit to inherit the default TTL or set zero to disable caching."}
 	schemas["SecretReference"].(schemaMap)["properties"].(schemaMap)["providerName"] = stringSchema()
 	schemas["SecretReferencePage"].(schemaMap)["properties"].(schemaMap)["summary"] = objectSchema(schemaMap{
 		"total": schemaMap{"type": "integer"}, "local": schemaMap{"type": "integer"}, "external": schemaMap{"type": "integer"},
@@ -84,8 +86,25 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 			testScope, testInput = "secrets.references.manage and secrets.use", "SecretTestInput"
 			testResult = "SecretTestResult"
 		}
-		add(s.path+"/{id}/test", "post", "Verify access from Core", testScope, testResult, "200", testInput, false, false)
+		label := "Verify access from Core"
+		if s.path == referencesPath {
+			label = "Test fresh resolution from Core and return a masked outcome"
+		}
+		add(s.path+"/{id}/test", "post", label, testScope, testResult, "200", testInput, false, false)
 	}
+	const cachePath = settingsAPI + "/secret-cache"
+	schemas["SecretCachePolicy"] = dtoSchema(reflect.TypeOf(secrets.CachePolicy{}))
+	cacheFields := schemas["SecretCachePolicy"].(schemaMap)["properties"].(schemaMap)
+	cacheFields["defaultTTLSeconds"] = schemaMap{"type": "integer", "minimum": 0, "maximum": secrets.MaxCacheTTLSeconds, "default": 300}
+	cacheFields["maxEntries"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 10000, "default": 1000}
+	cacheFields["allowExpiredSecrets"] = schemaMap{"type": "boolean", "enum": []bool{false}}
+	cacheFields["staleGraceSeconds"] = schemaMap{"type": "integer", "enum": []int{0}}
+	schemas["SecretCacheMetadata"] = dtoSchema(reflect.TypeOf(secrets.CacheMetadata{}))
+	add(cachePath, "get", "Read the effective secret cache policy", "admin", "SecretCachePolicy", "200", "", false, false)
+	add(cachePath, "put", "Replace the secret cache policy at the supplied revision", "admin", "SecretCachePolicy", "200", "SecretCachePolicy", false, false)
+	add(cachePath, "delete", "Invalidate all cached secret values", "admin", "SecretCachePolicy", "200", "", false, false)
+	add(referencesPath+"/{id}/cache", "get", "Read secret cache metadata on this Core process", "admin", "SecretCacheMetadata", "200", "", false, false)
+	add(referencesPath+"/{id}/cache", "delete", "Invalidate the registered secret's cached values", "admin", "", "204", "", false, false)
 	add(providersPath+"/profiles", "get", "List deployment profiles and runtime registration capabilities", "secrets.read", "CredentialProfiles", "200", "", false, false)
 	add(providersPath+"/test", "post", "Verify a proposed provider connection", "secrets.providers.manage", "ProviderConnectionTest", "200", "SecretProviderInput", false, false)
 	add(providersPath+"/{id}/credentials", "delete", "Remove credentials from a disabled provider over Core HTTPS", "secrets.providers.manage", "SecretProvider", "200", "RemoveProviderCredentials", false, false)

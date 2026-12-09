@@ -170,6 +170,10 @@ func (r *Repository) GetToken(ctx context.Context, id string) (*APIToken, error)
 }
 
 func (r *Repository) FindTokenBySecret(ctx context.Context, secret string) (*APIToken, *User, error) {
+	return r.findToken(ctx, HashToken(secret), true)
+}
+
+func (r *Repository) findToken(ctx context.Context, verifier string, touch bool) (*APIToken, *User, error) {
 	row := r.db.QueryRow(ctx, `
 		SELECT t.id, t.user_id, t.name, t.token_hash, t.scopes, t.environment_ids, t.expires_at, t.last_used_at,
 		       t.enabled, t.created_at, t.created_by,
@@ -178,7 +182,7 @@ func (r *Repository) FindTokenBySecret(ctx context.Context, secret string) (*API
 		FROM api_tokens t
 		JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL
 		WHERE t.token_hash = ?
-	`, HashToken(secret))
+	`, verifier)
 	token, user, err := scanTokenAndUser(row)
 	if err != nil {
 		return nil, nil, err
@@ -189,7 +193,9 @@ func (r *Repository) FindTokenBySecret(ctx context.Context, secret string) (*API
 	if !token.Enabled || !user.Enabled {
 		return nil, nil, sql.ErrNoRows
 	}
-	_, _ = r.db.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), token.ID)
+	if touch {
+		_, _ = r.db.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), token.ID)
+	}
 	return token, user, nil
 }
 
@@ -275,7 +281,11 @@ func (r *Repository) ListApplicationKeys(ctx context.Context) ([]*ApplicationKey
 }
 
 func (r *Repository) FindApplicationKeyBySecret(ctx context.Context, secret string) (*ApplicationKey, error) {
-	row := r.db.QueryRow(ctx, `SELECT id, name, secret_hash, scopes, environment_ids, expires_at, last_used_at, enabled, created_at, created_by FROM application_keys WHERE secret_hash = ?`, HashToken(secret))
+	return r.findApplicationKey(ctx, HashToken(secret), true)
+}
+
+func (r *Repository) findApplicationKey(ctx context.Context, verifier string, touch bool) (*ApplicationKey, error) {
+	row := r.db.QueryRow(ctx, `SELECT id, name, secret_hash, scopes, environment_ids, expires_at, last_used_at, enabled, created_at, created_by FROM application_keys WHERE secret_hash = ?`, verifier)
 	key, err := scanApplicationKey(row)
 	if err != nil {
 		return nil, err
@@ -283,7 +293,9 @@ func (r *Repository) FindApplicationKeyBySecret(ctx context.Context, secret stri
 	if (key.ExpiresAt != nil && time.Now().UTC().After(*key.ExpiresAt)) || !key.Enabled {
 		return nil, sql.ErrNoRows
 	}
-	_, _ = r.db.Exec(ctx, `UPDATE application_keys SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), key.ID)
+	if touch {
+		_, _ = r.db.Exec(ctx, `UPDATE application_keys SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), key.ID)
+	}
 	return key, nil
 }
 

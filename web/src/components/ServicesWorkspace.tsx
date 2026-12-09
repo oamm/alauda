@@ -1,3 +1,5 @@
+import { InstanceEnvironmentPicker, InstanceEnvironmentTags } from "./InstanceEnvironments";
+import { environmentIdsForInstance } from "../lib/instance-environments";
 import { ServiceHistory } from "./ServiceHistory";
 import type { OperationalWorkspaceProps } from "./OperationalWorkspace";
 import { ServiceExplorer, type ServiceExplorerProps } from "./ServiceExplorer";
@@ -14,6 +16,7 @@ import { ScrollArea } from "./ui/scroll-area";
 import { SelectList } from "./ui/select-list";
 import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import {
+  endpointKinds,
   validateEndpointCollection,
   endpointPath,
   getEndpointKindCapabilities,
@@ -22,7 +25,6 @@ import {
 import {
   ArrowLeft,
   Boxes,
-  ChevronRight,
   List,
   ArrowUpRight,
   Layers,
@@ -80,7 +82,6 @@ import {
   DefinitionList,
   Inline,
   ContextualAction,
-  Select,
   SectionHeader,
   StatusIndicator,
   HealthStatus,
@@ -107,7 +108,7 @@ export const serviceSections = {
 export type ServiceSection = keyof typeof serviceSections;
 
 type RegistrationFormState = {
-  environmentId: string;
+  environmentIds: string[];
   instanceName: string;
   address: string;
   description: string;
@@ -115,6 +116,7 @@ type RegistrationFormState = {
 };
 type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined; technologyId: string };
 type InstanceEditForm = {
+  environmentIds: string[];
   address: string;
   description: string;
   enabled: boolean;
@@ -260,7 +262,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
     selectedDeployments.map((deployment) => deployment.id),
   );
   const selectedInstances = props.instances.filter((instance) =>
-    deploymentIds.has(instance.deploymentId),
+    instance.serviceId ? instance.serviceId === selectedService?.id : deploymentIds.has(instance.deploymentId),
   );
   function bounds() {
     const style = getComputedStyle(document.documentElement);
@@ -702,7 +704,6 @@ type InstanceWorkspaceProps = ServicesWorkspaceProps & {
 
 function ServiceInstances(props: InstanceWorkspaceProps) {
   const [selectedId, setSelectedId] = useState("");
-  const [collapsed, setCollapsed] = useState<string[]>([]);
   const selected = props.instances.find(
     (instance) => instance.id === selectedId,
   );
@@ -740,64 +741,22 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
           description="Add an instance to register service addresses and endpoints."
         />
       ) : (
-        <div className="grid gap-4">
-          {props.environments.map((environment) => {
-            const deployments = new Set(
-              props.deployments
-                .filter((item) => item.environmentId === environment.id)
-                .map((item) => item.id),
-            );
-            const instances = props.instances.filter((instance) =>
-              deployments.has(instance.deploymentId),
-            );
-            if (!instances.length) return null;
-            const expanded = !collapsed.includes(environment.id);
-            const groupId = `instances-${environment.id}`;
-            return (
-              <section key={environment.id} className="service-instance-group">
-                <h4 className="alauda-detail-subsection">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    aria-controls={groupId}
-                    onClick={() =>
-                      setCollapsed((current) =>
-                        expanded
-                          ? [...current, environment.id]
-                          : current.filter((id) => id !== environment.id),
-                      )
-                    }
-                  >
-                    <ChevronRight size={16} aria-hidden="true" />
-                    <span className="alauda-truncate" title={environment.name}>
-                      {environment.name}
-                    </span>
-                    <span>{pluralize(instances.length, "instance")}</span>
-                  </button>
-                </h4>
-                <div id={groupId} hidden={!expanded}>
                   <Table
                     className="service-instance-table"
-                    aria-label={`Instances in ${environment.name}`}
+                    aria-label="Instances"
                   >
-                    <colgroup>
-                      <col />
-                      <col />
-                      <col />
-                      <col />
-                      <col />
-                    </colgroup>
                     <TableHeader>
                       <TableRow>
                         <TableHead>Instance</TableHead>
                         <TableHead>Address</TableHead>
+                        <TableHead>Environments</TableHead>
                         <TableHead numeric>Endpoints</TableHead>
                         <TableHead>Monitoring</TableHead>
                         <TableHead>Status</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {instances.map((instance) => {
+                      {props.instances.map((instance) => {
                         const checks = props.healthChecks.filter(
                           (check) => check.instanceId === instance.id,
                         );
@@ -851,6 +810,7 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
                                 </IconButton>
                               </div>
                             </TableCell>
+                            <TableCell><InstanceEnvironmentTags ids={environmentIdsForInstance(instance, props.deployments)} environments={props.environments} /></TableCell>
                             <TableCell numeric>
                               {
                                 props.endpoints.filter(
@@ -882,11 +842,6 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
                       })}
                     </TableBody>
                   </Table>
-                </div>
-              </section>
-            );
-          })}
-        </div>
       )}
       {selected ? (
         <InstanceDetails
@@ -914,12 +869,7 @@ function InstanceDetails(
   const checks = props.healthChecks.filter(
     (check) => check.instanceId === instance.id,
   );
-  const deployment = props.deployments.find(
-    (item) => item.id === instance.deploymentId,
-  );
-  const environment = deployment
-    ? environmentName(props.environments, deployment.environmentId)
-    : "Unknown environment";
+  const environmentIds = environmentIdsForInstance(instance, props.deployments);
   const editorOpen =
     props.addingEndpointInstanceId === instance.id ||
     endpoints.some((endpoint) => endpoint.id === props.editingEndpointId);
@@ -932,6 +882,7 @@ function InstanceDetails(
     props.setError("");
     props.setEditingInstanceId(instance.id);
     props.setInstanceEditForm({
+      environmentIds,
       address: instance.address,
       description: instance.description ?? "",
       enabled: instance.enabled,
@@ -974,7 +925,7 @@ function InstanceDetails(
               : instance.name}
           </DialogTitle>
           <DialogDescription>
-            {editorOpen ? instance.name : instance.address} · {environment}
+            {editorOpen ? instance.name : instance.address}
           </DialogDescription>
         </DialogHeader>
         {editorOpen ? (
@@ -1138,6 +1089,8 @@ function InstanceDetails(
                         id="edit-service-instance"
                         onSubmit={props.handleUpdateInstance}
                       >
+                        <InstanceEnvironmentPicker environments={props.environments} value={props.instanceEditForm.environmentIds}
+                          disabled={props.savingRuntimeEdit} onChange={(environmentIds) => props.setInstanceEditForm((current) => ({ ...current, environmentIds }))} />
                         <FormField label="Address">
                           <Input
                             required
@@ -1180,8 +1133,8 @@ function InstanceDetails(
                         <dd className="break-all">{instance.address}</dd>
                         <dt>Description</dt>
                         <dd>{instance.description || "No description"}</dd>
-                        <dt>Environment</dt>
-                        <dd>{environment}</dd>
+                        <dt>Environments</dt>
+                        <dd><InstanceEnvironmentTags ids={environmentIds} environments={props.environments} expanded /></dd>
                       </DefinitionList>
                     )}
                     <div className="mt-4 border-t border-[var(--border)] pt-3">
@@ -1389,6 +1342,27 @@ function AddInstanceDialog(
   props: ServicesWorkspaceProps & { service: Service },
 ) {
   const initial = useRef(JSON.stringify(props.registrationForm));
+  const technologyId = props.service.metadata?.[serviceTechnologyMetadataKey];
+  const initialEndpoints = useRef(JSON.stringify(props.registrationForm.endpoints));
+  const setDraft = props.setRegistrationForm;
+  useEffect(() => {
+    if (!technologyId) return;
+    const controller = new AbortController();
+    void listHealthProviders(controller.signal).then(({ technologies }) => {
+      const technology = technologies?.find(({ id }) => id === technologyId);
+      const port = technology?.suggestedPorts?.[0];
+      if (!port || controller.signal.aborted) return;
+      const provider = technology.providers?.find((id) => endpointKinds.some(([kind]) => kind === id.toUpperCase()));
+      const kind = provider?.toUpperCase() ?? "TCP";
+      setDraft((current) => {
+        if (current.endpoints.length !== 1 || JSON.stringify(current.endpoints) !== initialEndpoints.current) return current;
+        const next = { ...current, endpoints: [{ ...current.endpoints[0], kind, port, path: endpointPath(kind, current.endpoints[0].path) }] };
+        if (JSON.stringify(current) === initial.current) initial.current = JSON.stringify(next);
+        return next;
+      });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [technologyId, setDraft]);
   return (
     <Dialog
       open={props.showAddRuntime}
@@ -1406,26 +1380,8 @@ function AddInstanceDialog(
           <DialogBody>
             {props.error ? <DialogFeedback title="Unable to register instance" message={props.error} /> : null}
             <div className="form-stack-new">
-              <FormField label="Environment">
-                <Select
-                  aria-label="Environment"
-                  required
-                  value={props.registrationForm.environmentId}
-                  onChange={(event) =>
-                    props.setRegistrationForm((current) => ({
-                      ...current,
-                      environmentId: event.target.value,
-                    }))
-                  }
-                >
-                  <option value="">Select environment</option>
-                  {props.environments.map((environment) => (
-                    <option key={environment.id} value={environment.id}>
-                      {environment.name}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
+              <InstanceEnvironmentPicker environments={props.environments} value={props.registrationForm.environmentIds}
+                disabled={props.savingRegistration} onChange={(environmentIds) => props.setRegistrationForm((current) => ({ ...current, environmentIds }))} />
               <div className="service-form-grid">
                 <FormField label="Instance name">
                   <Input
@@ -1534,7 +1490,7 @@ function AddInstanceDialog(
               Cancel
             </DialogCancel>
             <Button
-              disabled={props.savingRegistration}
+              disabled={props.savingRegistration || !props.registrationForm.environmentIds.length}
               loading={props.savingRegistration}
               type="submit"
               variant="primary"
@@ -1655,12 +1611,6 @@ function HealthDialog(
 }
 function serviceStatus(service: Service) {
   return (service.healthStatus || "Unknown").toLowerCase();
-}
-function environmentName(environments: Environment[], id: string) {
-  return (
-    environments.find((environment) => environment.id === id)?.name ||
-    "Unknown environment"
-  );
 }
 function formatKind(value: string) {
   return getEndpointKindCapabilities(value)?.displayName ?? value;

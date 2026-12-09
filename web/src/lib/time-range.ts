@@ -67,6 +67,7 @@ export function resolveTimeRange(
   range: TimeRange,
   zone: string,
   now = new Date(),
+  endBoundary: "inclusive" | "exclusive" = "inclusive",
 ) {
   if (range.type === "all") return {};
   if (range.type === "absolute") {
@@ -90,7 +91,7 @@ export function resolveTimeRange(
     case "yesterday":
       return {
         from: today.subtract({ days: 1 }).toDate(zone).toISOString(),
-        to: new Date(today.toDate(zone).getTime() - 1).toISOString(),
+        to: new Date(today.toDate(zone).getTime() - (endBoundary === "inclusive" ? 1 : 0)).toISOString(),
       };
     case "week":
       return {

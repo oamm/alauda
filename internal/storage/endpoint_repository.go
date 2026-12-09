@@ -44,6 +44,12 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockHealthAssociations(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := instanceMutationAllowed(ctx, tx, req.GetInstanceId()); err != nil {
+		return nil, err
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE endpoints
@@ -123,7 +129,8 @@ func (r *EndpointRepository) List(ctx context.Context, instanceID string, pageSi
 		args = append(args, instanceID)
 	}
 
-	query, args = appendEnvironmentAccess(ctx, query, "(SELECT d.environment_id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE i.id=endpoints.instance_id)", args)
+	scope, args := appendEnvironmentAccess(ctx, "SELECT 1 FROM instance_environment_scope m WHERE m.instance_id=endpoints.instance_id", "m.environment_id", args)
+	query += " AND EXISTS (" + scope + ")"
 	query += ` ORDER BY julianday(created_at) ASC LIMIT ? OFFSET ?`
 	args = append(args, pageSize+1, offset)
 
@@ -193,11 +200,17 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := lockHealthAssociations(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	var instanceID string
 	var revision string
 	current, err := scanEndpoint(tx.QueryRowContext(ctx, `SELECT id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint,updated_at FROM endpoints WHERE id=? AND deleted_at IS NULL`, req.GetId()), &revision)
 	if err != nil {
+		return nil, err
+	}
+	if err := instanceMutationAllowed(ctx, tx, current.InstanceId); err != nil {
 		return nil, err
 	}
 	now = nextRevisionTime(revision)
@@ -266,6 +279,13 @@ func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback()
 	if err = lockHealthAssociations(ctx, tx); err != nil {
+		return err
+	}
+	var instanceID string
+	if err := tx.QueryRowContext(ctx, "SELECT instance_id FROM endpoints WHERE id=? AND deleted_at IS NULL", id).Scan(&instanceID); err != nil {
+		return err
+	}
+	if err := instanceMutationAllowed(ctx, tx, instanceID); err != nil {
 		return err
 	}
 	if err = guardHealthAssociation(ctx, tx, "endpoint_id", id); err != nil {

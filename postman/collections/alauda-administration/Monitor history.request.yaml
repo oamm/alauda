@@ -8,9 +8,11 @@ scripts:
     code: |
       pm.test("The history page contains only the requested monitor and execution source", () => {
         pm.response.to.have.status(200);
-        const { results } = pm.response.json();
+        const { results, summary } = pm.response.json();
         pm.expect(results).to.be.an("array").with.length.above(0);
         pm.expect(results.length).to.be.at.most(5);
+        pm.expect(summary.total).to.be.at.least(results.length);
+        pm.expect(summary.passed + summary.failed + summary.unknown + summary.blocked + summary.notExecuted).to.equal(summary.total);
         for (const result of results) {
           pm.expect(result.checkId).to.equal(pm.variables.get("monitorCheckId"));
           pm.expect(result.environmentId).to.equal(pm.variables.get("monitorEnvironmentId"));
