@@ -148,6 +148,9 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.11" and source_version.startswith("registry version 0.18.10 "):
+        transport = "SELECT document,revision FROM application_settings WHERE setting_key='http_api_transport'"
+        return schema, checks + [("credential bindings", BINDINGS, BINDINGS), ("HTTP source policy", transport, transport)]
     if target_version == "v0.18.10" and source_version.startswith("registry version 0.18.9 "):
         if not schema.endswith(AGENT_EXECUTION):
             raise RuntimeError("The v0.18.10 upgrade requires migration 055 as the source schema head")
