@@ -956,9 +956,12 @@ func TestAgentAcknowledgesAndExecutesSynchronizedHTTP(t *testing.T) {
 	}
 	beat.LocalRevisions, beat.Definitions, beat.Destinations = revs, policy.InstalledDefinitions(), policy.Destinations
 	f.want(t, 204, "POST", agentwire.Prefix+"heartbeat", session.Token, 6, beat, nil)
+	runtimePath := agentsAPI + "/" + identity.ID + "/runtime"
+	f.want(t, 400, "PUT", runtimePath, f.token, 0, map[string]int{"requestPollSeconds": 301}, nil)
+	f.want(t, 204, "PUT", runtimePath, f.token, 0, map[string]int{"requestPollSeconds": 25}, nil)
 	var grant agentwire.Schedule
 	f.want(t, 200, "POST", agentwire.Prefix+"schedule/sync", session.Token, 7, agentwire.ScheduleRequest{Schema: agentwire.ScheduleSchema}, &grant)
-	if !grant.Valid(identity.ID, time.Now()) || len(grant.Checks) != 2 {
+	if !grant.Valid(identity.ID, time.Now()) || len(grant.Checks) != 2 || grant.Runtime.RequestPollSeconds != 25 {
 		t.Fatalf("snapshot did not contain both authorized HTTP checks: %+v", grant)
 	}
 	var revision string
@@ -1004,6 +1007,29 @@ func TestAgentAcknowledgesAndExecutesSynchronizedHTTP(t *testing.T) {
 	f.want(t, 202, "POST", queue, f.token, 0, input, &cancelled)
 	requestsPath := settingsAPI + "/execution-requests"
 	f.want(t, 204, "POST", requestsPath+"/"+cancelled.ID+"/cancel", f.token, 0, nil, nil)
+	var page struct {
+		Items         []storage.ExecutionRequest
+		NextPageToken string
+		Counts        map[string]int
+	}
+	from, to := time.Now().Add(-time.Minute).UnixMilli(), time.Now().Add(time.Minute).UnixMilli()
+	filter := fmt.Sprintf("?agent=%s&environment=%s&search=Second&pageSize=1&from=%d&to=%d", identity.ID, f.environmentID, from, to)
+	f.want(t, 200, "GET", requestsPath+filter, f.token, 0, nil, &page)
+	if len(page.Items) != 1 || page.NextPageToken == "" || page.Counts["Pending"] != 1 || page.Counts["Cancelled"] != 1 {
+		t.Fatalf("incorrect filtered page or queue counts: %+v", page)
+	}
+	f.want(t, 200, "GET", requestsPath+filter+"&status=Pending", f.token, 0, nil, &page)
+	if len(page.Items) != 1 || page.Items[0].ID != queued.ID {
+		t.Fatalf("incorrect pending request: %+v", page.Items)
+	}
+	for _, path := range []string{"?from=invalid", "?from=200&to=100", "?pageSize=0", "/invalid", "/" + uuid.NewString()} {
+		status := 400
+		if len(path) == 37 {
+			status = 404
+		}
+		f.want(t, status, "GET", requestsPath+path, f.token, 0, nil, nil)
+	}
+	f.want(t, 400, "POST", requestsPath+"/invalid/cancel", f.token, 0, nil, nil)
 	var job agentwire.Job
 	f.want(t, 200, "POST", agentwire.Prefix+"jobs/poll", session.Token, 9, nil, &job)
 	if job.Request.ID != queued.ID || job.MonitorRevision != revision || job.Request.Managed == nil {

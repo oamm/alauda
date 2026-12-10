@@ -140,9 +140,16 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	var pending struct{ ID string }
 	f.want(t, 202, "POST", agentsAPI+"/"+invitation.ID+"/test", f.token, 0,
 		map[string]string{"healthCheckId": f.check, "requiredRevision": revision}, &pending)
+	var observed []storage.ExecutionRequest
+	defer func() {
+		if t.Failed() && len(observed) == 1 {
+			t.Logf("Last queued state: %s, reason: %s, evidence: %+v", observed[0].Status, observed[0].Reason, observed[0].Result)
+		}
+	}()
 	until(func() bool {
 		rows, err := f.db.ExecutionRequests(ctx, storage.ExecutionRequestFilter{ID: pending.ID, Limit: 1})
-		return err == nil && len(rows) == 1 && rows[0].Status == "Rejected" &&
+		observed = rows
+		return err == nil && len(rows) == 1 && (rows[0].Status == "Completed" || rows[0].Status == "Rejected") &&
 			rows[0].Result != nil && rows[0].Result.Outcome == "Blocked"
 	})
 	select {

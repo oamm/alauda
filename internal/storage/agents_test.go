@@ -417,11 +417,23 @@ func requestExecutionContract(t *testing.T, d *Database, actor AdminActor, a Age
 	if err := d.AcknowledgeAgentSchedule(ctx, other.ID, otherAccess, ack); !errors.Is(err, ErrAdminConflict) {
 		t.Fatal("cross-Agent acknowledgment accepted", err)
 	}
+	rejected := ack
+	rejected.Error = "AgentConfigurationOutsideDeploymentPolicy"
+	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, rejected); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := d.Agent(ctx, a.ID); err != nil || view.Synchronization == nil ||
+		view.Synchronization.State != "Failed" || view.Synchronization.Applied != "" {
+		t.Fatalf("failed configuration was recorded as applied: %+v %v", view.Synchronization, err)
+	}
 	if _, err := d.QueueAgentExecution(ctx, actor, a, c, revision, ""); !errors.Is(err, ErrMonitorNotSynchronized) {
 		t.Fatal("request queued before acknowledgment", err)
 	}
 	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, ack); err != nil {
 		t.Fatal(err)
+	}
+	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, ack); err != nil {
+		t.Fatal("duplicate acknowledgment did not return success", err)
 	}
 	if monitors, err := d.AgentMonitorSynchronization(ctx, a.ID); err != nil || len(monitors) != 1 || monitors[0].Status != "Synchronized" {
 		t.Fatalf("the monitor did not reflect the acknowledgment: %+v %v", monitors, err)
