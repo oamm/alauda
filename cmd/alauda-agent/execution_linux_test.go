@@ -89,9 +89,9 @@ func TestExecuteHonorsLocalAuthorizationAndSanitizesEvidence(t *testing.T) {
 	}
 
 	// A test-only subprocess emits evidence, without opening a socket.
-	install := func(t *testing.T, j agentwire.Job, ev health.Evidence, corrupt bool) {
+	install := func(t *testing.T, j agentwire.Job, ev health.Evidence, corrupt bool, stages ...health.DiagnosticStage) {
 		t.Helper()
-		d := health.Diagnostic{ExecutionID: j.Request.ID, DurationMS: 9, Evidence: &ev}
+		d := health.Diagnostic{ExecutionID: j.Request.ID, DurationMS: 9, Evidence: &ev, Stages: stages}
 		if corrupt {
 			d.ExecutionID = uuid.NewString()
 		}
@@ -130,6 +130,30 @@ func TestExecuteHonorsLocalAuthorizationAndSanitizesEvidence(t *testing.T) {
 			}
 			if replay := executeLocal(t.Context(), id, j, p, b); replay.Code != "AgentLocalPolicyDenied" {
 				t.Fatalf("replayed lease outcome = %s", replay.Code)
+			}
+		})
+	}
+
+	p.Definition.Host, p.Definition.HostPin = "fixture.cluster.test", "10.20.30.40"
+	p.Definition.Port, p.Definition.Protocol, p.Definition.Objective = 80, "tcp", health.LocalTCPVerification
+	b = policyReadiness(p)
+	for _, tc := range []struct {
+		name, level, reachability, outcome, code, wireLevel string
+		capabilities                                        []string
+	}{
+		{"DNS and TCP verified", "TCP", "Reachable", "Passed", "Verified", "TCP", []string{"DNS", "TCP"}},
+		{"DNS verified and TCP refused", "DNS", "Unreachable", "Failed", "ConnectionRefused", "None", []string{"DNS"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := job()
+			install(t, j, health.Evidence{Operational: "NotApplicable", Protocol: "NotApplicable", TLSValidation: "NotApplicable",
+				Outcome: tc.outcome, Level: tc.level, Capabilities: tc.capabilities, Reachability: tc.reachability, Code: tc.code}, false,
+				health.DiagnosticStage{Name: "DnsResolution", Status: "Passed"},
+				health.DiagnosticStage{Name: "ResolvedAddressPolicy", Status: "Passed"})
+			got := executeLocal(t.Context(), id, j, p, b)
+			if got.Outcome != tc.outcome || got.Code != tc.code || got.Level != tc.wireLevel ||
+				got.DNS != "Passed" || got.Addresses != "Passed" || !got.Valid(p.Definition.Objective) {
+				t.Fatalf("unexpected pinned observation: %+v", got)
 			}
 		})
 	}

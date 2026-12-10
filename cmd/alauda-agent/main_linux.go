@@ -329,6 +329,13 @@ func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p
 				}
 			}
 		}
+		// Agent reports carry DNS separately from their TCP and TLS levels.
+		if r.DNS == "Passed" && len(r.Capabilities) > 0 && r.Capabilities[0] == "DNS" {
+			r.Capabilities = r.Capabilities[1:]
+			if r.Level == "DNS" {
+				r.Level = "None"
+			}
+		}
 	}
 	if r.Outcome == "Passed" {
 		r.Code = "Verified"
