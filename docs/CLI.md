@@ -95,6 +95,15 @@ omitted secret is a validation error. Removal is a separate command. Preview
 accepts the `HealthPreviewInput` REST schema and requires HTTPS for transient
 direct credentials. Both commands reject redirects.
 
+For standalone or associated checks, add `--agent-id AGENT_ID` to
+`alauda health checks create` or `alauda health checks configure CHECK_ID`.
+Use `--agent-id=` on configure to explicitly select Core. Omitting the
+flag preserves the saved executor when editing. For an Agent draft,
+include `"executionSource": "Agent"` and `"agentId": "AGENT_ID"` in the
+JSON passed to `alauda health checks test`. Use authorized HTTPS access
+and an installed Agent definition matching the draft. Review the
+[Agent deployment and preview requirements](AGENT.md).
+
 For references, select `authenticationMode=ExternalSecretProvider` and use
 `health checks references list CHECK_ID` to obtain approved choices and
 revisions. Use `references bind CHECK_ID --credential-id ID --credential-revision REV`
@@ -230,6 +239,8 @@ The script invokes `alauda --help`, `auth me`, `environments create`, `services 
 For a v0.18.6 candidate, pass `--previous-image oamm/alauda:0.18.4` to exercise migration 052. The PostgreSQL/HTTPS fixture creates scoped secrets and both grouped and individual credential bindings through the API, then runs the production updater's preservation checks against the migrated data.
 
 For v0.18.7, use `--database postgres --transport https --previous-image oamm/alauda:0.18.6` to exercise migration 053. The fixture enrolls an Agent in two environments before the upgrade, verifies the updated migration journal and preserved Agent metadata, and authenticates with the original credential afterward.
+
+For v0.18.9, use `--database postgres --transport https --previous-image oamm/alauda:0.18.8` to exercise migrations 054 and 055. The fixture verifies the updated migration journal and preservation of Agent identities, environment grants, Health Check targets, and credential bindings before authenticating again with the original Agent credential.
 
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 

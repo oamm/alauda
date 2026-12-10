@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -52,6 +53,7 @@ type healthPreviewInput struct {
 	TimeoutSeconds         int32                  `json:"timeoutSeconds"`
 	IntervalSeconds        int32                  `json:"intervalSeconds,omitempty"`
 	ExecutionSource        string                 `json:"executionSource,omitempty"`
+	AgentID                string                 `json:"agentId,omitempty"`
 	Metadata               map[string]string      `json:"metadata,omitempty"`
 }
 
@@ -107,6 +109,9 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 		if input.ExecutionSource != "" && input.ExecutionSource != "Core" && input.ExecutionSource != "Agent" {
 			fields["executionSource"] = []string{"Select Core or Agent."}
 		}
+		if input.ExecutionSource == "Agent" && input.AgentID == "" || input.AgentID != "" && input.ExecutionSource != "Agent" {
+			fields["executionSource"] = []string{"Choose the Agent that will run this test."}
+		}
 		if len(fields) > 0 {
 			publicError(w, 400, "validation_failed", "Review the health check configuration.", fields)
 			return
@@ -147,21 +152,34 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 		}
 		if input.CheckID != "" {
 			saved, err := repo.CredentialConfigurationTarget(r.Context(), input.CheckID)
-			if err != nil || saved.EnvironmentID != target.EnvironmentID || saved.Check.InstanceId != input.InstanceID || saved.Check.EndpointId != input.EndpointID ||
-				!proto.Equal(saved.Check.DirectTarget, check.DirectTarget) {
-				publicError(w, 400, "invalid_check", "Saved credentials are only available for the saved target. Test changed targets with draft credentials.", nil)
+			if err != nil || saved.EnvironmentID != target.EnvironmentID || saved.Check.InstanceId != input.InstanceID ||
+				saved.Check.EndpointId != input.EndpointID || !proto.Equal(saved.Check.DirectTarget, check.DirectTarget) {
+				publicError(w, 400, "invalid_check", "Use the saved target with this check ID. Test a changed target as a draft.", nil)
 				return
 			}
-			if required, err := db.CheckRequiresAgentReassignment(r.Context(), input.CheckID); adminError(w, err) {
-				return
-			} else if required {
-				publicError(w, 409, "AgentReassignmentRequired", "The assigned agent was deleted. Assign a replacement agent before running this check.", nil)
+			if input.ExecutionSource == "" {
+				owner, err := db.CheckAgent(r.Context(), input.CheckID)
+				if adminError(w, err) {
+					return
+				}
+				if owner != "" {
+					input.ExecutionSource, input.AgentID = "Agent", owner
+				}
+			}
+		}
+		if input.ExecutionSource == "Agent" {
+			if !canConfigureHealthAgent(r.Context(), agentsEnabled, r.TLS != nil) {
+				publicError(w, 403, "permission_denied", "Agent tests require authorized HTTPS administration.", nil)
 				return
 			}
-			if owner, e := db.CheckAgent(r.Context(), input.CheckID); e != nil || owner != "" {
-				publicError(w, 409, "agent_assignment", "Run the saved check from its assigned agent.", nil)
+			if input.DirectCredentials != nil || input.CredentialMapping != nil || health.UsesCredentials(check) {
+				publicError(w, 400, "AgentOperationUnsupported", "Agent tests support credentialless operations only.", nil)
 				return
 			}
+			runAgentDraftPreview(w, r, db, executor, input.AgentID, target)
+			return
+		}
+		if input.CheckID != "" {
 			target.Check.Id = input.CheckID
 		}
 		t := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: input.ExecutionSource}
@@ -218,11 +236,26 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			return
 		}
 		result := executor.Execute(r.Context(), t)
+		diagnostic := visibleDiagnostic(r.Context(), result)
+		source := result.Metadata["executionSource"]
+		if diagnostic != nil {
+			requested := health.DiagnosticSource{Type: "Core", Name: "Alauda Core"}
+			diagnostic.RequestedExecutionSource = &requested
+			executed := slices.ContainsFunc(diagnostic.Stages, func(stage health.DiagnosticStage) bool {
+				return (stage.Name == "DnsResolution" || stage.Name == "TcpConnectivity" ||
+					stage.Name == "TlsValidation" || stage.Name == "ProtocolValidation") &&
+					stage.Status != "NotExecuted" && stage.Status != "NotApplicable" && stage.Status != "Skipped"
+			})
+			if !executed {
+				source = "None"
+				diagnostic.ExecutionSource = health.DiagnosticSource{Type: source, Name: "Not executed"}
+			}
+		}
 		writeJSON(w, 200, map[string]any{
 			"status": result.Metadata["status"], "reasonCode": result.Metadata["reasonCode"], "message": result.ErrorMessage,
-			"executionSource": result.Metadata["executionSource"], "verificationLevel": result.Metadata["verificationLevel"], "durationMs": result.LatencyMs,
+			"executionSource": source, "verificationLevel": result.Metadata["verificationLevel"], "durationMs": result.LatencyMs,
 			"checkedAt":   result.Timestamp.AsTime().UTC(),
-			"diagnostics": visibleDiagnostic(r.Context(), result),
+			"diagnostics": diagnostic,
 			"evidence":    health.ResultEvidence(result),
 		})
 	})

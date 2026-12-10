@@ -187,7 +187,7 @@ func newPublicHealthAction(action string) *cobra.Command {
 	var options []string
 	c := &cobra.Command{Use: action, Short: action + " Health Checks by public names", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		environment := publicEnvironment(cmd, env)
-		if agentID != "" && checkID == "" {
+		if action == "run" && agentID != "" && checkID == "" {
 			return fmt.Errorf("--agent-id requires --check-id")
 		}
 		if checkID != "" {
@@ -247,7 +247,7 @@ func newPublicHealthAction(action string) *cobra.Command {
 			defer cancel()
 			client := registryv1connect.NewHealthServiceClient(newHTTPClient(), cliConfig.ServerURL)
 			result, err := client.CreateHealthCheck(ctx, connect.NewRequest(&v1.CreateHealthCheckRequest{
-				Name: name, DirectTarget: target, Type: checkType, Enabled: enabled, IntervalSeconds: interval, TimeoutSeconds: timeout,
+				AgentId: &agentID, Name: name, DirectTarget: target, Type: checkType, Enabled: enabled, IntervalSeconds: interval, TimeoutSeconds: timeout,
 				Metadata: metadata, FailuresBeforeUnhealthy: 3, SuccessesBeforeHealthy: 2,
 			}))
 			if err == nil {
@@ -296,7 +296,7 @@ func newPublicHealthAction(action string) *cobra.Command {
 			if err := healthCheckOptions(metadata, options); err != nil {
 				return err
 			}
-			body = strings.NewReader(mustJSON(map[string]any{"name": name, "endpoint": endpoint, "type": typ, "enabled": enabled, "intervalSeconds": interval, "timeoutSeconds": timeout, "metadata": metadata}))
+			body = strings.NewReader(mustJSON(map[string]any{"agentId": agentID, "name": name, "endpoint": endpoint, "type": typ, "enabled": enabled, "intervalSeconds": interval, "timeoutSeconds": timeout, "metadata": metadata}))
 		}
 		if action == "run" {
 			if name == "" {
@@ -323,6 +323,7 @@ func newPublicHealthAction(action string) *cobra.Command {
 	c.Flags().StringVar(&instance, "instance", "", "Instance name")
 	c.Flags().StringVar(&name, "name", "", "Health Check name")
 	if action == "create" {
+		c.Flags().StringVar(&agentID, "agent-id", "", "Assign an eligible Agent over HTTPS")
 		c.Flags().StringVar(&targetSource, "target-source", "", "Target source: registered or direct")
 		c.Flags().StringVar(&address, "address", "", "Direct target hostname, IP address or DNS query name")
 		c.Flags().Int32Var(&port, "port", 0, "Direct target port (omit for DNS)")

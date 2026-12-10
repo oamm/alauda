@@ -47,6 +47,8 @@ type problemRecorder struct {
 	body   bytes.Buffer
 }
 
+func (w *problemRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *problemRecorder) WriteHeader(status int) {
 	w.status = status
 	if status < 400 {

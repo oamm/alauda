@@ -1,0 +1,20 @@
+$kind: http-request
+name: Reject Agent preview without an explicit executor
+order: 1003
+method: POST
+url: '{{baseUrl}}/api/v1/health/test/run'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {"directTarget":{"environmentId":"00000000-0000-4000-8000-000000000001","address":"service.fixture","port":8080,"path":"/ready"},"type":"http","timeoutSeconds":3,"executionSource":"Agent"}
+scripts:
+  - type: http:afterResponse
+    language: text/javascript
+    code: |
+      pm.test("An Agent test requires an Agent ID", () => {
+        pm.response.to.have.status(400);
+        pm.expect(pm.response.json().code).to.equal("validation_failed");
+      });

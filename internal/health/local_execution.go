@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -18,8 +19,9 @@ const localSource = "IsolatedExecutor"
 
 // These values are part of the installed v1 policy and job revision wire format.
 const (
-	LocalTCPVerification = "NetworkReachability"
-	LocalTLSVerification = "SecureConnectivity"
+	LocalTCPVerification  = "NetworkReachability"
+	LocalTLSVerification  = "SecureConnectivity"
+	LocalHTTPVerification = "HTTPResponse"
 )
 
 // LocalDefinition is installed by the host owner. Jobs can only identify it by revision.
@@ -29,10 +31,73 @@ type LocalDefinition struct {
 	Service     string `json:"serviceId"`
 	Host        string `json:"host"`
 	HostPin     string `json:"hostPin,omitempty"`
+	DNSName     string `json:"dnsName,omitempty"`
 	Port        int    `json:"port"`
 	Protocol    string `json:"protocol"`
 	Objective   string `json:"verificationObjective"`
+	Path        string `json:"path,omitempty"`
+	Method      string `json:"method,omitempty"`
+	Status      string `json:"expectedStatus,omitempty"`
 }
+
+// AgentScope describes the authorization context of the installed operation.
+func (d LocalDefinition) AgentScope() ConnectionScope {
+	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: d.Host, Port: int32(d.Port), Protocol: d.Protocol},
+		EnvironmentID: d.Environment, ServiceID: d.Service, Source: "Agent", directCheck: d.Service == ""}
+}
+
+func supportsAgentOperation(provider, operation string) bool {
+	switch provider {
+	case "tcp":
+		return operation == OperationConnect
+	case "tls":
+		return operation == OperationCertificate
+	case "http", "https":
+		return operation == OperationHTTP
+	default:
+		return false
+	}
+}
+
+// AgentDefinition binds only the installed credentialless operations. Core and
+// the local executor independently derive the same definition revision.
+func AgentDefinition(t Target, id, pin, dnsName string) (LocalDefinition, error) {
+	const unsupported = "Agent execution supports credentialless TCP connect, TLS certificate verification, and HTTP or HTTPS status checks with GET or HEAD."
+	scope, err := HealthConnectionScope(t)
+	if err != nil {
+		return LocalDefinition{}, err
+	}
+	m := t.Check.GetMetadata()
+	provider, _ := providerFor(t.Check.GetType())
+	if !supportsAgentOperation(provider.ID, CheckOperation(t.Check)) || usesCredentials(m) || m["credentialOperation"] != "" {
+		return LocalDefinition{}, errors.New(unsupported)
+	}
+	d := LocalDefinition{ID: id, Environment: scope.EnvironmentID, Service: scope.ServiceID, Host: scope.Host,
+		Port: int(scope.Port), Protocol: scope.Protocol, HostPin: pin, DNSName: dnsName}
+	switch op := CheckOperation(t.Check); {
+	case d.Protocol == "tcp" && t.Check.GetType() == ParseProviderType("tcp") && op == OperationConnect:
+		d.Objective = LocalTCPVerification
+	case d.Protocol == "tls" && op == OperationCertificate && (m["warningDays"] == "" || m["warningDays"] == "30") && (m["criticalDays"] == "" || m["criticalDays"] == "7"):
+		d.Objective = LocalTLSVerification
+	case (d.Protocol == "http" || d.Protocol == "https") && op == OperationHTTP && m["expectedBody"] == "" &&
+		(m["tlsMode"] == "" || m["tlsMode"] == TLSVerifyFull || d.Protocol == "http" && m["tlsMode"] == TLSDisabled):
+		d.Objective = LocalHTTPVerification
+		d.Path, d.Method, d.Status = EffectiveHTTPPath(m, t.Path), httpMethod(m), httpExpectedStatus(m)
+		if d.Path == "/" {
+			d.Path = ""
+		}
+		if d.Method == "GET" {
+			d.Method = ""
+		}
+		if d.Status == httpExpectedStatus(nil) {
+			d.Status = ""
+		}
+	default:
+		return LocalDefinition{}, errors.New(unsupported)
+	}
+	return d, validateLocalDefinition(d)
+}
+
 type LocalPolicy struct {
 	Identity       string          `json:"executorId"`
 	Networks       []string        `json:"networks"`
@@ -124,15 +189,47 @@ func validateLocalDefinition(def LocalDefinition) error {
 	if def.Port < 1 || def.Port > 65535 {
 		return invalid
 	}
-	// The offline host has two fixed credentialless operations. Neither accepts payloads.
-	if !(def.Protocol == "tcp" && def.Objective == LocalTCPVerification || def.Protocol == "tls" && def.Objective == LocalTLSVerification) {
-		return invalid
-	}
 	host, err := normalizeHost(def.Host)
 	if err != nil || host != def.Host || protectedHost(host) {
 		return invalid
 	}
+	if def.DNSName != "" && (def.HostPin == "" || !AgentHostname(def.DNSName) || !strings.HasPrefix(def.DNSName, def.Host+".")) {
+		return invalid
+	}
+	switch def.Objective {
+	case LocalTCPVerification, LocalTLSVerification:
+		if def.Path != "" || def.Method != "" || def.Status != "" ||
+			(def.Objective == LocalTCPVerification && def.Protocol != "tcp") || (def.Objective == LocalTLSVerification && def.Protocol != "tls") {
+			return invalid
+		}
+	case LocalHTTPVerification:
+		if def.Protocol != "http" && def.Protocol != "https" ||
+			def.Path != "" && (!strings.HasPrefix(def.Path, "/") || strings.HasPrefix(def.Path, "//")) ||
+			def.Method != "" && def.Method != "GET" && def.Method != "HEAD" ||
+			ValidateConfiguration(ParseProviderType(def.Protocol), def.httpSettings()) != nil {
+			return invalid
+		}
+	default:
+		return invalid
+	}
 	return nil
+}
+
+func (d LocalDefinition) httpSettings() map[string]string {
+	if d.Objective != LocalHTTPVerification {
+		return nil
+	}
+	settings := map[string]string{OperationKey: OperationHTTP}
+	if d.Method != "" {
+		settings["httpMethod"] = d.Method
+	}
+	if d.Status != "" {
+		settings["expectedStatus"] = d.Status
+	}
+	if d.Path != "" {
+		settings["path"] = d.Path
+	}
+	return settings
 }
 
 func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
@@ -159,8 +256,8 @@ func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
 		networks = []string{netip.PrefixFrom(pin, pin.BitLen()).String()}
 	}
 	engine := NewPolicyExecutor(TargetPolicy{Networks: networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
-	engine.source, engine.observer = localSource, policy.Identity
-	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), TimeoutSeconds: int32(policy.TimeoutSeconds)}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
+	engine.source, engine.observer, engine.localDNSName = localSource, policy.Identity, def.DNSName
+	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), TimeoutSeconds: int32(policy.TimeoutSeconds), Metadata: def.httpSettings()}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
 	return &LocalExecution{engine: engine, target: target, identity: policy.Identity, revisions: rev, timeout: time.Duration(policy.TimeoutSeconds) * time.Second}, nil
 }
 

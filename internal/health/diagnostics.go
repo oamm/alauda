@@ -15,28 +15,29 @@ import (
 // Diagnostic records which operations actually ran, independently of health.
 // Only sanitized fields are written to result metadata.
 type Diagnostic struct {
-	AuthenticationMode    string                    `json:"authenticationMode,omitempty"`
-	CredentialDiagnostic  *secrets.DiagnosticDetail `json:"credentialDiagnostic,omitempty"`
-	Evidence              *Evidence                 `json:"evidence,omitempty"`
-	HealthStatus          string                    `json:"healthStatus"`
-	ExecutionStatus       string                    `json:"executionStatus"`
-	ReasonCode            string                    `json:"reasonCode"`
-	Message               string                    `json:"message"`
-	NetworkReachability   string                    `json:"networkReachability"`
-	VerificationLevel     string                    `json:"verificationLevel"`
-	DurationMS            int32                     `json:"durationMs"`
-	NetworkLatencyMS      *int64                    `json:"networkLatencyMs"`
-	Target                DiagnosticTarget          `json:"target"`
-	EnvironmentID         string                    `json:"environmentId,omitempty"`
-	ServiceID             string                    `json:"serviceId,omitempty"`
-	ExecutionSource       DiagnosticSource          `json:"executionSource"`
-	Policy                *DiagnosticPolicy         `json:"policy,omitempty"`
-	Stages                []DiagnosticStage         `json:"stages"`
-	RecommendedActionCode string                    `json:"recommendedActionCode,omitempty"`
-	ExecutionID           string                    `json:"executionId"`
-	CorrelationID         string                    `json:"correlationId"`
-	ConfigurationID       string                    `json:"configurationId,omitempty"`
-	CheckedAt             time.Time                 `json:"checkedAt"`
+	AuthenticationMode       string                    `json:"authenticationMode,omitempty"`
+	CredentialDiagnostic     *secrets.DiagnosticDetail `json:"credentialDiagnostic,omitempty"`
+	Evidence                 *Evidence                 `json:"evidence,omitempty"`
+	HealthStatus             string                    `json:"healthStatus"`
+	ExecutionStatus          string                    `json:"executionStatus"`
+	ReasonCode               string                    `json:"reasonCode"`
+	Message                  string                    `json:"message"`
+	NetworkReachability      string                    `json:"networkReachability"`
+	VerificationLevel        string                    `json:"verificationLevel"`
+	DurationMS               int32                     `json:"durationMs"`
+	NetworkLatencyMS         *int64                    `json:"networkLatencyMs"`
+	Target                   DiagnosticTarget          `json:"target"`
+	EnvironmentID            string                    `json:"environmentId,omitempty"`
+	ServiceID                string                    `json:"serviceId,omitempty"`
+	RequestedExecutionSource *DiagnosticSource         `json:"requestedExecutionSource,omitempty"`
+	ExecutionSource          DiagnosticSource          `json:"executionSource"`
+	Policy                   *DiagnosticPolicy         `json:"policy,omitempty"`
+	Stages                   []DiagnosticStage         `json:"stages"`
+	RecommendedActionCode    string                    `json:"recommendedActionCode,omitempty"`
+	ExecutionID              string                    `json:"executionId"`
+	CorrelationID            string                    `json:"correlationId"`
+	ConfigurationID          string                    `json:"configurationId,omitempty"`
+	CheckedAt                time.Time                 `json:"checkedAt"`
 }
 
 type DiagnosticTarget struct {

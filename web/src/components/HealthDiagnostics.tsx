@@ -273,6 +273,7 @@ export function TestDiagnostics({
   timeout,
   running,
   runningLabel,
+  requestedSource,
   stale,
   error,
   onCancel,
@@ -283,6 +284,7 @@ export function TestDiagnostics({
   timeout: number;
   running: boolean;
   runningLabel?: string;
+  requestedSource?: string;
   stale: boolean;
   error: string;
   onCancel: () => void;
@@ -291,10 +293,11 @@ export function TestDiagnostics({
   const effectiveTarget = diagnostic
     ? diagnosticTarget(diagnostic.target.host, diagnostic.target.port)
     : target;
-  const source = diagnostic?.executionSource.name ?? "Alauda Core";
+  const source = diagnostic?.executionSource.name ?? (preview?.executionSource === "Core" ? "Alauda Core" : "Not executed");
+  const requested = diagnostic?.requestedExecutionSource?.name ?? requestedSource;
   const policyDenied = diagnostic?.reasonCode === "PolicyDenied";
   const timedOut = diagnostic?.reasonCode === "ConnectionTimeout";
-  if (diagnostic?.evidence && !running && !stale && !error)
+  if (diagnostic?.evidence && diagnostic.executionSource.type !== "None" && !running && !stale && !error)
     return <EvidenceDiagnostics diagnostic={diagnostic} target={effectiveTarget} serviceName={serviceName} />;
   const explanation = policyDenied
     ? "Network reachability could not be determined because the destination is blocked by the effective security policy."
@@ -366,7 +369,8 @@ export function TestDiagnostics({
                   `${preview.status} · ${preview.reasonCode}`
                 )}
               </strong>
-              {diagnostic && <HealthStatus status={diagnostic.healthStatus} />}
+              {diagnostic?.healthStatus && <HealthStatus status={diagnostic.healthStatus} />}
+              {diagnostic?.executionSource.type === "None" && diagnostic.message && <p>{diagnostic.message}</p>}
               {policyDenied && (
                 <p>
                   The effective security policy prevents {source} from
@@ -401,8 +405,9 @@ export function TestDiagnostics({
               {effectiveTarget || "Select a target"}
             </dd>
           </div>
+          {requested && <div><dt>Requested executor</dt><dd>{requested}</dd></div>}
           <div>
-            <dt>Executed from</dt>
+            <dt>Actual executor</dt>
             <dd>{source}</dd>
           </div>
           {diagnostic && !running && (
@@ -547,7 +552,7 @@ function EvidenceDiagnostics({diagnostic,target,serviceName}: {diagnostic:Health
       <StatusIndicator domain="evidence" status={evidence.checkOutcome}/>
     </div>
     <code>{target}</code>
-    <p>Executed from {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (evidence.operationName || healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
+    <p>{diagnostic.requestedExecutionSource && <>Requested executor {diagnostic.requestedExecutionSource.name} ? </>}Actual executor {diagnostic.executionSource.name} {evidence.operation ? " \u00b7 " + (evidence.operationName || healthOperationLabels[evidence.operation] || evidence.operation) : evidence.verificationObjective ? " \u00b7 " + (objectiveLabels[evidence.verificationObjective] || evidence.verificationObjective) : ""}</p>
     <TransportEvidence evidence={evidence} />
     <dl className="health-evidence-grid" aria-label="Observed evidence">
       <div><dt>Reachability</dt><dd><StatusIndicator domain="evidence" status={evidence.reachability}/></dd></div>

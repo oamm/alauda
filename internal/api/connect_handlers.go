@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
@@ -10,7 +11,9 @@ import (
 	"github.com/company/service-registry/internal/storage"
 )
 
-func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender) {
+type agentHealthTLSKey struct{}
+
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender, agentsEnabled bool) {
 	alertRepo := storage.NewAlertRepository(db)
 	alertEngine := alerts.NewEngine(alertRepo, sender)
 
@@ -37,8 +40,12 @@ func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func
 		repo:             healthRepo,
 		availabilityRepo: storage.NewAvailabilityRepository(db),
 		executor:         executor,
+		agentsEnabled:    agentsEnabled,
 	})
-	mux.Handle(path, wrap(handler))
+	healthAPI := wrap(handler)
+	mux.Handle(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		healthAPI.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), agentHealthTLSKey{}, r.TLS != nil)))
+	}))
 
 	path, handler = registryv1connect.NewIncidentServiceHandler(&incidentHandler{
 		repo:       storage.NewIncidentRepositoryWithAlerts(db, alertEngine),
@@ -88,6 +95,7 @@ type healthHandler struct {
 	repo             *storage.HealthRepository
 	availabilityRepo *storage.AvailabilityRepository
 	executor         *healthsvc.Executor
+	agentsEnabled    bool
 }
 
 type incidentHandler struct {

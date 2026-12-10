@@ -431,7 +431,7 @@ function ConnectionFields({
           label="Execution source"
           value={input.executionSource}
           choices={
-            ["tcp", "tls"].includes(input.protocol) || standalone && input.executionSource === "Agent"
+            ["tcp", "tls", "http", "https"].includes(input.protocol) || standalone && input.executionSource === "Agent"
               ? options("Core", "Agent")
               : core
           }
@@ -534,7 +534,7 @@ export function PolicyEvaluator({
     scope.executionSource === "Core" &&
     scope.protocol !== "dns" &&
     scope.protocol !== providerProtocol;
-  const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["tcp", "tls"].includes(scope.protocol);
+  const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["tcp", "tls", "http", "https"].includes(scope.protocol);
   const mode = supportsValidation ? preferredMode : "policy-only";
   const key = JSON.stringify({
     source,
@@ -721,7 +721,7 @@ export function PolicyEvaluator({
             />
             <small className="admin-secondary">
               {unsupportedAgent
-                ? "Select TCP or TLS for Agent evaluation, or explicitly choose Core for this protocol."
+                ? "Select TCP, TLS, HTTP or HTTPS for Agent evaluation, or explicitly choose Core for this protocol."
                 : mode === "validate-destination"
                 ? "Resolve DNS and validate destination addresses without connecting to the service."
                 : scope && !supportsValidation
@@ -1175,7 +1175,7 @@ export function NetworkRuleDialog({
           ? "*"
           : (restored?.serviceId ?? current.serviceId),
       executionSource:
-        source === "Agent" && !["tcp", "tls"].includes(protocol) ? "" : source,
+        source === "Agent" && !["tcp", "tls", "http", "https"].includes(protocol) ? "" : source,
     }));
     setDirty(true);
     setError("");
@@ -1233,7 +1233,7 @@ export function NetworkRuleDialog({
       ]
     : [
         { value: "Core", label: "Core health checks" },
-        ...(["tcp", "tls"].includes(rule.protocol)
+        ...(["tcp", "tls", "http", "https"].includes(rule.protocol)
           ? [{ value: "Agent", label: "Agent health checks" }]
           : []),
         ...(rule.action === "Deny"

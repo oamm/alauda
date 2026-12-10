@@ -103,6 +103,8 @@ type auditResponseWriter struct {
 	statusCode int
 }
 
+func (w *auditResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *auditResponseWriter) WriteHeader(statusCode int) {
 	w.statusCode = statusCode
 	w.ResponseWriter.WriteHeader(statusCode)

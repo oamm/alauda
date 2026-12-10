@@ -97,7 +97,9 @@ func Definitions() []Definition {
 	for _, p := range providers {
 		p.Operations, p.DefaultOperation = supportedOperations(p), defaultOperation(p, nil)
 		for _, id := range p.Operations {
-			p.OperationDetails = append(p.OperationDetails, describeOperation(id))
+			op := describeOperation(id)
+			op.AgentSupported = supportsAgentOperation(p.ID, id)
+			p.OperationDetails = append(p.OperationDetails, op)
 		}
 		for _, technology := range technologies {
 			if technology.ID == p.ID {

@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.9](docs/releases/v0.18.9.md) (2026-12-10)
+
+- Select and change Core or an eligible Agent when creating or editing Health Checks. Save valid assignments while Agents are offline.
+- Run credentialless HTTP and HTTPS status checks through Agents. Test drafts through the installed local definition without changing the saved monitor, schedule, or history.
+- Distinguish requested executors, measured runtime evidence, and failures that prevented execution. Use operator-approved DNS expansions for pinned relative Agent hostnames.
+- Apply migrations 054 and 055 with PostgreSQL upgrade preservation checks for Health Check targets, credential bindings, and Agent identities and assignments.
+
 ## [0.18.8](docs/releases/v0.18.8.md) (2026-12-10)
 
 - Preserve DNS and address-validation evidence for assigned Agent hostname checks. Report the actual TCP or TLS result when a pinned hostname resolves successfully.

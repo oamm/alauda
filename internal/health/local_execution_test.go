@@ -3,6 +3,8 @@ package health
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"syscall"
 	"testing"
@@ -209,5 +211,80 @@ func TestEmptyExecutorAndBroadNetworkDoNotImplicitlyGrantAccess(t *testing.T) {
 		if err != nil || d.Decision != "Denied" {
 			t.Fatalf("unexpected authorization: %+v %v", d, err)
 		}
+	}
+}
+
+func TestLocalHTTPUsesInstalledMethodPathAndStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead || r.URL.Path != "/ready" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected HTTP method, path or credentials")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	policy := localTestPolicy(server.Listener.Addr().(*net.TCPAddr).Port)
+	policy.Definition.Protocol = "http"
+	policy.Definition.Objective = LocalHTTPVerification
+	policy.Definition.Path, policy.Definition.Method, policy.Definition.Status = "/ready", "HEAD", "204"
+	executor, err := NewLocalExecution(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.Run(t.Context(), localJob(executor))
+	if err != nil || ResultEvidence(result).Outcome != "Passed" {
+		t.Fatalf("HTTP result: %v, %v", result, err)
+	}
+
+	policy.Definition.Method = "POST"
+	if _, err := NewLocalExecution(policy); err == nil {
+		t.Fatal("write operation accepted in installed policy")
+	}
+}
+
+func TestLocalAgentResolvesApprovedQualifiedName(t *testing.T) {
+	policy := localTestPolicy(443)
+	policy.Networks = []string{"10.0.0.0/8"}
+	policy.Definition.Host = "sentinel.lynx"
+	policy.Definition.HostPin = "10.20.30.40"
+	policy.Definition.DNSName = "sentinel.lynx.fixture.local"
+	executor, err := NewLocalExecution(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor.engine.resolver = destinationResolverFunc(func(_ context.Context, family, name string) ([]netip.Addr, error) {
+		if family != "ip" || name != policy.Definition.DNSName+"." {
+			t.Fatalf("unapproved lookup %s %s", family, name)
+		}
+		return []netip.Addr{netip.MustParseAddr(policy.Definition.HostPin)}, nil
+	})
+	dialed := false
+	executor.engine.dialContext = func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = address == "10.20.30.40:443"
+		return nil, syscall.ECONNREFUSED
+	}
+	_, err = executor.Run(t.Context(), localJob(executor))
+	if err != nil || !dialed {
+		t.Fatalf("approved DNS address did not reach transport: %v", err)
+	}
+	policy.Definition.DNSName = "other.fixture.local"
+	if _, err := NewLocalExecution(policy); err == nil {
+		t.Fatal("unrelated DNS name accepted")
+	}
+}
+
+func TestLocalHTTPSRequiresTrustedCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("HTTPS request reached the handler before certificate verification")
+	}))
+	defer server.Close()
+	policy := localTestPolicy(server.Listener.Addr().(*net.TCPAddr).Port)
+	policy.Definition.Protocol, policy.Definition.Objective = "https", LocalHTTPVerification
+	executor, err := NewLocalExecution(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := executor.Run(t.Context(), localJob(executor))
+	if err != nil || ResultEvidence(result).Outcome == "Passed" || ResultEvidence(result).TLSValidation != "Failed" {
+		t.Fatalf("untrusted certificate result: %v, %v", result, err)
 	}
 }

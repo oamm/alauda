@@ -90,7 +90,7 @@ it("runs an assigned Agent hostname check and reports its DNS evidence", async (
 
 it("keeps an explicitly selected Agent when the protocol becomes unsupported", () => {
   render(<PolicyEvaluator catalog={catalog} initial={{...input, protocol: "tcp", executionSource: "Agent"}} />);
-  fireEvent.change(screen.getByLabelText("Protocol"), { target: { value: "http" } });
+  fireEvent.change(screen.getByLabelText("Protocol"), { target: { value: "redis" } });
   expect(screen.getByLabelText("Execution source")).toHaveValue("Agent");
   expect(screen.getByRole("button", { name: "Evaluate" })).toBeDisabled();
   expect(restRequest).not.toHaveBeenCalled();

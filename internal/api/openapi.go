@@ -416,7 +416,10 @@ func buildPublicOpenAPI() schemaMap {
 		"secret":   schemaMap{"type": "string", "writeOnly": true, "minLength": 1, "maxLength": 4096},
 	}, "secret")
 	schemas["HealthDirectCredentialInput"] = directInput
-	schemas["HealthPreviewInput"].(schemaMap)["properties"].(schemaMap)["directCredentials"] = schemaRef("HealthDirectCredentialInput")
+	previewProps := schemas["HealthPreviewInput"].(schemaMap)["properties"].(schemaMap)
+	previewProps["directCredentials"] = schemaRef("HealthDirectCredentialInput")
+	previewProps["agentId"] = schemaMap{"type": "string", "format": "uuid", "description": "Required for explicit Agent execution. The Agent must have a matching local definition."}
+	previewProps["executionSource"] = schemaMap{"type": "string", "enum": []string{"Core", "Agent"}, "description": "Select the executor. With a saved check ID, omission uses its persisted assignment."}
 	schemas["HealthCredentialStatus"] = objectSchema(schemaMap{"configured": schemaMap{"type": "boolean"}}, "configured")
 	schemas["HealthReporterBinding"] = objectSchema(schemaMap{"applicationKeyId": key, "instanceId": key, "targetServiceIds": arraySchema(key), "evidenceTtlSeconds": schemaMap{"type": "integer", "minimum": 60, "maximum": 3600}}, "applicationKeyId", "instanceId")
 	observation := dtoSchema(reflect.TypeOf(storage.Observation{}))
@@ -440,7 +443,7 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["HealthPolicyInput"] = objectSchema(policyProps, "instanceId", "name", "type", "enabled", "intervalSeconds", "timeoutSeconds", "failuresBeforeUnhealthy", "successesBeforeHealthy")
 	schemas["HealthPolicyReceipt"] = objectSchema(schemaMap{"policy": dtoSchema(reflect.TypeOf(storage.HealthPolicy{})), "healthCheck": schemaMap{"type": "object", "description": "Materialized health check in the Connect JSON representation."}}, "policy", "healthCheck")
 	add("/api/v1/health/providers", "get", "List configured health provider definitions", "health.read", "HealthProviderCatalogue", "200", "", false, false)
-	add("/api/v1/health/test/run", "post", "Test a registered or direct target without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
+	add("/api/v1/health/test/run", "post", "Test a registered or direct target through Core or an authorized Agent without recording health", "health.execute", "HealthPreview", "200", "HealthPreviewInput", false, false)
 	schemas["HealthCheckCatalog"] = dtoSchema(reflect.TypeOf(storage.HealthChecksQueryResult{}))
 	add("/api/v1/health/checks", "get", "List current registered and direct health checks", "health.read", "HealthCheckCatalog", "200", "", false, false)
 	checkCatalog := paths["/api/v1/health/checks"].(schemaMap)["get"].(schemaMap)

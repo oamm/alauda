@@ -7,10 +7,20 @@ import (
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/auth"
 	healthsvc "github.com/company/service-registry/internal/health"
 )
 
+func canConfigureHealthAgent(ctx context.Context, enabled, tls bool) bool {
+	p, ok := auth.PrincipalFromContext(ctx)
+	return enabled && tls && ok && p.UserID != "" && p.ApplicationKeyID == "" && p.Role != auth.RoleAutomation && auth.HasScope(p.Scopes, "agents.assign")
+}
+
 func (h *healthHandler) CreateHealthCheck(ctx context.Context, req *connect.Request[registryv1.CreateHealthCheckRequest]) (*connect.Response[registryv1.CreateHealthCheckResponse], error) {
+	tls, _ := ctx.Value(agentHealthTLSKey{}).(bool)
+	if req.Msg.GetAgentId() != "" && !canConfigureHealthAgent(ctx, h.agentsEnabled, tls) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("Agent assignment requires authorized HTTPS administration"))
+	}
 	if req.Msg.GetName() == "" || req.Msg.GetType() == registryv1.HealthCheckType_HEALTH_CHECK_TYPE_UNSPECIFIED ||
 		(req.Msg.GetInstanceId() == "") == (req.Msg.GetDirectTarget() == nil) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("name, type and one monitoring target are required"))
@@ -68,6 +78,10 @@ func (h *healthHandler) ListHealthChecks(ctx context.Context, req *connect.Reque
 }
 
 func (h *healthHandler) UpdateHealthCheck(ctx context.Context, req *connect.Request[registryv1.UpdateHealthCheckRequest]) (*connect.Response[registryv1.UpdateHealthCheckResponse], error) {
+	tls, _ := ctx.Value(agentHealthTLSKey{}).(bool)
+	if req.Msg.AgentId != nil && !canConfigureHealthAgent(ctx, h.agentsEnabled, tls) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("Changing the execution source requires authorized HTTPS administration"))
+	}
 	if req.Msg.GetId() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
 	}

@@ -5,6 +5,7 @@ Only bootstrap/password rotation and operations absent from the CLI use HTTP.
 No production configuration, accounts, databases or Docker resources are reused.
 """
 import argparse
+import hashlib
 import base64
 import json
 import os
@@ -106,7 +107,8 @@ def migration_probe(query, source_version, target_tag, migration):
 
         reject(journal_sql, "unexpected migration journal")
         for name, _, destination in checks:
-            if name in ("secret group mappings", "credential bindings", "Agent identities and assignments", "Agent environment grants"):
+            if name in ("secret group mappings", "credential bindings", "Agent identities and assignments",
+                        "Agent identities, assignments and hostname pins", "Agent environment grants", "Health Check targets"):
                 reject(destination, "did not preserve " + name)
         print(f"PASS migration {migration} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
@@ -141,6 +143,8 @@ def exercise(image, database, transport, previous_image):
                     migration = "052"
                 elif source_version.startswith("registry version 0.18.6 ") and target_tag == "v0.18.7":
                     migration = "053"
+                elif source_version.startswith("registry version 0.18.8 ") and target_tag == "v0.18.9":
+                    migration = "055"
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -157,7 +161,7 @@ health:
 {legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
-  enabled: {'true' if migration == '053' else 'false'}
+  enabled: {'true' if migration in ('053', '055') else 'false'}
   coreUrl: https://localhost:9700
 """, encoding="utf-8")
             child_env = os.environ.copy()
@@ -230,11 +234,13 @@ agents:
                     port = str(tunnels[port][0])
                 return f"{transport}://127.0.0.1:{port}"
 
-            def api(path, body=None, method=None, expected=200, machine_token=None):
+            def api(path, body=None, method=None, expected=200, machine_token=None, sequence=None):
                 headers = {"Authorization": "Bearer " + (token if machine_token is None else machine_token),
                            "Content-Type": "application/json"}
                 if machine_token is not None:
                     headers["Alauda-Protocol"] = "1"
+                    if sequence is not None:
+                        headers["Alauda-Sequence"] = str(sequence)
                 req = urllib.request.Request(origin() + path,
                     data=None if body is None else json.dumps(body).encode(),
                     method=method or ("GET" if body is None else "POST"),
@@ -294,7 +300,7 @@ agents:
                 }, expected=201)
                 if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
-                elif migration == "053":
+                elif migration in ("053", "055"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
                         "name": "Migration fixture Agent", "environmentIds": [agent_home["id"], dest["id"]],
@@ -302,6 +308,29 @@ agents:
                     prior_identity = api("/agent/v1/enroll", {"hostname": "smoke", "architecture": "amd64", "version": "0.18.6"},
                                          expected=201, machine_token=invitation["enrollmentToken"])
 
+                if migration == "055":
+                    local_check = api("/registry.v1.HealthService/CreateHealthCheck", {
+                        "name": "Agent upgrade fixture", "type": "HEALTH_CHECK_TYPE_TCP", "enabled": True,
+                        "intervalSeconds": 3600, "timeoutSeconds": 3,
+                        "failuresBeforeUnhealthy": 1, "successesBeforeHealthy": 1,
+                        "directTarget": {"environmentId": agent_home["id"], "address": redis_ip, "port": 6379},
+                    })["healthCheck"]["id"]
+                    api("/api/v1/security/network-policies", {
+                        "name": "Agent upgrade fixture", "justification": "Isolated Agent preservation fixture",
+                        "action": "Allow", "destinationType": "IP", "destination": redis_ip, "ports": "6379",
+                        "protocol": "tcp", "environmentId": agent_home["id"], "serviceId": "*",
+                        "executionSource": "Agent", "enabled": True,
+                    }, expected=201)
+                    definition = {"configurationId": local_check, "environmentId": agent_home["id"],
+                                  "serviceId": "", "host": redis_ip, "port": 6379, "protocol": "tcp",
+                                  "verificationObjective": "NetworkReachability"}
+                    revision = hashlib.sha256(json.dumps(definition, separators=(",", ":")).encode()).hexdigest()
+                    session = api("/agent/v1/auth/token", method="POST", machine_token=prior_identity["credential"])
+                    api("/agent/v1/heartbeat", {"readiness": "Ready", "version": "0.18.8", "configurationId": local_check,
+                        "configurationRevision": revision, "policyRevision": "b" * 64, "executorId": str(uuid.uuid4()),
+                        "timeoutSeconds": 5}, expected=204, machine_token=session["token"], sequence=1)
+                    api("/api/v1/settings/agents/" + prior_identity["agentId"] + "/assignment", {"checkId": local_check},
+                        method="PUT")
                 if migration:
                     def query(sql):
                         result = docker("exec", pg, "psql", "-U", "fixture", "-d", "fixture", "-XAt",
@@ -315,8 +344,11 @@ agents:
                 create(image)
                 if migration:
                     verify_migration()
-                if migration == "053":
+                if migration in ("053", "055"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
+                if migration == "055":
+                    retained_agent = api("/api/v1/settings/agents/" + prior_identity["agentId"])
+                    assert retained_agent["assignedCheck"] == local_check
                 restored = cli("security", "network-policies", "show", retained["id"])
                 assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
                 assert restored["action"] == "Deny" and not restored["enabled"]

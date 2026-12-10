@@ -104,8 +104,8 @@ type publicResolveResponse struct {
 	ResolvedValue string                `json:"resolvedValue,omitempty"`
 }
 
-func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker, limits config.ServiceTopologyConfig, executor *health.Executor, writers []config.RegistryWriter) {
-	api := &publicContractAPI{registryWriters: writers, db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker, topologyLimits: limits, healthExecutor: executor}
+func registerPublicContractREST(mux *http.ServeMux, db *storage.Database, insights insightsOptions, tracker *discovery.Tracker, limits config.ServiceTopologyConfig, executor *health.Executor, writers []config.RegistryWriter, agentsEnabled bool) {
+	api := &publicContractAPI{registryWriters: writers, db: db, runtime: storage.NewRuntimeRepository(db), services: storage.NewServiceRepository(db), environments: storage.NewEnvironmentRepository(db), insights: insights, tracker: tracker, topologyLimits: limits, healthExecutor: executor, agentsEnabled: agentsEnabled}
 	mux.HandleFunc("/api/v1/services", api.servicesList)
 	mux.HandleFunc("/api/v1/services/", api.serviceResource)
 	mux.HandleFunc("/api/v1/service-categories", api.serviceCategories)
@@ -124,6 +124,7 @@ type publicContractAPI struct {
 	tracker         *discovery.Tracker
 	topologyLimits  config.ServiceTopologyConfig
 	healthExecutor  *health.Executor
+	agentsEnabled   bool
 }
 
 func (a *publicContractAPI) servicesList(w http.ResponseWriter, r *http.Request) {

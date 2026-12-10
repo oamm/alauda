@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -35,7 +36,7 @@ func newHealthConfigureCommand() *cobra.Command {
 	var options []string
 	var enabled bool
 	var interval, timeout int32
-	var environment, address, path, instanceID, endpointID string
+	var environment, address, path, instanceID, endpointID, agentID, executionEnvironmentID string
 	var port int32
 	c := &cobra.Command{Use: "configure CHECK_ID", Short: "Update check settings or enable and disable a check", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -64,6 +65,10 @@ func newHealthConfigureCommand() *cobra.Command {
 				}
 				req.InstanceId, req.EndpointId = instanceID, endpointID
 			}
+			if cmd.Flags().Changed("agent-id") {
+				req.AgentId = &agentID
+			}
+			req.ExecutionEnvironmentId = executionEnvironmentID
 			if cmd.Flags().Changed("enabled") {
 				req.Enabled = enabled
 			}
@@ -105,6 +110,8 @@ func newHealthConfigureCommand() *cobra.Command {
 	c.Flags().StringVar(&path, "path", "", "Direct target HTTP path")
 	c.Flags().StringVar(&instanceID, "instance-id", "", "Associate the check with this registered instance")
 	c.Flags().StringVar(&endpointID, "endpoint-id", "", "Registered endpoint ID")
+	c.Flags().StringVar(&agentID, "agent-id", "", "Select an eligible Agent over HTTPS or use --agent-id= for Core")
+	c.Flags().StringVar(&executionEnvironmentID, "execution-environment-id", "", "Environment ID for a registered target")
 	return c
 }
 
@@ -144,7 +151,7 @@ func healthManagementClient(requireTLS bool) (*http.Client, error) {
 	if requireTLS {
 		endpoint, err := url.Parse(cliConfig.ServerURL)
 		if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
-			return nil, errors.New("credential submission requires a verified HTTPS server URL")
+			return nil, errors.New("this health management operation requires a verified HTTPS server URL")
 		}
 	}
 	return newNoRedirectHTTPClient(), nil
@@ -162,13 +169,17 @@ func newHealthPreviewCommand() *cobra.Command {
 			for _, value := range request {
 				defer clear(value)
 			}
-			withDirect := false
-			for key := range request {
-				withDirect = withDirect || strings.EqualFold(key, "directCredentials")
+			requiresTLS := false
+			for key, value := range request {
+				requiresTLS = requiresTLS || strings.EqualFold(key, "directCredentials") ||
+					strings.EqualFold(key, "executionSource") && string(value) == `"Agent"` || strings.EqualFold(key, "agentId")
 			}
-			client, err := healthManagementClient(withDirect)
+			client, err := healthManagementClient(requiresTLS)
 			if err != nil {
 				return err
+			}
+			if requiresTLS && client.Timeout < 55*time.Second {
+				client.Timeout = 55 * time.Second
 			}
 			var result any
 			err = doJSONWithClient(client, http.MethodPost, "/api/v1/health/test/run", bytes.NewReader(raw), &result)

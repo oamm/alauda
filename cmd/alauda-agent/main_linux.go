@@ -107,7 +107,11 @@ func save(path string, v any, exclusive bool) error {
 	defer dir.Close()
 	return dir.Sync()
 }
-func local() (health.LocalPolicy, agentwire.Beat) { return readPolicy(policy) }
+func local() (health.LocalPolicy, agentwire.Beat) {
+	p, heartbeat := readPolicy(policy)
+	heartbeat.HTTP = true
+	return p, heartbeat
+}
 func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
 	if err := readFile(path, true, &p); os.IsNotExist(err) {
 		return p, agentwire.Beat{Version: agentwire.Version, Readiness: agentwire.ExecutionPolicyUnavailable}
@@ -139,6 +143,8 @@ func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 	if revisions.Configuration != "" {
 		b.Check = p.Definition.ID
 		b.HostPin = p.Definition.HostPin
+		b.DNSName = p.Definition.DNSName
+		b.Environment = p.Definition.Environment
 		b.Timeout = p.TimeoutSeconds
 	}
 	return
@@ -337,13 +343,23 @@ func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p
 			}
 		}
 	}
+	if p.Definition.Objective == health.LocalHTTPVerification {
+		r.Operational = "NotApplicable"
+		if r.Outcome == "Blocked" && (r.Code == "AuthorizationDenied" || r.Code == "AuthenticationRequired") {
+			r.Outcome = "Failed"
+		}
+		if len(r.Capabilities) > 0 && r.Capabilities[len(r.Capabilities)-1] == "Operational" {
+			r.Capabilities = r.Capabilities[:len(r.Capabilities)-1]
+			r.Level = "Protocol"
+		}
+	}
 	if r.Outcome == "Passed" {
 		r.Code = "Verified"
 	} else if r.Outcome == "Blocked" {
 		r.Code = "SecurityPolicyDenied"
 	} else {
 		switch r.Code {
-		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "DnsResolutionFailed", "DnsTimeout":
+		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "DnsResolutionFailed", "DnsTimeout", "UnexpectedHttpStatus", "AuthenticationRequired", "AuthorizationDenied":
 		default:
 			r.Code = "ExecutionFailed"
 		}
@@ -473,18 +489,20 @@ func run(ctx context.Context) error {
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
-			_, b := local()
+			p, b := local()
 			if host, err := os.Hostname(); err == nil && agentwire.Label.MatchString(host) {
 				b.Hostname = host
 			}
 			compat := b
 			compat.Hostname = ""
+			compat.Environment = ""
+			compat.HTTP = false
 			if b.Readiness == "Ready" && b.Check == "" {
 				compat = agentwire.Beat{Version: b.Version, Readiness: "Restricted"}
 			} else if b.Readiness == agentwire.ExecutionPolicyUnavailable {
 				compat = agentwire.Beat{Version: b.Version, Readiness: "Invalid policy"}
 			}
-			canRetry := b.HostPin == "" && compat != b
+			canRetry := b.DNSName == "" && p.Definition.Objective != health.LocalHTTPVerification && compat != b
 			if canRetry && oldHeartbeatContract {
 				b = compat
 			}
@@ -521,6 +539,9 @@ func run(ctx context.Context) error {
 							if b.Policy != job.Request.Policy || b.Configuration != job.Request.Configuration {
 								stop()
 								return
+							}
+							if oldHeartbeatContract {
+								b.Environment, b.HTTP = "", false
 							}
 							if _, err := c.send(jobctx, "heartbeat", c.token, b, nil); err != nil {
 								stop()

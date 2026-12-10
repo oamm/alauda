@@ -267,8 +267,11 @@ export function ServiceHealthView(props: Props) {
       delete metadata.policyScope;
       setPreview(
         await testHealthCheck({
+          checkId: check.id,
           instanceId: check.instanceId,
           endpointId: check.endpointId ?? "",
+          directTarget: check.directTarget,
+          executionEnvironmentId: check.executionEnvironmentId,
           type: check.type,
           timeoutSeconds: check.timeoutSeconds,
           metadata,
@@ -531,7 +534,7 @@ export function ServiceHealthView(props: Props) {
                           : "Instance"}
                       </TableCell>
                       <TableCell className="whitespace-nowrap">
-                        {latest?.metadata?.executionSource ?? "Core"}
+                        {latest?.metadata?.executionSource ?? "Not measured"}
                       </TableCell>
                       <TableCell>
                         {check.enabled && !expired && diagnostic?.evidence && diagnostic.evidence.verificationObjective !== "Legacy" ? <>
