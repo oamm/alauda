@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,13 +69,16 @@ type Enrollment struct {
 }
 type Beat struct {
 	health.LocalRevisions
-	Executor  string `json:"executorId"`
-	Check     string `json:"configurationId"`
-	HostPin   string `json:"hostPin,omitempty"`
-	Hostname  string `json:"hostname,omitempty"`
-	Version   string `json:"version"`
-	Readiness string `json:"readiness"`
-	Timeout   int    `json:"timeoutSeconds"`
+	Executor    string `json:"executorId"`
+	Check       string `json:"configurationId"`
+	HostPin     string `json:"hostPin,omitempty"`
+	DNSName     string `json:"dnsName,omitempty"`
+	Environment string `json:"environmentId,omitempty"`
+	HTTP        bool   `json:"httpSupported,omitempty"`
+	Hostname    string `json:"hostname,omitempty"`
+	Version     string `json:"version"`
+	Readiness   string `json:"readiness"`
+	Timeout     int    `json:"timeoutSeconds"`
 }
 
 func LocalReadinessReason(readiness string) string {
@@ -95,10 +99,11 @@ func (b Beat) ValidReadyPolicy() bool {
 		return false
 	}
 	if b.Check == "" {
-		return b.Configuration == "" && b.Timeout == 0 && b.HostPin == ""
+		return b.Configuration == "" && b.Timeout == 0 && b.HostPin == "" && b.DNSName == "" && b.Environment == ""
 	}
 	return Digest.MatchString(b.Configuration) && ID(b.Check) && b.Timeout >= 1 && b.Timeout <= 30 &&
-		(b.HostPin == "" || health.AgentAddress(b.HostPin))
+		(b.HostPin == "" || health.AgentAddress(b.HostPin)) && (b.Environment == "" || ID(b.Environment)) &&
+		(b.DNSName == "" || b.HostPin != "" && health.AgentHostname(b.DNSName))
 }
 
 type Job struct {
@@ -138,7 +143,8 @@ func (r Report) Valid(objective string) bool {
 		r.Code == "DnsResolutionFailed" && r.DNS != "Failed" || r.Code == "DnsTimeout" && r.DNS != "Timeout" {
 		return false
 	}
-	if r.Operational != "Unknown" && r.Operational != "NotApplicable" || r.Protocol != "Unknown" && r.Protocol != "NotApplicable" {
+	http := objective == health.LocalHTTPVerification
+	if r.Operational != "Unknown" && r.Operational != "NotApplicable" || r.Protocol != "Unknown" && r.Protocol != "NotApplicable" && !(http && r.Protocol == "Detected") {
 		return false
 	}
 	if r.Duration != nil && (*r.Duration < 0 || *r.Duration > 31000) || r.Latency != nil && (*r.Latency < 0 || *r.Latency > 31000) {
@@ -162,21 +168,31 @@ func (r Report) Valid(objective string) bool {
 		if len(r.Capabilities) != 2 || r.Capabilities[0] != "TCP" || r.Capabilities[1] != "TLS" || r.TLS != "Passed" {
 			return false
 		}
+	case "Protocol":
+		if !http || r.Protocol != "Detected" || !(slices.Equal(r.Capabilities, []string{"TCP", "Protocol"}) ||
+			slices.Equal(r.Capabilities, []string{"TCP", "TLS", "Protocol"}) && r.TLS == "Passed") {
+			return false
+		}
 	default:
 		return false
 	}
 	switch r.Code {
+	case "UnexpectedHttpStatus", "AuthenticationRequired", "AuthorizationDenied":
+		if !http || r.Level != "Protocol" {
+			return false
+		}
 	case "Verified", "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "SecurityPolicyDenied", "AgentLocalPolicyDenied", "ExecutionFailed", "ConfigurationRevisionMismatch", "DnsResolutionFailed", "DnsTimeout":
 	default:
 		return false
 	}
 	switch r.Outcome {
 	case "Passed":
-		return r.Code == "Verified" && r.Reachability == "Reachable" && (r.Level == "TCP" && objective == health.LocalTCPVerification || r.Level == "TLS" && objective == health.LocalTLSVerification)
+		return r.Code == "Verified" && r.Reachability == "Reachable" && (r.Level == "TCP" && objective == health.LocalTCPVerification || r.Level == "TLS" && objective == health.LocalTLSVerification || http && r.Level == "Protocol")
 	case "Blocked":
 		return (r.Code == "SecurityPolicyDenied" || r.Code == "AgentLocalPolicyDenied" || r.Code == "ConfigurationRevisionMismatch") && r.Level == "None" && r.Reachability == "Blocked"
 	case "Failed", "Unknown":
-		return r.Code != "Verified" && (r.Level == "None" || r.Level == "TCP") && (r.Reachability == "Unknown" || r.Reachability == "Unreachable" || r.Reachability == "Reachable" && r.Level == "TCP")
+		return r.Code != "Verified" && (r.Level == "None" || r.Level == "TCP" || http && (r.Level == "TLS" || r.Level == "Protocol")) &&
+			(r.Reachability == "Unknown" || r.Reachability == "Unreachable" || r.Reachability == "Reachable" && r.Level != "None")
 	}
 	return false
 }

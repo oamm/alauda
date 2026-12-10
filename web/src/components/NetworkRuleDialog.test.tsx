@@ -130,7 +130,7 @@ it.each(["Core", "Agent", "*"])(
 
 it("keeps Agent unavailable for unsupported protocols without selecting a substitute", () => {
   renderEditor("create");
-  change("Protocol", "https");
+  change("Protocol", "redis");
   expect(screen.getByLabelText("Execution source")).toHaveValue("");
   expect(
     within(screen.getByLabelText("Execution source")).queryByRole("option", {

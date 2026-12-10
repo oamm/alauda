@@ -479,8 +479,10 @@ type CreateHealthCheckRequest struct {
 	Metadata                map[string]string      `protobuf:"bytes,12,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	DirectTarget            *DirectHealthTarget    `protobuf:"bytes,13,opt,name=direct_target,json=directTarget,proto3" json:"direct_target,omitempty"`
 	ExecutionEnvironmentId  string                 `protobuf:"bytes,14,opt,name=execution_environment_id,json=executionEnvironmentId,proto3" json:"execution_environment_id,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Omitted uses Core. An Agent UUID reserves execution for that Agent.
+	AgentId       *string `protobuf:"bytes,15,opt,name=agent_id,json=agentId,proto3,oneof" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateHealthCheckRequest) Reset() {
@@ -607,6 +609,13 @@ func (x *CreateHealthCheckRequest) GetDirectTarget() *DirectHealthTarget {
 func (x *CreateHealthCheckRequest) GetExecutionEnvironmentId() string {
 	if x != nil {
 		return x.ExecutionEnvironmentId
+	}
+	return ""
+}
+
+func (x *CreateHealthCheckRequest) GetAgentId() string {
+	if x != nil && x.AgentId != nil {
+		return *x.AgentId
 	}
 	return ""
 }
@@ -887,8 +896,10 @@ type UpdateHealthCheckRequest struct {
 	InstanceId              string                 `protobuf:"bytes,11,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	EndpointId              string                 `protobuf:"bytes,12,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`
 	ExecutionEnvironmentId  string                 `protobuf:"bytes,13,opt,name=execution_environment_id,json=executionEnvironmentId,proto3" json:"execution_environment_id,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Omitted preserves the source. Empty explicitly selects Core.
+	AgentId       *string `protobuf:"bytes,14,opt,name=agent_id,json=agentId,proto3,oneof" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateHealthCheckRequest) Reset() {
@@ -1008,6 +1019,13 @@ func (x *UpdateHealthCheckRequest) GetEndpointId() string {
 func (x *UpdateHealthCheckRequest) GetExecutionEnvironmentId() string {
 	if x != nil {
 		return x.ExecutionEnvironmentId
+	}
+	return ""
+}
+
+func (x *UpdateHealthCheckRequest) GetAgentId() string {
+	if x != nil && x.AgentId != nil {
+		return *x.AgentId
 	}
 	return ""
 }
@@ -1923,7 +1941,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x14consecutive_failures\x18\x04 \x01(\x05R\x13consecutiveFailures\x12L\n" +
 	"\x14last_transition_time\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x12lastTransitionTime\x12B\n" +
 	"\x0flast_check_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\rlastCheckTime\x12&\n" +
-	"\x0fhealth_check_id\x18\a \x01(\tR\rhealthCheckId\"\xb4\x06\n" +
+	"\x0fhealth_check_id\x18\a \x01(\tR\rhealthCheckId\"\xe1\x06\n" +
 	"\x18CreateHealthCheckRequest\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x1f\n" +
@@ -1941,13 +1959,15 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\x04tags\x18\v \x03(\v2/.registry.v1.CreateHealthCheckRequest.TagsEntryR\x04tags\x12O\n" +
 	"\bmetadata\x18\f \x03(\v23.registry.v1.CreateHealthCheckRequest.MetadataEntryR\bmetadata\x12D\n" +
 	"\rdirect_target\x18\r \x01(\v2\x1f.registry.v1.DirectHealthTargetR\fdirectTarget\x128\n" +
-	"\x18execution_environment_id\x18\x0e \x01(\tR\x16executionEnvironmentId\x1a7\n" +
+	"\x18execution_environment_id\x18\x0e \x01(\tR\x16executionEnvironmentId\x12\x1e\n" +
+	"\bagent_id\x18\x0f \x01(\tH\x00R\aagentId\x88\x01\x01\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"X\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\v\n" +
+	"\t_agent_id\"X\n" +
 	"\x19CreateHealthCheckResponse\x12;\n" +
 	"\fhealth_check\x18\x01 \x01(\v2\x18.registry.v1.HealthCheckR\vhealthCheck\"'\n" +
 	"\x15GetHealthCheckRequest\x12\x0e\n" +
@@ -1967,7 +1987,7 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"\rhealth_checks\x18\x01 \x03(\v2\x18.registry.v1.HealthCheckR\fhealthChecks\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xb5\x05\n" +
+	"pagination\"\xe2\x05\n" +
 	"\x18UpdateHealthCheckRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12)\n" +
@@ -1984,10 +2004,12 @@ const file_api_registry_v1_health_proto_rawDesc = "" +
 	"instanceId\x12\x1f\n" +
 	"\vendpoint_id\x18\f \x01(\tR\n" +
 	"endpointId\x128\n" +
-	"\x18execution_environment_id\x18\r \x01(\tR\x16executionEnvironmentId\x1a;\n" +
+	"\x18execution_environment_id\x18\r \x01(\tR\x16executionEnvironmentId\x12\x1e\n" +
+	"\bagent_id\x18\x0e \x01(\tH\x00R\aagentId\x88\x01\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"X\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\v\n" +
+	"\t_agent_id\"X\n" +
 	"\x19UpdateHealthCheckResponse\x12;\n" +
 	"\fhealth_check\x18\x01 \x01(\v2\x18.registry.v1.HealthCheckR\vhealthCheck\"*\n" +
 	"\x18DeleteHealthCheckRequest\x12\x0e\n" +
@@ -2195,6 +2217,8 @@ func file_api_registry_v1_health_proto_init() {
 		return
 	}
 	file_api_registry_v1_common_proto_init()
+	file_api_registry_v1_health_proto_msgTypes[4].OneofWrappers = []any{}
+	file_api_registry_v1_health_proto_msgTypes[10].OneofWrappers = []any{}
 	file_api_registry_v1_health_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

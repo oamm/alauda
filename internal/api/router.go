@@ -104,7 +104,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	executor.SetCredentialRuntime(credentials)
 	registerSecretAdministration(apiMux, db, credentials, catalog, executor, resolution, protection, applicationVerifier)
 	sender := alerts.NewDeploymentSender(cfg.Alerts.WebhookTargets)
-	registerConnectHandlers(mux, db, secure, insights, executor, sender)
+	registerConnectHandlers(mux, db, secure, insights, executor, sender, cfg.Agents.Enabled)
 	registerEventSSE(apiMux, storage.NewEventRepository(db))
 	registerHealthResultsREST(apiMux, storage.NewHealthRepository(db))
 	registerServiceMonitoringOverview(apiMux, storage.NewServiceRepository(db), storage.NewHealthRepository(db))
@@ -125,7 +125,7 @@ func registerRoutes(mux *http.ServeMux, db *storage.Database, cfg *config.Config
 	if cfg.ServiceTopology.MaxDepth != 0 {
 		topology = cfg.ServiceTopology
 	}
-	registerPublicContractREST(apiMux, db, insights, tracker, topology, executor, cfg.Auth.RegistryWriters)
+	registerPublicContractREST(apiMux, db, insights, tracker, topology, executor, cfg.Auth.RegistryWriters, cfg.Agents.Enabled)
 	registerHealthMonitoring(apiMux, db, executor, cfg.Agents.Enabled)
 	registerReportedHealth(apiMux, db)
 	registerAgents(mux, apiMux, db, cfg, executor, manager)

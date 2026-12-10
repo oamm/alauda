@@ -304,37 +304,52 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			publicError(w, 500, "agent_deletion_failed", "Core could not complete the deletion. Refresh the inventory before retrying.", nil)
 		}
 	})
-	manage("GET "+agentsAPI+"/options/checks/{check}", func(w http.ResponseWriter, r *http.Request) {
+	checkOptions := func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		id := r.PathValue("check")
-		// Resolve the check before returning assignment or tombstone metadata.
-		if _, err := storage.NewHealthRepository(db).GetHealthCheckTarget(ctx, id); adminError(w, err) {
-			return
-		}
-		reassign, err := db.CheckRequiresAgentReassignment(ctx, id)
-		if adminError(w, err) {
-			return
-		}
-		rows, e := db.Agents(ctx, id, "", "", 100, 0)
-		if adminError(w, e) {
-			return
-		}
+		environment := r.URL.Query().Get("environmentId")
+		canAssign := enabled && r.TLS != nil && agentPermissions(r)["assign"]
 		choices := []storage.AgentView{}
-		for _, a := range rows {
-			if a.Check == id {
-				choices = append(choices, a)
-				continue
+		var reassign, assigned bool
+		if id != "" {
+			target, err := storage.NewHealthRepository(db).CredentialConfigurationTarget(ctx, id)
+			if adminError(w, err) {
+				return
 			}
-			if !enabled || r.TLS == nil || a.LocalCheck != id || a.Check != "" || a.Readiness != "Ready" {
-				continue
+			environment = target.EnvironmentID
+			reassign, err = db.CheckRequiresAgentReassignment(ctx, id)
+			if adminError(w, err) {
+				return
 			}
-			c, e := db.AgentCheck(ctx, executor, a.ID, id)
-			if e == nil && a.Revision == c.Definition.Revision() {
-				choices = append(choices, a)
+			rows, err := db.Agents(ctx, id, "", "", 100, 0)
+			if adminError(w, err) {
+				return
+			}
+			owner, err := db.CheckAgent(ctx, id)
+			if adminError(w, err) {
+				return
+			}
+			assigned = owner != ""
+			for _, a := range rows {
+				if a.Check == id {
+					choices = append(choices, a)
+				}
+			}
+		} else if canAssign && environment != "" {
+			rows, err := db.Agents(ctx, "", "", environment, 100, 0)
+			if adminError(w, err) {
+				return
+			}
+			for _, a := range rows {
+				if a.Status == "Enabled" && a.Registered > 0 && a.Check == "" {
+					choices = append(choices, a)
+				}
 			}
 		}
-		writeJSON(w, 200, map[string]any{"agents": choices, "canAssign": enabled && r.TLS != nil && agentPermissions(r)["assign"], "requiresReassignment": reassign})
-	})
+		writeJSON(w, 200, map[string]any{"agents": choices, "canAssign": canAssign, "requiresReassignment": reassign, "assigned": assigned})
+	}
+	manage("GET "+agentsAPI+"/options/checks", checkOptions)
+	manage("GET "+agentsAPI+"/options/checks/{check}", checkOptions)
 	manage("GET "+agentsAPI+"/{id}/audit", func(w http.ResponseWriter, r *http.Request) {
 		if !agentPermissions(r)["audit"] {
 			adminError(w, storage.ErrAdminPermission)
@@ -611,7 +626,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 					return
 				}
 			} else if agentwire.LocalReadinessReason(b.Readiness) != "" {
-				b = agentwire.Beat{Version: b.Version, Hostname: b.Hostname, Readiness: b.Readiness}
+				b = agentwire.Beat{Version: b.Version, Hostname: b.Hostname, Readiness: b.Readiness, HTTP: b.HTTP}
 			} else {
 				adminError(w, storage.ErrAdminInvalid)
 				return
@@ -620,12 +635,19 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				w.WriteHeader(204)
 			}
 		case "jobs/poll":
-			if a.Check == "" || a.Readiness != "Ready" {
+			if a.Readiness != "Ready" {
 				w.WriteHeader(204)
 				return
 			}
-			c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
-			if errors.Is(e, storage.ErrAgentPolicy) || errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAdminPermission) || errors.Is(e, sql.ErrNoRows) {
+			c, e := db.AgentDraft(ctx, executor, a, "")
+			if errors.Is(e, sql.ErrNoRows) {
+				if a.Check == "" {
+					w.WriteHeader(204)
+					return
+				}
+				c, e = db.AgentCheck(ctx, executor, a.ID, a.Check)
+			}
+			if errors.Is(e, storage.ErrAgentPolicy) || errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAdminPermission) || errors.Is(e, storage.ErrAgentDraftConfiguration) || errors.Is(e, sql.ErrNoRows) {
 				w.WriteHeader(204)
 				return
 			}
@@ -646,7 +668,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !agentBody(w, r, &report) {
 				return
 			}
-			c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
+			c, e := db.AgentDraft(ctx, executor, a, report.ID)
+			if errors.Is(e, sql.ErrNoRows) {
+				c, e = db.AgentCheck(ctx, executor, a.ID, a.Check)
+			}
 			if reject(e) {
 				return
 			}

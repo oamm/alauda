@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"strconv"
@@ -101,7 +100,7 @@ func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv
 		env, host, port, path, executionEnvironment,
 	)
 	if err != nil {
-		if req.DirectTarget != nil {
+		if req.DirectTarget != nil || req.GetAgentId() != "" {
 			return nil, err
 		}
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
@@ -113,6 +112,11 @@ func (r *HealthRepository) CreateHealthCheck(ctx context.Context, req *registryv
 			return restored, nil
 		}
 		return nil, err
+	}
+	if req.GetAgentId() != "" {
+		if err = configureCheckAgent(ctx, tx, id, "", req.GetAgentId(), target); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -308,8 +312,19 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 		executionEnvironment = req.ExecutionEnvironmentId
 	}
 	changedTarget := instance != current.InstanceId || endpoint != current.EndpointId || !proto.Equal(direct, current.DirectTarget) || executionEnvironment != current.ExecutionEnvironmentId
-	if changedTarget || direct != nil {
-		target, err := resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: instance, EndpointId: endpoint, DirectTarget: direct,
+	var previousAgent string
+	if err = tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT id FROM monitoring_agents WHERE assigned_check=?),'')", req.Id).Scan(&previousAgent); err != nil {
+		return nil, err
+	}
+	selectedAgent := previousAgent
+	if req.AgentId != nil {
+		selectedAgent = *req.AgentId
+	}
+	changedSource := selectedAgent != previousAgent
+	changedConfiguration := changedTarget || req.GetReplaceConfiguration() && !maps.Equal(current.Metadata, options)
+	var target HealthCheckTarget
+	if changedTarget || direct != nil || selectedAgent != "" && (changedConfiguration || changedSource) {
+		target, err = resolveHealthTarget(ctx, tx.QueryRowContext, &registryv1.HealthCheck{InstanceId: instance, EndpointId: endpoint, DirectTarget: direct,
 			Type: current.Type, Metadata: options, ExecutionEnvironmentId: executionEnvironment}, false)
 		if err != nil {
 			return nil, err
@@ -318,15 +333,23 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 			executionEnvironment = target.EnvironmentID
 		}
 	}
-	if changedTarget {
+	if changedConfiguration || changedSource || previousAgent != "" && current.TimeoutSeconds != req.TimeoutSeconds {
 		var busy bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM monitoring_agents WHERE assigned_check=?
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM monitoring_agent_jobs WHERE check_id=? AND (state='Leased' OR state='Cancelled' AND finished IS NULL) AND deadline>?
 			UNION ALL SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)`,
-			req.Id, req.Id, time.Now().UnixMicro()).Scan(&busy); err != nil {
+			req.Id, time.Now().UnixMilli(), req.Id, time.Now().UnixMicro()).Scan(&busy); err != nil {
 			return nil, err
 		}
 		if busy {
-			return nil, fmt.Errorf("%w Detach the assigned Agent and wait for active execution to finish before changing the target.", ErrAdminConflict)
+			return nil, ErrHealthCheckExecutionActive
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',finished=? WHERE check_id=? AND state='Pending'", time.Now().UnixMilli(), req.Id); err != nil {
+			return nil, err
+		}
+	}
+	if changedSource || selectedAgent != "" && changedConfiguration {
+		if err = configureCheckAgent(ctx, tx, req.Id, previousAgent, selectedAgent, target); err != nil {
+			return nil, err
 		}
 	}
 	var previousRevision string
@@ -339,7 +362,7 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	}
 	now := nowAt.Format(time.RFC3339Nano)
 	var boundary any
-	if changedTarget || req.GetReplaceConfiguration() && !maps.Equal(current.Metadata, options) {
+	if changedConfiguration || changedSource {
 		boundary = now
 		if _, err = tx.ExecContext(ctx, "DELETE FROM health_check_evaluations WHERE check_id=?", req.Id); err != nil {
 			return nil, err

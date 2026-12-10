@@ -223,7 +223,7 @@ func NormalizeNetworkRule(rule *NetworkRule) error {
 	if rule.Action != "Allow" && rule.Action != "Deny" {
 		return errors.New("Select Allow or Deny.")
 	}
-	if rule.Source != "Core" && rule.Source != All && !(rule.Source == "Agent" && (rule.Protocol == "tcp" || rule.Protocol == "tls")) {
+	if rule.Source != "Core" && rule.Source != All && !(rule.Source == "Agent" && agentPolicyProtocol(rule.Protocol)) {
 		return errors.New("Agent execution requires TCP or TLS.")
 	}
 	if rule.EnvironmentID == "" || rule.ServiceID == "" {
@@ -363,6 +363,10 @@ func AgentHostname(host string) bool {
 // EvaluateAgentPin checks the exact hostname/address pair at Core without
 // resolving DNS. The lease binds the same pin in the installed definition.
 func (e *Executor) EvaluateAgentPin(ctx context.Context, scope ConnectionScope, pin string) (NetworkDecision, error) {
+	return e.EvaluateAgentDNS(ctx, scope, pin, "")
+}
+
+func (e *Executor) EvaluateAgentDNS(ctx context.Context, scope ConnectionScope, pin, dnsName string) (NetworkDecision, error) {
 	if scope.Source != "Agent" || !AgentHostname(scope.Host) || !AgentAddress(pin) {
 		return NetworkDecision{}, ErrAgentDestinationUnsupported
 	}
@@ -374,7 +378,20 @@ func (e *Executor) EvaluateAgentPin(ctx context.Context, scope ConnectionScope, 
 	if err != nil {
 		return NetworkDecision{}, ErrNetworkPolicyUnavailable
 	}
-	return e.evaluatePolicyAt(scope, netip.MustParseAddr(pin), s, time.Now().UTC(), nil, nil)
+	now := time.Now().UTC()
+	ip := netip.MustParseAddr(pin)
+	if dnsName != "" {
+		if !AgentHostname(dnsName) || !strings.HasPrefix(dnsName, scope.Host+".") {
+			return NetworkDecision{}, ErrAgentDestinationUnsupported
+		}
+		// A permit for the expanded name cannot bypass a deny on the short name.
+		relative := e.evaluateConnection(scope, ip, s, now, nil)
+		if relative.Decision == "Denied" && relative.ReasonCode != "NoMatchingAllowRule" {
+			return relative, nil
+		}
+		scope.Host = dnsName
+	}
+	return e.evaluatePolicyAt(scope, ip, s, now, nil, nil)
 }
 
 func (e *Executor) EvaluatePolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
@@ -432,13 +449,17 @@ func normalizeEvaluationScope(c ConnectionScope) (ConnectionScope, netip.Addr, e
 	if dnsQuestion && ip.IsValid() {
 		return c, ip, errors.New("DNS questions require an exact hostname.")
 	}
-	if c.Source == "Agent" && (!AgentAddress(host) && !AgentHostname(host) || c.Protocol != "tcp" && c.Protocol != "tls") {
+	if c.Source == "Agent" && (!AgentAddress(host) && !AgentHostname(host) || !agentPolicyProtocol(c.Protocol)) {
 		return c, ip, ErrAgentDestinationUnsupported
 	}
 	return c, ip, nil
 }
 
-var ErrAgentDestinationUnsupported = errors.New("Agent execution requires TCP or TLS and an approved literal IP or a hostname with an installed address pin.")
+func agentPolicyProtocol(protocol string) bool {
+	return slices.Contains([]string{"tcp", "tls", "http", "https"}, protocol)
+}
+
+var ErrAgentDestinationUnsupported = errors.New("Agent execution requires credentialless TCP, TLS, HTTP or HTTPS and an approved literal IP or an installed hostname pin.")
 
 func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	c, ip, err := normalizeEvaluationScope(c)
@@ -457,7 +478,7 @@ func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySn
 		if ip.IsValid() {
 			trace.set(traceSource, "Passed", "The target meets the Core-side Agent address and protocol requirements.", "")
 		} else {
-			trace.set(traceSource, "Indeterminate", "A hostname requires a saved Agent check with an installed address pin.", "")
+			trace.set(traceSource, "Indeterminate", "A hostname requires an Agent definition with an installed address pin.", "")
 		}
 	} else {
 		trace.set(traceSource, "Not applicable", "This connection uses Core.", "")

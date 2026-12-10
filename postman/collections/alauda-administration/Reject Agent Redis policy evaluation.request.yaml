@@ -1,5 +1,5 @@
 $kind: http-request
-name: Reject an unsupported Agent HTTP diagnostic
+name: Reject an unsupported Agent Redis diagnostic
 order: 1002
 method: POST
 url: '{{baseUrl}}/api/v1/security/network-policies/evaluate'
@@ -9,12 +9,12 @@ headers:
 body:
   type: json
   content: |
-    {"host":"dependency.example.test","port":80,"protocol":"http","environmentId":"*","serviceId":"*","executionSource":"Agent","mode":"policy-only"}
+    {"host":"dependency.example.test","port":6379,"protocol":"redis","environmentId":"*","serviceId":"*","executionSource":"Agent","mode":"policy-only"}
 scripts:
-  - type: afterResponse
+  - type: http:afterResponse
     language: text/javascript
     code: |
-      pm.test("Agent HTTP evaluation fails without Core DNS or connectivity evidence", () => {
+      pm.test("Agent Redis evaluation fails without Core DNS or connectivity evidence", () => {
         pm.response.to.have.status(400);
         const result = pm.response.json();
         pm.expect(result.code).to.equal("AgentDestinationUnsupported");

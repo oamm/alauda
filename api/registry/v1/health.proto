@@ -72,6 +72,8 @@ message CreateHealthCheckRequest {
   map<string, string> metadata = 12;
   DirectHealthTarget direct_target = 13;
   string execution_environment_id = 14;
+  // Omitted uses Core. An Agent UUID reserves execution for that Agent.
+  optional string agent_id = 15;
 }
 message CreateHealthCheckResponse { HealthCheck health_check = 1; }
 message GetHealthCheckRequest { string id = 1; }
@@ -102,6 +104,8 @@ message UpdateHealthCheckRequest {
   string instance_id = 11;
   string endpoint_id = 12;
   string execution_environment_id = 13;
+  // Omitted preserves the source. Empty explicitly selects Core.
+  optional string agent_id = 14;
 }
 message UpdateHealthCheckResponse { HealthCheck health_check = 1; }
 message DeleteHealthCheckRequest { string id = 1; }

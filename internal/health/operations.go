@@ -25,6 +25,7 @@ const (
 )
 
 type OperationDefinition struct {
+	AgentSupported         bool     `json:"agentSupported,omitempty"`
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
 	Category               string   `json:"category"`

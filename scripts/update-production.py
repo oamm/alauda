@@ -146,6 +146,18 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.9" and source_version.startswith("registry version 0.18.8 "):
+        if not schema.endswith(AGENT_HOST_PIN):
+            raise RuntimeError("The v0.18.9 upgrade requires migration 053 as the source schema head")
+        agents = rows("monitoring_agents", "id,name,display_name,environment_id,identity_mode,identity_hash,"
+                      "certificate_fingerprint,certificate_pem,assigned_check,local_host_pin")
+        grants = rows("monitoring_agent_environments", "agent_id,environment_id", "agent_id,environment_id")
+        targets = rows("health_checks", "id,direct_environment_id,direct_address,direct_port,direct_path,execution_environment_id")
+        checks += [("credential bindings", BINDINGS, BINDINGS),
+                   ("Agent identities, assignments and hostname pins", agents, agents),
+                   ("Agent environment grants", grants, grants),
+                   ("Health Check targets", targets, targets)]
+        return schema + AGENT_EXECUTION, checks
     if target_version == "v0.18.7" and source_version.startswith("registry version 0.18.6 "):
         if not schema.endswith(SECRET_ENVIRONMENT_SCOPE):
             raise RuntimeError("The v0.18.7 upgrade requires migration 052 as the source schema head")

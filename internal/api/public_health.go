@@ -11,6 +11,7 @@ import (
 )
 
 type publicHealthCheck struct {
+	AgentID                 string            `json:"agentId,omitempty"`
 	ID                      string            `json:"id,omitempty"`
 	Name                    string            `json:"name"`
 	Endpoint                string            `json:"endpoint"`
@@ -134,6 +135,10 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicError(w, 400, "validation_failed", "Invalid Health Check.", fields)
 			return
 		}
+		if input.AgentID != "" && !canConfigureHealthAgent(r.Context(), a.agentsEnabled, r.TLS != nil) {
+			publicError(w, 403, "permission_denied", "Agent assignment requires authorized HTTPS administration.", nil)
+			return
+		}
 		var endpointID string
 		var kind int32
 		err = a.db.QueryRow(r.Context(), `SELECT id,kind FROM endpoints WHERE instance_id=? AND name=? AND deleted_at IS NULL`, instanceID, input.Endpoint).Scan(&endpointID, &kind)
@@ -154,8 +159,12 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			publicError(w, 403, "TransportPolicyDenied", err.Error(), nil)
 			return
 		}
-		item, err := repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{InstanceId: instanceID, ExecutionEnvironmentId: env.Id, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
+		item, err := repo.CreateHealthCheck(r.Context(), &v1.CreateHealthCheckRequest{AgentId: &input.AgentID, InstanceId: instanceID, ExecutionEnvironmentId: env.Id, EndpointId: endpointID, Name: input.Name, Type: typ, Enabled: enabled, IntervalSeconds: input.IntervalSeconds, TimeoutSeconds: input.TimeoutSeconds, FailuresBeforeUnhealthy: input.FailuresBeforeUnhealthy, SuccessesBeforeHealthy: input.SuccessesBeforeHealthy, Description: input.Description, Tags: input.Tags, Metadata: input.Metadata})
 		if err != nil {
+			if code := agentConfigurationCode(err); code != "" {
+				publicError(w, 409, code, err.Error(), nil)
+				return
+			}
 			publicStorageError(w, err)
 			return
 		}

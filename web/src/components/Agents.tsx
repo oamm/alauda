@@ -100,6 +100,7 @@ export type Agent = {
   connectivity: string;
   readiness: string;
   readinessReason?: string;
+  httpSupported?: boolean;
   inventoryStatus?: string;
   hostname: string;
   architecture: string;

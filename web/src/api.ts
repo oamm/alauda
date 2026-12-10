@@ -1279,6 +1279,7 @@ export type HealthOperation = {
   id: string; name: string; category: string; description: string;
   path?: string; httpPort?: number; httpsPort?: number; parameter?: HealthProviderField; authentication?: string[];
   authenticationRequired?: boolean;
+  agentSupported?: boolean;
 };
 
 export type ServiceTechnology = {
@@ -1329,6 +1330,7 @@ export type HealthDiagnostic = {
   networkLatencyMs: number | null;
   target: { host?: string; port?: number; protocol?: string };
   executionSource: { type: string; name: string; agentId?: string };
+  requestedExecutionSource?: { type: string; name: string; agentId?: string };
   environmentId?: string;
   serviceId?: string;
   policy?: { decision: string; reasonCode: string; setting?: string; policyOrigin?: string; policyVersion?: string; matchedRuleId?: string; matchedRuleName?: string; connectedPeerVerification?: "Passed" | "Failed" };
@@ -1360,6 +1362,9 @@ export type HealthPreview = {
 };
 
 export function testHealthCheck(input: {
+  checkId?: string;
+  executionSource?: "Core" | "Agent";
+  agentId?: string;
   executionEnvironmentId?: string;
   directTarget?: DirectHealthTarget;
   directCredentials?: {username?: string; secret: string};
@@ -1407,6 +1412,7 @@ export async function saveHealthPolicy(service: string, input: {
 }
 
 export async function createHealthCheck(input: {
+  agentId?: string;
   executionEnvironmentId?: string;
   instanceId: string;
   endpointId: string;
@@ -1444,6 +1450,7 @@ export async function getHealthCheck(id: string): Promise<HealthCheck> {
 }
 
 export async function updateHealthCheck(input: {
+  agentId?: string;
   executionEnvironmentId?: string;
   id: string;
   instanceId?: string;

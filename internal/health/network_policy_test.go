@@ -237,3 +237,39 @@ func policyStageByLayer(trace []PolicyStage, layer string) PolicyStage {
 	}
 	return PolicyStage{}
 }
+
+func TestAgentDNSAliasesCannotBypassDeny(t *testing.T) {
+	const requested = "sentinel.lynx"
+	const expanded = "sentinel.lynx.fixture.local"
+	const pin = "10.19.0.19"
+	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: requested, Port: 80, Protocol: "http"},
+		EnvironmentID: "dev", ServiceID: "fixture", Source: "Agent"}
+	grant := NetworkRule{ID: "allow", Name: "Allow pinned alias", Action: "Allow", Source: "Agent", Protocol: "http",
+		DestinationType: "Hostname", Destination: expanded, Ports: "80", EnvironmentID: "dev", ServiceID: "fixture", Enabled: true}
+	for _, tc := range []struct{ name, destination, kind, decision string }{
+		{"approved expansion", "", "", "Allowed"},
+		{"deny the original name", requested, "Hostname", "Denied"},
+		{"deny the expanded name", expanded, "Hostname", "Denied"},
+		{"deny the pinned address", pin, "IP", "Denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := []NetworkRule{grant}
+			if tc.destination != "" {
+				deny := grant
+				deny.ID, deny.Action, deny.Destination, deny.DestinationType = "deny", "Deny", tc.destination, tc.kind
+				rules = append(rules, deny)
+			}
+			executor := NewPolicyExecutor(TargetPolicy{
+				Networks: []string{"10.19.0.0/24"}, Ports: []int{80}, Provider: localSnapshot{PolicySnapshot{Version: "1", Rules: rules}},
+			})
+			executor.resolver = destinationResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+				t.Fatal("Agent preflight reached the Core resolver")
+				return nil, nil
+			})
+			result, err := executor.EvaluateAgentDNS(t.Context(), scope, pin, expanded)
+			if err != nil || result.Decision != tc.decision {
+				t.Fatalf("got %s (%s), %v", result.Decision, result.ReasonCode, err)
+			}
+		})
+	}
+}

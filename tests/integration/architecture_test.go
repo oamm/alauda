@@ -93,8 +93,11 @@ func TestSecurityDelegationContracts(t *testing.T) {
 		{"internal/api/health_handler.go", "RunHealthCheck", []string{"ClaimHealthCheck", "Execute"}},
 		{"internal/api/public_health.go", "healthResource", []string{"ClaimHealthCheck", "Execute", "visiblePolicy"}},
 		{"internal/api/administration.go", "evaluate", []string{"HealthConnectionScope", "ExplainPolicy", "ExplainHealthPolicy"}},
-		{"internal/storage/agents.go", "AgentCheck", []string{"EvaluatePolicy"}},
-		{"internal/storage/agents.go", "definitionForAgent", []string{"HealthConnectionScope"}},
+		{"internal/storage/agents.go", "AgentCheck", []string{"agentDestinationGrant"}},
+		{"internal/storage/agent_drafts.go", "QueueAgentDraft", []string{"agentDestinationGrant"}},
+		{"internal/storage/agent_drafts.go", "agentDestinationGrant", []string{"EvaluatePolicy", "EvaluateAgentDNS"}},
+		{"internal/storage/agents.go", "definitionForAgent", []string{"AgentDefinition"}},
+		{"internal/health/local_execution.go", "AgentDefinition", []string{"HealthConnectionScope"}},
 		{"cmd/registryctl/security_command.go", "newSecurityCommand", []string{"doJSON"}},
 	}
 	for _, c := range contracts {

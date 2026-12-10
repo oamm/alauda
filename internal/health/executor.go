@@ -59,6 +59,7 @@ type Executor struct {
 	ceilingPrefixes       []netip.Prefix
 	source                string
 	observer              string
+	localDNSName          string
 	dnsNames              map[string]bool
 	credentials           *CredentialRuntime
 	tlsRoots              *x509.CertPool
@@ -390,7 +391,11 @@ func (e *Executor) execute(ctx context.Context, target Target, executionID strin
 			return capacityFailure()
 		}
 		started := time.Now()
-		ips, err := e.lookupDestination(ctx, host)
+		dnsName := host
+		if e.localDNSName != "" {
+			dnsName = e.localDNSName
+		}
+		ips, err := e.lookupDestination(ctx, dnsName)
 		slot()
 		if err != nil || len(ips) == 0 {
 			dnsFailure(result, err)

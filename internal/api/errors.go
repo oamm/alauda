@@ -9,6 +9,9 @@ import (
 )
 
 func codeForStorageError(err error) connect.Code {
+	if agentConfigurationCode(err) != "" {
+		return connect.CodeFailedPrecondition
+	}
 	if errors.Is(err, storage.ErrAdminConflict) {
 		return connect.CodeFailedPrecondition
 	}
@@ -34,6 +37,20 @@ func codeForStorageError(err error) connect.Code {
 	return connect.CodeInternal
 }
 
+func agentConfigurationCode(err error) string {
+	switch {
+	case errors.Is(err, storage.ErrHealthCheckExecutionActive):
+		return "HealthCheckExecutionActive"
+	case errors.Is(err, storage.ErrAgentEnvironment):
+		return "AgentEnvironmentUnauthorized"
+	case errors.Is(err, storage.ErrAgentCapability):
+		return "AgentOperationUnsupported"
+	case errors.Is(err, storage.ErrAgentAssignmentUnavailable):
+		return "AgentAssignmentUnavailable"
+	}
+	return ""
+}
+
 func safeConnectError(code connect.Code, err error) *connect.Error {
 	if code == connect.CodeInternal {
 		code = codeForStorageError(err)
@@ -50,6 +67,9 @@ func safeConnectError(code connect.Code, err error) *connect.Error {
 		message = "Operation is temporarily unavailable."
 	case connect.CodeFailedPrecondition:
 		message = "Resource cannot be used in its current state."
+		if reason := agentConfigurationCode(err); reason != "" {
+			message = reason + ": " + err.Error()
+		}
 		if errors.Is(err, storage.ErrHealthCheckDependency) {
 			message = "Delete or change the targets of associated Health Checks before removing this Registry resource."
 		}

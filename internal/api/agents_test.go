@@ -691,3 +691,152 @@ func TestAgentEnrollmentThroughConfiguredProxy(t *testing.T) {
 	fixture.want(t, 200, "POST", "/alauda"+agentwire.Prefix+"auth/token", machine.Credential, 0, nil, &session)
 	fixture.want(t, 204, "POST", "/alauda"+agentwire.Prefix+"heartbeat", session.Token, 1, agentwire.Beat{Readiness: "Restricted", Version: agentwire.Version}, nil)
 }
+
+func TestAgentDraftHTTPAndExecutorUpdates(t *testing.T) {
+	f := agentSetup(t, 8080)
+	invite := f.invite(t)
+	const prefix = agentwire.Prefix
+	var identity agentwire.Identity
+	var session agentwire.Session
+	f.want(t, 201, "POST", prefix+"enroll", invite.EnrollmentToken, 0, agentwire.Enrollment{Host: "fixture", Architecture: "amd64", Version: agentwire.Version}, &identity)
+	f.want(t, 200, "POST", prefix+"auth/token", identity.Credential, 0, nil, &session)
+	policy := f.policy
+	policy.Definition.ID = uuid.NewString()
+	policy.Definition.Service = ""
+	policy.Definition.Host = "sentinel.fixture"
+	policy.Definition.DNSName = "sentinel.fixture.cluster.test"
+	policy.Definition.HostPin = agentFixtureIP
+	policy.Definition.Protocol, policy.Definition.Objective, policy.Definition.Path = "http", health.LocalHTTPVerification, "/ready"
+	revisions, err := health.LocalPolicyRevisions(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beat := agentwire.Beat{LocalRevisions: revisions, Check: policy.Definition.ID, Executor: policy.Identity,
+		Version: agentwire.Version, Readiness: "Ready", Timeout: 5, HostPin: policy.Definition.HostPin,
+		DNSName: policy.Definition.DNSName, Environment: f.environmentID, HTTP: true}
+	f.want(t, 204, "POST", prefix+"heartbeat", session.Token, 1, beat, nil)
+	var options struct{ Agents []storage.AgentView }
+	f.want(t, 200, "GET", agentsAPI+"/options/checks?environmentId="+f.environmentID, f.token, 0, nil, &options)
+	if len(options.Agents) != 1 || options.Agents[0].ID != identity.ID || !options.Agents[0].HTTPSupported {
+		t.Fatalf("unexpected eligible sources: %+v", options.Agents)
+	}
+	const preview = "/api/v1/health/test/run"
+	target := map[string]any{"environmentId": f.environmentID, "address": policy.Definition.Host, "port": 8080, "path": "/ready"}
+	request := map[string]any{"directTarget": target, "type": "http", "timeoutSeconds": 4, "executionSource": "Agent", "agentId": identity.ID}
+	type draftResponse struct {
+		ReasonCode  string
+		Diagnostics struct {
+			ExecutionSource          health.DiagnosticSource
+			RequestedExecutionSource health.DiagnosticSource
+		}
+	}
+	var response draftResponse
+	read := func() {
+		t.Helper()
+		response = draftResponse{}
+		f.want(t, 200, "POST", preview, f.token, 0, request, &response)
+		if response.Diagnostics.RequestedExecutionSource.AgentID != identity.ID {
+			t.Fatal("wrong requested executor")
+		}
+	}
+	read()
+	if response.Diagnostics.ExecutionSource.Type != "None" || response.ReasonCode != "AgentNetworkPolicyDenied" {
+		t.Fatalf("missing grant was not reported accurately: %+v", response)
+	}
+	rule := health.NetworkRule{Name: "HTTP fixture", Action: "Allow", Justification: "Controlled fixture", Source: "Agent", Protocol: "http",
+		DestinationType: "Hostname", Destination: policy.Definition.DNSName, Ports: "8080", EnvironmentID: f.environmentID, ServiceID: "*", Enabled: true}
+	f.want(t, 201, "POST", networkAPI, f.token, 0, rule, nil)
+
+	otherEnvironment, err := storage.NewEnvironmentRepository(f.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "other-agent-scope", Name: "Other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target["environmentId"] = otherEnvironment.Id
+	read()
+	if response.Diagnostics.ExecutionSource.Type != "None" || response.ReasonCode != "AgentEnvironmentUnauthorized" {
+		t.Fatalf("Agent exceeded its environment scope: %+v", response)
+	}
+	target["environmentId"] = f.environmentID
+
+	// Saving requires an eligible Agent, even while offline, and does not require a successful dispatch.
+	createPath := "/registry.v1.HealthService/CreateHealthCheck"
+	updatePath := "/registry.v1.HealthService/UpdateHealthCheck"
+	create := map[string]any{"name": "HTTP draft contract", "type": health.ParseProviderType("http").String(), "enabled": true,
+		"intervalSeconds": 60, "timeoutSeconds": 4, "directTarget": target, "agentId": identity.ID}
+	var created struct{ HealthCheck struct{ ID string } }
+	f.want(t, 200, "POST", createPath, f.token, 0, create, &created)
+	if owner, err := f.db.CheckAgent(t.Context(), created.HealthCheck.ID); owner != identity.ID || err != nil {
+		t.Fatalf("Agent assignment was not saved: %v", err)
+	}
+	update := map[string]any{"id": created.HealthCheck.ID, "enabled": true, "intervalSeconds": 60, "timeoutSeconds": 4, "agentId": ""}
+	f.want(t, 200, "POST", updatePath, f.token, 0, update, nil)
+	if owner, err := f.db.CheckAgent(t.Context(), created.HealthCheck.ID); owner != "" || err != nil {
+		t.Fatalf("switch to Core failed: %v", err)
+	}
+	// Assignment remains possible at configuration time while the last heartbeat is stale.
+	if _, err := f.db.Exec(t.Context(), "UPDATE monitoring_agents SET heartbeat=? WHERE id=?", 1, identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	update["agentId"] = identity.ID
+	f.want(t, 200, "POST", updatePath, f.token, 0, update, nil)
+
+	read()
+	if response.Diagnostics.ExecutionSource.Type != "None" || response.ReasonCode == "Verified" {
+		t.Fatalf("offline Agent claimed execution: %+v", response)
+	}
+	f.want(t, 204, "POST", prefix+"heartbeat", session.Token, 2, beat, nil)
+
+	type previewResult struct {
+		status int
+		raw    []byte
+		err    error
+	}
+	out := make(chan previewResult, 1)
+	go func() {
+		status, raw, err := f.call("POST", preview, f.token, 0, request)
+		out <- previewResult{status, raw, err}
+	}()
+	var job agentwire.Job
+	seq := 3
+	start := time.Now()
+	for job.Request.ID == "" && time.Since(start) < 3*time.Second {
+		code, raw, err := f.call("POST", prefix+"jobs/poll", session.Token, seq, nil)
+		seq++
+		if err != nil || code != 204 && code != 200 {
+			t.Fatalf("poll failed: %d %v", code, err)
+		}
+		if code == 200 && json.Unmarshal(raw, &job) != nil {
+			t.Fatal("invalid draft lease")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if job.Request.ConfigurationID != policy.Definition.ID || job.Request.LocalRevisions != revisions {
+		t.Fatalf("unexpected leased configuration: %+v", job)
+	}
+	report := agentwire.Report{ID: job.Request.ID, Outcome: "Passed", Level: "Protocol", Reachability: "Reachable", Code: "Verified",
+		Operational: "NotApplicable", Protocol: "Detected", TLS: "NotApplicable", Capabilities: []string{"TCP", "Protocol"}, DNS: "Passed", Addresses: "Passed"}
+	f.want(t, 204, "POST", prefix+"jobs/complete", session.Token, seq, report, nil)
+	select {
+	case result := <-out:
+		if result.err != nil || result.status != 200 || json.Unmarshal(result.raw, &response) != nil ||
+			response.Diagnostics.ExecutionSource.AgentID != identity.ID || response.ReasonCode != "Verified" {
+			t.Fatalf("draft did not return Agent evidence, HTTP %d: %s %v", result.status, result.raw, result.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("draft evidence was not returned")
+	}
+	var history []storage.AgentObservation
+	f.want(t, 200, "GET", agentsAPI+"/"+identity.ID+"/history", f.token, 0, nil, &history)
+	if len(history) != 0 {
+		t.Fatal("draft entered scheduled run history")
+	}
+	var next int64
+	if err := f.db.QueryRow(t.Context(), "SELECT next_due FROM monitoring_agents WHERE id=?", identity.ID).Scan(&next); err != nil || next != 0 {
+		t.Fatalf("draft advanced the scheduled interval: %v, %v", next, err)
+	}
+	target["address"] = "changed.fixture"
+	read()
+	if response.Diagnostics.ExecutionSource.Type != "None" || response.ReasonCode != "AgentCheckConfigurationUnavailable" {
+		t.Fatalf("modified destination fell back or used the saved definition: %+v", response)
+	}
+}
