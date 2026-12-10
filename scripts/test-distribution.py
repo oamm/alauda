@@ -329,7 +329,7 @@ agents:
                     api("/agent/v1/heartbeat", {"readiness": "Ready", "version": "0.18.8", "configurationId": local_check,
                         "configurationRevision": revision, "policyRevision": "b" * 64, "executorId": str(uuid.uuid4()),
                         "timeoutSeconds": 5}, expected=204, machine_token=session["token"], sequence=1)
-                    api("/api/v1/settings/agents/" + prior_identity["id"] + "/assignment", {"checkId": local_check},
+                    api("/api/v1/settings/agents/" + prior_identity["agentId"] + "/assignment", {"checkId": local_check},
                         method="PUT")
                 if migration:
                     def query(sql):
@@ -347,7 +347,7 @@ agents:
                 if migration in ("053", "055"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
                 if migration == "055":
-                    retained_agent = api("/api/v1/settings/agents/" + prior_identity["id"])
+                    retained_agent = api("/api/v1/settings/agents/" + prior_identity["agentId"])
                     assert retained_agent["assignedCheck"] == local_check
                 restored = cli("security", "network-policies", "show", retained["id"])
                 assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
