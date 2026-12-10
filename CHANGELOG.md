@@ -1,5 +1,13 @@
 # Alauda changelog
 
+## [0.18.13](docs/releases/v0.18.13.md) (2026-12-10)
+
+- Build Core and Agent with Go 1.26.12 to address the current standard-library security advisories.
+- Reuse Network Policies across destinations, protocols, environments, and Agent execution sources.
+- Synchronize applicable policies through the existing Agent schedule and SQLite state while preserving deployment ceilings.
+- Add authorization guidance to Health Checks and policy revision evidence to Agent administration.
+- Rehearse migration 059 while preserving rule documents, identities, assignments, and execution requests.
+
 ## [0.18.12](docs/releases/v0.18.12.md) (2026-12-10)
 
 - Show which saved monitor revisions an Agent has acknowledged after applying them to SQLite.
@@ -148,7 +156,6 @@ No new schema migration. Upgrade all Core replicas together before using reassig
 - Refine related administration layouts, persistent errors, responsive behavior and light/dark presentation.
 
 Back up the database, Core data and certificate/custody material before upgrading. Migration 044 preserves existing reference identities and consumption restrictions. Existing HTTPS ports and Agent configuration remain unchanged. HTTP compatibility is disabled by default; operators must explicitly provision its separate listener and authorize private clients.
-
 
 ## [0.12.0](docs/releases/v0.12.0.md) (2026-12-07)
 

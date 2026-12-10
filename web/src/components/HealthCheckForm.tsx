@@ -4,10 +4,11 @@ import { Choice, useAdminData } from "./AdministrationUI";
 import { executionReason, requestMonitorExecution, type MonitorSynchronization } from "./ExecutionQueue";
 import { notify } from "./ui/sonner";
 import { useCheckCredentials, CredentialFields } from "./HealthCredentials";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { tlsLabels, tlsDescriptions, tlsModes } from "./health-transport";
 import { diagnosticTarget, TestDiagnostics } from "./HealthDiagnostics";
+import { MonitorNetworkAuthorization, PolicyAccess, PolicyEvaluatorDialog } from "./NetworkSecurity";
 import "./health-check-dialog.css";
 import { ServiceIdentityPicker } from "./ServiceCategoryPicker";
 import {
@@ -82,6 +83,8 @@ export function HealthCheckDialog(props: HealthCheckFormProps) {
 }
 
 export function HealthCheckForm(props: HealthCheckFormProps) {
+  const policyCatalog = useContext(PolicyAccess);
+  const [showDraftPolicy, setShowDraftPolicy] = useState(false);
   const [value, setValue] = useState(() =>
     healthCheckDefaults(
       props.check
@@ -1052,6 +1055,26 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 : synchronizedMonitor?.status === "Failed" ? executionReason(synchronizedMonitor.reasonCode) ?? "The Agent could not apply this configuration. Inspect its synchronization diagnostics."
                   : "Waiting for the agent to retrieve and apply this configuration.")}
         </p>}
+        {props.check && !configurationEdited && synchronizedMonitor?.status === "Failed" &&
+          synchronizedMonitor.reasonCode && (
+          <MonitorNetworkAuthorization checkId={props.check.id} reason={synchronizedMonitor.reasonCode} />
+        )}
+        {policyCatalog && selectedAgent && (!props.check || configurationEdited) && effectiveHost && effectivePort && sourceEnvironment && provider && (
+          <>
+            <Button type="button" size="sm" onClick={() => setShowDraftPolicy(true)}>Evaluate network policy</Button>
+            {showDraftPolicy && <PolicyEvaluatorDialog catalog={policyCatalog} onClose={() => setShowDraftPolicy(false)} initial={{
+              host: effectiveHost,
+              port: Number(effectivePort),
+              protocol: usesHttp ? encryptedHTTP ? "https" : "http" : provider.id,
+              environmentId: sourceEnvironment,
+              serviceId: directTargeting ? "*" : selectedInstance?.serviceId || "*",
+              executionSource: "Agent",
+              agentId: selectedAgent.id,
+              httpPath: usesHttp ? operationDetails?.path || value.path || selectedEndpoint?.path || "/" : undefined,
+              httpMethod: usesHttp ? options.httpMethod || "GET" : undefined,
+            }} />}
+          </>
+        )}
         {requestID && !configurationEdited && <p className="health-form-description" role="status">
           Execution requested. <a href={`/execution-queue?requestId=${encodeURIComponent(requestID)}`}>View request status</a>
         </p>}

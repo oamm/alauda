@@ -1323,3 +1323,52 @@ Agent polls `jobs/poll`, reserves the execution in SQLite and confirms its
 start through `jobs/start`. It delivers evidence through `schedule/result`.
 The operation and required monitor revision can be verified before dialing.
 An execution request stores distinct lifecycle and check outcome fields.
+
+## Multi-destination Network Policies
+
+The existing create, update, preview and evaluation routes accept structured
+rules. Use either each existing singular field or its corresponding list
+within the same rule. Existing stored documents retain their effective scope.
+
+```json
+{
+  "name": "Internal Agent health checks",
+  "action": "Allow",
+  "enabled": true,
+  "destinations": [
+    { "type": "Hostname", "value": "api.lynx.internal" },
+    {
+      "type": "Wildcard",
+      "value": "*.apps.lynx.internal",
+      "pathPrefix": "/health/"
+    },
+    { "type": "CIDR", "value": "192.168.10.0/24" }
+  ],
+  "protocols": ["http", "https"],
+  "ports": "80,443,8080-8082",
+  "environmentIds": ["ENVIRONMENT_ID"],
+  "executionSources": ["AGENT_ID"],
+  "httpMethods": ["GET", "HEAD"],
+  "serviceId": "*"
+}
+```
+
+Destination types are `Hostname`, `Wildcard`, `IP`, `CIDR` and `URL`.
+A wildcard covers subdomains only. An exact URL matches the HTTP scheme, host,
+port and path. URL rules exclude credentials, query and fragments. A path
+prefix for a hostname or wildcard ends in a slash. Configured path rules
+require HTTP or HTTPS. An ambiguous path cannot evade an otherwise applicable
+Deny. Provider Allow rules keep their existing exact origin contract.
+
+Use Agent UUIDs in `executionSources` for per-agent policies, `Agent` for all
+agents, and `Core` for Core. Send both named sources to cover both. Legacy
+wildcard Allow entries retain their existing Core-only behavior. Use
+`environmentIds` to specify multiple environments and the existing `version`
+to update an existing rule. Scope and destination lists are bounded.
+
+A policy evaluation can include `agentId`, `httpMethod` and `httpPath`.
+For a saved check, send `healthCheckId` alone to derive its execution context.
+Policy-only evaluation carries no DNS, dial or HTTP evidence. Queued execution
+requires a saved and acknowledged monitor revision. The Agent administration
+response reports `desiredNetworkRevision` and `appliedNetworkRevision` in
+synchronization state when the Agent uses central policies.

@@ -86,3 +86,17 @@ adapters, not second authorization engines.
 ### Exact hostname defaults and optional justification
 
 Fresh policy-only installations start with Default deny. Exact public hostname Allows use the shared evaluator without a separate eligibility switch. Removing previous eligibility predicates requires an operator-reviewed migration that preserves effective permissions. Rule mutations remain audited with or without justification.
+
+## One outbound policy document per rule
+
+Extend the existing revisioned rule model with bounded destination and scope
+lists. Preserve singular selectors for existing data and clients, including
+the historical scope of wildcard Allow rules. HTTP route constraints are
+optional and enforceable at runtime through the same connection scope.
+
+Ship the relevant application rules in the existing acknowledged Agent
+snapshot. A deployment-owned opt-in delegates check definitions while retaining
+the local infrastructure ceiling. Independent exact definitions remain
+available for older deployments and operators that require path-level approval
+outside Core. Migration 059 preserves their data and makes older readers fail
+closed on the upgraded policy table.

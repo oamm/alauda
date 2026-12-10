@@ -38,9 +38,10 @@ func AgentCheckRejection(err error) string {
 	}
 }
 
-func (d *Database) agentDestinationGrant(ctx context.Context, executor *health.Executor, c *AgentCheck) error {
+func (d *Database) agentDestinationGrant(ctx context.Context, executor *health.Executor, agent string, c *AgentCheck) error {
 	def := c.Definition
 	scope := def.AgentScope()
+	scope.AgentID = agent
 	var decision health.NetworkDecision
 	var err error
 	if def.HostPin != "" {
@@ -48,7 +49,7 @@ func (d *Database) agentDestinationGrant(ctx context.Context, executor *health.E
 	} else {
 		decision, err = executor.EvaluatePolicy(ctx, scope)
 	}
-	if err != nil || decision.Decision != "Allowed" {
+	if err != nil || decision.Decision != "Allowed" && !(c.CentralPolicy && decision.Decision == "Indeterminate" && decision.ReasonCode == "ResolutionRequired") {
 		if err == nil && decision.Decision == "Denied" {
 			switch {
 			case decision.MatchedRuleID == "system:protected":
@@ -92,17 +93,17 @@ func (d *Database) installedAgentCheck(ctx context.Context, executor *health.Exe
 			}
 			return AgentCheck{}, err
 		}
-		if legacy, err := definitionForAgent(target, target.EnvironmentID, a.LocalCheck, pin, name); err == nil &&
+		if legacy, err := definitionForAgent(target, target.EnvironmentID, a.LocalCheck, pin, name, false); err == nil &&
 			legacy.Definition.Revision() == a.Revision {
 			candidates = []health.LocalDefinition{legacy.Definition}
 		}
 	}
 	for _, def := range candidates {
-		c, err := definitionForAgent(target, target.EnvironmentID, def.ID, def.HostPin, def.DNSName)
+		c, err := definitionForAgent(target, target.EnvironmentID, def.ID, def.HostPin, def.DNSName, false)
 		if err != nil || def != c.Definition {
 			continue
 		}
-		if err := d.agentDestinationGrant(ctx, executor, &c); err != nil {
+		if err := d.agentDestinationGrant(ctx, executor, a.ID, &c); err != nil {
 			return AgentCheck{}, err
 		}
 		return c, nil
@@ -116,12 +117,23 @@ func (d *Database) installedAgentCheck(ctx context.Context, executor *health.Exe
 		if base.Protocol == "dns" {
 			pin, expanded = "", ""
 		}
-		c, err := definitionForAgent(target, target.EnvironmentID, localID, pin, expanded)
+		c, err := definitionForAgent(target, target.EnvironmentID, localID, pin, expanded, false)
 		if err != nil || !destination.Authorizes(c.Definition) {
 			continue
 		}
 		c.Managed = true
-		if err := d.agentDestinationGrant(ctx, executor, &c); err != nil {
+		if err := d.agentDestinationGrant(ctx, executor, a.ID, &c); err != nil {
+			return AgentCheck{}, err
+		}
+		return c, nil
+	}
+	if a.CentralPolicy != nil {
+		c, err := definitionForAgent(target, target.EnvironmentID, localID, "", "", true)
+		if err != nil || !a.CentralPolicy.Allows(c.Definition) {
+			return AgentCheck{}, ErrAgentDeploymentRestriction
+		}
+		c.Managed, c.CentralPolicy = true, true
+		if err := d.agentDestinationGrant(ctx, executor, a.ID, &c); err != nil {
 			return AgentCheck{}, err
 		}
 		return c, nil
@@ -147,7 +159,7 @@ func (d *Database) AgentDraft(ctx context.Context, executor *health.Executor, a 
 	if err := checkAgentEnvironment(ctx, d.QueryRow, a.ID, c.Definition.Environment); err != nil {
 		return c, err
 	}
-	if err := d.agentDestinationGrant(ctx, executor, &c); err != nil {
+	if err := d.agentDestinationGrant(ctx, executor, a.ID, &c); err != nil {
 		return c, err
 	}
 	if c.Central != central {

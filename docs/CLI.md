@@ -376,3 +376,22 @@ alauda health checks availability --check-id CHECK_ID --output json
 ```
 
 Use `health checks configure CHECK_ID --instance-id INSTANCE_ID --endpoint-id ENDPOINT_ID` to associate an existing check with the Registry. To select a direct target, pass `--environment`, `--address` and the applicable `--port` and `--path` to `configure`. A target change preserves retained history and requires credentials to be bound again. Use `health checks delete --check-id CHECK_ID` to remove the configuration explicitly.
+
+## Reusable outbound network rules
+
+Use the existing file-based `alauda security network-policies create` and
+`update` commands with either individual selectors or the structured arrays
+documented in [the API contract](API.md#multi-destination-network-policies).
+The server validates destinations and scope and records audited revisions.
+
+```sh
+alauda security network-policies list --source AGENT_ID --environment-id ENVIRONMENT_ID
+alauda security network-policies evaluate --file connection.json --output json
+alauda health agents inspect AGENT_ID --output json
+alauda health agents monitors AGENT_ID --output json
+```
+
+An evaluation input file can use the saved `healthCheckId` or an explicit
+destination with `agentId`, `httpMethod` and `httpPath`. Review the effective
+revision before requesting execution. Only queue or scheduled results provide
+runtime evidence from the selected Agent.

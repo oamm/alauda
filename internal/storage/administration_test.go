@@ -88,17 +88,24 @@ func TestNetworkPolicyUpgradeAndBlockedHistory(t *testing.T) {
 			if err := runMigrationsBefore(ctx, db, "039_network_policy_default.sql"); err != nil {
 				t.Fatal(err)
 			}
-			actor := AdminActor{Name: "admin", CorrelationID: "network-upgrade"}
-			oldRule := health.NetworkRule{Name: "Existing rule", Justification: "Existing network grant", Action: "Allow", Destination: "192.0.2.8", DestinationType: "IP", Ports: "5432", Protocol: "postgres", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}
-			rule, err := db.SaveNetworkRule(ctx, actor, "", oldRule, false)
+			rule := health.NetworkRule{ID: uuid.NewString(), Version: 1, Name: "Existing rule", Justification: "Existing network grant", Action: "Allow", Destination: "192.0.2.8", DestinationType: "IP", Ports: "5432", Protocol: "postgres", EnvironmentID: "*", ServiceID: "*", Source: "Core", Enabled: true}
+			raw, err := json.Marshal(rule)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "INSERT INTO network_policy_rules(id,version,document) VALUES(?,?,?)", rule.ID, rule.Version, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "UPDATE network_policy_revision SET version=2 WHERE id=1"); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.RunMigrations(ctx); err != nil {
 				t.Fatal(err)
 			}
 			snapshot, err := db.NetworkPolicy(ctx)
-			if err != nil || snapshot.DefaultAction != "Deny" || snapshot.Version != "2" || len(snapshot.Rules) != 1 || snapshot.Rules[0].ID != rule.ID {
+			if err != nil || snapshot.DefaultAction != "Deny" || snapshot.Version != "2" || len(snapshot.Rules) != 1 ||
+				snapshot.Rules[0].ID != rule.ID || snapshot.Rules[0].Destination != rule.Destination ||
+				snapshot.Rules[0].Source != rule.Source || len(snapshot.Rules[0].Destinations) != 0 {
 				t.Fatalf("upgrade changed policy: %+v %v", snapshot, err)
 			}
 			if driver == "sqlite" {

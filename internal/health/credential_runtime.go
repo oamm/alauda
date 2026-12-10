@@ -88,7 +88,7 @@ func applicationProviderAllowed(scope ConnectionScope, snapshot PolicySnapshot, 
 func providerRuleMatches(scope ConnectionScope, rule NetworkRule, now time.Time) bool {
 	return rule.Action == "Allow" && rule.Protocol == scope.Protocol && rule.Source == "Core" &&
 		(rule.EnvironmentID == All || rule.EnvironmentID == scope.EnvironmentID) && rule.ServiceID == All && rule.Ports == strconv.Itoa(int(scope.Port)) &&
-		rule.DestinationType != "CIDR" && rule.MatchesDestination(scope.Host) && rule.scopeMatches(scope, now)
+		(rule.DestinationType == "Hostname" || rule.DestinationType == "IP") && rule.MatchesDestination(scope.Host) && rule.scopeMatches(scope, now)
 }
 
 // Provider traffic has its own HTTPS policy scope. Every request obtains a fresh

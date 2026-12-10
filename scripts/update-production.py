@@ -141,6 +141,7 @@ AGENT_HOST_PIN = b"053_agent_host_pin.sql\n"
 AGENT_EXECUTION = b"054_agent_execution_capabilities.sql\n055_agent_draft_jobs.sql\n"
 AGENT_AUTONOMY = b"056_agent_monitor_dispatch.sql\n057_autonomous_agent_schedule.sql\n"
 AGENT_EXECUTION_REQUESTS = b"058_agent_execution_requests.sql\n"
+AGENT_NETWORK_POLICY = b"059_agent_network_policy.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -149,6 +150,34 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.13" and source_version.startswith("registry version 0.18.12 "):
+        if not schema.endswith(AGENT_EXECUTION_REQUESTS):
+            raise RuntimeError("The v0.18.13 upgrade requires migration 058 as the source schema head")
+        agents = "id,name,display_name,environment_id,identity_mode,identity_hash,certificate_fingerprint,certificate_pem,local_host_pin"
+        monitors = rows("health_checks", "id,execution_agent_id,execution_environment_id,direct_environment_id,"
+                        "direct_address,direct_port,direct_path,updated_at,agent_next_due,agent_owner_id,agent_authorized_until")
+        snapshots = "agent_id,revision,local_policy,checks_json,request_poll_seconds"
+        jobs = "SELECT row_to_json(job)::text FROM monitoring_agent_jobs job ORDER BY id"
+        grants = rows("monitoring_agent_environments", "agent_id,environment_id", "agent_id,environment_id")
+        applied = rows("monitoring_agent_applied_checks", "agent_id,check_id,revision,policy_revision,applied_at", "agent_id,check_id")
+        authorizations = rows("monitoring_agent_schedule_grants", "id,agent_id,revision,issued,expires")
+        http = "SELECT document,revision FROM application_settings WHERE setting_key='http_api_transport'"
+        checks += [
+            ("network rule documents", rows("network_policy_rules", "id,version,document"),
+             rows("network_policy_rules", "id,version,policy_document AS document")),
+            ("Agent identities and hostname pins", rows("monitoring_agents", agents + ",''::text AS ceiling"),
+             rows("monitoring_agents", agents + ",deployment_ceiling AS ceiling")),
+            ("Agent environment grants", grants, grants),
+            ("Agent monitor assignments and due times", monitors, monitors),
+            ("Agent jobs and evidence", jobs, jobs),
+            ("Agent snapshots", rows("monitoring_agent_schedule_snapshots", snapshots + ",''::text AS network_revision", "agent_id,revision"),
+             rows("monitoring_agent_schedule_snapshots", snapshots + ",network_revision", "agent_id,revision")),
+            ("Agent authorization grants", authorizations, authorizations),
+            ("Agent monitor acknowledgments", applied, applied),
+            ("credential bindings", BINDINGS, BINDINGS),
+            ("HTTP source policy", http, http),
+        ]
+        return schema + AGENT_NETWORK_POLICY, checks
     if target_version == "v0.18.12" and source_version.startswith("registry version 0.18.11 "):
         if not schema.endswith(AGENT_AUTONOMY):
             raise RuntimeError("The v0.18.12 upgrade requires migration 057 as the source schema head")

@@ -83,6 +83,15 @@ The Agent initiates authenticated schedule and result requests on that same cont
 The local revisions are consistency checks. Anyone with OS permission to replace both files and launch the process can select a different locally reachable target. The host does not authenticate a remote issuer or persist replay history. Keep the policy directory read-only to the runtime account and control who may invoke the binary. Use the [operator runbook](SECURITY_OPERATIONS.md) to reproduce the harness.
 
 
+For deployments opted into central Agent policy, the same application rules are
+sent in the bounded authenticated schedule grant. The Agent stores the scoped
+rules with the monitor roster and acknowledges the revision after the SQLite
+commit. Its one-shot execution process evaluates those rules with the same
+socket and protocol code as Core. Operator domain, port, protocol and network
+ceilings are read locally and intersected with the application authorization.
+Agents using exact installed definitions retain their existing execution
+contract and pins.
+
 ## Runtime network policy
 
 The existing network revision row and rules form one atomic snapshot. Fresh installations authorize service sockets with persisted rules. Managed CIDRs, public-hostname eligibility and the permissive fallback exist only in explicitly retained legacy modes. The operator-approved migration validates effective scopes under the revision lock. OS, operator and executor limits remain independent of application roles.

@@ -144,6 +144,11 @@ func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 	b.Readiness = "Ready"
 	b.LocalRevisions = revisions
 	b.Executor = p.Identity
+	if p.CentralPolicy != nil {
+		ceiling := *p.CentralPolicy
+		ceiling.Networks = p.Networks
+		b.CentralPolicy, b.Timeout = &ceiling, p.TimeoutSeconds
+	}
 	if len(p.Definitions) > 0 || p.Definition.Protocol == "dns" || len(p.Destinations) > 0 {
 		b.Definitions, b.Timeout, b.Destinations = p.InstalledDefinitions(), p.TimeoutSeconds, p.Destinations
 	}
@@ -280,6 +285,9 @@ func execute(ctx context.Context, id agentwire.Identity, j agentwire.Job) agentw
 
 func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p health.LocalPolicy, b agentwire.Beat) agentwire.Report {
 	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
+	if j.CentralPolicy != (j.Request.Network != nil) || j.Request.Network != nil && j.Request.Network.Agent != id.ID {
+		return r
+	}
 	now := time.Now()
 	definitions := p.InstalledDefinitions()
 	index := slices.IndexFunc(definitions, func(def health.LocalDefinition) bool {
@@ -546,7 +554,7 @@ func runAgent(ctx context.Context, loadPolicy func() (health.LocalPolicy, agentw
 			} else if b.Readiness == agentwire.ExecutionPolicyUnavailable {
 				compat = agentwire.Beat{Version: b.Version, Readiness: "Invalid policy"}
 			}
-			canRetry := len(b.Definitions)+len(b.Destinations) == 0 && b.DNSName == "" && p.Definition.Objective != health.LocalHTTPVerification && (b.DNS || b.HTTP || b.Environment != "" || b.Hostname != "" || compat.Readiness != b.Readiness)
+			canRetry := b.CentralPolicy == nil && len(b.Definitions)+len(b.Destinations) == 0 && b.DNSName == "" && p.Definition.Objective != health.LocalHTTPVerification && (b.DNS || b.HTTP || b.Environment != "" || b.Hostname != "" || compat.Readiness != b.Readiness)
 			if canRetry && oldHeartbeatContract {
 				b = compat
 			}
@@ -617,6 +625,9 @@ func runAgent(ctx context.Context, loadPolicy func() (health.LocalPolicy, agentw
 				err := validateRequestedCheck(job, snapshot, suspended, id.ID, started)
 				reason := "AgentConfigurationChanged"
 				if err == nil {
+					if job.CentralPolicy {
+						job.Request.Network = snapshot.Network
+					}
 					err = store.ReserveLease(ctx, job, started)
 					reason = "AgentResultStorageUnavailable"
 				}

@@ -103,6 +103,8 @@ export type Agent = {
   appliedRequestPollSeconds?: number;
   requestPollOverride?: boolean;
   synchronization?: {
+    desiredNetworkRevision?: string;
+    appliedNetworkRevision?: string;
     state: "Stale" | "Expired" | "Pending" | "Applied" | "Synchronized" | "Outdated" | "Failed";
     acknowledgedAtMs?: number;
     error?: string;
@@ -119,6 +121,12 @@ export type Agent = {
     dataGaps: number;
   };
   httpSupported?: boolean;
+  deploymentCeiling?: {
+    domains?: { type: string; value: string }[];
+    ports?: string;
+    protocols?: string[];
+    networks?: string[];
+  };
   dnsSupported?: boolean;
   assignedChecks?: string[];
   inventoryStatus?: string;

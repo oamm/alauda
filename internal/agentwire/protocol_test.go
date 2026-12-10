@@ -6,6 +6,22 @@ import (
 	"github.com/company/service-registry/internal/health"
 )
 
+func TestUnpinnedSynchronizedHostnamePreservesDNSEvidence(t *testing.T) {
+	def := health.LocalDefinition{Host: "lynx-aml-sentinel.lynx.svc.cluster.local", Protocol: "http", Objective: health.LocalHTTPVerification}
+	diagnostic := &health.Diagnostic{
+		Evidence: &health.Evidence{Outcome: "Passed", Level: "Operational", Capabilities: []string{"DNS", "TCP", "Protocol", "Operational"},
+			Reachability: "Reachable", Protocol: "Detected", Operational: "Healthy", TLSValidation: "NotApplicable"},
+		Stages: []health.DiagnosticStage{
+			{Name: "DnsResolution", Status: "Passed"},
+			{Name: "ResolvedAddressPolicy", Status: "Passed"},
+		},
+	}
+	report := ObservationReport(def, diagnostic)
+	if !report.ValidFor(def) || report.DNS != "Passed" || report.Addresses != "Passed" || report.Outcome != "Passed" || report.Level != "Protocol" {
+		t.Fatalf("hostname evidence was lost: %+v", report)
+	}
+}
+
 func TestCoreOrigin(t *testing.T) {
 	for _, raw := range []string{"http://core.test", "https://user@core.test", "https://core.test/../token", "https://core.test/a%2Fb", "https://core.test//other", "https://core.test/#", "https://core.test/?", "https://core.test\\elsewhere", "https:///foo", "https://%"} {
 		if _, e := Origin(raw); e == nil {

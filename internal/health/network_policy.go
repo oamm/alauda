@@ -20,28 +20,33 @@ const All = "*"
 var ErrNetworkPolicyUnavailable = errors.New("Current outbound policies are unavailable.")
 
 type NetworkRule struct {
-	LegacyPublicOnly bool       `json:"legacyPublicOnly,omitempty"`
-	ID               string     `json:"id"`
-	Name             string     `json:"name"`
-	Description      string     `json:"description,omitempty"`
-	Justification    string     `json:"justification"`
-	Action           string     `json:"action"`
-	DestinationType  string     `json:"destinationType"`
-	Destination      string     `json:"destination"`
-	Ports            string     `json:"ports"`
-	Protocol         string     `json:"protocol"`
-	EnvironmentID    string     `json:"environmentId"`
-	ServiceID        string     `json:"serviceId"`
-	Source           string     `json:"executionSource"`
-	Enabled          bool       `json:"enabled"`
-	SystemManaged    bool       `json:"isSystemManaged"`
-	Origin           string     `json:"origin"`
-	ExpiresAt        *time.Time `json:"expiresAtUtc,omitempty"`
-	CreatedAt        time.Time  `json:"createdAtUtc"`
-	CreatedBy        string     `json:"createdBy"`
-	UpdatedAt        time.Time  `json:"updatedAtUtc"`
-	UpdatedBy        string     `json:"updatedBy"`
-	Version          int64      `json:"version"`
+	Destinations     []NetworkDestination `json:"destinations,omitempty"`
+	Protocols        []string             `json:"protocols,omitempty"`
+	EnvironmentIDs   []string             `json:"environmentIds,omitempty"`
+	ExecutionSources []string             `json:"executionSources,omitempty"`
+	HTTPMethods      []string             `json:"httpMethods,omitempty"`
+	LegacyPublicOnly bool                 `json:"legacyPublicOnly,omitempty"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	Description      string               `json:"description,omitempty"`
+	Justification    string               `json:"justification"`
+	Action           string               `json:"action"`
+	DestinationType  string               `json:"destinationType"`
+	Destination      string               `json:"destination"`
+	Ports            string               `json:"ports"`
+	Protocol         string               `json:"protocol"`
+	EnvironmentID    string               `json:"environmentId"`
+	ServiceID        string               `json:"serviceId"`
+	Source           string               `json:"executionSource"`
+	Enabled          bool                 `json:"enabled"`
+	SystemManaged    bool                 `json:"isSystemManaged"`
+	Origin           string               `json:"origin"`
+	ExpiresAt        *time.Time           `json:"expiresAtUtc,omitempty"`
+	CreatedAt        time.Time            `json:"createdAtUtc"`
+	CreatedBy        string               `json:"createdBy"`
+	UpdatedAt        time.Time            `json:"updatedAtUtc"`
+	UpdatedBy        string               `json:"updatedBy"`
+	Version          int64                `json:"version"`
 }
 
 type ConnectionScope struct {
@@ -52,6 +57,9 @@ type ConnectionScope struct {
 	EnvironmentID string `json:"environmentId"`
 	ServiceID     string `json:"serviceId"`
 	Source        string `json:"executionSource"`
+	AgentID       string `json:"agentId,omitempty"`
+	HTTPPath      string `json:"httpPath,omitempty"`
+	HTTPMethod    string `json:"httpMethod,omitempty"`
 }
 
 type RuleDiagnostic struct {
@@ -139,7 +147,7 @@ func (s PolicySnapshot) withDraft(draft NetworkRuleDraft, c ConnectionScope, ip 
 	// runtime evaluator requires an explicit Agent Allow.
 	scope.Action = "Deny"
 	if c.EnvironmentID == All || c.Protocol != "secret-provider-https" && c.ServiceID == All ||
-		rule.Protocol != All && rule.Protocol != c.Protocol || !scope.scopeMatches(c, now) || !rule.matches(c.Host, ip) {
+		!scope.scopeMatches(c, now) || rule.destinationMatch(c, ip, true) == noDestination {
 		return s, "", errors.New("Select a concrete connection within the draft rule's destination, ports, protocol and scope.")
 	}
 	rule.ID, rule.Origin, rule.SystemManaged, rule.LegacyPublicOnly = "draft:rule", "Draft", false, false
@@ -223,43 +231,12 @@ func NormalizeNetworkRule(rule *NetworkRule) error {
 	if rule.Action != "Allow" && rule.Action != "Deny" {
 		return errors.New("Select Allow or Deny.")
 	}
-	if rule.Source != "Core" && rule.Source != All && !(rule.Source == "Agent" && agentPolicyProtocol(rule.Protocol)) {
-		return errors.New("Agent execution requires TCP or TLS.")
-	}
-	if rule.EnvironmentID == "" || rule.ServiceID == "" {
-		return errors.New("Select an environment and service scope explicitly.")
-	}
-	switch rule.DestinationType {
-	case "IP":
-		ip, err := netip.ParseAddr(strings.TrimSpace(rule.Destination))
-		if err != nil || ip.Zone() != "" {
-			return errors.New("Enter a valid IPv4 or IPv6 address.")
-		}
-		rule.Destination = ip.Unmap().String()
-	case "CIDR":
-		p, err := netip.ParsePrefix(strings.TrimSpace(rule.Destination))
-		if err != nil || p.Addr().Is4In6() || p.Bits() == 0 && rule.Action == "Allow" {
-			return errors.New("Enter a valid scoped IPv4 or IPv6 network.")
-		}
-		rule.Destination = p.Masked().String()
-	case "Hostname":
-		host, err := normalizeHost(strings.TrimSpace(rule.Destination))
-		if err != nil {
-			return err
-		}
-		if _, err := netip.ParseAddr(host); err == nil {
-			return errors.New("Select IP for a numeric address.")
-		}
-		rule.Destination = host
-	default:
-		return errors.New("Select IP, CIDR or Hostname.")
+	if err := rule.normalizeScope(); err != nil {
+		return err
 	}
 	rule.Ports = strings.ReplaceAll(strings.TrimSpace(rule.Ports), " ", "")
 	if _, err := parsePorts(rule.Ports); err != nil {
 		return err
-	}
-	if !supportedPolicyProtocol(rule.Protocol) {
-		return errors.New("Select a supported connection protocol.")
 	}
 	if rule.ExpiresAt != nil {
 		utc := rule.ExpiresAt.UTC()
@@ -289,10 +266,10 @@ func (m ruleScopeMatch) matches() bool {
 func (r NetworkRule) scopeAttributes(c ConnectionScope, now time.Time) ruleScopeMatch {
 	m := ruleScopeMatch{
 		active:      r.Enabled && (r.ExpiresAt == nil || r.ExpiresAt.After(now)),
-		protocol:    r.Protocol == All || r.Protocol == c.Protocol || r.Protocol == "https" && c.Protocol == "secret-provider-https" && r.Action == "Deny",
-		environment: r.EnvironmentID == All || r.EnvironmentID == c.EnvironmentID,
+		protocol:    r.protocolMatches(c),
+		environment: r.HasEnvironment(c.EnvironmentID),
 		service:     r.ServiceID == All || r.ServiceID == c.ServiceID,
-		source:      (r.Source == All || r.Source == c.Source) && !(c.Source == "Agent" && r.Action == "Allow" && r.Source != "Agent"),
+		source:      r.sourceMatches(c) && r.methodMatches(c.HTTPMethod),
 	}
 	return m
 }
@@ -318,16 +295,7 @@ func (r NetworkRule) scopeMatches(c ConnectionScope, now time.Time) bool {
 }
 
 func (r NetworkRule) matches(host string, ip netip.Addr) bool {
-	switch r.DestinationType {
-	case "Hostname":
-		return r.Destination == host
-	case "IP":
-		return ip.IsValid() && r.Destination == ip.String()
-	case "CIDR":
-		p, err := netip.ParsePrefix(r.Destination)
-		return err == nil && p.Contains(ip)
-	}
-	return false
+	return r.destinationMatch(ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host}}, ip, false) != noDestination
 }
 
 func (r NetworkRule) MatchesDestination(host string) bool {
@@ -504,7 +472,7 @@ func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySn
 		result.StaticOutcome = staticPolicyOutcome(result)
 		result.StaticMatch = "Not matched"
 		for _, rule := range s.Rules {
-			if !rule.matches(c.Host, ip) {
+			if rule.destinationMatch(c, ip, true) == noDestination {
 				continue
 			}
 			diagnostic := RuleDiagnostic{RuleID: rule.ID, RuleName: rule.Name, Action: rule.Action, Origin: rule.Origin, Matched: rule.scopeMatches(c, now)}
@@ -515,13 +483,13 @@ func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySn
 				}
 				diagnostic.Attributes = append(diagnostic.Attributes, RuleAttribute{name, status, expected, requested})
 			}
-			add("Destination", rule.Destination, c.Host, true)
+			add("Destination", rule.DestinationLabel(), c.Host, true)
 			match := rule.matchScope(c, now)
 			add("Port", rule.Ports, strconv.Itoa(int(c.Port)), match.port)
-			add("Protocol", rule.Protocol, c.Protocol, match.protocol)
+			add("Protocol", strings.Join(rule.protocols(), ", "), c.Protocol, match.protocol)
 			add("Service", rule.ServiceID, c.ServiceID, match.service)
-			add("Environment", rule.EnvironmentID, c.EnvironmentID, match.environment)
-			add("Execution source", rule.Source, c.Source, match.source)
+			add("Environment", strings.Join(rule.Environments(), ", "), c.EnvironmentID, match.environment)
+			add("Execution source", rule.sourceLabel(), c.Source, match.source)
 			add("Rule status", "Enabled", strconv.FormatBool(rule.Enabled), rule.Enabled)
 			add("Expiration", "Unexpired", "Current time", rule.ExpiresAt == nil || rule.ExpiresAt.After(now))
 			if diagnostic.Matched {
@@ -618,7 +586,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		if reason := address.ProtectedAddressReason(ip); reason != "" {
 			return protected(reason, "The address is protected by Alauda.")
 		}
-		if ip.IsLoopback() && !slices.ContainsFunc(e.prefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() && p.Contains(ip) }) && !(e.networkDeployment != nil && e.networkDeployment.CeilingEnabled && slices.ContainsFunc(e.ceilingPrefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() && p.Contains(ip) })) {
+		if ip.IsLoopback() && (c.Source == "Agent" || !slices.ContainsFunc(e.prefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() && p.Contains(ip) }) && !(e.networkDeployment != nil && e.networkDeployment.CeilingEnabled && slices.ContainsFunc(e.ceilingPrefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() && p.Contains(ip) }))) {
 			return protected("AddressRangeDenied", "Loopback requires explicit deployment authorization.")
 		}
 	}
@@ -641,7 +609,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 			trace.set(stage, "Not applicable", "DNS questions use the existing deployment name grant and confer no destination socket eligibility.", "")
 		}
 		for _, rule := range s.Rules {
-			if rule.Action == "Deny" && rule.scopeMatches(c, now) && rule.matches(c.Host, ip) {
+			if rule.Action == "Deny" && rule.scopeMatches(c, now) && rule.destinationMatch(c, ip, true) != noDestination {
 				trace.set(traceDeny, "Denied", "An active Deny rule applies to this DNS question.", rule.Name)
 				out := result("Denied", "ExplicitDenyRule", rule.Origin, "network policies", "A deny rule applies to this DNS question.")
 				out.MatchedRuleID, out.MatchedRuleName = rule.ID, rule.Name
@@ -675,12 +643,12 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 	} else {
 		trace.set(traceDeployment, "Indeterminate", "Resolved addresses still need validation against the operator limits.", "")
 	}
-	decisionFromRule := func(rule NetworkRule, decision, reason string) NetworkDecision {
+	decisionFromRule := func(rule NetworkRule, decision, reason string, match destinationMatch) NetworkDecision {
 		out := result(decision, reason, rule.Origin, "network policies", fmt.Sprintf("%s by an explicit network policy.", decision))
 		out.MatchedRuleID, out.MatchedRuleName = rule.ID, rule.Name
 		if decision == "Allowed" {
 			out.GrantExpiresAt = rule.ExpiresAt
-			out.hostnameGrant = rule.DestinationType == "Hostname"
+			out.hostnameGrant = match == hostnameDestination
 		}
 		return out
 	}
@@ -690,16 +658,17 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		if !rule.scopeMatches(c, now) {
 			continue
 		}
-		if rule.Action == "Deny" && rule.matches(c.Host, ip) {
+		match := rule.destinationMatch(c, ip, true)
+		if rule.Action == "Deny" && match != noDestination {
 			trace.set(traceDeny, "Denied", "An active Deny rule matches the connection.", rule.Name)
-			return decisionFromRule(rule, "Denied", "ExplicitDenyRule")
+			return decisionFromRule(rule, "Denied", "ExplicitDenyRule", match)
 		}
 		if rule.Action == "Allow" {
 			if c.Protocol == "secret-provider-https" && !c.deploymentProvider && !providerRuleMatches(c, rule, now) {
 				continue
 			}
-			candidate = candidate || rule.DestinationType != "Hostname" || rule.matches(c.Host, ip)
-			if rule.DestinationType == "Hostname" && rule.matches(c.Host, ip) {
+			candidate = candidate || match != noDestination || !ip.IsValid() && rule.hasNumericDestination()
+			if match == hostnameDestination {
 				r := rule
 				hostnameCandidate = &r
 			}
@@ -729,29 +698,30 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 	}
 	var privateHostnameGrant *NetworkRule
 	for _, rule := range s.Rules {
-		if rule.Action != "Allow" || !rule.scopeMatches(c, now) || !rule.matches(c.Host, ip) {
+		match := rule.destinationMatch(c, ip, true)
+		if rule.Action != "Allow" || !rule.scopeMatches(c, now) || match == noDestination {
 			continue
 		}
 		if c.Protocol == "secret-provider-https" && !c.deploymentProvider && !providerRuleMatches(c, rule, now) {
 			continue
 		}
 
-		if rule.DestinationType == "Hostname" && !publicHostnameAddress(ip) &&
+		if match == hostnameDestination && !publicHostnameAddress(ip) &&
 			(rule.LegacyPublicOnly || e.networkDeployment != nil && (!ip.IsPrivate() || c.Protocol == "secret-provider-https")) {
 			continue
 		}
-		if e.networkDeployment != nil && rule.DestinationType == "Hostname" && ip.IsPrivate() {
+		if e.networkDeployment != nil && match == hostnameDestination && ip.IsPrivate() {
 			// Explicit numeric grants take precedence when assessing a mixed
 			// answer set, independently of rule order.
 			privateHostnameGrant = &rule
 			continue
 		}
 		trace.set(traceAllow, "Passed", "An active Allow rule matches the connection.", rule.Name)
-		return decisionFromRule(rule, "Allowed", "DestinationAllowed")
+		return decisionFromRule(rule, "Allowed", "DestinationAllowed", match)
 	}
 	if privateHostnameGrant != nil {
 		trace.set(traceAllow, "Passed", "An active hostname Allow matches the private address.", privateHostnameGrant.Name)
-		return decisionFromRule(*privateHostnameGrant, "Allowed", "DestinationAllowed")
+		return decisionFromRule(*privateHostnameGrant, "Allowed", "DestinationAllowed", hostnameDestination)
 	}
 	if ip.IsValid() && hostnameCandidate != nil {
 		trace.set(traceAllow, "Denied", "A matching hostname rule does not cover the resolved address.", hostnameCandidate.Name)
@@ -854,16 +824,19 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 			break
 		}
 	}
-	if protectedHost(candidate.Destination) {
-		warnings = append(warnings, "A protected system restriction denies this hostname.")
-	}
-	if ip, err := netip.ParseAddr(candidate.Destination); err == nil && address.ProtectedAddressReason(ip) != "" {
-		warnings = append(warnings, "A protected system restriction denies this address.")
+	if slices.ContainsFunc(candidate.DestinationEntries(), func(d NetworkDestination) bool {
+		if protectedHost(d.Value) {
+			return true
+		}
+		ip, err := netip.ParseAddr(d.Value)
+		return err == nil && address.ProtectedAddressReason(ip) != ""
+	}) {
+		warnings = append(warnings, "A protected system restriction denies a configured destination.")
 	}
 	for _, r := range s.Rules {
 		if r.ID == candidate.ID || !r.Enabled || r.ExpiresAt != nil && !r.ExpiresAt.After(time.Now()) ||
-			!scopesOverlap(r.EnvironmentID, candidate.EnvironmentID) || !scopesOverlap(r.ServiceID, candidate.ServiceID) ||
-			!scopesOverlap(r.Source, candidate.Source) || !scopesOverlap(r.Protocol, candidate.Protocol) ||
+			!scopeListsOverlap(r.Environments(), candidate.Environments()) || !scopesOverlap(r.ServiceID, candidate.ServiceID) ||
+			!r.sourcesOverlap(candidate) || !scopeListsOverlap(r.protocols(), candidate.protocols()) ||
 			!networkDestinationsOverlap(r, candidate) {
 			continue
 		}
@@ -882,7 +855,8 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 		if candidate.Action == "Allow" && r.Action == "Deny" {
 			warnings = append(warnings, "Overlapping deny rule: "+r.Name)
 		}
-		if candidate.Action == "Allow" && r.Action == "Allow" && r.Destination == candidate.Destination && r.EnvironmentID == candidate.EnvironmentID &&
+		if candidate.Action == "Allow" && r.Action == "Allow" && len(candidate.Destinations)+len(r.Destinations) == 0 &&
+			r.Destination == candidate.Destination && r.EnvironmentID == candidate.EnvironmentID &&
 			r.ServiceID == candidate.ServiceID && r.Source == candidate.Source && r.Protocol == candidate.Protocol && r.Ports == candidate.Ports {
 			warnings = append(warnings, "Duplicate authorization: "+r.Name)
 		}
@@ -892,20 +866,48 @@ func (e *Executor) PreviewNetworkRule(ctx context.Context, candidate NetworkRule
 
 func scopesOverlap(a, b string) bool { return a == b || a == All || b == All }
 
-func networkDestinationsOverlap(a, b NetworkRule) bool {
-	if a.DestinationType == "Hostname" || b.DestinationType == "Hostname" {
-		return a.DestinationType == b.DestinationType && a.Destination == b.Destination
+func scopeListsOverlap(a, b []string) bool {
+	return slices.ContainsFunc(a, func(x string) bool {
+		return slices.ContainsFunc(b, func(y string) bool { return scopesOverlap(x, y) })
+	})
+}
+
+func (r NetworkRule) sourcesOverlap(other NetworkRule) bool {
+	if r.HasExecutionSource("Core") && other.HasExecutionSource("Core") ||
+		r.HasExecutionSource("Agent") && other.HasExecutionSource("Agent") &&
+			(len(r.ExecutionSources) == 0 || len(other.ExecutionSources) == 0 ||
+				slices.Contains(r.ExecutionSources, "Agent") || slices.Contains(other.ExecutionSources, "Agent")) {
+		return true
 	}
-	prefix := func(r NetworkRule) netip.Prefix {
-		if p, err := netip.ParsePrefix(r.Destination); err == nil {
+	return scopeListsOverlap(r.ExecutionSources, other.ExecutionSources)
+}
+
+func networkDestinationsOverlap(a, b NetworkRule) bool {
+	prefix := func(d NetworkDestination) netip.Prefix {
+		if p, err := netip.ParsePrefix(d.Value); err == nil {
 			return p
 		}
-		if ip, err := netip.ParseAddr(r.Destination); err == nil {
+		if ip, err := netip.ParseAddr(d.Value); err == nil {
 			return netip.PrefixFrom(ip, ip.BitLen())
 		}
 		return netip.Prefix{}
 	}
-	return prefix(a).Overlaps(prefix(b))
+	for _, left := range a.DestinationEntries() {
+		for _, right := range b.DestinationEntries() {
+			if left == right || prefix(left).Overlaps(prefix(right)) {
+				return true
+			}
+			if left.Type == "Wildcard" && strings.HasSuffix(right.Value, strings.TrimPrefix(left.Value, "*")) ||
+				right.Type == "Wildcard" && strings.HasSuffix(left.Value, strings.TrimPrefix(right.Value, "*")) {
+				return true
+			}
+			if (NetworkRule{Destinations: []NetworkDestination{left}}).MatchesDestination(right.Value) ||
+				(NetworkRule{Destinations: []NetworkDestination{right}}).MatchesDestination(left.Value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // evaluateAddresses validates the complete evidence set against one atomic snapshot.
@@ -987,7 +989,14 @@ func HealthConnectionScope(t Target) (ConnectionScope, error) {
 	if source == "" {
 		source = "Core"
 	}
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: port, Protocol: connectionProtocol(p, config)}, EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: source, directCheck: t.Check.GetDirectTarget() != nil}, nil
+	c := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: host, Port: port, Protocol: connectionProtocol(p, config)}, EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: source, AgentID: t.AgentID, directCheck: t.Check.GetDirectTarget() != nil}
+	if isPolicyHTTP(c.Protocol) {
+		c.HTTPPath, c.HTTPMethod = EffectiveHTTPPath(config, t.Path), httpMethod(config)
+		if !strings.HasPrefix(c.HTTPPath, "/") {
+			c.HTTPPath = "/" + c.HTTPPath
+		}
+	}
+	return c, nil
 }
 func connectionProtocol(p provider, config map[string]string) string {
 	switch p.ID {

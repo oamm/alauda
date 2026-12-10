@@ -217,7 +217,7 @@ func runEnvironmentDeletionSecurityDependencies(t *testing.T, open func(*testing
 			case "secretProvider":
 				_, err = db.Exec(ctx, `INSERT INTO secret_providers(id,revision,document,name,environment_id,enabled) VALUES('provider',1,?,'Provider','',1)`, `{"enabled":true,"environmentMappings":[{"environmentId":"`+source.Id+`","providerEnvironment":"dev"}]}`)
 			case "networkPolicy":
-				_, err = db.Exec(ctx, `INSERT INTO network_policy_rules(id,version,document) VALUES('rule',1,?)`, `{"enabled":true,"environmentId":"`+source.Id+`","action":"Allow"}`)
+				_, err = db.Exec(ctx, `INSERT INTO network_policy_rules(id,version,policy_document) VALUES('rule',1,?)`, `{"enabled":true,"environmentId":"`+source.Id+`","action":"Allow"}`)
 			case "agent":
 				_, err = db.Exec(ctx, `INSERT INTO monitoring_agents(id,name,environment_id,enrollment_expires) VALUES('agent','Agent',?,0)`, source.Id)
 			case "statusConfiguration":

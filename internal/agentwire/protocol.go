@@ -68,7 +68,8 @@ type Enrollment struct {
 	Version      string `json:"version"`
 }
 type Beat struct {
-	Destinations []health.DeploymentDestination `json:"destinations,omitempty"`
+	CentralPolicy *health.AgentDeploymentCeiling `json:"centralPolicy,omitempty"`
+	Destinations  []health.DeploymentDestination `json:"destinations,omitempty"`
 	health.LocalRevisions
 	Executor    string                   `json:"executorId"`
 	Check       string                   `json:"configurationId"`
@@ -101,9 +102,13 @@ func (b Beat) ValidReadyPolicy() bool {
 	if !Digest.MatchString(b.Policy) || !ID(b.Executor) || !health.ValidAgentDefinitions(b.Definitions) || !health.ValidDeploymentDestinations(b.Destinations) {
 		return false
 	}
+	if b.CentralPolicy != nil && (!b.CentralPolicy.Valid() || b.Timeout < 1 || b.Timeout > 30) {
+		return false
+	}
 	if b.Check == "" {
 		return b.Configuration == "" && b.HostPin == "" && b.DNSName == "" && b.Environment == "" &&
-			(len(b.Definitions)+len(b.Destinations) == 0 && b.Timeout == 0 || len(b.Definitions)+len(b.Destinations) > 0 && b.Timeout >= 1 && b.Timeout <= 30)
+			(len(b.Definitions)+len(b.Destinations) == 0 && b.CentralPolicy == nil && b.Timeout == 0 ||
+				(len(b.Definitions)+len(b.Destinations) > 0 || b.CentralPolicy != nil) && b.Timeout >= 1 && b.Timeout <= 30)
 	}
 	return Digest.MatchString(b.Configuration) && ID(b.Check) && b.Timeout >= 1 && b.Timeout <= 30 &&
 		(b.HostPin == "" || health.AgentAddress(b.HostPin)) && (b.Environment == "" || ID(b.Environment)) &&
@@ -111,6 +116,7 @@ func (b Beat) ValidReadyPolicy() bool {
 }
 
 type Job struct {
+	CentralPolicy   bool                `json:"centralPolicy,omitempty"`
 	Agent           string              `json:"agentId"`
 	Environment     string              `json:"environmentId"`
 	Issued          time.Time           `json:"issuedAt"`
@@ -227,7 +233,8 @@ func ObservationReport(def health.LocalDefinition, diagnostic *health.Diagnostic
 	r.Level = ev.Level
 	r.Reachability = ev.Reachability
 	r.Code = ev.Code
-	if def.HostPin != "" || def.Objective == health.LocalDNSVerification {
+	hostname := health.AgentHostname(def.Host)
+	if hostname || def.Objective == health.LocalDNSVerification {
 		for _, stage := range diagnostic.Stages {
 			switch stage.Name {
 			case "DnsResolution":
@@ -241,7 +248,7 @@ func ObservationReport(def health.LocalDefinition, diagnostic *health.Diagnostic
 			}
 		}
 		// Agent reports carry DNS separately from their TCP and TLS levels.
-		if def.HostPin != "" && r.DNS == "Passed" && len(r.Capabilities) > 0 && r.Capabilities[0] == "DNS" {
+		if hostname && def.Objective != health.LocalDNSVerification && r.DNS == "Passed" && len(r.Capabilities) > 0 && r.Capabilities[0] == "DNS" {
 			r.Capabilities = r.Capabilities[1:]
 			if r.Level == "DNS" {
 				r.Level = "None"

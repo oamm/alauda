@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  NetworkRuleDialog,
   PolicyEvaluator,
   type Connection,
   type Decision,
@@ -47,6 +48,30 @@ beforeEach(() => {
     total: 0,
     page: 1,
     pageSize: 100,
+  });
+});
+
+it("edits individual destinations without replacing the rest of a reusable rule", async () => {
+  vi.mocked(restRequest).mockResolvedValue({ warnings: [], agents: [] });
+  const onSaved = vi.fn();
+  render(<NetworkRuleDialog mode="edit" catalog={catalog} onClose={vi.fn()} onSaved={onSaved}
+    initial={{
+      id: "existing-rule", version: 2, name: "Agent endpoints", action: "Allow",
+      ports: "443", protocols: ["https"], environmentIds: ["staging"], executionSources: ["Agent"],
+      destinations: [{ type: "Hostname", value: "api.example.test" }, { type: "Wildcard", value: "*.apps.example.test" }],
+    }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Remove destination 1" }));
+  expect(screen.getByLabelText("Destination address")).toHaveValue("*.apps.example.test");
+  fireEvent.click(screen.getByRole("button", { name: "Add destination" }));
+  const addresses = screen.getAllByLabelText("Destination address");
+  fireEvent.change(addresses[1], { target: { value: "status.example.test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  const update = vi.mocked(restRequest).mock.calls.find(([path]) => path.endsWith("/existing-rule"));
+  expect(update?.[1]?.method).toBe("PUT");
+  expect(JSON.parse(update?.[1]?.body as string)).toMatchObject({
+    destinations: [{ type: "Wildcard", value: "*.apps.example.test" }, { type: "Hostname", value: "status.example.test" }],
+    protocols: ["https"], executionSources: ["Agent"], environmentIds: ["staging"], version: 2,
   });
 });
 

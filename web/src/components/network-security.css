@@ -506,6 +506,14 @@
   align-items: start;
 }
 .network-rule-wide { grid-column: 1 / -1; }
+.network-rule-destination {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+.network-remove-destination { align-self: end; }
 :is(.network-rule-fields, .network-connection-fields) .alauda-field {
   min-width: 0;
   gap: 4px;

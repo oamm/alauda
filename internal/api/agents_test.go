@@ -134,7 +134,7 @@ func TestAgentPinnedHostnameUsesAssignedLeaseAndReportsDNS(t *testing.T) {
 	f.want(t, 200, "PUT", assign, f.token, 0, selection, nil)
 	var evaluated health.NetworkDecision
 	f.want(t, 200, "POST", networkAPI+"/evaluate", f.token, 0, map[string]string{"healthCheckId": f.check}, &evaluated)
-	if evaluated.Source != "Agent" || !evaluated.CanRunSaved || evaluated.AssignedAgent == nil || evaluated.AssignedAgent.Hostname != "replacement-pod" || evaluated.Connectivity != "NotTested" || evaluated.Decision != "Indeterminate" {
+	if evaluated.Source != "Agent" || evaluated.CanRunSaved || evaluated.AssignedAgent == nil || evaluated.AssignedAgent.Reason != "AgentMonitorSynchronizationRequired" || evaluated.AssignedAgent.Hostname != "replacement-pod" || evaluated.Connectivity != "NotTested" || evaluated.Decision != "Indeterminate" {
 		t.Fatalf("static evaluation reported runtime evidence or blocked the assigned Agent: %+v", evaluated)
 	}
 	f.want(t, 409, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, map[string]string{"healthCheckId": f.check, "requiredRevision": "unacknowledged"}, nil)
@@ -225,7 +225,7 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	}
 	var evaluation health.NetworkDecision
 	f.want(t, 200, "POST", networkAPI+"/evaluate", f.token, 0, map[string]string{"healthCheckId": f.check}, &evaluation)
-	if evaluation.AssignedAgent == nil || evaluation.AssignedAgent.ID != id.ID || !evaluation.CanRunSaved ||
+	if evaluation.AssignedAgent == nil || evaluation.AssignedAgent.ID != id.ID || evaluation.CanRunSaved || evaluation.AssignedAgent.Reason != "AgentMonitorSynchronizationRequired" ||
 		evaluation.Source != "Agent" || evaluation.Connectivity != "NotTested" || evaluation.DNSStatus != "Not applicable" {
 		t.Fatalf("unexpected static Agent evaluation: %+v", evaluation)
 	}
