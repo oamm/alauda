@@ -139,6 +139,7 @@ SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS = b"050_secret_cache.sql\n051_instance_en
 SECRET_ENVIRONMENT_SCOPE = b"052_secret_environment_scope.sql\n"
 AGENT_HOST_PIN = b"053_agent_host_pin.sql\n"
 AGENT_EXECUTION = b"054_agent_execution_capabilities.sql\n055_agent_draft_jobs.sql\n"
+AGENT_AUTONOMY = b"056_agent_monitor_dispatch.sql\n057_autonomous_agent_schedule.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -147,6 +148,22 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.10" and source_version.startswith("registry version 0.18.9 "):
+        if not schema.endswith(AGENT_EXECUTION):
+            raise RuntimeError("The v0.18.10 upgrade requires migration 055 as the source schema head")
+        agents = rows("monitoring_agents", "id,name,display_name,environment_id,identity_mode,identity_hash,"
+                      "certificate_fingerprint,certificate_pem,local_host_pin")
+        grants = rows("monitoring_agent_environments", "agent_id,environment_id", "agent_id,environment_id")
+        targets = rows("health_checks", "id,direct_environment_id,direct_address,direct_port,direct_path,execution_environment_id")
+        jobs = rows("monitoring_agent_jobs", "id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,state,finished,report,draft")
+        assigned_before = rows("(SELECT * FROM monitoring_agents WHERE assigned_check IS NOT NULL) a",
+                               "id AS agent_id,assigned_check AS check_id,next_due", "agent_id,check_id")
+        assigned_after = rows("(SELECT * FROM health_checks WHERE execution_agent_id IS NOT NULL) h",
+                              "execution_agent_id AS agent_id,id AS check_id,agent_next_due AS next_due", "agent_id,check_id")
+        checks += [("credential bindings", BINDINGS, BINDINGS), ("Agent identities and hostname pins", agents, agents),
+                   ("Agent environment grants", grants, grants), ("Health Check targets", targets, targets),
+                   ("Agent jobs and evidence", jobs, jobs), ("Agent monitor assignments and due times", assigned_before, assigned_after)]
+        return schema + AGENT_AUTONOMY, checks
     if target_version == "v0.18.9" and source_version.startswith("registry version 0.18.8 "):
         if not schema.endswith(AGENT_HOST_PIN):
             raise RuntimeError("The v0.18.9 upgrade requires migration 053 as the source schema head")

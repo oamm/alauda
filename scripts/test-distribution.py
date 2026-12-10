@@ -108,7 +108,9 @@ def migration_probe(query, source_version, target_tag, migration):
         reject(journal_sql, "unexpected migration journal")
         for name, _, destination in checks:
             if name in ("secret group mappings", "credential bindings", "Agent identities and assignments",
-                        "Agent identities, assignments and hostname pins", "Agent environment grants", "Health Check targets"):
+                        "Agent identities, assignments and hostname pins", "Agent identities and hostname pins",
+                        "Agent environment grants", "Health Check targets", "Agent jobs and evidence",
+                        "Agent monitor assignments and due times"):
                 reject(destination, "did not preserve " + name)
         print(f"PASS migration {migration} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
@@ -138,13 +140,15 @@ def exercise(image, database, transport, previous_image):
                                         previous_image, "version")
                 target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
                                         image, "version")
-                target_tag = "v" + target_version.split()[2]
+                target_tag = "v" + target_version.split()[2].split("+", 1)[0].split("-dev", 1)[0]
                 if source_version.startswith("registry version 0.18.4 ") and target_tag in ("v0.18.5", "v0.18.6"):
                     migration = "052"
                 elif source_version.startswith("registry version 0.18.6 ") and target_tag == "v0.18.7":
                     migration = "053"
                 elif source_version.startswith("registry version 0.18.8 ") and target_tag == "v0.18.9":
                     migration = "055"
+                elif source_version.startswith("registry version 0.18.9 ") and target_tag == "v0.18.10":
+                    migration = "057"
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -161,7 +165,7 @@ health:
 {legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
-  enabled: {'true' if migration in ('053', '055') else 'false'}
+  enabled: {'true' if migration in ('053', '055', '057') else 'false'}
   coreUrl: https://localhost:9700
 """, encoding="utf-8")
             child_env = os.environ.copy()
@@ -300,7 +304,7 @@ agents:
                 }, expected=201)
                 if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
-                elif migration in ("053", "055"):
+                elif migration in ("053", "055", "057"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
                         "name": "Migration fixture Agent", "environmentIds": [agent_home["id"], dest["id"]],
@@ -308,7 +312,7 @@ agents:
                     prior_identity = api("/agent/v1/enroll", {"hostname": "smoke", "architecture": "amd64", "version": "0.18.6"},
                                          expected=201, machine_token=invitation["enrollmentToken"])
 
-                if migration == "055":
+                if migration in ("055", "057"):
                     local_check = api("/registry.v1.HealthService/CreateHealthCheck", {
                         "name": "Agent upgrade fixture", "type": "HEALTH_CHECK_TYPE_TCP", "enabled": True,
                         "intervalSeconds": 3600, "timeoutSeconds": 3,
@@ -326,7 +330,7 @@ agents:
                                   "verificationObjective": "NetworkReachability"}
                     revision = hashlib.sha256(json.dumps(definition, separators=(",", ":")).encode()).hexdigest()
                     session = api("/agent/v1/auth/token", method="POST", machine_token=prior_identity["credential"])
-                    api("/agent/v1/heartbeat", {"readiness": "Ready", "version": "0.18.8", "configurationId": local_check,
+                    api("/agent/v1/heartbeat", {"readiness": "Ready", "version": source_version.split()[2], "configurationId": local_check,
                         "configurationRevision": revision, "policyRevision": "b" * 64, "executorId": str(uuid.uuid4()),
                         "timeoutSeconds": 5}, expected=204, machine_token=session["token"], sequence=1)
                     api("/api/v1/settings/agents/" + prior_identity["agentId"] + "/assignment", {"checkId": local_check},
@@ -344,9 +348,9 @@ agents:
                 create(image)
                 if migration:
                     verify_migration()
-                if migration in ("053", "055"):
+                if migration in ("053", "055", "057"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
-                if migration == "055":
+                if migration in ("055", "057"):
                     retained_agent = api("/api/v1/settings/agents/" + prior_identity["agentId"])
                     assert retained_agent["assignedCheck"] == local_check
                 restored = cli("security", "network-policies", "show", retained["id"])

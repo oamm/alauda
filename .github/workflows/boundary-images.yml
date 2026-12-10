@@ -113,6 +113,13 @@ jobs:
       - name: Validate the shipped CLI against the candidate image
         if: matrix.target == 'core'
         run: python3 scripts/test-distribution.py --image local/alauda:core
+      - name: Rehearse PostgreSQL Agent scheduling migrations
+        if: matrix.target == 'core'
+        run: |
+          if [ "$(tr -d '\r\n' < internal/buildinfo/VERSION)" = 0.18.10 ]; then
+            python3 scripts/test-distribution.py --image local/alauda:core \
+              --database postgres --transport https --previous-image oamm/alauda:0.18.9
+          fi
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.77.0

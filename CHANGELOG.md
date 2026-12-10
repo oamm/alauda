@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.10](docs/releases/v0.18.10.md) (2026-12-10)
+
+- Keep eligible Agents selectable across HTTP, HTTPS, TCP, and TLS Health Checks, including Agents with existing assignments.
+- Synchronize assigned monitors over outbound HTTPS and run scheduled checks locally within expiring authorization grants.
+- Preserve pending results across Agent restarts in SQLite and deduplicate retries while retaining original measurement times.
+- Show configuration and result delivery status in Agent details and the CLI. Migrations 056 and 057 preserve persisted identities and monitor assignments.
+
 ## [0.18.9](docs/releases/v0.18.9.md) (2026-12-10)
 
 - Select and change Core or an eligible Agent when creating or editing Health Checks. Save valid assignments while Agents are offline.
