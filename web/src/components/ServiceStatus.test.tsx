@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -75,8 +76,8 @@ it("renders approved content as text and supports keyboard exploration of unknow
   const unknown = history.getByRole("button", {
     name: /UTC, Unknown$/,
   });
-  unknown.focus();
-  expect(await screen.findByText(/insufficient to determine availability/)).toBeVisible();
+  act(() => unknown.focus());
+  expect(await screen.findByText(/insufficient to determine availability/)).toBeInTheDocument();
   fireEvent.keyDown(unknown, { key: "ArrowLeft" });
   expect(history.getByRole("button", { name: /Operational/ })).toHaveFocus();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
@@ -128,8 +129,9 @@ it("sends bounded filters through the existing authenticated client and links to
   fireEvent.click(screen.getByRole("button", { name: /View health history/ }));
   expect(onHistory).toHaveBeenCalledWith("s1", "c1", "env1");
   fireEvent.click(screen.getByRole("button", { name: /UTC, Unknown$/ }));
-  expect(await screen.findByText(/were blocked before/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "View matching results" }));
+  expect(await screen.findByText(/were blocked before/)).toBeInTheDocument();
+  // Chromium tests real visibility and positioning. JSDOM supplies no anchor geometry.
+  fireEvent.click(await screen.findByText("View matching results", { selector: "button" }));
   expect(onHistory).toHaveBeenCalledWith("s1", "", "env1", {
     from: "2026-06-04T15:55:00Z", to: "2026-06-04T16:00:00.123456789Z", checks: ["c1", "c2"],
   });

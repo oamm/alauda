@@ -1,5 +1,9 @@
 # Alauda changelog
 
+## [0.18.4](docs/releases/v0.18.4.md) (2026-12-09)
+
+- Anchor the Service Status history popover to the selected interval, including at viewport edges and in fullscreen.
+
 ## [0.18.3](docs/releases/v0.18.3.md) (2026-12-09)
 
 - Prevent PostgreSQL JIT compilation from consuming the Service Status request deadline. The history query disables JIT only for its own read-only transaction.

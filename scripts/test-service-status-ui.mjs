@@ -109,7 +109,11 @@ function snapshot(range, publicView, settings) {
   const [segments, step] = ranges[range];
   const width = step * 60_000;
   const start = Math.floor(now / width) * width - (segments - 1) * width;
-  const items = catalog.slice(0, publicView ? 1 : 2).map((check, index) => {
+  const checks = publicView ? catalog.slice(0, 1) : [
+    ...catalog.slice(0, 2),
+    ...Array.from({ length: 8 }, (_, i) => ({ ...catalog[0], id: "extra-" + i, serviceName: "Extra monitor " + i })),
+  ];
+  const items = checks.map((check, index) => {
     const days = Array.from({ length: segments }, (_, i) => {
       const at = start + i * width;
       const status =
@@ -129,6 +133,16 @@ function snapshot(range, publicView, settings) {
           status === "Operational" ? 22 : status === "Degraded" ? 17 : 0,
         failedChecks: status === "Degraded" ? 1 : 0,
         unknownResults: status === "Unknown" ? 5 : 0,
+        ...(!publicView && status !== "No data" ? {
+          reason: status === "Operational" ? "OperationalEvidence"
+            : status === "Degraded" ? "MixedEvidence" : "InsufficientEvidence",
+          recordedResults: status === "Operational" ? 22 : status === "Degraded" ? 18 : 5,
+          outcomes: {
+            passed: status === "Operational" ? 22 : status === "Degraded" ? 17 : 0,
+            failed: Number(status === "Degraded"),
+            unknown: status === "Unknown" ? 5 : 0,
+          },
+        } : {}),
         ...(status === "Operational" || status === "Degraded"
           ? { checkSuccessRate: status === "Operational" ? 100 : 94.4 }
           : {}),
@@ -177,7 +191,7 @@ function snapshot(range, publicView, settings) {
       operational: 1,
       degraded: 0,
       unavailable: 0,
-      unknown: publicView ? 0 : 1,
+      unknown: items.length - 1,
     },
   };
 }
@@ -266,6 +280,26 @@ try {
       });
     const timeline = () =>
       page.getByRole("group", { name: "Redis monitoring history" });
+    const evidence = page.getByRole("dialog", { name: "Interval evidence" });
+    const assertAnchored = async (segment, side) => {
+      await evidence.waitFor();
+      await page.waitForFunction(({ anchor, expectedSide }) => {
+        const panel = document.querySelector(".service-status-interval");
+        if (!panel || !anchor) return false;
+        const a = anchor.getBoundingClientRect();
+        const p = panel.getBoundingClientRect();
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const centered = a.x + (a.width - p.width) / 2;
+        const gap = panel.dataset.side === "top" ? a.top - p.bottom : p.top - a.bottom;
+        return p.left >= 7 && p.right <= width - 7 && p.top >= 7 && p.bottom <= height - 7 &&
+          Math.abs(p.left - Math.max(8, Math.min(centered, width - p.width - 8))) < 2 &&
+          gap >= 3 && gap <= 13 && (!expectedSide || panel.dataset.side === expectedSide);
+      }, { anchor: await segment.elementHandle(), expectedSide: side }, { timeout: 2500 })
+        .catch(async () => assert.fail(JSON.stringify({
+          indicator: await segment.boundingBox(), popover: await evidence.boundingBox(), side: await evidence.getAttribute("data-side"),
+        })));
+    };
     const geometry = async () => {
       assert.equal(
         await page.evaluate(() => document.documentElement.dataset.theme),
@@ -289,6 +323,64 @@ try {
     assert.equal(await timeline().getByRole("button").count(), 24);
     await geometry();
     await capture("overview");
+    const segments = timeline().getByRole("button");
+    const hideEvidence = () => evidence.waitFor({ state: "hidden" });
+    const otherHistory = page.getByRole("group", { name: "PostgreSQL monitoring history" });
+    const results = evidence.getByRole("button", { name: "View matching results" });
+    if (width === 1440) {
+      for (const segment of [segments.first(), segments.nth(11), segments.last()]) {
+        await segment.hover();
+        await assertAnchored(segment, "top");
+        assert.equal(await evidence.count(), 1);
+        assert.equal(await segment.getAttribute("aria-expanded"), "true");
+        const label = await segment.getAttribute("aria-label");
+        assert.ok(label.startsWith(await evidence.locator("strong").first().innerText()));
+      }
+      await otherHistory.getByRole("button").first().hover();
+      await assertAnchored(otherHistory.getByRole("button").first());
+      assert.equal(await evidence.count(), 1);
+      await segments.last().hover();
+      await assertAnchored(segments.last(), "top");
+      await capture("interval-right-edge");
+      // Cross the gap under the mouse and wait longer than the dismiss delay.
+      await evidence.hover();
+      await page.waitForTimeout(220);
+      await results.waitFor();
+      await page.getByText(/Last updated/).hover();
+      await hideEvidence();
+      await segments.last().click();
+      await evidence.waitFor();
+      await page.getByText(/Last updated/).click();
+      await hideEvidence();
+
+      await page.getByRole("button", { name: "Collapse sidebar" }).click();
+      await segments.last().click();
+      await assertAnchored(segments.last());
+      await page.setViewportSize({width: 1200, height: 760});
+      await assertAnchored(segments.last());
+      await page.setViewportSize({width, height});
+      await assertAnchored(segments.last());
+      await page.keyboard.press("Escape");
+      await hideEvidence();
+      await page.getByRole("button", { name: "Expand sidebar" }).click();
+
+      await segments.nth(11).click();
+      await assertAnchored(segments.nth(11), "top");
+      await segments.nth(11).evaluate((anchor) => {
+        const viewport = anchor.closest(".alauda-scroll-viewport");
+        viewport.scrollTop += anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 22;
+      });
+      await assertAnchored(segments.nth(11), "bottom");
+      await capture("interval-after-scroll");
+      await page.keyboard.press("Escape");
+      await hideEvidence();
+      await page.getByLabel("History", { exact: true }).scrollIntoViewIfNeeded();
+    } else {
+      await segments.last().tap();
+      await assertAnchored(segments.last());
+      await segments.last().tap();
+      await hideEvidence();
+    }
     await page.getByLabel("History", { exact: true }).selectOption("1h");
     await page.waitForFunction(
       () =>
@@ -300,7 +392,7 @@ try {
       .first();
     await gap.focus();
     await page.getByRole("dialog", { name: "Interval evidence" }).waitFor();
-    await page.getByText("No recorded evidence in this interval.").waitFor();
+    await evidence.getByText("No monitoring observations are available for this interval.").waitFor();
     if (width === 1440) await capture("interval-no-data");
     await page.keyboard.press("ArrowRight");
     assert(
@@ -309,10 +401,15 @@ try {
         .nth(1)
         .evaluate((element) => element === document.activeElement),
     );
+    await assertAnchored(segments.nth(1));
+    await page.keyboard.press("Tab");
+    assert(await results.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Shift+Tab");
+    assert(await segments.nth(1).evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Escape");
-    await page
-      .getByRole("dialog", { name: "Interval evidence" })
-      .waitFor({ state: "hidden" });
+    await hideEvidence();
+    assert(await segments.nth(1).evaluate((button) => button === document.activeElement));
     await page.getByLabel("History", { exact: true }).selectOption("90d");
     await page.waitForFunction(
       () =>
@@ -320,9 +417,10 @@ try {
         90,
     );
     if (width < 600) {
-      await page.getByLabel("Inspect interval for Redis").selectOption("0");
-      await page.getByRole("dialog", { name: "Interval evidence" }).waitFor();
+      await page.getByLabel("Inspect interval for Redis").selectOption("89");
+      await assertAnchored(segments.last());
       await page.keyboard.press("Escape");
+      await hideEvidence();
     }
     if (width === 1440) {
       await page
@@ -333,12 +431,25 @@ try {
           "internal-service-status",
         ),
       );
+      await segments.last().hover();
+      await assertAnchored(segments.last());
+      assert(await evidence.evaluate((panel) => document.fullscreenElement?.contains(panel)));
+      await capture("interval-fullscreen");
       await page
         .getByRole("button", { name: "Exit full screen", exact: true })
         .click();
       await page.waitForFunction(() => document.fullscreenElement === null);
     }
 
+    await segments.last().click();
+    await results.click();
+    await page.waitForURL("**/health/results**");
+    const evidenceFilters = new URL(page.url()).searchParams;
+    const selected = snapshot("90d", false, settings).items[0].days.at(-1);
+    assert.equal(evidenceFilters.get("from"), selected.startUtc);
+    assert.equal(evidenceFilters.get("to"), selected.endUtc);
+    assert.equal(evidenceFilters.get("evidenceChecks"), "check-0");
+    await page.goto(url + "/service-status");
     await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     await page.waitForURL("**/service-status/configuration");
     await page.getByRole("heading", { name: "Component visibility" }).waitFor();
@@ -380,6 +491,10 @@ try {
     );
     await geometry();
     await capture("public-preview");
+    await segments.last().click();
+    await assertAnchored(segments.last());
+    assert.equal(await results.count(), 0);
+    assert.equal(await evidence.getByText("Recorded results").count(), 0);
     await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     assert.equal(
       await page
@@ -401,6 +516,13 @@ try {
     assert.equal(await page.getByRole("navigation").count(), 0);
     assert.equal(await timeline().getByRole("button").count(), 24);
     await geometry();
+    for (const segment of [segments.first(), segments.last()]) {
+      if (width === 1440) await segment.hover();
+      else await segment.tap();
+      await assertAnchored(segment);
+      assert.equal(await results.count(), 0);
+      assert.equal(await evidence.getByText("Recorded results").count(), 0);
+    }
     await capture("public");
     anonymous = false;
     await page.evaluate(() =>

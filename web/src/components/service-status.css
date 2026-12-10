@@ -58,7 +58,10 @@
   overflow-y: auto;
   align-content: start;
 }
-.internal-service-status:fullscreen > * { width: min(100%, 1200px); margin-inline: auto; }
+.internal-service-status:fullscreen > :not([data-radix-popper-content-wrapper]) {
+  width: min(100%, 1200px);
+  margin-inline: auto;
+}
 .service-status-content :is(h2, h3, p) { margin: 0; overflow-wrap: anywhere; }
 .service-status-banner {
   display: flex;
@@ -158,7 +161,10 @@
 .service-status-no-data { display: inline-flex; gap: 5px; align-items: center; color: var(--text-secondary); font-size: 13px; }
 .service-status-interval {
   z-index: 60;
-  width: min(310px, calc(100vw - 24px));
+  width: min(310px, var(--radix-popover-content-available-width, calc(100vw - 16px)));
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: grid;
   gap: 8px;
   padding: 11px 13px;

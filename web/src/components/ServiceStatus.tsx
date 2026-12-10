@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Activity,
@@ -291,114 +291,179 @@ const evidenceReasons: Record<string, string> = {
   RequiredMonitorEvidence: "The component status reflects evidence from its representative monitors, including any required monitor that lacked evidence or failed.",
 };
 
-function StatusHistory({ item, range, diagnostic, openEvidence }: {
+type ActiveInterval = {
+  history: string;
+  bucket: string;
+  anchor: HTMLButtonElement;
+  intent: "hover" | "focus" | "pinned";
+};
+
+function bucketKey(bucket: Bucket) {
+  return bucket.startUtc || bucket.date;
+}
+
+function StatusHistory({ item, range, diagnostic, openEvidence, selection, selectInterval, fullscreen }: {
   item: StatusItem;
   range: string;
   diagnostic: boolean;
   openEvidence?: (bucket: Bucket) => void;
+  selection?: ActiveInterval;
+  selectInterval: Dispatch<SetStateAction<ActiveInterval | undefined>>;
+  fullscreen: Element | null;
 }) {
   const [cursor, setCursor] = useState<number>();
-  const [focused, setFocused] = useState<number>();
-  const [hover, setHover] = useState<number>();
-  const [pinned, setPinned] = useState<number>();
-  const actionId = useId();
-  const active = pinned ?? hover ?? focused;
+  const history = useId();
+  const contentId = history + "-evidence";
+  const strip = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const action = useRef<HTMLButtonElement>(null);
+  const closeTimer = useRef<number>();
+  const restoringFocus = useRef(false);
+  const active = selection?.history === history ? selection : undefined;
+  const activeIndex = active ? item.days.findIndex((bucket) => bucketKey(bucket) === active.bucket) : -1;
   const selectedIndex = Math.min(
     cursor ?? item.days.length - 1,
     item.days.length - 1,
   );
-  const detail = active === undefined ? undefined : item.days[active];
+  const detail = item.days[activeIndex];
   const showEvidenceAction = Boolean(openEvidence && detail?.startUtc && detail?.endUtc && detail.recordedResults);
   const rangeLabel =
     statusRanges.find((entry) => entry.value === range)?.label ?? "History";
+
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+
+  function cancelClose() {
+    window.clearTimeout(closeTimer.current);
+  }
+
+  function close(restoreFocus = false) {
+    cancelClose();
+    selectInterval((current) => current?.history === history ? undefined : current);
+    if (restoreFocus && active?.anchor.isConnected) {
+      restoringFocus.current = true;
+      active.anchor.focus({ preventScroll: true });
+      restoringFocus.current = false;
+    }
+  }
+
+  function scheduleClose(anchor: HTMLButtonElement) {
+    cancelClose();
+    // Leave time to cross the gap between the segment and the portalled content.
+    closeTimer.current = window.setTimeout(() => {
+      selectInterval((current) => current?.anchor === anchor && current.intent === "hover" ? undefined : current);
+    }, 180);
+  }
+
+  function activate(index: number, anchor: HTMLButtonElement, intent: ActiveInterval["intent"]) {
+    cancelClose();
+    const next = { history, bucket: bucketKey(item.days[index]), anchor, intent };
+    selectInterval((current) => {
+      if (current?.anchor !== anchor) return next;
+      if (intent === "hover") return current;
+      if (current.intent === "pinned") return intent === "pinned" ? undefined : current;
+      return next;
+    });
+  }
+
   return (
     <>
       <Popover.Root
         open={!!detail}
-        onOpenChange={(open) => {
-          if (!open) {
-            setFocused(undefined);
-            setHover(undefined);
-            setPinned(undefined);
-          }
-        }}
+        onOpenChange={(open) => { if (!open) close(); }}
       >
-        <Popover.Anchor asChild>
-          <div
-            className="service-status-history"
-            role="group"
-            aria-label={item.name + " monitoring history"}
-            style={{
-              gridTemplateColumns:
-                "repeat(" + item.days.length + ", minmax(0, 1fr))",
-            }}
-            onMouseLeave={() => setHover(undefined)}
-          >
-            {item.days.map((bucket, index) => (
-              <button
-                type="button"
-                key={bucket.startUtc || bucket.date}
-                data-status={bucket.status}
-                aria-label={intervalLabel(bucket) + ", " + bucket.status}
-                aria-expanded={active === index}
-                aria-controls={showEvidenceAction && active === index ? actionId : undefined}
-                tabIndex={index === selectedIndex ? 0 : -1}
-                onMouseEnter={() => setHover(index)}
-                onFocus={() => {
-                  setCursor(index);
-                  setFocused(index);
-                }}
-                onBlur={() => setFocused(undefined)}
-                onClick={() => {
-                  setHover(undefined);
-                  setCursor(index);
-                  setFocused(index);
-                  setPinned((current) => current === index ? undefined : index);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setFocused(undefined);
-                    setHover(undefined);
-                    setPinned(undefined);
-                    return;
-                  }
-                  if (event.key === "Tab" && !event.shiftKey && pinned === index) {
-                    const action = document.getElementById(event.currentTarget.getAttribute("aria-controls") ?? "");
-                    if (action) {
-                      event.preventDefault();
-                      action.focus();
-                      return;
-                    }
-                  }
-                  const positions: Record<string, number> = {
-                    ArrowLeft: index - 1,
-                    ArrowRight: index + 1,
-                    Home: 0,
-                    End: item.days.length - 1,
-                  };
-                  if (!(event.key in positions)) return;
+        <Popover.Anchor virtualRef={{ current: active?.anchor ?? null }} />
+        <div
+          ref={strip}
+          className="service-status-history"
+          role="group"
+          aria-label={item.name + " monitoring history"}
+          style={{
+            gridTemplateColumns:
+              "repeat(" + item.days.length + ", minmax(0, 1fr))",
+          }}
+        >
+          {item.days.map((bucket, index) => (
+            <button
+              type="button"
+              key={bucketKey(bucket)}
+              data-status={bucket.status}
+              aria-label={intervalLabel(bucket) + ", " + bucket.status}
+              aria-haspopup="dialog"
+              aria-expanded={activeIndex === index}
+              aria-controls={activeIndex === index ? contentId : undefined}
+              tabIndex={index === selectedIndex ? 0 : -1}
+              onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") activate(index, event.currentTarget, "hover");
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType === "mouse") scheduleClose(event.currentTarget);
+              }}
+              onFocus={(event) => {
+                setCursor(index);
+                if (!restoringFocus.current) activate(index, event.currentTarget, "focus");
+              }}
+              onClick={(event) => {
+                setCursor(index);
+                activate(index, event.currentTarget, "pinned");
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  close();
+                  return;
+                }
+                if (event.key === "Tab" && !event.shiftKey && activeIndex === index && action.current) {
                   event.preventDefault();
-                  const next = Math.max(
-                    0,
-                    Math.min(positions[event.key], item.days.length - 1),
-                  );
-                  (
-                    event.currentTarget.parentElement?.children[next] as
-                      HTMLElement | undefined
-                  )?.focus();
-                }}
-              />
-            ))}
-          </div>
-        </Popover.Anchor>
+                  action.current.focus();
+                  return;
+                }
+                const positions: Record<string, number> = {
+                  ArrowLeft: index - 1,
+                  ArrowRight: index + 1,
+                  Home: 0,
+                  End: item.days.length - 1,
+                };
+                if (!(event.key in positions)) return;
+                event.preventDefault();
+                const next = Math.max(
+                  0,
+                  Math.min(positions[event.key], item.days.length - 1),
+                );
+                (
+                  event.currentTarget.parentElement?.children[next] as
+                    HTMLElement | undefined
+                )?.focus();
+              }}
+            />
+          ))}
+        </div>
         {detail && (
           <Popover.Portal
-            container={document.fullscreenElement as HTMLElement | undefined}
+            container={active?.anchor.closest(".alauda-dialog") ?? fullscreen}
           >
             <Popover.Content
+              id={contentId}
+              ref={content}
               className="service-status-interval"
-              sideOffset={8}
-              align="start"
+              side="top"
+              sideOffset={6}
+              align="center"
+              collisionPadding={8}
+              hideWhenDetached
+              onPointerEnter={cancelClose}
+              onPointerLeave={() => { if (active) scheduleClose(active.anchor); }}
+              onFocusCapture={() => {
+                cancelClose();
+                selectInterval((current) => current?.history === history && current.intent === "hover"
+                  ? { ...current, intent: "focus" }
+                  : current);
+              }}
+              onInteractOutside={(event) => {
+                if (strip.current?.contains(event.target as Node)) event.preventDefault();
+              }}
+              onEscapeKeyDown={(event) => {
+                event.preventDefault();
+                close(content.current?.contains(document.activeElement));
+              }}
               onOpenAutoFocus={(event) => event.preventDefault()}
               onCloseAutoFocus={(event) => event.preventDefault()}
               aria-label="Interval evidence"
@@ -422,7 +487,15 @@ function StatusHistory({ item, range, diagnostic, openEvidence }: {
                 </dl>
               )}
               {showEvidenceAction &&
-                <Button id={actionId} size="sm" onClick={() => openEvidence?.(detail)}>View matching results</Button>}
+                <Button ref={action} size="sm" onKeyDownCapture={(event) => {
+                  if (event.key !== "Tab") return;
+                  if (event.shiftKey) {
+                    event.preventDefault();
+                    active?.anchor.focus({ preventScroll: true });
+                  } else {
+                    close(true);
+                  }
+                }} onClick={() => { close(); openEvidence?.(detail); }}>View matching results</Button>}
             </Popover.Content>
           </Popover.Portal>
         )}
@@ -430,14 +503,16 @@ function StatusHistory({ item, range, diagnostic, openEvidence }: {
       <div className="service-status-touch-history">
         <Select
           aria-label={"Inspect interval for " + item.name}
-          value={focused ?? ""}
-          onChange={(event) =>
-            setFocused(
-              event.target.value === ""
-                ? undefined
-                : Number(event.target.value),
-            )
-          }
+          value={activeIndex < 0 ? "" : activeIndex}
+          onChange={(event) => {
+            if (!event.target.value) { close(); return; }
+            const index = Number(event.target.value);
+            const anchor = strip.current?.querySelectorAll("button")[index];
+            if (anchor) {
+              setCursor(index);
+              activate(index, anchor, "pinned");
+            }
+          }}
         >
           <option value="">Inspect interval</option>
           {item.days.map((bucket, index) => (
@@ -487,6 +562,13 @@ export function StatusPresentation<T extends StatusItem>({
   diagnostic?: boolean;
 }) {
   const [limit, setLimit] = useState(25);
+  const [selection, selectInterval] = useState<ActiveInterval>();
+  const [fullscreen, setFullscreen] = useState(() => document.fullscreenElement);
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement);
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
   const groups = new Map<string, T[]>();
   for (const item of snapshot.items.slice(0, limit)) {
     const label = item.category || "";
@@ -589,7 +671,7 @@ export function StatusPresentation<T extends StatusItem>({
               </h2>
             )}
             {items.map((item, index) => (
-              <article className="service-status-item" key={index}>
+              <article className="service-status-item" key={JSON.stringify([item.name, item.description, index])}>
                 <div className="service-status-item-heading">
                   <div>
                     <h3>
@@ -636,9 +718,13 @@ export function StatusPresentation<T extends StatusItem>({
                   </div>
                 </div>
                 <StatusHistory
+                  key={statusRangeValue(snapshot.range, snapshot.days)}
                   item={item}
                   range={statusRangeValue(snapshot.range, snapshot.days)}
                   diagnostic={diagnostic}
+                  selection={selection}
+                  selectInterval={selectInterval}
+                  fullscreen={fullscreen}
                   openEvidence={inspectInterval ? (bucket) => inspectInterval(item, bucket) : undefined}
                 />
               </article>
