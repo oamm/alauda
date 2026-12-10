@@ -125,20 +125,25 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 	old := info().Policy
 	f.policy.Networks = []string{"10.254.117.31/32"}
 	installPolicy()
-	until(func() bool { return info().Policy != old })
-	var pending struct{ ID string }
-	f.want(t, 202, "POST", agentsAPI+"/"+invitation.ID+"/test", f.token, 0, nil, &pending)
+	var revision string
 	until(func() bool {
-		rows, e := f.db.AgentResults(ctx, invitation.ID)
-		if e != nil {
+		if info().Policy == old {
 			return false
 		}
-		for _, r := range rows {
-			if r.ID == pending.ID && r.Report != nil && r.Report.Outcome == "Blocked" {
-				return true
-			}
+		checks, err := f.db.AgentMonitorSynchronization(ctx, invitation.ID)
+		if err != nil || len(checks) != 1 || checks[0].ID != f.check || checks[0].Status != "Synchronized" {
+			return false
 		}
-		return false
+		revision = checks[0].Applied
+		return revision != ""
+	})
+	var pending struct{ ID string }
+	f.want(t, 202, "POST", agentsAPI+"/"+invitation.ID+"/test", f.token, 0,
+		map[string]string{"healthCheckId": f.check, "requiredRevision": revision}, &pending)
+	until(func() bool {
+		rows, err := f.db.ExecutionRequests(ctx, storage.ExecutionRequestFilter{ID: pending.ID, Limit: 1})
+		return err == nil && len(rows) == 1 && rows[0].Status == "Rejected" &&
+			rows[0].Result != nil && rows[0].Result.Outcome == "Blocked"
 	})
 	select {
 	case <-accepted:
