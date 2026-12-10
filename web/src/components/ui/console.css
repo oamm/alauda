@@ -705,6 +705,9 @@
   position: absolute;
   right: var(--space-3);
   top: var(--space-3);
+  /* A picker can flip above its field and overlap the dialog header. */
+  z-index: 71;
+  background: var(--surface);
 }
 
 @keyframes alauda-appear {

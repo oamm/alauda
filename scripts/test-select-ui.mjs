@@ -503,6 +503,35 @@ try {
       await page.screenshot({path: path.join(output, `native-operation-${theme}${viewportSuffix}.png`)});
       console.log(`PASS ${theme}: selectable native operation, fixed path and bounded cluster-health setting`);
 
+      await page.goto(origin + "/health/checks");
+      const openCheck = page.getByRole("button", { name: "Create health check", exact: true });
+      await openCheck.click();
+      await type.click();
+      await enoughOptions();
+      await wheelSettled(page);
+      const closeCheck = dialog.getByRole("button", { name: "Close dialog" });
+      // Position the real picker over the header as it can land when it flips upward.
+      await popup.evaluate((node) => {
+        const close = node.closest(".alauda-dialog").querySelector(".alauda-dialog-close").getBoundingClientRect();
+        const bounds = node.getBoundingClientRect();
+        node.style.transform = `translate(${close.x - bounds.x - 8}px, ${close.y - bounds.y - 8}px)`;
+      });
+      await wheelSettled(page);
+      const closeBounds = await closeCheck.boundingBox();
+      const popupBounds = await popup.boundingBox();
+      const x = closeBounds.x + closeBounds.width / 2;
+      const y = closeBounds.y + closeBounds.height / 2;
+      assert(
+        x >= popupBounds.x && x < popupBounds.x + popupBounds.width &&
+        y >= popupBounds.y && y < popupBounds.y + popupBounds.height,
+        JSON.stringify({ closeBounds, popupBounds }),
+      );
+      await closeCheck.click({ timeout: 3000 });
+      await dialog.waitFor({ state: "hidden" });
+      await popup.waitFor({ state: "hidden" });
+      await page.waitForFunction((node) => document.activeElement === node, await openCheck.elementHandle());
+      console.log(`PASS ${theme}: Close dialog remains clickable over an open picker`);
+
       await page.setViewportSize({ width: 990, height: 650 });
       await page.goto(origin + "/agents");
       await page.getByRole("button", { name: "Add agent" }).click();
