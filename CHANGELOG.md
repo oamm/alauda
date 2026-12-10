@@ -1,5 +1,9 @@
 # Alauda changelog
 
+## [0.18.8](docs/releases/v0.18.8.md) (2026-12-10)
+
+- Preserve DNS and address-validation evidence for assigned Agent hostname checks. Report the actual TCP or TLS result when a pinned hostname resolves successfully.
+
 ## [0.18.7](docs/releases/v0.18.7.md) (2026-12-10)
 
 - Explain Agent readiness and authentication failures. Keep persisted credentials available for explicit recovery and refresh the pod hostname on authenticated heartbeats.
