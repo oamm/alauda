@@ -75,7 +75,8 @@ func TestControlRejectionRetainsIdentityAndReportsReason(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() { done <- run(ctx) }()
-			deadline := time.Now().Add(time.Second)
+			// Production startup jitter can delay the first request by three seconds.
+			deadline := time.Now().Add(6 * time.Second)
 			var status live
 			for time.Now().Before(deadline) {
 				if readFile(state+"/status.json", false, &status) == nil && status.Reason == tc.reason {
