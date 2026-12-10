@@ -4,11 +4,57 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestCentralNetworkCeilingsRemainIndependent(t *testing.T) {
+	agent := uuid.NewString()
+	env := uuid.NewString()
+	policy := LocalPolicy{
+		Identity: uuid.NewString(), TimeoutSeconds: 5,
+		Networks:      []string{"10.42.0.0/16", "fd00:42::/80"},
+		CentralPolicy: &AgentDeploymentCeiling{Ports: "80", Protocols: []string{"http"}},
+	}
+	rule := NetworkRule{Name: "Agent internal health", Action: "Allow", Enabled: true,
+		Destinations: []NetworkDestination{{Type: "CIDR", Value: "10.0.0.0/8"}, {Type: "CIDR", Value: "fd00::/8"}},
+		Protocol:     "http", EnvironmentID: env, ServiceID: All, Source: "Agent", Ports: "80",
+	}
+	core := []string{"10.42.3.0/24", "10.43.0.0/16", "fd00:42::/64", "fd00:42::/64"}
+	snapshot := AgentNetworkSnapshot{Agent: agent, Revision: "4", Rules: []NetworkRule{rule}, CoreNetworks: &core}
+	if got := intersectNetworkCeilings(policy.Networks, core); !slices.Equal(got, []string{"10.42.3.0/24", "fd00:42::/80"}) {
+		t.Fatalf("incorrect independent boundaries: %v", got)
+	}
+	for _, test := range []struct {
+		address string
+		allowed bool
+	}{
+		{"10.42.3.8", true},
+		{"10.42.4.8", false},
+		{"10.43.0.8", false},
+		{"fd00:42::8", true},
+		{"fd00:42:0:0:1::8", false},
+	} {
+		def := LocalDefinition{ID: uuid.NewString(), Environment: env, Host: test.address, Port: 80,
+			Protocol: "http", Objective: LocalHTTPVerification, Path: "/ready"}
+		_, err := CentralAgentExecution(policy, def, snapshot)
+		if (err == nil) != test.allowed {
+			t.Fatalf("unexpected boundary decision for %s: %v", test.address, err)
+		}
+	}
+	core = []string{}
+	def := LocalDefinition{ID: uuid.NewString(), Environment: env, Host: "10.42.3.8", Port: 80, Protocol: "http", Objective: LocalHTTPVerification}
+	if _, err := CentralAgentExecution(policy, def, snapshot); err == nil {
+		t.Fatal("an explicit empty Core ceiling became unrestricted")
+	}
+	core = []string{"invalid"}
+	if snapshot.Valid(agent) {
+		t.Fatal("malformed synchronized infrastructure boundary accepted")
+	}
+}
 
 func TestCentralAgentEvaluatesEveryDNSAnswerBeforeDial(t *testing.T) {
 	env, agent := uuid.NewString(), uuid.NewString()
