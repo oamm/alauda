@@ -39,8 +39,12 @@ VALUES('saved-agent','saved-agent',?,0,'fixture-hash',123,'fixture-policy','fixt
 	if err != nil {
 		t.Fatal(err)
 	}
+	upgrades := make(chan error, 2)
 	for range 2 {
-		if err := db.RunMigrations(ctx); err != nil {
+		go func() { upgrades <- db.RunMigrations(ctx) }()
+	}
+	for range 2 {
+		if err := <-upgrades; err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -297,7 +297,9 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	}
 	tx := &Tx{tx: sqlTx, provider: d.provider}
 	defer tx.Rollback()
-	if name == "046_health_operations.sql" || name == "047_status_history_default.sql" || name == "048_independent_health_checks.sql" || name == "049_registered_secrets.sql" || name == "050_secret_cache.sql" || name == "051_instance_environments.sql" || name == "052_secret_environment_scope.sql" {
+	if name == "046_health_operations.sql" || name == "047_status_history_default.sql" || name == "048_independent_health_checks.sql" ||
+		name == "049_registered_secrets.sql" || name == "050_secret_cache.sql" || name == "051_instance_environments.sql" ||
+		name == "052_secret_environment_scope.sql" || name == "053_agent_host_pin.sql" {
 		// Recheck after obtaining the migration lock. Other startup attempts
 		// may have completed the upgrade after the initial check.
 		if d.provider == "postgres" {
