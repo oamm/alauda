@@ -2,6 +2,7 @@
 
 ## [0.18.13](docs/releases/v0.18.13.md) (2026-12-10)
 
+- Build Core and Agent with Go 1.26.12 to address the current standard-library security advisories.
 - Reuse Network Policies across destinations, protocols, environments, and Agent execution sources.
 - Synchronize applicable policies through the existing Agent schedule and SQLite state while preserving deployment ceilings.
 - Add authorization guidance to Health Checks and policy revision evidence to Agent administration.

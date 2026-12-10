@@ -4,7 +4,7 @@ This guide covers building Alauda from source, running the local development env
 
 ## Requirements
 
-- Go 1.26.11 or newer
+- Go 1.26.12 or newer
 - A C compiler and CGO for native SQLite builds
 - Node.js 22 or newer
 - npm

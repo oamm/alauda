@@ -1,6 +1,6 @@
 module github.com/company/service-registry
 
-go 1.26.11
+go 1.26.12
 
 require (
 	connectrpc.com/connect v1.20.0

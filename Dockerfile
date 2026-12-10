@@ -19,7 +19,7 @@ ARG BUILD_BRANCH
 RUN npm run build
 
 # Stage 2: Backend build
-FROM golang:1.26.11-alpine AS backend-builder
+FROM golang:1.26.12-alpine AS backend-builder
 
 WORKDIR /app
 
@@ -54,7 +54,7 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
     -o alauda ./cmd/registryctl
 
 # Stage 3: Runtime
-FROM golang:1.26.11-alpine AS executor-builder
+FROM golang:1.26.12-alpine AS executor-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

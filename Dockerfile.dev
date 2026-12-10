@@ -13,7 +13,7 @@ ENV BUILD_TYPE=local
 RUN npm run build
 
 # Development Dockerfile (with hot reload capability)
-FROM golang:1.26.11-alpine
+FROM golang:1.26.12-alpine
 
 WORKDIR /app
 
