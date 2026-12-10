@@ -229,6 +229,8 @@ The script invokes `alauda --help`, `auth me`, `environments create`, `services 
 
 For a v0.18.6 candidate, pass `--previous-image oamm/alauda:0.18.4` to exercise migration 052. The PostgreSQL/HTTPS fixture creates scoped secrets and both grouped and individual credential bindings through the API, then runs the production updater's preservation checks against the migrated data.
 
+For v0.18.7, use `--database postgres --transport https --previous-image oamm/alauda:0.18.6` to exercise migration 053. The fixture enrolls an Agent in two environments before the upgrade, verifies the updated migration journal and preserved Agent metadata, and authenticates with the original credential afterward.
+
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 
 Reviewed lifecycle example, using identifiers from actual `environments list --output json` output:
