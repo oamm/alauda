@@ -22,12 +22,12 @@ import urllib.parse
 import uuid
 
 
-def docker(*args, env=None, expected=0):
+def docker(*args, env=None, expected=0, operation=None):
     run = subprocess.run(["docker", *args], capture_output=True, text=True,
                          env=env, timeout=150)
     if run.returncode != expected:
         # Docker/configuration errors can include credentials. Never echo them.
-        raise RuntimeError(f"Docker operation {args[0]} failed: exit {run.returncode}, expected {expected}")
+        raise RuntimeError(f"{operation or 'Docker ' + args[0]} failed: exit {run.returncode}, expected {expected}")
     return run.stdout.strip()
 
 
@@ -133,13 +133,15 @@ def exercise(image, database, transport, previous_image):
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
                 if previous_image else ""
             )
+            # Explicit runs own the fixture's execution evidence. Keep the scheduler
+            # from claiming a newly created check during a manual CLI run.
             config.write_text(f"""server:
   tlsMode: {'auto' if transport == 'https' else 'disabled'}
   tlsHosts: [localhost, 127.0.0.1]
   httpPort: 0
   logLevel: error
 health:
-{legacy_boundary}  checkInterval: 1s
+{legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
   enabled: false
@@ -249,7 +251,8 @@ agents:
                 trust = ["-e", "SSL_CERT_FILE=/data/tls/ca.crt"] if transport == "https" else []
                 text = docker("exec", "-e", "ALAUDA_TOKEN", *trust, core, "alauda", "--server",
                               f"{transport}://127.0.0.1:9700", "--output", "value" if value else "json",
-                              *args, env=env, expected=expected)
+                              *args, env=env, expected=expected,
+                              operation="alauda " + " ".join(args[:3]))
                 return text if value or expected != 0 else json.loads(text)
 
             # Inspect help from the shipped executable; unsupported operations use API fixtures.
