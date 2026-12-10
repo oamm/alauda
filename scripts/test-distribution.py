@@ -281,7 +281,9 @@ agents:
                               f"{transport}://127.0.0.1:9700", "--output", "value" if value else "json",
                               *args, env=env, expected=expected,
                               operation="alauda " + " ".join(args[:3]))
-                return text if value or expected != 0 else json.loads(text)
+                if value or expected != 0:
+                    return text
+                return json.loads(text) if text else None
 
             # Inspect help from the shipped executable; unsupported operations use API fixtures.
             docker("exec", core, "alauda", "--help")
@@ -383,7 +385,7 @@ agents:
                     assert cli("health", "agents", "monitors", prior_identity["agentId"])[0]["status"] == "Synchronized"
                     queued = cli("health", "checks", "run", "--check-id", local_check, "--agent-id", prior_identity["agentId"])
                     assert queued["state"] == "Pending"
-                    cli("health", "requests", "cancel", queued["id"], value=True)
+                    assert cli("health", "requests", "cancel", queued["id"]) is None
                     assert cli("health", "requests", "get", queued["id"])["status"] == "Cancelled"
                     print("PASS migration 058: original Agent identity, per-monitor acknowledgment and shipped queue CLI.", flush=True)
                 restored = cli("security", "network-policies", "show", retained["id"])
