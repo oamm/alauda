@@ -22,12 +22,12 @@ import urllib.parse
 import uuid
 
 
-def docker(*args, env=None, expected=0):
+def docker(*args, env=None, expected=0, operation=None):
     run = subprocess.run(["docker", *args], capture_output=True, text=True,
                          env=env, timeout=150)
     if run.returncode != expected:
         # Docker/configuration errors can include credentials. Never echo them.
-        raise RuntimeError(f"Docker operation {args[0]} failed: exit {run.returncode}, expected {expected}")
+        raise RuntimeError(f"{operation or 'Docker ' + args[0]} failed: exit {run.returncode}, expected {expected}")
     return run.stdout.strip()
 
 
@@ -81,10 +81,10 @@ def seed_secret_bindings(api, environment, address):
         api(path, mapping, method="PUT")
 
 
-def migration_052_probe(query, source_version):
+def migration_052_probe(query, source_version, target_tag):
     updater = runpy.run_path(str(Path(__file__).with_name("update-production.py")))
     journal_sql = updater["SCHEMA"]
-    journal, checks = updater["preservation_plan"](source_version, "v0.18.5", query(journal_sql))
+    journal, checks = updater["preservation_plan"](source_version, target_tag, query(journal_sql))
     fingerprints = updater["snapshot"](query, checks, 0)
 
     def verify():
@@ -133,13 +133,15 @@ def exercise(image, database, transport, previous_image):
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
                 if previous_image else ""
             )
+            # Explicit runs own the fixture's execution evidence. Keep the scheduler
+            # from claiming a newly created check during a manual CLI run.
             config.write_text(f"""server:
   tlsMode: {'auto' if transport == 'https' else 'disabled'}
   tlsHosts: [localhost, 127.0.0.1]
   httpPort: 0
   logLevel: error
 health:
-{legacy_boundary}  checkInterval: 1s
+{legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
   enabled: false
@@ -157,8 +159,9 @@ agents:
                                         previous_image, "version")
                 target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
                                         image, "version")
+                target_tag = "v" + target_version.split()[2]
                 migration_052 = (source_version.startswith("registry version 0.18.4 ")
-                                 and target_version.startswith("registry version 0.18.5 "))
+                                 and target_tag in ("v0.18.5", "v0.18.6"))
                 if migration_052:
                     child_env["ALAUDA_INFISICAL_CUSTODY_KEY"] = base64.b64encode(secrets.token_bytes(32)).decode()
                     create_args += ["-e", "ALAUDA_INFISICAL_CUSTODY_KEY"]
@@ -249,7 +252,8 @@ agents:
                 trust = ["-e", "SSL_CERT_FILE=/data/tls/ca.crt"] if transport == "https" else []
                 text = docker("exec", "-e", "ALAUDA_TOKEN", *trust, core, "alauda", "--server",
                               f"{transport}://127.0.0.1:9700", "--output", "value" if value else "json",
-                              *args, env=env, expected=expected)
+                              *args, env=env, expected=expected,
+                              operation="alauda " + " ".join(args[:3]))
                 return text if value or expected != 0 else json.loads(text)
 
             # Inspect help from the shipped executable; unsupported operations use API fixtures.
@@ -287,7 +291,7 @@ agents:
                                         "-v", "ON_ERROR_STOP=1", "-c", sql)
                         return (result + "\n").encode() if result else b""
 
-                    verify_migration = migration_052_probe(query, source_version)
+                    verify_migration = migration_052_probe(query, source_version, target_tag)
                 docker("stop", "--time", "15", core)
                 docker("rm", core)
                 containers.remove(core)

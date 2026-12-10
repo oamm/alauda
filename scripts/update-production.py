@@ -145,9 +145,9 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
-    if target_version == "v0.18.5" and source_version.startswith("registry version 0.18.4 "):
+    if target_version in ("v0.18.5", "v0.18.6") and source_version.startswith("registry version 0.18.4 "):
         if not schema.endswith(SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS):
-            raise RuntimeError("The v0.18.5 upgrade requires migration 051 as the source schema head")
+            raise RuntimeError(f"The {target_version} upgrade requires migration 051 as the source schema head")
         for label, table, fields, order in [
             ("secret providers", "secret_providers", "*", "id"),
             ("registered secret definitions", "secret_references", "*", "id"),

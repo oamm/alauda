@@ -99,7 +99,6 @@ Migration `048_independent_health_checks.sql` makes the Registry association opt
 
 Core writes the resolved target context to new result history. Earlier versions may have recorded only partial destination details. An earlier measurement cannot contribute to current health or availability after reassociation. Back up the data and custody key before upgrading. A binary built for the earlier schema cannot administer direct targets.
 
-
 Migration `052_secret_environment_scope.sql` adds explicit multi-environment
 scopes for secret groups and stable mapping IDs for both new and existing
 aliases. Existing IDs, scalar scopes, binding revisions and ciphertext are
