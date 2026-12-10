@@ -384,6 +384,10 @@ func controlReason(err error) string {
 }
 
 func run(ctx context.Context) error {
+	return runAgent(ctx, local)
+}
+
+func runAgent(ctx context.Context, loadPolicy func() (health.LocalPolicy, agentwire.Beat)) error {
 	syncInterval := 15 * time.Second
 	if value := os.Getenv("ALAUDA_AGENT_SYNC_INTERVAL"); value != "" {
 		var err error
@@ -411,7 +415,7 @@ func run(ctx context.Context) error {
 	schedulerDone := make(chan struct{})
 	go func() {
 		defer close(schedulerDone)
-		runSchedule(scheduler, store, &execution, &requestWaiting)
+		runSchedule(scheduler, store, &execution, &requestWaiting, loadPolicy)
 	}()
 	defer func() {
 		stopScheduler()
@@ -529,7 +533,7 @@ func run(ctx context.Context) error {
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
-			p, b := local()
+			p, b := loadPolicy()
 			if host, err := os.Hostname(); err == nil && agentwire.Label.MatchString(host) {
 				b.Hostname = host
 			}
@@ -569,7 +573,7 @@ func run(ctx context.Context) error {
 		}
 		var syncErr error
 		if e == nil && time.Since(syncAttempt) >= syncInterval && !oldHeartbeatContract {
-			p, b := local()
+			p, b := loadPolicy()
 			if b.Readiness == "Ready" {
 				syncAttempt = time.Now()
 				syncErr = renewSchedule(ctx, c, store, id.ID, b.Policy, p)
@@ -642,7 +646,8 @@ func run(ctx context.Context) error {
 							requestWaiting.Store(false)
 						}()
 						defer cancel()
-						report := execute(work, identity.Identity, job)
+						p, beat := loadPolicy()
+						report := executeLocal(work, identity.Identity, job, p, beat)
 						persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 						defer stop()
 						if err := store.FinishLease(persist, job, started, time.Now(), report); err != nil {
@@ -674,7 +679,7 @@ func run(ctx context.Context) error {
 							return
 						}
 						if time.Since(last) >= 3*time.Second {
-							_, b := local()
+							_, b := loadPolicy()
 							if b.Policy != job.Request.Policy || b.Readiness != "Ready" {
 								stop()
 								return

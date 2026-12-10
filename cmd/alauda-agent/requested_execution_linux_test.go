@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,9 +28,6 @@ func TestAgentRoundTripRejectsWrongLocalExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := save(policy, p, false); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Now()
 	monitor := agentwire.ScheduledCheck{ID: uuid.NewString(), Revision: "revision-1", Definition: def, Policy: "1",
 		FirstDue: now.Add(2 * time.Minute).UnixMilli(), Interval: 90, Timeout: 5}
@@ -38,6 +36,7 @@ func TestAgentRoundTripRejectsWrongLocalExecutor(t *testing.T) {
 		Until: now.Add(time.Minute).UnixMilli(), Checks: []agentwire.ScheduledCheck{monitor}}
 	schedule.Revision = schedule.Digest()
 	jobID := uuid.NewString()
+	var claimed atomic.Bool
 	reported := make(chan agentwire.Report, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		encode := json.NewEncoder(w)
@@ -56,6 +55,10 @@ func TestAgentRoundTripRejectsWrongLocalExecutor(t *testing.T) {
 			}
 			w.WriteHeader(204)
 		case agentwire.Prefix + "jobs/poll":
+			if claimed.Swap(true) {
+				w.WriteHeader(204)
+				return
+			}
 			issued := time.Now()
 			_ = encode.Encode(agentwire.Job{Agent: id.ID, Environment: id.Environment, Issued: issued,
 				Monitor: monitor.ID, MonitorRevision: monitor.Revision, PolicyRevision: monitor.Policy,
@@ -94,7 +97,9 @@ func TestAgentRoundTripRejectsWrongLocalExecutor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx) }()
+	go func() {
+		done <- runAgent(ctx, func() (health.LocalPolicy, agentwire.Beat) { return p, policyReadiness(p) })
+	}()
 	select {
 	case report := <-reported:
 		if report.Outcome != "Blocked" || report.Code != "AgentLocalPolicyDenied" {

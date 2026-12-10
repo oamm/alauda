@@ -105,13 +105,14 @@ func validateRequestedCheck(job agentwire.Job, snapshot agentwire.Schedule, susp
 	return rejected
 }
 
-func runSchedule(ctx context.Context, store *agentstate.Store, execution *sync.Mutex, requestWaiting *atomic.Bool) {
+func runSchedule(ctx context.Context, store *agentstate.Store, execution *sync.Mutex, requestWaiting *atomic.Bool,
+	loadPolicy func() (health.LocalPolicy, agentwire.Beat)) {
 	var reported string
 	for sleep(ctx, time.Second) {
 		if requestWaiting.Load() || !execution.TryLock() {
 			continue
 		}
-		err := runScheduledCheck(ctx, store)
+		err := runScheduledCheck(ctx, store, loadPolicy)
 		execution.Unlock()
 		if err != nil && reported != err.Error() {
 			reported = err.Error()
@@ -122,12 +123,12 @@ func runSchedule(ctx context.Context, store *agentstate.Store, execution *sync.M
 	}
 }
 
-func runScheduledCheck(ctx context.Context, store *agentstate.Store) error {
+func runScheduledCheck(ctx context.Context, store *agentstate.Store, loadPolicy func() (health.LocalPolicy, agentwire.Beat)) error {
 	var current localIdentity
 	if readFile(identity, false, &current) != nil {
 		return nil
 	}
-	p, b := local()
+	p, b := loadPolicy()
 	if b.Readiness != "Ready" {
 		return nil
 	}
