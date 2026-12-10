@@ -17,9 +17,9 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import * as Popover from "@radix-ui/react-popover";
-import { queryHealthChecks, runHealthCheck, type HealthCheckRecord, type HealthPreview, type HealthResult, restRequest, type Environment, type Service } from "../api";
-import { HealthExecutionStatus } from "./HealthDiagnostics";
-import { testAgent } from "./Agents";
+import { queryHealthChecks, runHealthCheck, testHealthCheck, type HealthProvider, type HealthCheckRecord, type HealthPreview, type HealthResult, restRequest, type Environment, type Service } from "../api";
+import { HealthExecutionStatus, TestDiagnostics } from "./HealthDiagnostics";
+import { agentsURL, agentOperationIssue, testAgent, type Agent } from "./Agents";
 import { agentReadinessExplanation } from "./agent-inventory";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
@@ -501,6 +501,68 @@ function SavedConnectionFields({
   );
 }
 
+function AgentDraftDiagnostic({ target }: {target: Connection}) {
+  const sources = useAdminData<{agents: Agent[]; canAssign: boolean}>(
+    agentsURL + "/options/checks?environmentId=" + encodeURIComponent(target.environmentId),
+  );
+  const providers = useAdminData<{providers: HealthProvider[]}>("/api/v1/health/providers");
+  const provider = providers.data?.providers?.find(({id}) => id === target.protocol);
+  const operation = provider?.operationDetails?.find(({id, agentSupported}) => id === provider.defaultOperation && agentSupported);
+  const [selected, setSelected] = useState("");
+  const [path, setPath] = useState("/");
+  const [preview, setPreview] = useState<HealthPreview>();
+  const [error, setError] = useState("");
+  const [running, setRunning] = useState(false);
+  const controller = useRef<AbortController>();
+  useEffect(() => () => { controller.current?.abort(); }, []);
+  const agents = sources.data?.agents ?? [];
+  const selectedAgent = agents.find(({id}) => id === selected);
+  const issue = (a: Agent) => agentOperationIssue(a, operation?.agentCapability, target.environmentId);
+  function cancel() {
+    controller.current?.abort();
+    controller.current = undefined;
+    setRunning(false);
+  }
+  async function run() {
+    if (controller.current || !provider || !operation || !selectedAgent || issue(selectedAgent)) return;
+    const request = new AbortController();
+    controller.current = request;
+    setRunning(true);
+    setError("");
+    setPreview(undefined);
+    try {
+      const result = await testHealthCheck({
+        executionSource: "Agent", agentId: selected, instanceId: "", endpointId: "",
+        directTarget: {environmentId: target.environmentId, address: target.host, port: target.port,
+          ...(operation.agentCapability === "http" ? {path} : {})},
+        type: provider.type, timeoutSeconds: 5, metadata: {operation: operation.id},
+      }, request.signal);
+      if (controller.current === request) setPreview(result);
+    } catch (failure) {
+      if (controller.current === request) setError(errorText(failure));
+    } finally {
+      if (controller.current === request) cancel();
+    }
+  }
+  if (sources.error || providers.error) return <p role="status">Agent test options could not be loaded.</p>;
+  if (!sources.data?.canAssign || !operation) return null;
+  return <section aria-label="Agent destination test">
+    <Choice label="Agent" value={selected} set={(id) => {setSelected(id); setPreview(undefined); setError("");}}
+      disabled={running} placeholder="Select an Agent" choices={agents.map((a) => {
+        const reason = issue(a);
+        return {value: a.id, disabled: Boolean(reason), label: `${a.name} / ${a.connectivity} / ${a.readiness}${reason ? ` / ${reason}` : ""}`};
+      })} />
+    {operation.agentCapability === "http" && <FormField label="HTTP path">
+      <Input value={path} disabled={running} onChange={(event) => {setPath(event.target.value); setPreview(undefined); setError("");}} />
+    </FormField>}
+    <Button type="button" disabled={!selectedAgent || Boolean(issue(selectedAgent)) || !target.host || running} onClick={() => void run()}>
+      Test through Agent
+    </Button>
+    {(preview || error || running) && <TestDiagnostics preview={preview} error={error} running={running} stale={false}
+      requestedSource={selectedAgent?.name} target={target.host} timeout={5} onCancel={cancel} />}
+  </section>;
+}
+
 export function PolicyEvaluator({
   catalog,
   initial,
@@ -534,7 +596,9 @@ export function PolicyEvaluator({
     scope.executionSource === "Core" &&
     scope.protocol !== "dns" &&
     scope.protocol !== providerProtocol;
-  const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["tcp", "tls", "http", "https"].includes(scope.protocol);
+  const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["dns", "tcp", "tls", "http", "https"].includes(scope.protocol);
+  const canTestAgentDraft = !savedView && !unsupportedAgent && scope?.executionSource === "Agent" &&
+    !!scope.environmentId && scope.environmentId !== "*" && (!scope.serviceId || scope.serviceId === "*");
   const mode = supportsValidation ? preferredMode : "policy-only";
   const key = JSON.stringify({
     source,
@@ -721,12 +785,12 @@ export function PolicyEvaluator({
             />
             <small className="admin-secondary">
               {unsupportedAgent
-                ? "Select TCP, TLS, HTTP or HTTPS for Agent evaluation, or explicitly choose Core for this protocol."
+                ? "Select DNS, TCP, TLS, HTTP or HTTPS for Agent evaluation, or explicitly choose Core for this protocol."
                 : mode === "validate-destination"
                 ? "Resolve DNS and validate destination addresses without connecting to the service."
                 : scope && !supportsValidation
                   ? scope.executionSource === "Agent"
-                    ? "Core evaluates policy only. To run a supported test on an Agent, select a saved check with an assignment."
+                    ? "Policy evaluation runs in Core. Use an Agent destination test for an environment-scoped target or select a saved check for service scope."
                     : "This execution context supports Policy only. No DNS lookup will be performed."
                   : "Evaluate configured rules without DNS resolution."}
             </small>
@@ -778,6 +842,7 @@ export function PolicyEvaluator({
           )
         )}
       </section>
+      {canTestAgentDraft && scope && <AgentDraftDiagnostic key={key} target={scope} />}
       {savedView && savedId && savedResult && (savedResult.canRunSavedCheck || savedResult.assignedAgent) && (
         <SavedCheckTest key={savedId} id={savedId} decision={savedResult} />
       )}

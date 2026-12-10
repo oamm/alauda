@@ -100,7 +100,24 @@ export type Agent = {
   connectivity: string;
   readiness: string;
   readinessReason?: string;
+  autonomous?: boolean;
+  synchronization?: {
+    state: "Stale" | "Expired" | "Pending" | "Applied";
+    appliedRevision?: string;
+    desiredRevision: string;
+    reportedAtMs: number;
+    authorizedUntilMs: number;
+    synchronizedChecks: number;
+    pendingResults: number;
+    oldestPending?: number;
+    lastDelivery?: number;
+    storageBytes?: number;
+    storageError?: boolean;
+    dataGaps: number;
+  };
   httpSupported?: boolean;
+  dnsSupported?: boolean;
+  assignedChecks?: string[];
   inventoryStatus?: string;
   hostname: string;
   architecture: string;
@@ -115,6 +132,16 @@ export type Agent = {
   renewedAt?: number;
   renewalOutcome?: string;
 };
+export function agentOperationIssue(a: Agent, capability?: "dns" | "http", environment?: string): string {
+  if (environment && !(a.environmentIds ?? [a.environmentId]).includes(environment))
+    return "Agent is outside this execution environment";
+  if (a.administrativeStatus && a.administrativeStatus !== "Enabled") return "Agent must be enabled";
+  if (a.enrollment && a.enrollment !== "Consumed") return "Agent must enroll first";
+  if (capability === "http" && !a.httpSupported) return "Upgrade this Agent for HTTP checks";
+  if (capability === "dns" && !a.dnsSupported) return "Upgrade this Agent for DNS checks";
+  return "";
+}
+
 type Run = {
   id: string;
   configurationId: string;
@@ -737,7 +764,7 @@ export function Agents({
                     <TableCell>
                       <AgentPlatform agent={agent} />
                     </TableCell>
-                    <TableCell numeric>{agent.assignedCheck ? 1 : 0}</TableCell>
+                    <TableCell numeric>{agent.assignedChecks?.length ?? (agent.assignedCheck ? 1 : 0)}</TableCell>
                     <TableCell>
                       <AgentLastSeen timestamp={agent.lastHeartbeat} />
                     </TableCell>
@@ -781,9 +808,7 @@ export function Agents({
                       <AgentPlatform agent={agent} />
                       <div className="agent-mobile-meta">
                         <span>
-                          {agent.assignedCheck
-                            ? "1 assigned check"
-                            : "No assigned checks"}
+                          {`${agent.assignedChecks?.length ?? (agent.assignedCheck ? 1 : 0)} assigned`}
                         </span>
                         <span>
                           Last seen{" "}

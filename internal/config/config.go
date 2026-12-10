@@ -27,9 +27,10 @@ import (
 // Config represents the registry configuration
 type Config struct {
 	Agents struct {
-		Enabled      bool                    `yaml:"enabled"`
-		CoreURL      string                  `yaml:"coreUrl"`
-		Certificates AgentCertificatesConfig `yaml:"certificates"`
+		Enabled                     bool                    `yaml:"enabled"`
+		CoreURL                     string                  `yaml:"coreUrl"`
+		OfflineAuthorizationSeconds int                     `yaml:"offlineAuthorizationSeconds"`
+		Certificates                AgentCertificatesConfig `yaml:"certificates"`
 	} `yaml:"agents"`
 	SecretProviders struct {
 		EnableDevelopmentResolution bool                                `yaml:"enableDevelopmentResolution"`
@@ -457,6 +458,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := c.ServerTLS(); err != nil {
 		return err
+	}
+	if c.Agents.OfflineAuthorizationSeconds < 0 || c.Agents.OfflineAuthorizationSeconds > int(agentwire.MaxOfflineGrant/time.Second) {
+		return errors.New("agents.offlineAuthorizationSeconds must be between 0 and 300")
 	}
 	if c.Agents.Certificates.Managed {
 		if _, _, _, err := c.Agents.Certificates.Policy(); err != nil {

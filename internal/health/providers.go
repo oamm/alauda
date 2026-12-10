@@ -78,7 +78,7 @@ var providers = []provider{
 	definition("kafka", "KAFKA", "Apache Kafka", messaging, "Protocol", "Requests the listener's supported API versions without authenticating.", 30, probeKafka, tlsModeField),
 	definition("nats", "NATS", "NATS", messaging, "Protocol", "Negotiates an unauthenticated NATS session and verifies PING / PONG.", 30, probeNATS, tlsModeField),
 	definition("smtp", "SMTP", "SMTP", infrastructure, "Protocol", "Validates the SMTP greeting, EHLO and NOOP. No mail is sent.", 30, probeSMTP, tlsModeField, Field{Key: "smtpTransport", Label: "SMTP TLS negotiation", Options: []string{"starttls", "implicit"}, Default: "starttls"}),
-	definition("dns", "DNS", "DNS", infrastructure, "Protocol", "Checks DNS records through the Core resolver.", 60, probeDNS, Field{Key: "recordName", Label: "Record name"}, Field{Key: "recordType", Label: "Record type", Options: []string{"A", "AAAA", "CNAME"}, Default: "A"}, Field{Key: "expectedValue", Label: "Expected value"}),
+	definition("dns", "DNS", "DNS", infrastructure, "Protocol", "Checks DNS records through the selected executor resolver.", 60, probeDNS, Field{Key: "recordName", Label: "Record name"}, Field{Key: "recordType", Label: "Record type", Options: []string{"A", "AAAA", "CNAME"}, Default: "A"}, Field{Key: "expectedValue", Label: "Expected value"}),
 	definition("tls", "TLS", "TLS Certificate", connectivity, "Security", "Validates certificate trust, identity and expiration.", 3600, probeCertificate, Field{Key: "warningDays", Label: "Expiration warning (days)", Default: "30"}, Field{Key: "criticalDays", Label: "Expiration critical (days)", Default: "7"}),
 	definition("tcp", "TCP", "Custom TCP", connectivity, "Network", "Checks whether the target accepts a TCP connection.", 30, probeTCP),
 }
@@ -99,6 +99,15 @@ func Definitions() []Definition {
 		for _, id := range p.Operations {
 			op := describeOperation(id)
 			op.AgentSupported = supportsAgentOperation(p.ID, id)
+			if op.AgentSupported {
+				op.AgentSettings = agentOperationSettings(id)
+				switch id {
+				case OperationHTTP:
+					op.AgentCapability = "http"
+				case OperationDNS:
+					op.AgentCapability = "dns"
+				}
+			}
 			p.OperationDetails = append(p.OperationDetails, op)
 		}
 		for _, technology := range technologies {

@@ -68,17 +68,20 @@ type Enrollment struct {
 	Version      string `json:"version"`
 }
 type Beat struct {
+	Destinations []health.DeploymentDestination `json:"destinations,omitempty"`
 	health.LocalRevisions
-	Executor    string `json:"executorId"`
-	Check       string `json:"configurationId"`
-	HostPin     string `json:"hostPin,omitempty"`
-	DNSName     string `json:"dnsName,omitempty"`
-	Environment string `json:"environmentId,omitempty"`
-	HTTP        bool   `json:"httpSupported,omitempty"`
-	Hostname    string `json:"hostname,omitempty"`
-	Version     string `json:"version"`
-	Readiness   string `json:"readiness"`
-	Timeout     int    `json:"timeoutSeconds"`
+	Executor    string                   `json:"executorId"`
+	Check       string                   `json:"configurationId"`
+	HostPin     string                   `json:"hostPin,omitempty"`
+	DNSName     string                   `json:"dnsName,omitempty"`
+	Environment string                   `json:"environmentId,omitempty"`
+	Definitions []health.LocalDefinition `json:"definitions,omitempty"`
+	DNS         bool                     `json:"dnsSupported,omitempty"`
+	HTTP        bool                     `json:"httpSupported,omitempty"`
+	Hostname    string                   `json:"hostname,omitempty"`
+	Version     string                   `json:"version"`
+	Readiness   string                   `json:"readiness"`
+	Timeout     int                      `json:"timeoutSeconds"`
 }
 
 func LocalReadinessReason(readiness string) string {
@@ -95,11 +98,12 @@ func LocalReadinessReason(readiness string) string {
 }
 
 func (b Beat) ValidReadyPolicy() bool {
-	if !Digest.MatchString(b.Policy) || !ID(b.Executor) {
+	if !Digest.MatchString(b.Policy) || !ID(b.Executor) || !health.ValidAgentDefinitions(b.Definitions) || !health.ValidDeploymentDestinations(b.Destinations) {
 		return false
 	}
 	if b.Check == "" {
-		return b.Configuration == "" && b.Timeout == 0 && b.HostPin == "" && b.DNSName == "" && b.Environment == ""
+		return b.Configuration == "" && b.HostPin == "" && b.DNSName == "" && b.Environment == "" &&
+			(len(b.Definitions)+len(b.Destinations) == 0 && b.Timeout == 0 || len(b.Definitions)+len(b.Destinations) > 0 && b.Timeout >= 1 && b.Timeout <= 30)
 	}
 	return Digest.MatchString(b.Configuration) && ID(b.Check) && b.Timeout >= 1 && b.Timeout <= 30 &&
 		(b.HostPin == "" || health.AgentAddress(b.HostPin)) && (b.Environment == "" || ID(b.Environment)) &&
@@ -144,6 +148,7 @@ func (r Report) Valid(objective string) bool {
 		return false
 	}
 	http := objective == health.LocalHTTPVerification
+	dns := objective == health.LocalDNSVerification
 	if r.Operational != "Unknown" && r.Operational != "NotApplicable" || r.Protocol != "Unknown" && r.Protocol != "NotApplicable" && !(http && r.Protocol == "Detected") {
 		return false
 	}
@@ -158,6 +163,10 @@ func (r Report) Valid(objective string) bool {
 	switch r.Level {
 	case "None":
 		if len(r.Capabilities) != 0 {
+			return false
+		}
+	case "DNS":
+		if !dns || r.DNS != "Passed" || r.Addresses != "" || !slices.Equal(r.Capabilities, []string{"DNS"}) {
 			return false
 		}
 	case "TCP":
@@ -187,6 +196,10 @@ func (r Report) Valid(objective string) bool {
 	}
 	switch r.Outcome {
 	case "Passed":
+		if dns {
+			return r.Level == "DNS" && r.Code == "Verified" && r.Reachability == "Unknown" &&
+				r.Protocol == "NotApplicable" && r.TLS == "NotApplicable"
+		}
 		return r.Code == "Verified" && r.Reachability == "Reachable" && (r.Level == "TCP" && objective == health.LocalTCPVerification || r.Level == "TLS" && objective == health.LocalTLSVerification || http && r.Level == "Protocol")
 	case "Blocked":
 		return (r.Code == "SecurityPolicyDenied" || r.Code == "AgentLocalPolicyDenied" || r.Code == "ConfigurationRevisionMismatch") && r.Level == "None" && r.Reachability == "Blocked"
@@ -195,4 +208,69 @@ func (r Report) Valid(objective string) bool {
 			(r.Reachability == "Unknown" || r.Reachability == "Unreachable" || r.Reachability == "Reachable" && r.Level != "None")
 	}
 	return false
+}
+
+// ObservationReport limits local executor evidence to the credentialless wire contract.
+func ObservationReport(def health.LocalDefinition, diagnostic *health.Diagnostic) Report {
+	r := Report{ID: diagnostic.ExecutionID}
+	ev := diagnostic.Evidence
+	r.Capabilities = ev.Capabilities
+	r.Operational = ev.Operational
+	r.Protocol = ev.Protocol
+	r.TLS = ev.TLSValidation
+	r.Duration = &diagnostic.DurationMS
+	r.Latency = diagnostic.NetworkLatencyMS
+	r.Outcome = ev.Outcome
+	r.Level = ev.Level
+	r.Reachability = ev.Reachability
+	r.Code = ev.Code
+	if def.HostPin != "" || def.Objective == health.LocalDNSVerification {
+		for _, stage := range diagnostic.Stages {
+			switch stage.Name {
+			case "DnsResolution":
+				if stage.Status == "Passed" || stage.Status == "Failed" || stage.Status == "Timeout" {
+					r.DNS = stage.Status
+				}
+			case "ResolvedAddressPolicy":
+				if stage.Status == "Passed" || stage.Status == "Denied" || stage.Status == "Failed" {
+					r.Addresses = stage.Status
+				}
+			}
+		}
+		// Agent reports carry DNS separately from their TCP and TLS levels.
+		if def.HostPin != "" && r.DNS == "Passed" && len(r.Capabilities) > 0 && r.Capabilities[0] == "DNS" {
+			r.Capabilities = r.Capabilities[1:]
+			if r.Level == "DNS" {
+				r.Level = "None"
+			}
+		}
+	}
+	if def.Objective == health.LocalDNSVerification {
+		r.Reachability, r.Operational, r.Protocol, r.TLS = "Unknown", "NotApplicable", "NotApplicable", "NotApplicable"
+	}
+	if def.Objective == health.LocalHTTPVerification {
+		r.Operational = "NotApplicable"
+		if r.Outcome == "Blocked" && (r.Code == "AuthorizationDenied" || r.Code == "AuthenticationRequired") {
+			r.Outcome = "Failed"
+		}
+		if len(r.Capabilities) > 0 && r.Capabilities[len(r.Capabilities)-1] == "Operational" {
+			r.Capabilities = r.Capabilities[:len(r.Capabilities)-1]
+			r.Level = "Protocol"
+		}
+	}
+	if r.Outcome == "Passed" {
+		r.Code = "Verified"
+	} else if r.Outcome == "Blocked" {
+		r.Code = "SecurityPolicyDenied"
+	} else {
+		switch r.Code {
+		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "DnsResolutionFailed", "DnsTimeout", "UnexpectedHttpStatus", "AuthenticationRequired", "AuthorizationDenied":
+		default:
+			r.Code = "ExecutionFailed"
+		}
+	}
+	if !r.Valid(def.Objective) {
+		return Report{ID: r.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Unknown", Level: "None", Reachability: "Unknown", Code: "ExecutionFailed"}
+	}
+	return r
 }

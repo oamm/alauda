@@ -408,15 +408,15 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	result.CanRunSaved = savedTarget != nil && scope.Source == "Core" && savedTarget.Check.GetEnabled() && auth.HasScope(principal.Scopes, auth.ScopeHealthExecute) && canRunCheck(r.Context(), savedTarget.Check)
 	if assignedAgent != "" && principal.UserID != "" && principal.ApplicationKeyID == "" && principal.Role != auth.RoleAutomation && auth.HasScope(principal.Scopes, "agents.read") {
 		agent, err := a.db.Agent(r.Context(), assignedAgent)
-		if err == nil && agent.Check == input.CheckID {
+		if err == nil && slices.Contains(agent.AssignedChecks, input.CheckID) {
 			context := &health.AgentExecution{ID: agent.ID, Name: agent.Name, Hostname: agent.Host, Connectivity: agent.Connectivity, Readiness: agent.Readiness, Reason: agent.ReadinessReason}
 			result.AssignedAgent = context
 			if r.TLS != nil && a.cfg.Agents.Enabled && auth.HasScope(principal.Scopes, "agents.assign") && savedTarget.Check.GetEnabled() && agent.Connectivity == "Online" && agent.Readiness == "Ready" {
-				check, err := a.db.AgentCheck(r.Context(), a.executor, agent.ID, input.CheckID)
+				_, err := a.db.AgentCheck(r.Context(), a.executor, agent.ID, input.CheckID)
 				switch {
 				case errors.Is(err, storage.ErrAgentPolicy):
 					context.Reason = "AgentNetworkPolicyDenied"
-				case err != nil || agent.Revision != check.Definition.Revision():
+				case err != nil:
 					context.Reason = "AgentCheckConfigurationUnavailable"
 				default:
 					result.CanRunSaved = true

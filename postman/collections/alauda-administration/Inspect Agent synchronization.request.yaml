@@ -1,0 +1,24 @@
+$kind: http-request
+name: Inspect Agent synchronization and result delivery
+order: 2713
+method: GET
+url: '{{baseUrl}}/api/v1/settings/agents/{{agentId}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Agent details provide scoped readiness and safe synchronization metadata", () => {
+        pm.response.to.have.status(200);
+        const agent = pm.response.json();
+        pm.expect(agent.id).to.equal(pm.variables.get("agentId"));
+        pm.expect(agent.autonomous).to.be.a("boolean");
+        if (agent.autonomous) {
+          const sync = agent.synchronization;
+          pm.expect(sync.desiredRevision).to.match(/^[0-9a-f]{64}$/);
+          pm.expect(sync.state).to.be.oneOf(["Pending", "Applied", "Stale", "Expired"]);
+          pm.expect(sync.pendingResults).to.be.within(0, 256);
+          pm.expect(sync.synchronizedChecks).to.be.within(0, 32);
+        }
+        for (const key of ["credential", "token", "privateKey", "destinations", "checks"])
+          pm.expect(agent).not.to.have.property(key);
+      });

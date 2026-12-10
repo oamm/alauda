@@ -20,11 +20,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/company/service-registry/internal/agentstate"
 	"github.com/company/service-registry/internal/agentwire"
 	"github.com/company/service-registry/internal/buildinfo"
 	"github.com/company/service-registry/internal/health"
@@ -109,7 +112,7 @@ func save(path string, v any, exclusive bool) error {
 }
 func local() (health.LocalPolicy, agentwire.Beat) {
 	p, heartbeat := readPolicy(policy)
-	heartbeat.HTTP = true
+	heartbeat.HTTP, heartbeat.DNS = true, true
 	return p, heartbeat
 }
 func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
@@ -128,8 +131,8 @@ func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 		b.Readiness = "Restricted"
 		return
 	}
-	if def := p.Definition; def != (health.LocalDefinition{}) {
-		if def.HostPin == "" && !health.AgentAddress(def.Host) {
+	for _, def := range p.InstalledDefinitions() {
+		if def.Protocol != "dns" && def.HostPin == "" && !health.AgentAddress(def.Host) {
 			return
 		}
 	}
@@ -140,6 +143,9 @@ func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 	b.Readiness = "Ready"
 	b.LocalRevisions = revisions
 	b.Executor = p.Identity
+	if len(p.Definitions) > 0 || p.Definition.Protocol == "dns" || len(p.Destinations) > 0 {
+		b.Definitions, b.Timeout, b.Destinations = p.InstalledDefinitions(), p.TimeoutSeconds, p.Destinations
+	}
 	if revisions.Configuration != "" {
 		b.Check = p.Definition.ID
 		b.HostPin = p.Definition.HostPin
@@ -220,8 +226,12 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 		return resp.StatusCode, unavailable
 	}
 	if out != nil && resp.StatusCode != 204 {
-		raw, e := io.ReadAll(io.LimitReader(resp.Body, 16385))
-		if e != nil || len(raw) > 16384 || strict(raw, out) != nil {
+		limit := int64(16384)
+		if path == "schedule/sync" {
+			limit = 65536
+		}
+		raw, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if e != nil || int64(len(raw)) > limit || strict(raw, out) != nil {
 			return 0, unavailable
 		}
 	}
@@ -261,7 +271,24 @@ func execute(ctx context.Context, id agentwire.Identity, j agentwire.Job) agentw
 func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p health.LocalPolicy, b agentwire.Beat) agentwire.Report {
 	r := agentwire.Report{ID: j.Request.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Blocked", Level: "None", Reachability: "Blocked", Code: "AgentLocalPolicyDenied"}
 	now := time.Now()
-	if id.ID != j.Agent || p.Definition.Environment != j.Environment || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID || j.Request.ConfigurationID != b.Check || j.Request.LocalRevisions != b.LocalRevisions || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) || !j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
+	definitions := p.InstalledDefinitions()
+	index := slices.IndexFunc(definitions, func(def health.LocalDefinition) bool {
+		return def.ID == j.Request.ConfigurationID && def.Environment == j.Environment && def.Revision() == j.Request.Configuration
+	})
+	var def health.LocalDefinition
+	if j.Request.Managed != nil {
+		def = *j.Request.Managed
+		if def.ID != j.Request.ConfigurationID || def.Environment != j.Environment || def.Revision() != j.Request.Configuration {
+			return r
+		}
+	} else if index >= 0 {
+		def = definitions[index]
+	} else {
+		return r
+	}
+	if id.ID != j.Agent || b.Readiness != "Ready" || b.Executor != j.Request.ExecutorID ||
+		b.Policy != j.Request.Policy || j.Issued.After(now.Add(time.Second)) || j.Issued.Before(now.Add(-31*time.Second)) ||
+		!j.Request.Deadline.After(now) || j.Request.Deadline.Sub(j.Issued) > time.Duration(b.Timeout)*time.Second {
 		return r
 	}
 	// Refuse duplicate execution across daemon restarts while a lease is live.
@@ -308,67 +335,12 @@ func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p
 		ConfigurationID string             `json:"configurationId"`
 		Diagnostic      *health.Diagnostic `json:"diagnostic"`
 	}
-	if strict(buf.data.Bytes(), &out) != nil || out.ConfigurationID != b.Check || out.LocalRevisions != b.LocalRevisions || out.Diagnostic == nil || out.Diagnostic.ExecutionID != j.Request.ID || out.Diagnostic.Evidence == nil {
+	if strict(buf.data.Bytes(), &out) != nil || out.ConfigurationID != j.Request.ConfigurationID || out.LocalRevisions != j.Request.LocalRevisions || out.Diagnostic == nil || out.Diagnostic.ExecutionID != j.Request.ID || out.Diagnostic.Evidence == nil {
 		return unmeasured
 	}
-	ev := out.Diagnostic.Evidence
-	r.Capabilities = ev.Capabilities
-	r.Operational = ev.Operational
-	r.Protocol = ev.Protocol
-	r.TLS = ev.TLSValidation
-	r.Duration = &out.Diagnostic.DurationMS
-	r.Latency = out.Diagnostic.NetworkLatencyMS
-	r.Outcome = ev.Outcome
-	r.Level = ev.Level
-	r.Reachability = ev.Reachability
-	r.Code = ev.Code
-	if p.Definition.HostPin != "" {
-		for _, stage := range out.Diagnostic.Stages {
-			switch stage.Name {
-			case "DnsResolution":
-				if stage.Status == "Passed" || stage.Status == "Failed" || stage.Status == "Timeout" {
-					r.DNS = stage.Status
-				}
-			case "ResolvedAddressPolicy":
-				if stage.Status == "Passed" || stage.Status == "Denied" || stage.Status == "Failed" {
-					r.Addresses = stage.Status
-				}
-			}
-		}
-		// Agent reports carry DNS separately from their TCP and TLS levels.
-		if r.DNS == "Passed" && len(r.Capabilities) > 0 && r.Capabilities[0] == "DNS" {
-			r.Capabilities = r.Capabilities[1:]
-			if r.Level == "DNS" {
-				r.Level = "None"
-			}
-		}
-	}
-	if p.Definition.Objective == health.LocalHTTPVerification {
-		r.Operational = "NotApplicable"
-		if r.Outcome == "Blocked" && (r.Code == "AuthorizationDenied" || r.Code == "AuthenticationRequired") {
-			r.Outcome = "Failed"
-		}
-		if len(r.Capabilities) > 0 && r.Capabilities[len(r.Capabilities)-1] == "Operational" {
-			r.Capabilities = r.Capabilities[:len(r.Capabilities)-1]
-			r.Level = "Protocol"
-		}
-	}
-	if r.Outcome == "Passed" {
-		r.Code = "Verified"
-	} else if r.Outcome == "Blocked" {
-		r.Code = "SecurityPolicyDenied"
-	} else {
-		switch r.Code {
-		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "DnsResolutionFailed", "DnsTimeout", "UnexpectedHttpStatus", "AuthenticationRequired", "AuthorizationDenied":
-		default:
-			r.Code = "ExecutionFailed"
-		}
-	}
-	if !r.Valid(p.Definition.Objective) {
-		return agentwire.Report{ID: r.ID, Operational: "Unknown", Protocol: "Unknown", TLS: "NotExecuted", Outcome: "Unknown", Level: "None", Reachability: "Unknown", Code: "ExecutionFailed"}
-	}
-	return r
+	return agentwire.ObservationReport(def, out.Diagnostic)
 }
+
 func sleep(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -384,7 +356,8 @@ type live struct {
 	ID        string
 	Heartbeat int64
 	Readiness string
-	Reason    string `json:",omitempty"`
+	Reason    string                    `json:",omitempty"`
+	Storage   agentwire.ScheduleRequest `json:",omitempty"`
 }
 
 func controlReason(err error) string {
@@ -392,7 +365,8 @@ func controlReason(err error) string {
 		return agentwire.AgentRevoked
 	}
 	switch err.Error() {
-	case agentwire.IdentityRejected, agentwire.IdentityUnreadable, agentwire.AgentDisabled, agentwire.CredentialExpired, agentwire.CoreTLSValidationFailed, agentwire.CoreUnreachable:
+	case agentwire.IdentityRejected, agentwire.IdentityUnreadable, agentwire.AgentDisabled, agentwire.CredentialExpired, agentwire.CoreTLSValidationFailed, agentwire.CoreUnreachable,
+		"AgentConfigurationRejected", "AgentConfigurationOutsideDeploymentPolicy", "AgentStorageUnavailable", "AgentResultAcknowledgementMismatch":
 		return err.Error()
 	default:
 		return agentwire.CoreRequestRejected
@@ -400,11 +374,37 @@ func controlReason(err error) string {
 }
 
 func run(ctx context.Context) error {
+	syncInterval := 15 * time.Second
+	if value := os.Getenv("ALAUDA_AGENT_SYNC_INTERVAL"); value != "" {
+		var err error
+		syncInterval, err = time.ParseDuration(value)
+		if err != nil || syncInterval < 5*time.Second || syncInterval > 30*time.Second {
+			return errors.New("ALAUDA_AGENT_SYNC_INTERVAL must be between 5s and 30s")
+		}
+	}
 	lock, e := lockFile(state + "/run.lock")
 	if e != nil {
 		return e
 	}
 	defer lock.Close()
+	store, e := agentstate.Open(filepath.Join(state, "monitoring.db"))
+	if e != nil {
+		return errors.New("AgentStorageUnavailable")
+	}
+	defer store.Close()
+	var execution sync.Mutex
+	scheduler, stopScheduler := context.WithCancel(ctx)
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		runSchedule(scheduler, store, &execution)
+	}()
+	defer func() {
+		stopScheduler()
+		<-schedulerDone
+	}()
+	var syncAttempt time.Time
+
 	var c *channel
 	var current localIdentity
 	var rejected localIdentity
@@ -454,6 +454,9 @@ func run(ctx context.Context) error {
 			}
 			c, e = id.channel()
 			if e != nil {
+				if e.Error() == agentwire.CredentialExpired {
+					_ = store.Suspend(ctx, id.ID)
+				}
 				recordFailure(id.ID, controlReason(e))
 				delay = min(time.Minute, max(2*time.Second, delay*2))
 				sleep(ctx, delay)
@@ -461,7 +464,7 @@ func run(ctx context.Context) error {
 			}
 			current = id
 			e = nil
-			beat = time.Time{}
+			beat, syncAttempt = time.Time{}, time.Time{}
 			retryRenewal = time.Time{}
 			renewalDelay = time.Second
 			oldHeartbeatContract = false
@@ -485,6 +488,7 @@ func run(ctx context.Context) error {
 		}
 		if errors.Is(e, revoked) {
 			rejected = id
+			_ = store.Suspend(ctx, id.ID)
 			recordFailure(id.ID, agentwire.AgentRevoked)
 			continue
 		}
@@ -496,13 +500,13 @@ func run(ctx context.Context) error {
 			compat := b
 			compat.Hostname = ""
 			compat.Environment = ""
-			compat.HTTP = false
+			compat.HTTP, compat.DNS = false, false
 			if b.Readiness == "Ready" && b.Check == "" {
 				compat = agentwire.Beat{Version: b.Version, Readiness: "Restricted"}
 			} else if b.Readiness == agentwire.ExecutionPolicyUnavailable {
 				compat = agentwire.Beat{Version: b.Version, Readiness: "Invalid policy"}
 			}
-			canRetry := b.DNSName == "" && p.Definition.Objective != health.LocalHTTPVerification && compat != b
+			canRetry := len(b.Definitions)+len(b.Destinations) == 0 && b.DNSName == "" && p.Definition.Objective != health.LocalHTTPVerification && (b.DNS || b.HTTP || b.Environment != "" || b.Hostname != "" || compat.Readiness != b.Readiness)
 			if canRetry && oldHeartbeatContract {
 				b = compat
 			}
@@ -515,15 +519,54 @@ func run(ctx context.Context) error {
 			}
 			if e == nil {
 				beat = time.Now()
-				status = live{ID: id.ID, Heartbeat: beat.Unix(), Readiness: b.Readiness}
+				storageStatus, err := store.Status(ctx, id.ID)
+				storageStatus.StorageError = storageStatus.StorageError || err != nil
+				status = live{ID: id.ID, Heartbeat: beat.Unix(), Readiness: b.Readiness, Storage: storageStatus}
 				_ = save(statusPath, status, false)
 			}
 		}
+		if errors.Is(e, revoked) || e != nil && (e.Error() == agentwire.IdentityRejected || e.Error() == agentwire.AgentDisabled) {
+			_ = store.Suspend(ctx, id.ID)
+		}
+		var syncErr error
+		if e == nil && time.Since(syncAttempt) >= syncInterval && !oldHeartbeatContract {
+			p, b := local()
+			if b.Readiness == "Ready" {
+				syncAttempt = time.Now()
+				syncErr = renewSchedule(ctx, c, store, id.ID, b.Policy, p)
+				if c.expires == 0 || errors.Is(syncErr, revoked) {
+					e = syncErr
+				}
+			}
+		}
 		if e == nil {
+			e = deliverScheduledResults(ctx, c, store, id.ID)
+		}
+		if e == nil && execution.TryLock() {
+			execution.Unlock()
 			var job agentwire.Job
 			var code int
 			code, e = c.send(ctx, "jobs/poll", c.token, nil, &job)
 			if e == nil && code == 200 {
+				locked := execution.TryLock()
+				for !locked && job.Request.Deadline.After(time.Now()) && sleep(ctx, 100*time.Millisecond) {
+					locked = execution.TryLock()
+				}
+				if !locked {
+					continue
+				}
+				started := time.Now()
+				stored, err := store.Status(ctx, id.ID)
+				durable := stored.Applied != ""
+				if err == nil && durable {
+					err = store.ReserveLease(ctx, job, started)
+				}
+				if err != nil {
+					execution.Unlock()
+					recordFailure(id.ID, "AgentResultStorageUnavailable")
+					sleep(ctx, 5*time.Second)
+					continue
+				}
 				jobctx, stop := context.WithCancel(ctx)
 				done := make(chan struct{})
 				go func() {
@@ -536,12 +579,12 @@ func run(ctx context.Context) error {
 						}
 						if time.Since(last) >= 3*time.Second {
 							_, b := local()
-							if b.Policy != job.Request.Policy || b.Configuration != job.Request.Configuration {
+							if b.Policy != job.Request.Policy || b.Readiness != "Ready" {
 								stop()
 								return
 							}
 							if oldHeartbeatContract {
-								b.Environment, b.HTTP = "", false
+								b.Environment, b.HTTP, b.DNS = "", false, false
 							}
 							if _, err := c.send(jobctx, "heartbeat", c.token, b, nil); err != nil {
 								stop()
@@ -552,9 +595,18 @@ func run(ctx context.Context) error {
 					}
 				}()
 				report := execute(jobctx, id.Identity, job)
+				finished := time.Now()
 				stop()
 				<-done
-				if _, err := os.Stat(identity); err == nil {
+				execution.Unlock()
+				if durable {
+					persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+					e = store.FinishLease(persist, job, started, finished, report)
+					cancel()
+					if e == nil && ctx.Err() == nil {
+						e = deliverScheduledResults(ctx, c, store, id.ID)
+					}
+				} else if _, err := os.Stat(identity); err == nil {
 					_, e = c.send(ctx, "jobs/complete", c.token, report, nil)
 					if e != nil && ctx.Err() == nil {
 						if c.auth(ctx, id.Identity) == nil {
@@ -568,6 +620,9 @@ func run(ctx context.Context) error {
 			recordFailure(id.ID, controlReason(e))
 			delay = min(time.Minute, max(2*time.Second, 2*delay))
 		} else {
+			if syncErr != nil {
+				recordFailure(id.ID, controlReason(syncErr))
+			}
 			delay = 5 * time.Second
 		}
 		sleep(ctx, delay+time.Duration(rand.IntN(1000))*time.Millisecond)
@@ -683,6 +738,7 @@ func statusJSON(w io.Writer) error {
 		out["enrollment"], out["reasonCode"] = "Consumed", agentwire.HeartbeatStale
 		var s live
 		if readFile(state+"/status.json", false, &s) == nil && s.ID == id.ID {
+			out["resultStorage"] = s.Storage
 			if s.Readiness != "" {
 				out["reportedReadiness"] = s.Readiness
 			}

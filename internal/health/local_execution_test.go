@@ -288,3 +288,33 @@ func TestLocalHTTPSRequiresTrustedCertificate(t *testing.T) {
 		t.Fatalf("untrusted certificate result: %v, %v", result, err)
 	}
 }
+
+func TestAgentCatalogDNSUsesInstalledResolver(t *testing.T) {
+	policy := localTestPolicy(80)
+	dns := LocalDefinition{ID: uuid.NewString(), Environment: policy.Definition.Environment,
+		Host: "sentinel.fixture", Protocol: "dns", Objective: LocalDNSVerification}
+	policy.Definitions = []LocalDefinition{dns}
+	executor, err := NewLocalExecutionFor(policy, dns.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor.engine.resolver = destinationResolverFunc(func(_ context.Context, family, name string) ([]netip.Addr, error) {
+		if family != "ip4" || name != "sentinel.fixture." {
+			t.Fatalf("unexpected DNS lookup %s %s", family, name)
+		}
+		return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+	})
+	executor.engine.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("DNS-only lease dialed the destination")
+		return nil, nil
+	}
+	result, err := executor.Run(t.Context(), localJob(executor))
+	if err != nil || ResultEvidence(result).Outcome != "Passed" || ResultEvidence(result).Level != "DNS" {
+		t.Fatalf("DNS observation failed: %v, %v", result, err)
+	}
+	stale := localJob(executor)
+	stale.Configuration = policy.Definition.Revision()
+	if _, err := executor.Run(t.Context(), stale); err == nil {
+		t.Fatal("DNS execution accepted the TCP definition revision")
+	}
+}

@@ -52,15 +52,25 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err := readDocument(*policyFile, &policy); err != nil {
 		return err
 	}
-	executor, err := health.NewLocalExecution(policy)
-	if err != nil {
-		return err
-	}
 	if *describe {
+		executor, err := health.NewLocalExecution(policy)
+		if err != nil {
+			return err
+		}
 		return json.NewEncoder(out).Encode(executor.Revisions())
 	}
 	var request health.LocalRequest
-	if err = readDocument(*jobFile, &request); err != nil {
+	if err := readDocument(*jobFile, &request); err != nil {
+		return err
+	}
+	var executor *health.LocalExecution
+	var err error
+	if request.Managed != nil {
+		executor, err = health.ManagedExecution(policy, *request.Managed)
+	} else {
+		executor, err = health.NewLocalExecutionFor(policy, request.ConfigurationID)
+	}
+	if err != nil {
 		return err
 	}
 	result, err := executor.Run(ctx, request)

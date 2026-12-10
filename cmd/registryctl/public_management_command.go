@@ -91,6 +91,21 @@ func newPublicHealthCommand() *cobra.Command {
 	results := &cobra.Command{Use: "results", Short: "Query Health results"}
 	results.AddCommand(newPublicHealthResultsCommand())
 	c.AddCommand(results, newServiceStatusCommand())
+	agents := &cobra.Command{Use: "agents", Short: "Inspect assigned health check Agents"}
+	agents.AddCommand(&cobra.Command{Use: "inspect AGENT_ID", Short: "Show execution readiness, synchronization and delivery", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := healthManagementClient(true)
+			if err != nil {
+				return err
+			}
+			var view any
+			if err := doJSONWithClient(client, http.MethodGet, "/api/v1/settings/agents/"+url.PathEscape(args[0]), nil, &view); err != nil {
+				return err
+			}
+			printPublicOutput(view)
+			return nil
+		}})
+	c.AddCommand(agents)
 	// Preserve the previous health alias grammar during migration.
 	for _, legacy := range []*cobra.Command{newHealthCheckCreateCommand(), newHealthCheckListCommand(), newHealthCheckRunCommand()} {
 		legacy.Deprecated = "use health checks commands with public resource names"

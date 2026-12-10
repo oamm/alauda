@@ -36,6 +36,7 @@ type Diagnostic struct {
 	RecommendedActionCode    string                    `json:"recommendedActionCode,omitempty"`
 	ExecutionID              string                    `json:"executionId"`
 	CorrelationID            string                    `json:"correlationId"`
+	ConfigurationRevision    string                    `json:"configurationRevision,omitempty"`
 	ConfigurationID          string                    `json:"configurationId,omitempty"`
 	CheckedAt                time.Time                 `json:"checkedAt"`
 }

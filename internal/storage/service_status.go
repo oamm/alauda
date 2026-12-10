@@ -294,7 +294,7 @@ func (d *Database) ServiceStatus(ctx context.Context, filter StatusFilter, now t
 		FROM health_checks hc
 		JOIN health_check_scope scope ON scope.check_id=hc.id
 		LEFT JOIN service_categories c ON c.id=scope.category_id
-		LEFT JOIN monitoring_agents a ON a.assigned_check=hc.id
+		LEFT JOIN monitoring_agents a ON a.id=hc.execution_agent_id
 		WHERE hc.deleted_at IS NULL AND %s
 		AND (hc.endpoint_id IS NULL OR hc.endpoint_id='' OR scope.endpoint_id<>'')`, name, category, publishedAt, scope)
 	args := []any{!filter.DisableAgents, now.Unix() - agentHeartbeatWindow, now.Unix()}
