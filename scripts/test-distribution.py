@@ -81,10 +81,10 @@ def seed_secret_bindings(api, environment, address):
         api(path, mapping, method="PUT")
 
 
-def migration_052_probe(query, source_version):
+def migration_052_probe(query, source_version, target_tag):
     updater = runpy.run_path(str(Path(__file__).with_name("update-production.py")))
     journal_sql = updater["SCHEMA"]
-    journal, checks = updater["preservation_plan"](source_version, "v0.18.5", query(journal_sql))
+    journal, checks = updater["preservation_plan"](source_version, target_tag, query(journal_sql))
     fingerprints = updater["snapshot"](query, checks, 0)
 
     def verify():
@@ -159,8 +159,9 @@ agents:
                                         previous_image, "version")
                 target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
                                         image, "version")
+                target_tag = "v" + target_version.split()[2]
                 migration_052 = (source_version.startswith("registry version 0.18.4 ")
-                                 and target_version.startswith("registry version 0.18.5 "))
+                                 and target_tag in ("v0.18.5", "v0.18.6"))
                 if migration_052:
                     child_env["ALAUDA_INFISICAL_CUSTODY_KEY"] = base64.b64encode(secrets.token_bytes(32)).decode()
                     create_args += ["-e", "ALAUDA_INFISICAL_CUSTODY_KEY"]
@@ -290,7 +291,7 @@ agents:
                                         "-v", "ON_ERROR_STOP=1", "-c", sql)
                         return (result + "\n").encode() if result else b""
 
-                    verify_migration = migration_052_probe(query, source_version)
+                    verify_migration = migration_052_probe(query, source_version, target_tag)
                 docker("stop", "--time", "15", core)
                 docker("rm", core)
                 containers.remove(core)
