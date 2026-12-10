@@ -12,6 +12,8 @@ scripts:
         const body = pm.response.json();
         pm.expect(body.revision).to.be.above(0);
         pm.expect(body.allowedHttpNetworks).to.be.an("array");
+        pm.expect(body.sourceNetworkMode).to.be.oneOf(["private-only", "private-and-shared"]);
+        pm.expect(body.sourceNetworks.map(({ cidr }) => cidr)).to.eql(body.allowedHttpNetworks);
         pm.expect(body.listener.available).to.be.a("boolean");
         pm.expect(body.source).to.equal("Application settings");
       });

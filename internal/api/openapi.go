@@ -332,11 +332,15 @@ func buildPublicOpenAPI() schemaMap {
 	for k, v := range dtoSchema(reflect.TypeOf(httpaccess.Policy{}))["properties"].(schemaMap) {
 		httpProps[k] = v
 	}
-	httpSchema["required"] = append(httpSchema["required"].([]string), "revision", "allowHttp", "allowedHttpNetworks")
+	modeSchema := schemaMap{"type": "string", "enum": []string{httpaccess.PrivateOnly, httpaccess.PrivateAndShared}}
+	httpProps["sourceNetworkMode"] = modeSchema
+	httpSchema["required"] = append(httpSchema["required"].([]string), "revision", "allowHttp", "allowedHttpNetworks", "sourceNetworkMode")
 	schemas["HTTPAPIPolicy"] = httpSchema
-	schemas["HTTPAPINetworkValidation"] = objectSchema(schemaMap{"allowedHttpNetworks": arraySchema(stringSchema())}, "allowedHttpNetworks")
+	schemas["HTTPAPINetworkValidation"] = objectSchema(schemaMap{"allowedHttpNetworks": arraySchema(stringSchema()),
+		"sourceNetworkMode": modeSchema, "sourceNetworks": arraySchema(dtoSchema(reflect.TypeOf(httpaccess.SourceNetwork{})))},
+		"allowedHttpNetworks", "sourceNetworkMode", "sourceNetworks")
 	add(httpAPIPath+"/validate", "post", "Validate and canonicalize source networks without applying changes", "admin", "HTTPAPINetworkValidation", "200", "HTTPAPINetworkInput", false, false)
-	schemas["HTTPAPIPolicyChange"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer", "minimum": 1}, "allowHttp": schemaMap{"type": "boolean"}, "allowedHttpNetworks": arraySchema(stringSchema()), "confirmed": schemaMap{"type": "boolean"}}, "revision", "allowHttp", "allowedHttpNetworks")
+	schemas["HTTPAPIPolicyChange"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer", "minimum": 1}, "allowHttp": schemaMap{"type": "boolean"}, "allowedHttpNetworks": arraySchema(stringSchema()), "sourceNetworkMode": modeSchema, "confirmed": schemaMap{"type": "boolean"}}, "revision", "allowHttp", "allowedHttpNetworks")
 	schemas["HTTPAPINetworkInput"] = maps.Clone(schemas["HTTPAPIPolicyChange"].(schemaMap))
 	schemas["HTTPAPINetworkInput"].(schemaMap)["required"] = []string{"allowedHttpNetworks"}
 	add(httpAPIPath, "get", "Read effective inbound HTTP source policy and local listener capability", "admin", "HTTPAPIPolicy", "200", "", false, false)

@@ -143,6 +143,10 @@ Follow [Secret groups and status composition](SECRET_GROUPS_STATUS_COMPOSITION.m
 
 ### HTTP registry compatibility release gate
 
+For shared IPv4, exercise an authorized and an unlisted RFC6598 client, then revoke the
+grant on an already established HTTP connection. Verify with infrastructure controls
+that an address in the same range cannot enter through an unapproved interface or route.
+
 Run httpaccess, storage HTTPAPI contract (SQLite and isolated PostgreSQL), API
 administration and server dual-listener integration tests, plus the full/race and
 web suites. Verify HTTPS survives runtime changes, HTTP privileged routes stay

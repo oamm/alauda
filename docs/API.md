@@ -1236,6 +1236,15 @@ plugins:
 
 This API provides a clean, idiomatic gRPC interface for all registry operations.
 
+### Trusted HTTP source network administration
+
+Use `GET` and `PUT /api/v1/settings/tls/http-api` to read and replace the inbound
+HTTP policy. `POST /api/v1/settings/tls/http-api/validate` returns canonical CIDRs
+and their classifications without committing them. `sourceNetworkMode` supports
+`private-only` and `private-and-shared`, and may be omitted to retain the current
+mode. The revision, explicit confirmation, and administrator authorization
+requirements apply to policy changes. [HTTP administration contract](HTTP_API_COMPATIBILITY.md)
+
 ### Network policy diagnostics
 
 POST `/api/v1/security/network-policies/evaluate` retains its strict connection

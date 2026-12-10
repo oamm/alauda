@@ -259,6 +259,26 @@ Omit the destination for an empty environment. Inspect and resolve every blocker
 
 ## Security diagnostics
 
+Use `alauda security http-api configuration` to read the current revision, mode,
+and trusted CIDRs over the existing authorized management origin. Use
+`alauda security http-api validate --file policy.json` for a dry validation and
+`alauda security http-api configure --file policy.json` to apply a complete policy.
+For example, this update authorizes one RFC6598 client. Use the current revision
+and retain every existing CIDR you want to keep.
+
+```json
+{
+  "revision": 3,
+  "allowHttp": true,
+  "sourceNetworkMode": "private-and-shared",
+  "allowedHttpNetworks": ["192.168.0.0/24", "100.107.180.164/32"],
+  "confirmed": true
+}
+```
+
+See [HTTP registry compatibility](HTTP_API_COMPATIBILITY.md) for infrastructure
+and transport requirements.
+
 The CLI delegates these administrator operations to the existing primary API:
 
 ```sh

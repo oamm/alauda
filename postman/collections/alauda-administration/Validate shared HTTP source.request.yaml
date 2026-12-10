@@ -1,0 +1,18 @@
+$kind: http-request
+name: Validate an explicitly shared HTTP source draft
+method: POST
+url: '{{baseUrl}}/api/v1/settings/tls/http-api/validate'
+body:
+  type: json
+  content: |
+    {"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["::ffff:100.107.180.164"]}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Shared source validation returns its canonical IPv4 CIDR and class", () => {
+        pm.response.to.have.status(200);
+        const body = pm.response.json();
+        pm.expect(body.sourceNetworkMode).to.equal("private-and-shared");
+        pm.expect(body.sourceNetworks).to.eql([{ cidr: "100.107.180.164/32", classification: "Shared IPv4" }]);
+      });

@@ -25,20 +25,22 @@ type HTTPAPIListener struct {
 }
 type httpAPIView struct {
 	httpaccess.Policy
-	Listener       HTTPAPIListener   `json:"listener"`
-	Source         string            `json:"source"`
-	Bootstrap      httpaccess.Policy `json:"bootstrap"`
-	HTTPS          bool              `json:"https"`
-	PrimaryMode    string            `json:"primaryMode"`
-	PrimaryAddress string            `json:"primaryAddress"`
-	Status         string            `json:"status"`
-	CanEdit        bool              `json:"canEdit"`
-	TrustedProxies []string          `json:"trustedProxies"`
+	Listener       HTTPAPIListener            `json:"listener"`
+	Source         string                     `json:"source"`
+	Bootstrap      httpaccess.Policy          `json:"bootstrap"`
+	HTTPS          bool                       `json:"https"`
+	PrimaryMode    string                     `json:"primaryMode"`
+	PrimaryAddress string                     `json:"primaryAddress"`
+	Status         string                     `json:"status"`
+	CanEdit        bool                       `json:"canEdit"`
+	TrustedProxies []string                   `json:"trustedProxies"`
+	SourceNetworks []httpaccess.SourceNetwork `json:"sourceNetworks"`
 }
 type httpAPIChange struct {
 	Revision  int64     `json:"revision"`
 	AllowHTTP *bool     `json:"allowHttp"`
 	Networks  *[]string `json:"allowedHttpNetworks"`
+	Mode      *string   `json:"sourceNetworkMode"`
 	Confirmed bool      `json:"confirmed"`
 }
 
@@ -47,6 +49,7 @@ func registerHTTPAPI(mux *http.ServeMux, db *storage.Database, manager *servertl
 	if listener != nil {
 		capability = *listener
 	}
+	bootstrapPolicy, _ := bootstrap.API.Canonical()
 	view := func(r *http.Request, policy httpaccess.Policy) httpAPIView {
 		state := manager.Status(time.Now())
 		current := capability
@@ -61,7 +64,7 @@ func registerHTTPAPI(mux *http.ServeMux, db *storage.Database, manager *servertl
 		if current.Available && policy.AllowHTTP && len(policy.Networks) > 0 {
 			status = "Restricted"
 		}
-		return httpAPIView{Policy: policy, Listener: current, Source: "Application settings", Bootstrap: bootstrap.API,
+		return httpAPIView{Policy: policy, Listener: current, Source: "Application settings", Bootstrap: bootstrapPolicy, SourceNetworks: policy.SourceNetworks(),
 			HTTPS: enabledHTTPS, PrimaryMode: state.Mode, PrimaryAddress: net.JoinHostPort(bootstrap.Address, strconv.Itoa(bootstrap.Port)), Status: status,
 			CanEdit: transportAdminConnection(r), TrustedProxies: bootstrap.TrustedProxies}
 	}
@@ -73,6 +76,12 @@ func registerHTTPAPI(mux *http.ServeMux, db *storage.Database, manager *servertl
 			return false
 		}
 		return true
+	}
+	auditFailure := func(r *http.Request, action string) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
+		defer cancel()
+		actor := adminActor(r)
+		_, _ = storage.NewAuditRepository(db).Create(ctx, storage.AuditLog{Actor: actor.Name, ActorID: actor.ID, Action: action, ResourceType: "application_setting", ResourceID: "http_api_transport", Status: "failure"})
 	}
 	mux.HandleFunc("GET "+httpAPIPath, func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(w, r) {
@@ -97,12 +106,25 @@ func registerHTTPAPI(mux *http.ServeMux, db *storage.Database, manager *servertl
 			publicError(w, 400, "validation_failed", "Source networks are required.", nil)
 			return
 		}
-		networks, err := httpaccess.Normalize(*in.Networks)
+		var mode string
+		if in.Mode != nil {
+			mode = *in.Mode
+		} else {
+			current, err := db.HTTPAPI(r.Context())
+			if err != nil {
+				publicError(w, 503, "transport_policy_unavailable", "The effective HTTP policy is unavailable.", nil)
+				return
+			}
+			mode = current.Mode
+		}
+		networks, err := httpaccess.Normalize(*in.Networks, mode)
 		if err != nil {
+			auditFailure(r, "transport.http-api.validation-failed")
 			publicError(w, 400, "validation_failed", err.Error(), map[string][]string{"allowedHttpNetworks": {err.Error()}})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"allowedHttpNetworks": networks})
+		writeJSON(w, 200, map[string]any{"allowedHttpNetworks": networks, "sourceNetworkMode": mode,
+			"sourceNetworks": (httpaccess.Policy{Networks: networks}).SourceNetworks()})
 	})
 	mux.HandleFunc("PUT "+httpAPIPath, func(w http.ResponseWriter, r *http.Request) {
 		if !allowed(w, r) {
@@ -117,16 +139,23 @@ func registerHTTPAPI(mux *http.ServeMux, db *storage.Database, manager *servertl
 			return
 		}
 		if *in.AllowHTTP && (!capability.Available || capability.Current != nil && !capability.Current()) {
+			auditFailure(r, "transport.http-api.apply-failed")
 			publicError(w, 409, "http_listener_unavailable", "The HTTP listener is unavailable. Check server.httpPort, bind availability and deployment port publication.", nil)
 			return
 		}
-		out, err := db.SaveHTTPAPI(r.Context(), adminActor(r), httpaccess.Policy{Revision: in.Revision, AllowHTTP: *in.AllowHTTP, Networks: *in.Networks}, in.Confirmed)
+		next := httpaccess.Policy{Revision: in.Revision, AllowHTTP: *in.AllowHTTP, Networks: *in.Networks}
+		if in.Mode != nil {
+			if *in.Mode == "" {
+				auditFailure(r, "transport.http-api.apply-failed")
+				publicError(w, 400, "validation_failed", "Choose a source network mode.", nil)
+				return
+			}
+			next.Mode = *in.Mode
+		}
+		out, err := db.SaveHTTPAPI(r.Context(), adminActor(r), next, in.Confirmed)
 		if err != nil {
 			// Audit a sanitized outcome only, never payloads or error internals.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
-			defer cancel()
-			actor := adminActor(r)
-			_, _ = storage.NewAuditRepository(db).Create(ctx, storage.AuditLog{Actor: actor.Name, ActorID: actor.ID, Action: "transport.http-api.apply-failed", ResourceType: "application_setting", ResourceID: "http_api_transport", Status: "failure"})
+			auditFailure(r, "transport.http-api.apply-failed")
 			adminError(w, err)
 			return
 		}

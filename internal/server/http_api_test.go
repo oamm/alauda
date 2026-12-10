@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
@@ -95,9 +96,14 @@ func TestDualHTTPHTTPSRuntimePolicy(t *testing.T) {
 	if policy["status"] != "Denied" || listener["available"] != true || policy["https"] != true {
 		t.Fatal("incorrect initial state", policy)
 	}
+	mode := ""
 	save := func(allow bool, networks []string, confirmed bool, status int) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"revision": policy["revision"], "allowHttp": allow, "allowedHttpNetworks": networks, "confirmed": confirmed})
+		payload := map[string]any{"revision": policy["revision"], "allowHttp": allow, "allowedHttpNetworks": networks, "confirmed": confirmed}
+		if mode != "" {
+			payload["sourceNetworkMode"] = mode
+		}
+		body, _ := json.Marshal(payload)
 		res := transportRequest(t, client, "PUT", origin+path, string(body), map[string]string{"Authorization": "Bearer " + admin.Secret}, status)
 		defer res.Body.Close()
 		if status == 200 {
@@ -148,6 +154,43 @@ func TestDualHTTPHTTPSRuntimePolicy(t *testing.T) {
 	save(true, []string{}, false, 200)
 	request("GET", "/api/v1/services", reader.Secret, 403)
 
+	mode = "private-and-shared"
+	save(true, []string{"192.168.0.0/24", "100.107.180.164/32"}, true, 200)
+	for _, sample := range []struct {
+		ip     string
+		status int
+	}{{"192.168.0.42", 200}, {"100.107.180.164", 200}, {"::ffff:100.107.180.164", 200}, {"100.107.180.165", 403}, {"198.51.100.10", 403}} {
+		mu.Lock()
+		source = sample.ip
+		mu.Unlock()
+		request("GET", "/api/v1/services", reader.Secret, sample.status)
+	}
+	mu.Lock()
+	source = "100.107.180.164"
+	mu.Unlock()
+	request("GET", "/api/v1/services", "invalid-token", 401)
+	request("POST", "/api/v1/services/api/instances", reader.Secret, 403)
+	request("GET", path, admin.Secret, 403)
+	allowed, err := storage.NewEnvironmentRepository(s.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "allowed", Name: "Allowed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.NewEnvironmentRepository(s.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "blocked", Name: "Blocked"}); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := repo.CreateApplicationKey(t.Context(), auth.CreateApplicationKeyInput{Name: "scoped", Scopes: []auth.Scope{auth.ScopeRead}, EnvironmentIDs: []string{allowed.Id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "/api/v1/environments/allowed", scoped.Secret, 200)
+	request("GET", "/api/v1/environments/blocked", scoped.Secret, 403)
+	save(true, []string{"100.107.180.0/24"}, true, 200)
+	request("GET", "/api/v1/services", reader.Secret, 200)
+	mu.Lock()
+	source = "100.107.180.165"
+	mu.Unlock()
+	request("GET", "/api/v1/services", reader.Secret, 200)
+
 	// Hold one actual TCP socket open to the Core compatibility listener across
 	// revocation. This does not rely on a proxy deciding to reuse its backend pool.
 	pinned, err := net.DialTimeout("tcp", backend.Host, 2*time.Second)
@@ -157,12 +200,13 @@ func TestDualHTTPHTTPSRuntimePolicy(t *testing.T) {
 	defer pinned.Close()
 	pinned.SetDeadline(time.Now().Add(10 * time.Second))
 	readerBuffer := bufio.NewReader(pinned)
+	rawSource := "100.107.180.164"
 	raw := func(want int) {
 		t.Helper()
 		req, _ := http.NewRequest("GET", backend.String()+"/api/v1/services", nil)
 		req.Header.Set("Authorization", "Bearer "+reader.Secret)
 		req.Header.Set("X-Forwarded-Proto", "http")
-		req.Header.Set("X-Forwarded-For", "192.168.0.42")
+		req.Header.Set("X-Forwarded-For", rawSource)
 		if err := req.Write(pinned); err != nil {
 			t.Fatal(err)
 		}
@@ -176,6 +220,14 @@ func TestDualHTTPHTTPSRuntimePolicy(t *testing.T) {
 			t.Fatal("persistent Core socket used stale policy", res.StatusCode, want)
 		}
 	}
+	raw(200)
+	save(true, []string{"192.168.0.0/24"}, true, 200)
+	raw(403)
+	mode = "private-only"
+	rawSource = "192.168.0.42"
+	mu.Lock()
+	source = rawSource
+	mu.Unlock()
 	save(true, []string{"192.168.0.0/24"}, true, 200)
 	raw(200)
 	save(false, []string{"192.168.0.0/24"}, false, 200)

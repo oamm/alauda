@@ -91,7 +91,13 @@ Network Policies authorize service sockets. Startup rejects ambiguous permission
 
 Explicitly authorized unencrypted registry consumption is an intentional transport
 exception, disabled by default. Source IP is reachability evidence, not encryption
-or cryptographic identity. RFC1918/ULA-only ranges cannot cover public space;
+or cryptographic identity. The default permits explicitly listed RFC1918/ULA
+ranges, and opt-in enables explicitly listed RFC6598 ranges. Whole-prefix
+validation excludes public and other unsupported space. RFC6598 also appears on
+ISP infrastructure. A shared address gives no evidence of VPN authentication or
+tunnel encryption. Deployment routing and ingress controls must reject shared
+addresses from unauthorized paths, including when a proxy or NAT obscures them.
+The inbound setting grants no outbound destination permission. In addition,
 ambiguous addresses, universal prefixes and duplicate canonical networks fail
 validation. Explicit route/method allowlisting blocks management, secrets,
 certificates, Agent and active-monitoring operations. Browser cookies are stripped.
@@ -102,7 +108,7 @@ Per-request committed policy reads prevent keep-alive or cross-instance stale
 authorization after revocation. Persistence failure denies compatibility; CAS and
 transactional audit prevent partial/lost updates. Already-admitted requests may
 complete after a revocation. Negative tests cover source spoofing, privileged
-paths, mapped IPs, invalid prefixes, empty policy, failed persistence, concurrent
+paths, shared opt-in, invalid downgrade, mapped IPs, invalid prefixes, empty policy, failed persistence, concurrent
 updates and real pooled HTTP/HTTPS requests. Residual risks are plaintext bearer
 disclosure, compromised approved hosts/proxies, NAT source collapse and deployment
 port exposure; prefer verified HTTPS and independent infrastructure isolation.

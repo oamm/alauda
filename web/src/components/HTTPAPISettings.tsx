@@ -9,16 +9,25 @@ import {
   FormField,
   Input,
   LoadingState,
+  Select,
   Switch,
   StatusIndicator,
 } from "./ui";
 import "./http-api-settings.css";
 
 const endpoint = "/api/v1/settings/tls/http-api";
+type Mode = "private-only" | "private-and-shared";
+type SourceNetwork = { cidr: string; classification: string };
+const modeLabels: Record<Mode, string> = {
+  "private-only": "Private networks only",
+  "private-and-shared": "Private and shared networks",
+};
 type Policy = {
   revision: number;
   allowHttp: boolean;
   allowedHttpNetworks: string[];
+  sourceNetworkMode: Mode;
+  sourceNetworks: SourceNetwork[];
   listener: { available: boolean; address?: string; limitation?: string };
   https: boolean;
   primaryMode: string;
@@ -44,7 +53,8 @@ export function HTTPAPISettings() {
 function HTTPAPIEditor({ initial }: { initial: Policy }) {
   const [saved, setSaved] = useState(initial);
   const [allow, setAllow] = useState(initial.allowHttp);
-  const [networks, setNetworks] = useState(initial.allowedHttpNetworks);
+  const [mode, setMode] = useState(initial.sourceNetworkMode);
+  const [sources, setSources] = useState(initial.sourceNetworks);
   const [entry, setEntry] = useState("");
   const [editing, setEditing] = useState<number>();
   const [error, setError] = useState("");
@@ -61,19 +71,26 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
       feedback.current?.scrollIntoView?.({ block: "nearest" });
     }
   }, [error]);
+  const networks = sources.map(({ cidr }) => cidr);
+  const modeConflict =
+    mode === "private-only" &&
+    sources.some(({ classification }) => classification === "Shared IPv4");
   const dirty =
     allow !== saved.allowHttp ||
+    mode !== saved.sourceNetworkMode ||
     JSON.stringify(networks) !== JSON.stringify(saved.allowedHttpNetworks);
   const expands =
-    allow &&
-    (!saved.allowHttp ||
-      networks.some((n) => !saved.allowedHttpNetworks.includes(n)));
+    (mode === "private-and-shared" && mode !== saved.sourceNetworkMode) ||
+    (allow &&
+      (!saved.allowHttp ||
+        networks.some((n) => !saved.allowedHttpNetworks.includes(n))));
   const blocked =
     busy ||
     !saved.canEdit ||
     !dirty ||
     !!entry.trim() ||
     !!networkError ||
+    modeConflict ||
     (allow && !saved.listener.available) ||
     (expands && !confirmed);
 
@@ -84,7 +101,8 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
   }
   function discard() {
     setAllow(saved.allowHttp);
-    setNetworks(saved.allowedHttpNetworks);
+    setMode(saved.sourceNetworkMode);
+    setSources(saved.sourceNetworks);
     setEntry("");
     setEditing(undefined);
     setNetworkError("");
@@ -103,16 +121,17 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
         ? [...networks, entry]
         : networks.map((v, i) => (i === editing ? entry : v));
     try {
-      const out = await send<{ allowedHttpNetworks: string[] }>(
+      const out = await send<{ sourceNetworks: SourceNetwork[] }>(
         endpoint + "/validate",
         "POST",
         {
           revision: saved.revision,
           allowHttp: allow,
+          sourceNetworkMode: mode,
           allowedHttpNetworks: proposed,
         },
       );
-      setNetworks(out.allowedHttpNetworks);
+      setSources(out.sourceNetworks);
       setEntry("");
       setEditing(undefined);
       change();
@@ -134,12 +153,14 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
       const out = await send<Policy>(endpoint, "PUT", {
         revision: saved.revision,
         allowHttp: allow,
+        sourceNetworkMode: mode,
         allowedHttpNetworks: networks,
         confirmed,
       });
       setSaved(out);
       setAllow(out.allowHttp);
-      setNetworks(out.allowedHttpNetworks);
+      setMode(out.sourceNetworkMode);
+      setSources(out.sourceNetworks);
       setConfirmed(false);
       setSuccess("HTTP API policy saved and applied. No restart required.");
     } catch (e) {
@@ -159,9 +180,10 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
     ["Registry API · HTTPS", saved.https ? "Enabled" : "Unavailable"],
     ["Registry API · HTTP", saved.status],
     [
-      "Allowed source networks",
+      "Trusted source networks",
       saved.allowedHttpNetworks.length + " configured",
     ],
+    ["Source network mode", modeLabels[saved.sourceNetworkMode]],
     ["Default HTTP policy", "Deny"],
     ["Agent communication", "Unchanged"],
   ];
@@ -202,7 +224,7 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
           {allow && (
             <Alert tone="warning" title="Unencrypted API traffic">
               HTTP does not encrypt API credentials or traffic. Enable only for
-              trusted private infrastructure.
+              trusted infrastructure.
             </Alert>
           )}
           {!saved.listener.available && (
@@ -211,7 +233,37 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
             </Alert>
           )}
           <div className="http-api-networks">
-            <h3>Allowed source networks</h3>
+            <h3>Trusted HTTP Source Networks</h3>
+            <FormField
+              label="Source network mode"
+              error={
+                modeConflict
+                  ? "Remove shared IPv4 networks before saving Private networks only."
+                  : undefined
+              }
+            >
+              <Select
+                value={mode}
+                disabled={busy || !saved.canEdit}
+                onChange={(e) => {
+                  setMode(e.target.value as Mode);
+                  setNetworkError("");
+                  change();
+                }}
+              >
+                <option value="private-only">
+                  {modeLabels["private-only"]}
+                </option>
+                <option value="private-and-shared">
+                  {modeLabels["private-and-shared"]}
+                </option>
+              </Select>
+            </FormField>
+            <p>
+              Shared IPv4 networks (RFC6598) are commonly used by VPNs and
+              overlay networks. Only authorize networks under your
+              administrative control.
+            </p>
             {!allow && (
               <p>
                 Configured networks are preserved and inactive while HTTP
@@ -224,16 +276,11 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
                 denied.
               </p>
             )}
-            {networks.map((network, i) => (
+            {sources.map(({ cidr: network, classification }, i) => (
               <div className="http-api-network" key={network}>
                 <div>
                   <code>{network}</code>
-                  <small>
-                    {network.includes(":") ? "IPv6" : "IPv4"}{" "}
-                    {network.endsWith("/32") || network.endsWith("/128")
-                      ? "host"
-                      : "network"}
-                  </small>
+                  <small>{classification}</small>
                 </div>
                 <div className="http-api-row-actions">
                   <Button
@@ -256,7 +303,7 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
                     aria-label={"Remove " + network}
                     disabled={busy || !saved.canEdit}
                     onClick={() => {
-                      setNetworks(networks.filter((_, j) => j !== i));
+                      setSources(sources.filter((_, j) => j !== i));
                       setEntry("");
                       setEditing(undefined);
                       setNetworkError("");
@@ -318,8 +365,8 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
               </Button>
             )}
             <p>
-              Private IPv4 and IPv6 only. Individual addresses are normalized to
-              host networks. Default policy: Deny all unmatched connections.
+              Individual addresses are normalized to host CIDRs. Unmatched
+              sources are denied.
             </p>
           </div>
         </section>
@@ -402,8 +449,8 @@ function HTTPAPIEditor({ initial }: { initial: Policy }) {
               onCheckedChange={(v) => setConfirmed(v === true)}
               disabled={busy}
             />
-            I confirm enabling or expanding unencrypted API access for the
-            listed private sources.
+            I confirm enabling shared sources or expanding unencrypted API
+            access for the listed networks.
           </label>
         )}
         {(entry.trim() || networkError) && (

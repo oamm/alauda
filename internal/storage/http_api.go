@@ -14,11 +14,10 @@ const httpAPISetting = "http_api_transport"
 
 // InitializeHTTPAPI persists bootstrap once. Empty lists are intentional, not missing.
 func (d *Database) InitializeHTTPAPI(ctx context.Context, bootstrap httpaccess.Policy) error {
-	networks, err := httpaccess.Normalize(bootstrap.Networks)
+	bootstrap, err := bootstrap.Canonical()
 	if err != nil {
 		return err
 	}
-	bootstrap.Networks = networks
 	bootstrap.Revision = 1
 	raw, err := json.Marshal(bootstrap)
 	if err != nil {
@@ -41,11 +40,10 @@ func readHTTPAPI(ctx context.Context, query func(context.Context, string, ...any
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return out, errors.New("invalid persisted HTTP transport policy")
 	}
-	canonical, err := httpaccess.Normalize(out.Networks)
+	out, err := out.Canonical()
 	if err != nil || revision < 1 {
 		return httpaccess.Policy{}, errors.New("invalid persisted HTTP transport policy")
 	}
-	out.Networks = canonical
 	out.Revision = revision
 	return out, nil
 }
@@ -54,14 +52,9 @@ func (d *Database) HTTPAPI(ctx context.Context) (httpaccess.Policy, error) {
 }
 
 func (d *Database) SaveHTTPAPI(ctx context.Context, actor AdminActor, next httpaccess.Policy, confirmed bool) (httpaccess.Policy, error) {
-	networks, err := httpaccess.Normalize(next.Networks)
-	if err != nil {
-		return httpaccess.Policy{}, fmt.Errorf("%w: %v", ErrAdminInvalid, err)
-	}
 	if next.Revision < 1 {
 		return httpaccess.Policy{}, ErrAdminInvalid
 	}
-	next.Networks = networks
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return httpaccess.Policy{}, err
@@ -74,7 +67,14 @@ func (d *Database) SaveHTTPAPI(ctx context.Context, actor AdminActor, next httpa
 	if before.Revision != next.Revision {
 		return httpaccess.Policy{}, ErrAdminConflict
 	}
-	expansion := next.AllowHTTP && !before.AllowHTTP
+	if next.Mode == "" {
+		next.Mode = before.Mode
+	}
+	next, err = next.Canonical()
+	if err != nil {
+		return httpaccess.Policy{}, fmt.Errorf("%w: %v", ErrAdminInvalid, err)
+	}
+	expansion := next.Mode == httpaccess.PrivateAndShared && before.Mode != next.Mode || next.AllowHTTP && !before.AllowHTTP
 	prior := map[string]bool{}
 	for _, raw := range before.Networks {
 		prior[raw] = true
@@ -87,7 +87,7 @@ func (d *Database) SaveHTTPAPI(ctx context.Context, actor AdminActor, next httpa
 		}
 	}
 	if expansion && !confirmed {
-		return httpaccess.Policy{}, fmt.Errorf("%w: Confirm enabling or expanding unencrypted API access.", ErrAdminInvalid)
+		return httpaccess.Policy{}, fmt.Errorf("%w: Confirm enabling shared sources or expanding unencrypted API access.", ErrAdminInvalid)
 	}
 	next.Revision++
 	raw, err := json.Marshal(next)

@@ -26,8 +26,11 @@ func TestHTTPAPIStorage(t *testing.T) {
 			if err := d.InitializeHTTPAPI(ctx, bootstrap); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := d.Exec(ctx, "UPDATE application_settings SET document=? WHERE setting_key=?", `{"allowHttp":false,"allowedHttpNetworks":["192.168.0.109/32"]}`, httpAPISetting); err != nil {
+				t.Fatal(err)
+			}
 			p, err := d.HTTPAPI(ctx)
-			if err != nil || p.AllowHTTP || p.Revision != 1 || p.Networks[0] != "192.168.0.109/32" {
+			if err != nil || p.AllowHTTP || p.Mode != httpaccess.PrivateOnly || p.Revision != 1 || p.Networks[0] != "192.168.0.109/32" {
 				t.Fatal(p, err)
 			}
 			p.AllowHTTP = true
@@ -87,6 +90,30 @@ func TestHTTPAPIStorage(t *testing.T) {
 			if wins != 1 {
 				t.Fatal("concurrent updates did not serialize", wins)
 			}
+			p, err = d.HTTPAPI(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Mode, p.AllowHTTP = httpaccess.PrivateAndShared, false
+			p.Networks = []string{"100.107.180.164"}
+			if _, err := d.SaveHTTPAPI(ctx, actor, p, false); !errors.Is(err, ErrAdminInvalid) {
+				t.Fatal("mode activation without confirmation", err)
+			}
+			p, err = d.SaveHTTPAPI(ctx, actor, p, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad = p
+			bad.Mode = httpaccess.PrivateOnly
+			if _, err := d.SaveHTTPAPI(ctx, actor, bad, true); !errors.Is(err, ErrAdminInvalid) {
+				t.Fatal("invalid downgrade accepted", err)
+			}
+			legacy := p
+			legacy.Mode = ""
+			got, err := d.SaveHTTPAPI(ctx, actor, legacy, false)
+			if err != nil || got.Mode != httpaccess.PrivateAndShared || got.Networks[0] != "100.107.180.164/32" {
+				t.Fatal("older client lost policy mode", got, err)
+			}
 		})
 	}
 }
@@ -128,7 +155,8 @@ func TestHTTPAPIRestartPersistence(t *testing.T) {
 	}
 	p, _ := d.HTTPAPI(ctx)
 	p.AllowHTTP = true
-	p.Networks = []string{"10.20.0.2"}
+	p.Mode = httpaccess.PrivateAndShared
+	p.Networks = []string{"100.107.180.164"}
 	p, err = d.SaveHTTPAPI(ctx, AdminActor{Name: "fixture"}, p, true)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +174,7 @@ func TestHTTPAPIRestartPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := d.HTTPAPI(ctx)
-	if err != nil || got.Revision != p.Revision || !got.AllowHTTP || got.Networks[0] != "10.20.0.2/32" {
+	if err != nil || got.Revision != p.Revision || !got.AllowHTTP || got.Mode != httpaccess.PrivateAndShared || got.Networks[0] != "100.107.180.164/32" {
 		t.Fatal("restart lost policy", got, err)
 	}
 }
