@@ -64,16 +64,16 @@ func (id localIdentity) channel() (*channel, error) {
 	if id.ServerCA != "" {
 		raw, err := privateInput(id.ServerCA, false)
 		if err != nil {
-			return nil, err
+			return nil, errors.New(agentwire.CoreTLSValidationFailed)
 		}
 		certs, err := agentwire.Certificates(string(raw), 16)
 		if err != nil {
-			return nil, errors.New("Invalid trusted Core CA file")
+			return nil, errors.New(agentwire.CoreTLSValidationFailed)
 		}
 		t.RootCAs = x509.NewCertPool()
 		for _, cert := range certs {
 			if !cert.IsCA {
-				return nil, errors.New("Invalid trusted Core CA file")
+				return nil, errors.New(agentwire.CoreTLSValidationFailed)
 			}
 			t.RootCAs.AddCert(cert)
 		}
@@ -81,11 +81,11 @@ func (id localIdentity) channel() (*channel, error) {
 	if id.Mode == agentwire.Managed || id.Mode == agentwire.External {
 		key, err := tls.X509KeyPair([]byte(id.Certificate), []byte(id.PrivateKey))
 		if err != nil || id.Credential != "" {
-			return nil, errors.New("Invalid local client identity")
+			return nil, errors.New(agentwire.IdentityUnreadable)
 		}
 		t.Certificates = []tls.Certificate{key}
 	} else if id.Mode != "" && id.Mode != agentwire.Legacy {
-		return nil, errors.New("Invalid local identity mode")
+		return nil, errors.New(agentwire.IdentityUnreadable)
 	}
 	return c, nil
 }

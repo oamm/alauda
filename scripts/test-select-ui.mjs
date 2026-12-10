@@ -135,6 +135,12 @@ const secretFixtures = Array.from({length: 24}, (_, index) => ({
   environmentIds: index < 16 ? undefined : ["dev", "agent-env-0"],
   revision: 3, enabled: true, reusable: true,
 }));
+const restrictedAgent = {
+  id: "fixture-agent", name: "Fixture Agent", environmentId: "dev", environmentIds: ["dev"],
+  administrativeStatus: "Enabled", enrollment: "Consumed", connectivity: "Online", readiness: "Restricted",
+  readinessReason: "LocalExecutionDisabled", identityMode: "Legacy", lastHeartbeat: Math.floor(Date.now() / 1000),
+  registeredAt: Math.floor(Date.now() / 1000) - 60, hostname: "fixture-worker", architecture: "amd64", version: "0.18.6",
+};
 const choice = (id, name, role, provider, group = false) => ({
   id, name, role, provider, operation: "PostgresSelectOne", revision: "approved",
   destination: {environmentId: "dev"},
@@ -212,7 +218,11 @@ try {
           items: references.map((row) => ({...row, status: "Available"}))};
       }
       if (p === "/api/v1/settings/agents")
-        json = { enabled: true, permissions: { enroll: true }, items: [] };
+        json = { enabled: true, permissions: { enroll: true }, agents: [restrictedAgent] };
+      if (p === "/api/v1/settings/agents/fixture-agent")
+        json = restrictedAgent;
+      if (p === "/api/v1/settings/agents/fixture-agent/history")
+        json = [];
       return route.fulfill({ json });
     });
     await page.goto(origin + "/health/checks");
@@ -503,6 +513,35 @@ try {
       await page.screenshot({path: path.join(output, `native-operation-${theme}${viewportSuffix}.png`)});
       console.log(`PASS ${theme}: selectable native operation, fixed path and bounded cluster-health setting`);
 
+      await page.goto(origin + "/health/checks");
+      const openCheck = page.getByRole("button", { name: "Create health check", exact: true });
+      await openCheck.click();
+      await type.click();
+      await enoughOptions();
+      await wheelSettled(page);
+      const closeCheck = dialog.getByRole("button", { name: "Close dialog" });
+      // Position the real picker over the header as it can land when it flips upward.
+      await popup.evaluate((node) => {
+        const close = node.closest(".alauda-dialog").querySelector(".alauda-dialog-close").getBoundingClientRect();
+        const bounds = node.getBoundingClientRect();
+        node.style.transform = `translate(${close.x - bounds.x - 8}px, ${close.y - bounds.y - 8}px)`;
+      });
+      await wheelSettled(page);
+      const closeBounds = await closeCheck.boundingBox();
+      const popupBounds = await popup.boundingBox();
+      const x = closeBounds.x + closeBounds.width / 2;
+      const y = closeBounds.y + closeBounds.height / 2;
+      assert(
+        x >= popupBounds.x && x < popupBounds.x + popupBounds.width &&
+        y >= popupBounds.y && y < popupBounds.y + popupBounds.height,
+        JSON.stringify({ closeBounds, popupBounds }),
+      );
+      await closeCheck.click({ timeout: 3000 });
+      await dialog.waitFor({ state: "hidden" });
+      await popup.waitFor({ state: "hidden" });
+      await page.waitForFunction((node) => document.activeElement === node, await openCheck.elementHandle());
+      console.log(`PASS ${theme}: Close dialog remains clickable over an open picker`);
+
       await page.setViewportSize({ width: 990, height: 650 });
       await page.goto(origin + "/agents");
       await page.getByRole("button", { name: "Add agent" }).click();
@@ -563,6 +602,19 @@ try {
       await page.waitForFunction(
         () => !document.body.hasAttribute("data-scroll-locked"),
       );
+
+      await page.setViewportSize(theme === "dark" ? { width: 390, height: 700 } : { width: 1440, height: 900 });
+      await page.getByRole("button", { name: "Fixture Agent", exact: true }).click();
+      const agentDetails = page.getByRole("dialog", { name: "Fixture Agent" });
+      await agentDetails.getByText("The installed local policy disables execution.", { exact: false }).waitFor();
+      await agentDetails.getByText("Last authenticated heartbeat", { exact: true }).waitFor();
+      const footerClose = agentDetails.getByRole("button", { name: "Close", exact: true });
+      const agentFooterBounds = await footerClose.boundingBox();
+      assert(agentFooterBounds.y + agentFooterBounds.height <= page.viewportSize().height);
+      await footerClose.click();
+      await agentDetails.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 990, height: 650 });
+      console.log(`PASS ${theme}: Agent detail reason, heartbeat and visible footer at the selected viewport`);
 
       const globalPicker = page.getByRole("combobox", {
         name: "Environment selector",

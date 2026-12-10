@@ -71,6 +71,13 @@ func (a *publicContractAPI) healthResource(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !claimed {
+			if assigned, err := repo.IsAgentCheck(r.Context(), target.Check.Id); err != nil {
+				publicStorageError(w, err)
+				return
+			} else if assigned {
+				publicError(w, 409, "AgentAssignedCheckRequired", "Run this check through its assigned Agent.", nil)
+				return
+			}
 			publicError(w, 409, "health_check_busy", "Health check is already running or disabled.", nil)
 			return
 		}

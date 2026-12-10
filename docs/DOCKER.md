@@ -48,6 +48,8 @@ For v0.18.0 to v0.18.1, the updater expects exactly migrations 050 and 051. It c
 
 For v0.18.4 to v0.18.6, the updater expects exactly migration 052. It verifies the existing providers, encrypted secret definitions, instance and Health Check environments, group scopes and aliases, and Health Check bindings. The comparison checks that each migrated mapping uses the original secret ID and that ungrouped credentials retain null mapping IDs. After a schema-changing cutover, use the matching encrypted cutover backup to restore v0.18.4.
 
+For v0.18.6 to v0.18.7, the updater expects exactly migration 053. It verifies the existing Agent identities, assignments and environment grants, and confirms the new address pins start empty. Upgrade the Agent and executor after Core. Use the matching encrypted cutover backup to restore v0.18.6.
+
 ## Enable Agent enrollment
 
 On the existing Core container, add `REGISTRY_AGENTS_ENABLED=true` and set `REGISTRY_AGENTS_CORE_URL` to the actual HTTPS origin reachable by the Linux Agents. Include that name or IP in the server certificate and distribute the public server CA to the Agent hosts. Deployments issuing managed Agent client certificates also configure `agents.certificates.managed: true` and supply the independently provisioned `ALAUDA_AGENT_CA_KEY` through their deployment secret mechanism. Initialize the Agent CA from **Settings → Agent identity** on a trusted HTTPS connection. [Agent identity and certificate custody](AGENT_IDENTITY.md#deploy-core)

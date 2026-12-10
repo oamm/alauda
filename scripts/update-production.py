@@ -137,6 +137,7 @@ BINDINGS = "SELECT row_to_json(b)::text FROM health_secret_bindings b ORDER BY c
 REGISTERED_SECRETS = b"049_registered_secrets.sql\n"
 SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS = b"050_secret_cache.sql\n051_instance_environments.sql\n"
 SECRET_ENVIRONMENT_SCOPE = b"052_secret_environment_scope.sql\n"
+AGENT_HOST_PIN = b"053_agent_host_pin.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -145,6 +146,17 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.7" and source_version.startswith("registry version 0.18.6 "):
+        if not schema.endswith(SECRET_ENVIRONMENT_SCOPE):
+            raise RuntimeError("The v0.18.7 upgrade requires migration 052 as the source schema head")
+        agent = ("id,name,display_name,environment_id,identity_mode,identity_hash,certificate_fingerprint,"
+                 "certificate_pem,assigned_check")
+        grants = rows("monitoring_agent_environments", "agent_id,environment_id", "agent_id,environment_id")
+        checks += [("credential bindings", BINDINGS, BINDINGS),
+                   ("Agent identities and assignments", rows("monitoring_agents", agent + ",''::text AS local_host_pin"),
+                    rows("monitoring_agents", agent + ",local_host_pin")),
+                   ("Agent environment grants", grants, grants)]
+        return schema + AGENT_HOST_PIN, checks
     if target_version in ("v0.18.5", "v0.18.6") and source_version.startswith("registry version 0.18.4 "):
         if not schema.endswith(SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS):
             raise RuntimeError(f"The {target_version} upgrade requires migration 051 as the source schema head")

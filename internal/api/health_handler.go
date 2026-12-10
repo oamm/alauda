@@ -127,6 +127,11 @@ func (h *healthHandler) RunHealthCheck(ctx context.Context, req *connect.Request
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
 	if !claimed {
+		if assigned, err := h.repo.IsAgentCheck(ctx, target.Check.Id); err != nil {
+			return nil, safeConnectError(connect.CodeInternal, err)
+		} else if assigned {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("AgentAssignedCheckRequired: Run this check through its assigned Agent."))
+		}
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("health check is already running or disabled"))
 	}
 	defer release()

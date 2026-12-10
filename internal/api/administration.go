@@ -294,6 +294,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var savedTarget *health.Target
+	var assignedAgent string
 	scope := input.ConnectionScope
 	if input.ReplaceID != "" && input.Candidate == nil {
 		adminError(w, storage.ErrAdminInvalid)
@@ -326,12 +327,13 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		if adminError(w, err) {
 			return
 		}
-		agent, err := a.db.CheckAgent(r.Context(), input.CheckID)
-		if adminError(w, err) {
+		var errAgent error
+		assignedAgent, errAgent = a.db.CheckAgent(r.Context(), input.CheckID)
+		if adminError(w, errAgent) {
 			return
 		}
 		source := "Core"
-		if agent != "" {
+		if assignedAgent != "" {
 			source = "Agent"
 		}
 		targetContext := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: source}
@@ -352,6 +354,10 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	var result health.NetworkDecision
 	var err error
 	if validate {
+		if scope.Source == "Agent" {
+			publicError(w, 400, "AgentAssignedCheckRequired", "Run the saved check through its assigned Agent. Core has not resolved or contacted this destination.", nil)
+			return
+		}
 		if !health.SupportsDestinationValidation(scope) {
 			publicError(w, 400, "evaluation_unavailable", health.ErrDestinationValidationUnsupported.Error(), nil)
 			return
@@ -387,6 +393,10 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 503, "policy_unavailable", err.Error(), nil)
 		return
 	}
+	if errors.Is(err, health.ErrAgentDestinationUnsupported) {
+		publicError(w, 400, "AgentDestinationUnsupported", err.Error(), nil)
+		return
+	}
 	if errors.Is(err, health.ErrDraftRuleChanged) {
 		publicError(w, 409, "concurrent_modification", err.Error(), nil)
 		return
@@ -396,6 +406,24 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.CanRunSaved = savedTarget != nil && scope.Source == "Core" && savedTarget.Check.GetEnabled() && auth.HasScope(principal.Scopes, auth.ScopeHealthExecute) && canRunCheck(r.Context(), savedTarget.Check)
+	if assignedAgent != "" && principal.UserID != "" && principal.ApplicationKeyID == "" && principal.Role != auth.RoleAutomation && auth.HasScope(principal.Scopes, "agents.read") {
+		agent, err := a.db.Agent(r.Context(), assignedAgent)
+		if err == nil && agent.Check == input.CheckID {
+			context := &health.AgentExecution{ID: agent.ID, Name: agent.Name, Hostname: agent.Host, Connectivity: agent.Connectivity, Readiness: agent.Readiness, Reason: agent.ReadinessReason}
+			result.AssignedAgent = context
+			if r.TLS != nil && a.cfg.Agents.Enabled && auth.HasScope(principal.Scopes, "agents.assign") && savedTarget.Check.GetEnabled() && agent.Connectivity == "Online" && agent.Readiness == "Ready" {
+				check, err := a.db.AgentCheck(r.Context(), a.executor, agent.ID, input.CheckID)
+				switch {
+				case errors.Is(err, storage.ErrAgentPolicy):
+					context.Reason = "AgentNetworkPolicyDenied"
+				case err != nil || agent.Revision != check.Definition.Revision():
+					context.Reason = "AgentCheckConfigurationUnavailable"
+				default:
+					result.CanRunSaved = true
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, result)
 }
 

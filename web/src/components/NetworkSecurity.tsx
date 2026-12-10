@@ -17,8 +17,10 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import * as Popover from "@radix-ui/react-popover";
-import { queryHealthChecks, runHealthCheck, type HealthCheckRecord, type HealthResult, restRequest, type Environment, type Service } from "../api";
+import { queryHealthChecks, runHealthCheck, type HealthCheckRecord, type HealthPreview, type HealthResult, restRequest, type Environment, type Service } from "../api";
 import { HealthExecutionStatus } from "./HealthDiagnostics";
+import { testAgent } from "./Agents";
+import { agentReadinessExplanation } from "./agent-inventory";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
 import { useCoreBuild } from "./ApplicationBuild";
@@ -106,6 +108,7 @@ export type Decision = {
   destinationSecurity?: string;
   resolvedAddress?: string;
   canRunSavedCheck?: boolean;
+  assignedAgent?: { id: string; name: string; hostname: string; connectivity: string; readiness: string; reasonCode?: string };
   addresses?: { address: string; decision: string; reasonCode: string; matchedRuleId?: string; matchedRuleName?: string; policyOrigin?: string; setting?: string; message: string }[];
   staticPolicyMatch?: string;
   effectiveAuthorization?: string;
@@ -267,35 +270,62 @@ function EvaluationRecommendation({ result, input, actions }: { result: Decision
   return null;
 }
 
-function SavedCheckTest({ id }: { id: string }) {
+function SavedCheckTest({ id, decision }: { id: string; decision: Decision }) {
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<HealthResult>();
+  const [agentResult, setAgentResult] = useState<HealthPreview>();
   const [error, setError] = useState("");
+  const request = useRef<AbortController>();
+  useEffect(() => () => request.current?.abort(), []);
+  const agent = decision.assignedAgent;
   async function run() {
+    const controller = new AbortController();
+    request.current = controller;
     setWorking(true);
     setResult(undefined);
+    setAgentResult(undefined);
     setError("");
     try {
+      if (agent) {
+        const observation = await testAgent({ ...agent, assignedCheck: id }, decision.destination, controller.signal);
+        if (!controller.signal.aborted) setAgentResult(observation);
+        return;
+      }
       const observation = await runHealthCheck(id);
       if (!observation.result)
         throw new Error("No health observation was returned.");
       setResult(observation.result);
     } catch (err) {
-      setError(errorText(err));
+      if (!controller.signal.aborted) setError(errorText(err));
     } finally {
-      setWorking(false);
+      if (!controller.signal.aborted) setWorking(false);
     }
   }
   return (
     <section aria-label="Saved check execution">
-      <Button size="sm" disabled={working} onClick={run}>
-        {working ? "Running saved check…" : "Run saved health check"}
+      <Button size="sm" disabled={working || !decision.canRunSavedCheck} onClick={run}>
+        {working ? "Running saved check…" : agent ? "Run on assigned Agent" : "Run saved health check"}
       </Button>
       {error && <p role="alert">{error}</p>}
       {result && (
         <div role="status">
           <h4>Saved check result</h4>
           <HealthExecutionStatus result={result} />
+        </div>
+      )}
+      {agentResult && agent && (
+        <div role="status">
+          <h4>Saved check result</h4>
+          <HealthExecutionStatus result={{ success: agentResult.status === "Passed", errorType: agentResult.reasonCode }} />
+          <p>Agent {agent.name} ({agent.id}){agent.hostname && ` · ${agent.hostname}`}</p>
+          <p>DNS {agentResult.diagnostics?.dnsStatus
+            ? `from Agent (system resolver) · ${agentResult.diagnostics.dnsStatus}`
+            : decision.dnsStatus === "Not applicable" ? "· Not applicable" : "· Not executed"}</p>
+          {agentResult.diagnostics?.addressValidation && <p>Resolved address policy · {agentResult.diagnostics.addressValidation}</p>}
+          {agentResult.evidence?.reachability && <p>TCP · {agentResult.evidence.reachability}</p>}
+          {agentResult.evidence?.tlsValidation && agentResult.evidence.tlsValidation !== "NotApplicable" && <p>TLS · {agentResult.evidence.tlsValidation}</p>}
+          <p>{agentResult.reasonCode} · {agentResult.durationMs} ms</p>
+          {agentResult.diagnostics?.centralPolicyRevision && <small>Core policy revision {agentResult.diagnostics.centralPolicyRevision}</small>}
         </div>
       )}
     </section>
@@ -401,7 +431,7 @@ function ConnectionFields({
           label="Execution source"
           value={input.executionSource}
           choices={
-            ["tcp", "tls"].includes(input.protocol)
+            ["tcp", "tls"].includes(input.protocol) || standalone && input.executionSource === "Agent"
               ? options("Core", "Agent")
               : core
           }
@@ -454,6 +484,11 @@ function SavedConnectionFields({
           ["Port", input.port || "System resolver"],
           ["Environment", context.environment],
           ["Execution source", input.executionSource],
+          ...(result.assignedAgent ? [
+            ["Assigned Agent", result.assignedAgent.name],
+            ["Agent connectivity", result.assignedAgent.connectivity],
+            ["Agent readiness", result.assignedAgent.readiness],
+          ] as const : []),
           ["Service", context.service],
         ] as const
       ).map(([label, value]) => (
@@ -461,6 +496,7 @@ function SavedConnectionFields({
           <Input value={value} readOnly />
         </FormField>
       ))}
+      {result.assignedAgent && <small>{agentReadinessExplanation({ ...result.assignedAgent, readinessReason: result.assignedAgent.reasonCode })}</small>}
     </div>
   );
 }
@@ -498,6 +534,7 @@ export function PolicyEvaluator({
     scope.executionSource === "Core" &&
     scope.protocol !== "dns" &&
     scope.protocol !== providerProtocol;
+  const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["tcp", "tls"].includes(scope.protocol);
   const mode = supportsValidation ? preferredMode : "policy-only";
   const key = JSON.stringify({
     source,
@@ -561,16 +598,10 @@ export function PolicyEvaluator({
       ...current,
       [field]: value,
       ...(field === "protocol" && value === "dns"
-        ? { port: 0, executionSource: "Core" }
+        ? { port: 0 }
         : {}),
       ...(field === "protocol" && value === providerProtocol
-        ? { serviceId: "", executionSource: "Core" }
-        : {}),
-      ...(field === "protocol" &&
-      value !== "tcp" &&
-      value !== "tls" &&
-      current.executionSource === "Agent"
-        ? { executionSource: "Core" }
+        ? { serviceId: "" }
         : {}),
     }));
   };
@@ -582,6 +613,7 @@ export function PolicyEvaluator({
       : checks;
   const evaluate = (event: FormEvent) => {
     event.preventDefault();
+    if (unsupportedAgent) return;
     if (savedView) {
       if (!savedId || !savedResult) return;
       void evaluation.evaluate(
@@ -688,17 +720,21 @@ export function PolicyEvaluator({
               ]}
             />
             <small className="admin-secondary">
-              {mode === "validate-destination"
+              {unsupportedAgent
+                ? "Select TCP or TLS for Agent evaluation, or explicitly choose Core for this protocol."
+                : mode === "validate-destination"
                 ? "Resolve DNS and validate destination addresses without connecting to the service."
                 : scope && !supportsValidation
-                  ? "This execution context supports Policy only. No DNS lookup will be performed."
+                  ? scope.executionSource === "Agent"
+                    ? "Core evaluates policy only. To run a supported test on an Agent, select a saved check with an assignment."
+                    : "This execution context supports Policy only. No DNS lookup will be performed."
                   : "Evaluate configured rules without DNS resolution."}
             </small>
           </div>
           <Button
             type="submit"
             variant="primary"
-            disabled={evaluation.working || !scope}
+            disabled={evaluation.working || !scope || unsupportedAgent}
           >
             <Activity size={16} aria-hidden="true" />
             {evaluation.working ? "Evaluating…" : "Evaluate"}
@@ -742,8 +778,8 @@ export function PolicyEvaluator({
           )
         )}
       </section>
-      {savedView && savedId && savedResult?.canRunSavedCheck && (
-        <SavedCheckTest key={savedId} id={savedId} />
+      {savedView && savedId && savedResult && (savedResult.canRunSavedCheck || savedResult.assignedAgent) && (
+        <SavedCheckTest key={savedId} id={savedId} decision={savedResult} />
       )}
     </div>
   );

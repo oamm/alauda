@@ -88,6 +88,11 @@ func (h *incidentHandler) VerifyIncidentRecovery(ctx context.Context, req *conne
 		return nil, safeConnectError(connect.CodeInternal, err)
 	}
 	if !claimed {
+		if assigned, err := h.healthRepo.IsAgentCheck(ctx, target.Check.Id); err != nil {
+			return nil, safeConnectError(connect.CodeInternal, err)
+		} else if assigned {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("AgentAssignedCheckRequired: The originating check runs through its assigned Agent."))
+		}
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("originating health check is already running or disabled"))
 	}
 	defer release()

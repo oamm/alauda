@@ -18,6 +18,23 @@ var Version = buildinfo.Current().Version
 const Protocol = "1"
 const Prefix = "/agent/v1/"
 
+const (
+	EnrollmentRequired           = "EnrollmentRequired"
+	IdentityUnreadable           = "IdentityUnreadable"
+	IdentityRejected             = "IdentityRejected"
+	AgentRevoked                 = "AgentRevoked"
+	AgentDisabled                = "AgentDisabled"
+	CredentialExpired            = "CredentialExpired"
+	CoreUnreachable              = "CoreUnreachable"
+	CoreTLSValidationFailed      = "CoreTLSValidationFailed"
+	CoreRequestRejected          = "CoreRequestRejected"
+	HeartbeatStale               = "HeartbeatStale"
+	LocalExecutionDisabled       = "LocalExecutionDisabled"
+	ExecutionPolicyUnavailable   = "ExecutionPolicyUnavailable"
+	ExecutionPolicyInvalid       = "ExecutionPolicyInvalid"
+	ExecutionPolicyScopeMismatch = "ExecutionPolicyScopeMismatch"
+)
+
 var Digest = regexp.MustCompile("^[0-9a-f]{64}$")
 var Label = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")
 
@@ -53,10 +70,37 @@ type Beat struct {
 	health.LocalRevisions
 	Executor  string `json:"executorId"`
 	Check     string `json:"configurationId"`
+	HostPin   string `json:"hostPin,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
 	Version   string `json:"version"`
 	Readiness string `json:"readiness"`
 	Timeout   int    `json:"timeoutSeconds"`
 }
+
+func LocalReadinessReason(readiness string) string {
+	switch readiness {
+	case "Restricted":
+		return LocalExecutionDisabled
+	case "Invalid policy":
+		return ExecutionPolicyInvalid
+	case ExecutionPolicyUnavailable:
+		return ExecutionPolicyUnavailable
+	default:
+		return ""
+	}
+}
+
+func (b Beat) ValidReadyPolicy() bool {
+	if !Digest.MatchString(b.Policy) || !ID(b.Executor) {
+		return false
+	}
+	if b.Check == "" {
+		return b.Configuration == "" && b.Timeout == 0 && b.HostPin == ""
+	}
+	return Digest.MatchString(b.Configuration) && ID(b.Check) && b.Timeout >= 1 && b.Timeout <= 30 &&
+		(b.HostPin == "" || health.AgentAddress(b.HostPin))
+}
+
 type Job struct {
 	Agent       string              `json:"agentId"`
 	Environment string              `json:"environmentId"`
@@ -75,9 +119,25 @@ type Report struct {
 	Reachability string   `json:"reachability"`
 	Level        string   `json:"verificationLevel"`
 	Code         string   `json:"diagnosticCode"`
+	DNS          string   `json:"dnsStatus,omitempty"`
+	Addresses    string   `json:"addressValidation,omitempty"`
 }
 
 func (r Report) Valid(objective string) bool {
+	switch r.DNS {
+	case "", "Passed", "Failed", "Timeout":
+	default:
+		return false
+	}
+	switch r.Addresses {
+	case "", "Passed", "Denied", "Failed":
+	default:
+		return false
+	}
+	if r.Addresses != "" && r.DNS != "Passed" ||
+		r.Code == "DnsResolutionFailed" && r.DNS != "Failed" || r.Code == "DnsTimeout" && r.DNS != "Timeout" {
+		return false
+	}
 	if r.Operational != "Unknown" && r.Operational != "NotApplicable" || r.Protocol != "Unknown" && r.Protocol != "NotApplicable" {
 		return false
 	}
@@ -106,7 +166,7 @@ func (r Report) Valid(objective string) bool {
 		return false
 	}
 	switch r.Code {
-	case "Verified", "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "SecurityPolicyDenied", "AgentLocalPolicyDenied", "ExecutionFailed", "ConfigurationRevisionMismatch":
+	case "Verified", "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "SecurityPolicyDenied", "AgentLocalPolicyDenied", "ExecutionFailed", "ConfigurationRevisionMismatch", "DnsResolutionFailed", "DnsTimeout":
 	default:
 		return false
 	}

@@ -1,0 +1,21 @@
+$kind: http-request
+name: Reject an Agent test for a different assigned check
+order: 2712
+method: POST
+url: '{{baseUrl}}/api/v1/settings/agents/{{agentId}}/test'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: '{"healthCheckId":"00000000-0000-0000-0000-000000000000"}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("A mismatched check ID cannot queue a job", () => {
+        pm.response.to.have.status(409);
+        const result = pm.response.json();
+        pm.expect(result.code).to.equal("AgentAssignedCheckRequired");
+        pm.expect(result).not.to.have.property("id");
+      });

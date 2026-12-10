@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.7](docs/releases/v0.18.7.md) (2026-12-10)
+
+- Explain Agent readiness and authentication failures. Keep persisted credentials available for explicit recovery and refresh the pod hostname on authenticated heartbeats.
+- Run saved TCP and TLS diagnostics through the assigned Agent. Support executor-local DNS for hostnames with an operator-installed address pin.
+- Keep dialog close buttons clickable when a picker overlaps the header.
+- Apply migration 053 and verify Agent identity and environment grant preservation during PostgreSQL upgrades from 0.18.6.
+
 ## [0.18.6](docs/releases/v0.18.6.md) (2026-12-09)
 
 - Restore saved and draft secret verification with fresh provider reads and masked results. Add per-alias verification for Secret Groups.

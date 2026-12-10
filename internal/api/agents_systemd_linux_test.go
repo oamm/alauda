@@ -158,7 +158,8 @@ func TestAgentSystemdLifecycle(t *testing.T) {
 		t.Fatal("incorrect service identity")
 	}
 	f.want(t, 200, "POST", agentsAPI+"/"+invitation.ID+"/revoke", f.token, 0, nil, nil)
-	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
+	until(func() bool { return strings.Contains(cli("", "status"), "Control channel: AgentRevoked") })
+	cli("", "leave")
 
 	managed := newCertificateFixture(t, config.AgentCertificatesConfig{Managed: true}, fixtureCustodyKey)
 	managed.initialize(t)
@@ -230,7 +231,7 @@ os.replace(replacement.name, path)
 		return a.Certificate != nil && a.Certificate.Fingerprint != original && a.RenewedAt > 0 && a.Connectivity == "Online"
 	})
 	managed.want(t, 200, "POST", agentsAPI+"/"+managedInvitation.ID+"/revoke", managed.token, 0, nil, nil)
-	until(func() bool { return strings.Contains(cli("", "status"), "AgentIdentityRevoked") })
+	until(func() bool { return strings.Contains(cli("", "status"), "Control channel: AgentRevoked") })
 
 }
 

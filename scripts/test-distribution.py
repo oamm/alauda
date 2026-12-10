@@ -81,32 +81,34 @@ def seed_secret_bindings(api, environment, address):
         api(path, mapping, method="PUT")
 
 
-def migration_052_probe(query, source_version, target_tag):
+def migration_probe(query, source_version, target_tag, migration):
     updater = runpy.run_path(str(Path(__file__).with_name("update-production.py")))
     journal_sql = updater["SCHEMA"]
     journal, checks = updater["preservation_plan"](source_version, target_tag, query(journal_sql))
     fingerprints = updater["snapshot"](query, checks, 0)
+    context = f"Migration {migration} distribution fixture"
 
     def verify():
         check_snapshot = updater["verify_snapshot"]
-        check_snapshot(query, journal, checks, fingerprints, "Migration 052 distribution fixture")
+        check_snapshot(query, journal, checks, fingerprints, context)
 
         def reject(sql, expected):
             def altered(statement):
-                return b"" if statement == sql else query(statement)
+                data = query(statement)
+                return data + b"unexpected fixture row\n" if statement == sql else data
 
             try:
-                check_snapshot(altered, journal, checks, fingerprints, "Migration 052 distribution fixture")
+                check_snapshot(altered, journal, checks, fingerprints, context)
             except RuntimeError as error:
                 assert str(error).endswith(expected)
             else:
-                raise AssertionError("Migration 052 verification accepted altered data")
+                raise AssertionError(f"Migration {migration} verification accepted altered data")
 
         reject(journal_sql, "unexpected migration journal")
         for name, _, destination in checks:
-            if name in ("secret group mappings", "credential bindings"):
+            if name in ("secret group mappings", "credential bindings", "Agent identities and assignments", "Agent environment grants"):
                 reject(destination, "did not preserve " + name)
-        print("PASS migration 052 preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
+        print(f"PASS migration {migration} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
     return verify
 
@@ -128,6 +130,17 @@ def exercise(image, database, transport, previous_image):
             docker("run", "-d", "--name", redis, "--network", prefix, "redis:7-alpine")
             containers.append(redis)
             redis_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", redis)
+            migration = ""
+            if previous_image and database == "postgres" and transport == "https":
+                source_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
+                                        previous_image, "version")
+                target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
+                                        image, "version")
+                target_tag = "v" + target_version.split()[2]
+                if source_version.startswith("registry version 0.18.4 ") and target_tag in ("v0.18.5", "v0.18.6"):
+                    migration = "052"
+                elif source_version.startswith("registry version 0.18.6 ") and target_tag == "v0.18.7":
+                    migration = "053"
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -144,7 +157,8 @@ health:
 {legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
-  enabled: false
+  enabled: {'true' if migration == '053' else 'false'}
+  coreUrl: https://localhost:9700
 """, encoding="utf-8")
             child_env = os.environ.copy()
             # Do not inherit a developer's Alauda credential or registry overrides.
@@ -153,18 +167,9 @@ agents:
                     del child_env[key]
             create_args = ["--name", core, "--network", prefix, "-p", "127.0.0.1::9700",
                            "-v", prefix + ":/data", "-e", "REGISTRY_CONFIG=/tmp/fixture.yaml"]
-            migration_052 = False
-            if previous_image and database == "postgres" and transport == "https":
-                source_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
-                                        previous_image, "version")
-                target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
-                                        image, "version")
-                target_tag = "v" + target_version.split()[2]
-                migration_052 = (source_version.startswith("registry version 0.18.4 ")
-                                 and target_tag in ("v0.18.5", "v0.18.6"))
-                if migration_052:
-                    child_env["ALAUDA_INFISICAL_CUSTODY_KEY"] = base64.b64encode(secrets.token_bytes(32)).decode()
-                    create_args += ["-e", "ALAUDA_INFISICAL_CUSTODY_KEY"]
+            if migration == "052":
+                child_env["ALAUDA_INFISICAL_CUSTODY_KEY"] = base64.b64encode(secrets.token_bytes(32)).decode()
+                create_args += ["-e", "ALAUDA_INFISICAL_CUSTODY_KEY"]
             if database == "postgres":
                 child_env["POSTGRES_PASSWORD"] = secrets.token_hex(24)
                 docker("run", "-d", "--name", pg, "--network", prefix, "-e", "POSTGRES_PASSWORD",
@@ -225,11 +230,15 @@ agents:
                     port = str(tunnels[port][0])
                 return f"{transport}://127.0.0.1:{port}"
 
-            def api(path, body=None, method=None, expected=200):
+            def api(path, body=None, method=None, expected=200, machine_token=None):
+                headers = {"Authorization": "Bearer " + (token if machine_token is None else machine_token),
+                           "Content-Type": "application/json"}
+                if machine_token is not None:
+                    headers["Alauda-Protocol"] = "1"
                 req = urllib.request.Request(origin() + path,
                     data=None if body is None else json.dumps(body).encode(),
                     method=method or ("GET" if body is None else "POST"),
-                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                    headers=headers)
                 try:
                     response = urllib.request.urlopen(req, context=tls, timeout=12)
                 except urllib.error.HTTPError as error:
@@ -283,21 +292,31 @@ agents:
                     "ports": "6380", "protocol": "redis", "environmentId": source["id"],
                     "serviceId": service["id"], "executionSource": "Core", "enabled": False,
                 }, expected=201)
-                if migration_052:
+                if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
+                elif migration == "053":
+                    agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
+                    invitation = api("/api/v1/settings/agents/enrollments", {
+                        "name": "Migration fixture Agent", "environmentIds": [agent_home["id"], dest["id"]],
+                    }, expected=201)
+                    prior_identity = api("/agent/v1/enroll", {"hostname": "smoke", "architecture": "amd64", "version": "0.18.6"},
+                                         expected=201, machine_token=invitation["enrollmentToken"])
 
+                if migration:
                     def query(sql):
                         result = docker("exec", pg, "psql", "-U", "fixture", "-d", "fixture", "-XAt",
                                         "-v", "ON_ERROR_STOP=1", "-c", sql)
                         return (result + "\n").encode() if result else b""
 
-                    verify_migration = migration_052_probe(query, source_version, target_tag)
+                    verify_migration = migration_probe(query, source_version, target_tag, migration)
                 docker("stop", "--time", "15", core)
                 docker("rm", core)
                 containers.remove(core)
                 create(image)
-                if migration_052:
+                if migration:
                     verify_migration()
+                if migration == "053":
+                    api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
                 restored = cli("security", "network-policies", "show", retained["id"])
                 assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
                 assert restored["action"] == "Deny" and not restored["enabled"]

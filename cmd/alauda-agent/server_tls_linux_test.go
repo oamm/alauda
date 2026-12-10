@@ -49,7 +49,7 @@ func TestAgentChannelTrustsProvisionedManagedServerCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := untrusted.send(context.Background(), "enroll", "fixture-enrollment", nil, nil); err == nil || seen.Load() != 0 {
+	if _, err := untrusted.send(context.Background(), "enroll", "fixture-enrollment", nil, nil); err == nil || controlReason(err) != agentwire.CoreTLSValidationFailed || seen.Load() != 0 {
 		t.Fatal("unprovisioned client CA sent a credential")
 	}
 	base.ServerCA = path
@@ -65,7 +65,7 @@ func TestAgentChannelTrustsProvisionedManagedServerCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wrongName.send(context.Background(), "enroll", "fixture-enrollment", nil, nil); err == nil || seen.Load() != 1 {
+	if _, err := wrongName.send(context.Background(), "enroll", "fixture-enrollment", nil, nil); err == nil || controlReason(err) != agentwire.CoreTLSValidationFailed || seen.Load() != 1 {
 		t.Fatal("trusted CA skipped the server name check")
 	}
 }

@@ -386,16 +386,42 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	})
 	manage("POST "+agentsAPI+"/{id}/test", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		var input struct {
+			Check string `json:"healthCheckId,omitempty"`
+		}
+		if r.ContentLength != 0 && !agentBody(w, r, &input) {
+			return
+		}
 		a, e := db.Agent(ctx, r.PathValue("id"))
 		if adminError(w, e) {
 			return
 		}
+		if a.Check == "" || input.Check != "" && input.Check != a.Check {
+			publicError(w, 409, "AgentAssignedCheckRequired", "The saved check is no longer assigned to this Agent.", nil)
+			return
+		}
+		if a.Connectivity != "Online" || a.Readiness != "Ready" {
+			reason := a.ReadinessReason
+			if reason == "" {
+				reason = "AgentUnavailable"
+			}
+			publicError(w, 409, reason, "The selected Agent is unavailable. Check its connectivity and local execution policy.", nil)
+			return
+		}
 		c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
+		if errors.Is(e, storage.ErrAgentPolicy) {
+			publicError(w, 409, "AgentNetworkPolicyDenied", "The current network policy denies the assigned destination.", nil)
+			return
+		}
+		if errors.Is(e, storage.ErrAdminInvalid) {
+			publicError(w, 409, "AgentCheckConfigurationUnavailable", "Install the local policy that matches the assigned check, including an address pin for a hostname.", nil)
+			return
+		}
 		if adminError(w, e) {
 			return
 		}
-		if a.Connectivity != "Online" || a.Readiness != "Ready" || a.Revision != c.Definition.Revision() {
-			publicError(w, 409, "AgentUnavailable", "Execution source unavailable.", nil)
+		if a.LocalCheck != a.Check || a.Revision != c.Definition.Revision() {
+			publicError(w, 409, "AgentCheckConfigurationUnavailable", "Install the local policy that matches the assigned check.", nil)
 			return
 		}
 		// Reserve this exact test ID so a previous/scheduled result cannot satisfy the preview.
@@ -544,9 +570,15 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			}
 			if fingerprint == "" && errors.Is(e, sql.ErrNoRows) {
 				var status string
-				if db.QueryRow(ctx, "SELECT status FROM monitoring_agents WHERE identity_hash=?", hash).Scan(&status) == nil && status == "Revoked" {
-					http.Error(w, "AgentIdentityRevoked", 410)
-					return
+				if db.QueryRow(ctx, "SELECT status FROM monitoring_agents WHERE identity_hash=?", hash).Scan(&status) == nil {
+					switch status {
+					case "Revoked":
+						http.Error(w, "AgentIdentityRevoked", http.StatusGone)
+						return
+					case "Disabled":
+						http.Error(w, agentwire.AgentDisabled, http.StatusForbidden)
+						return
+					}
 				}
 			}
 			if !reject(e) {
@@ -569,17 +601,17 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !agentBody(w, r, &b) {
 				return
 			}
-			if !agentwire.Label.MatchString(b.Version) {
+			if !agentwire.Label.MatchString(b.Version) || b.Hostname != "" && !agentwire.Label.MatchString(b.Hostname) {
 				adminError(w, storage.ErrAdminInvalid)
 				return
 			}
 			if b.Readiness == "Ready" {
-				if !agentwire.Digest.MatchString(b.Policy) || !agentwire.Digest.MatchString(b.Configuration) || !agentwire.ID(b.Executor) || !agentwire.ID(b.Check) || b.Timeout < 1 || b.Timeout > 30 {
+				if !b.ValidReadyPolicy() {
 					adminError(w, storage.ErrAdminInvalid)
 					return
 				}
-			} else if b.Readiness == "Restricted" || b.Readiness == "Invalid policy" {
-				b = agentwire.Beat{Version: b.Version, Readiness: b.Readiness}
+			} else if agentwire.LocalReadinessReason(b.Readiness) != "" {
+				b = agentwire.Beat{Version: b.Version, Hostname: b.Hostname, Readiness: b.Readiness}
 			} else {
 				adminError(w, storage.ErrAdminInvalid)
 				return

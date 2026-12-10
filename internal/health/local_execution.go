@@ -28,6 +28,7 @@ type LocalDefinition struct {
 	Environment string `json:"environmentId"`
 	Service     string `json:"serviceId"`
 	Host        string `json:"host"`
+	HostPin     string `json:"hostPin,omitempty"`
 	Port        int    `json:"port"`
 	Protocol    string `json:"protocol"`
 	Objective   string `json:"verificationObjective"`
@@ -70,43 +71,94 @@ func (s localSnapshot) NetworkPolicy(context.Context) (PolicySnapshot, error) {
 	return s.PolicySnapshot, nil
 }
 
-func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
+// LocalPolicyRevisions also accepts a configured default-deny executor with no
+// installed check. Such a policy can report readiness but cannot run a job.
+func LocalPolicyRevisions(policy LocalPolicy) (LocalRevisions, error) {
 	invalid := errors.New("invalid local executor policy")
-	def := policy.Definition
-	ids := []string{policy.Identity, def.ID, def.Environment}
+	if u, err := uuid.Parse(policy.Identity); err != nil || u == uuid.Nil || u.String() != policy.Identity {
+		return LocalRevisions{}, invalid
+	}
+	if policy.TimeoutSeconds < 1 || policy.TimeoutSeconds > 30 || len(policy.Networks) > 32 {
+		return LocalRevisions{}, invalid
+	}
+	for _, raw := range policy.Networks {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix.Masked().String() != raw {
+			return LocalRevisions{}, invalid
+		}
+	}
+	if policy.Definition == (LocalDefinition{}) {
+		return LocalRevisions{Policy: revision(policy)}, nil
+	}
+	if len(policy.Networks) == 0 {
+		return LocalRevisions{}, invalid
+	}
+	if def := policy.Definition; def.HostPin != "" {
+		pin, err := netip.ParseAddr(def.HostPin)
+		if err != nil || !AgentAddress(def.HostPin) || !AgentHostname(def.Host) {
+			return LocalRevisions{}, invalid
+		}
+		covered := false
+		for _, raw := range policy.Networks {
+			covered = covered || netip.MustParsePrefix(raw).Contains(pin)
+		}
+		if !covered {
+			return LocalRevisions{}, invalid
+		}
+	}
+	rev := LocalRevisions{Configuration: policy.Definition.Revision(), Policy: revision(policy)}
+	return rev, validateLocalDefinition(policy.Definition)
+}
+
+func validateLocalDefinition(def LocalDefinition) error {
+	invalid := errors.New("invalid local executor policy")
+	ids := []string{def.ID, def.Environment}
 	if def.Service != "" {
 		ids = append(ids, def.Service)
 	}
 	for _, id := range ids {
 		if u, err := uuid.Parse(id); err != nil || u == uuid.Nil || u.String() != id {
-			return nil, invalid
+			return invalid
 		}
 	}
-	if def.Port < 1 || def.Port > 65535 || policy.TimeoutSeconds < 1 || policy.TimeoutSeconds > 30 || len(policy.Networks) == 0 || len(policy.Networks) > 32 {
-		return nil, invalid
-	}
-	for _, raw := range policy.Networks {
-		prefix, err := netip.ParsePrefix(raw)
-		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix.Masked().String() != raw {
-			return nil, invalid
-		}
+	if def.Port < 1 || def.Port > 65535 {
+		return invalid
 	}
 	// The offline host has two fixed credentialless operations. Neither accepts payloads.
 	if !(def.Protocol == "tcp" && def.Objective == LocalTCPVerification || def.Protocol == "tls" && def.Objective == LocalTLSVerification) {
-		return nil, invalid
+		return invalid
 	}
 	host, err := normalizeHost(def.Host)
 	if err != nil || host != def.Host || protectedHost(host) {
-		return nil, invalid
+		return invalid
 	}
+	return nil
+}
+
+func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
+	rev, err := LocalPolicyRevisions(policy)
+	if err != nil {
+		return nil, err
+	}
+	if rev.Configuration == "" {
+		return nil, errors.New("no local execution definition installed")
+	}
+	def := policy.Definition
+	host := def.Host
 	kind := "Hostname"
 	if _, err := netip.ParseAddr(host); err == nil {
 		kind = "IP"
 	}
-	rev := LocalRevisions{Configuration: revision(def), Policy: revision(policy)}
 	rule := NetworkRule{ID: def.ID, Name: "Installed local check", Action: "Allow", DestinationType: kind, Destination: host, Ports: strconv.Itoa(def.Port), Protocol: def.Protocol, EnvironmentID: def.Environment, ServiceID: def.Service, Source: localSource, Enabled: true, Origin: "Deployment"}
 	snapshot := localSnapshot{PolicySnapshot{Version: rev.Policy, Rules: []NetworkRule{rule}}}
-	engine := NewPolicyExecutor(TargetPolicy{Networks: policy.Networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
+	networks := policy.Networks
+	if def.HostPin != "" {
+		// Intersect with the exact operator pin after validating membership in
+		// the installed ceiling. The shared transport checks all DNS answers.
+		pin := netip.MustParseAddr(def.HostPin)
+		networks = []string{netip.PrefixFrom(pin, pin.BitLen()).String()}
+	}
+	engine := NewPolicyExecutor(TargetPolicy{Networks: networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
 	engine.source, engine.observer = localSource, policy.Identity
 	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), TimeoutSeconds: int32(policy.TimeoutSeconds)}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
 	return &LocalExecution{engine: engine, target: target, identity: policy.Identity, revisions: rev, timeout: time.Duration(policy.TimeoutSeconds) * time.Second}, nil

@@ -159,6 +159,25 @@ export function agentReadiness(agent: Agent) {
     : agent.readiness;
 }
 
+export function agentReadinessExplanation(agent: Pick<Agent, "readiness" | "readinessReason" | "connectivity">) {
+  if (!agent.readinessReason && agent.connectivity === "Online" && agent.readiness === "Restricted")
+    return "The Agent reported restricted execution. Run alauda-agent policy validate at the deployment.";
+  const details: Record<string, string> = {
+    AgentDisabled: "Execution is disabled in Core.",
+    AgentRevoked: "The identity was revoked. Issue a new invitation before re-enrolling.",
+    CredentialExpired: "The client certificate expired. Recover the identity before running checks.",
+    EnrollmentRequired: "Complete enrollment with a current invitation.",
+    HeartbeatStale: "Core has no recent authenticated heartbeat. Run alauda-agent doctor at the Agent deployment.",
+    LocalExecutionDisabled: "The installed local policy disables execution. Provision an operator-approved execution boundary to enable it.",
+    ExecutionPolicyUnavailable: "The local execution policy is missing. Mount or install the operator-approved policy and validate it at the deployment.",
+    ExecutionPolicyInvalid: "The Agent reported an unreadable or invalid local policy. Run alauda-agent policy validate at the deployment.",
+    ExecutionPolicyScopeMismatch: "The installed check is unavailable in this Agent’s authorized environments. Review the local definition and environment grants.",
+    AgentNetworkPolicyDenied: "The current network policy denies the assigned destination.",
+    AgentCheckConfigurationUnavailable: "The installed local definition does not match the assigned check.",
+  };
+  return details[agent.readinessReason ?? ""];
+}
+
 export function matchesAgent(agent: Agent, filter: AgentFilter) {
   if (filter === "all") return true;
   if (agent.inventoryStatus)

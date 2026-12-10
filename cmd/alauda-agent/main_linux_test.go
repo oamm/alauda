@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +45,66 @@ func input(t *testing.T, value string) {
 	old := os.Stdin
 	os.Stdin = f
 	t.Cleanup(func() { os.Stdin = old; f.Close() })
+}
+
+func TestControlRejectionRetainsIdentityAndReportsReason(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reason string
+	}{{http.StatusUnauthorized, agentwire.IdentityRejected}, {http.StatusGone, agentwire.AgentRevoked}} {
+		t.Run(tc.reason, func(t *testing.T) {
+			paths(t)
+			var attempts atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != agentwire.Prefix+"auth/token" {
+					t.Errorf("unexpected control request %q", r.URL.Path)
+				}
+				attempts.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			certFile := filepath.Join(t.TempDir(), "ca.pem")
+			if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SSL_CERT_FILE", certFile)
+			id := localIdentity{Identity: agentwire.Identity{ID: uuid.NewString(), Core: server.URL, Name: "fixture", Credential: "sr_" + strings.Repeat("m", 43)}}
+			if err := save(identity, id, true); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- run(ctx) }()
+			deadline := time.Now().Add(time.Second)
+			var status live
+			for time.Now().Before(deadline) {
+				if readFile(state+"/status.json", false, &status) == nil && status.Reason == tc.reason {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			var stored localIdentity
+			if status.Reason != tc.reason || attempts.Load() != 1 || readFile(identity, false, &stored) != nil || stored != id {
+				t.Fatalf("expected a classified failure without immediate retry or local credential removal; got %q with %d attempts", status.Reason, attempts.Load())
+			}
+		})
+	}
+}
+
+func TestDuplicateAgentProcessCannotShareState(t *testing.T) {
+	paths(t)
+	lock, err := lockFile(state + "/run.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := run(t.Context()); err == nil {
+		t.Fatal("second Agent acquired the existing runtime volume lock")
+	}
 }
 func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -174,8 +233,9 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(runctx) }()
 	deadline := time.Now().Add(3 * time.Second)
+	var revokedStatus live
 	for time.Now().Before(deadline) {
-		if _, e := os.Stat(identity); os.IsNotExist(e) {
+		if readFile(state+"/status.json", false, &revokedStatus) == nil && revokedStatus.Reason == agentwire.AgentRevoked {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -184,8 +244,8 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 	if e := <-done; e != nil {
 		t.Fatal(e)
 	}
-	if _, e := os.Stat(identity); !os.IsNotExist(e) {
-		t.Fatal("revocation retained credential")
+	if _, e := os.Stat(identity); e != nil || revokedStatus.Reason != agentwire.AgentRevoked {
+		t.Fatal("expected revoked identity retained for controlled recovery")
 	}
 	if e := cli(ctx, []string{"status"}); e != nil {
 		t.Fatal(e)
@@ -195,7 +255,7 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if !errors.Is(c.auth(ctx, id), unavailable) {
+	if err := c.auth(ctx, id); err == nil || controlReason(err) != agentwire.CoreUnreachable {
 		t.Fatal("outage mistaken for revocation")
 	}
 }

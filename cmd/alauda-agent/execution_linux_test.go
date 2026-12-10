@@ -18,11 +18,21 @@ import (
 )
 
 func TestLocalPolicyReadiness(t *testing.T) {
+	if _, beat := readPolicy(filepath.Join(t.TempDir(), "missing.json")); beat.Readiness != agentwire.ExecutionPolicyUnavailable {
+		t.Fatalf("missing policy readiness = %q", beat.Readiness)
+	}
 	p := health.LocalPolicy{}
 	if got := policyReadiness(p).Readiness; got != "Restricted" {
 		t.Fatalf("empty policy readiness = %q", got)
 	}
 	p.Identity = uuid.NewString()
+	p.TimeoutSeconds = 5
+	if got := policyReadiness(p); got.Readiness != "Ready" || !got.ValidReadyPolicy() || got.Check != "" {
+		t.Fatalf("configured default-deny policy = %+v", got)
+	}
+	if _, err := health.NewLocalExecution(p); err == nil {
+		t.Fatal("idle policy could execute without a definition")
+	}
 	p.Definition = health.LocalDefinition{Host: "127.0.0.1", ID: uuid.NewString()}
 	if got := policyReadiness(p).Readiness; got != "Invalid policy" {
 		t.Fatalf("loopback policy readiness = %q", got)

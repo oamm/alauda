@@ -105,3 +105,5 @@ aliases. Existing IDs, scalar scopes, binding revisions and ciphertext are
 preserved. New local envelopes bind a canonical set of environment IDs when
 several are selected. Upgrade Core replicas together before using the new
 fields. Restore a compatible backup for a downgrade.
+
+Migration `053_agent_host_pin.sql` adds an optional last-reported address pin for assigned Agent hostname checks. It preserves existing identities, environment grants and literal-check revisions. Upgrade Core replicas before installing Agents configured to use hostname pins.

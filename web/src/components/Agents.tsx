@@ -77,7 +77,7 @@ export type AgentIdentityMode = "Legacy" | "Managed" | "External";
 const identityModes: Record<AgentIdentityMode, string> = {
   Managed: "Managed certificates",
   External: "External certificates",
-  Legacy: "Legacy credential",
+  Legacy: "Agent token",
 };
 
 function looksLikePublicCertificate(value: string) {
@@ -99,6 +99,7 @@ export type Agent = {
   lastHeartbeat: number;
   connectivity: string;
   readiness: string;
+  readinessReason?: string;
   inventoryStatus?: string;
   hostname: string;
   architecture: string;
@@ -121,13 +122,19 @@ type Run = {
   finished: number;
   freshness: string;
   objective: string;
+  agentId: string;
+  evidenceSource: string;
+  centralPolicyRevision?: string;
+  localPolicyRevision?: string;
   evidence?: HealthEvidence & {
     durationMs: number;
     networkLatencyMs: number | null;
+    dnsStatus?: string;
+    addressValidation?: string;
   };
 };
 export async function testAgent(
-  agent: Agent,
+  agent: Pick<Agent, "id" | "name" | "assignedCheck">,
   target: { host: string; port: number; protocol: string },
   signal: AbortSignal,
   progress?: (state: "Pending" | "Running") => void,
@@ -135,7 +142,7 @@ export async function testAgent(
   const job = await send<{ id: string }>(
     agentsURL + "/" + agent.id + "/test",
     "POST",
-    {},
+    { healthCheckId: agent.assignedCheck },
     signal,
   );
   for (let i = 0; i < 40; i++) {
@@ -146,6 +153,8 @@ export async function testAgent(
       { signal },
     );
     const run = runs.find((r) => r.id === job.id);
+    if (run && (run.agentId !== agent.id || run.configurationId !== agent.assignedCheck || run.evidenceSource !== "Agent"))
+      throw Error("Agent evidence did not match the requested execution context.");
     if (run?.state === "Leased") progress?.("Running");
     const ev = run?.evidence;
     if (run && ev) {
@@ -167,9 +176,16 @@ export async function testAgent(
         networkLatencyMs: ev.networkLatencyMs,
         target,
         executionSource: { type: "Agent", name: agent.name, agentId: agent.id },
-        stages: [],
+        stages: [
+          ...(ev.dnsStatus ? [{ name: "DnsResolution", status: ev.dnsStatus }] : []),
+          ...(ev.addressValidation ? [{ name: "ResolvedAddressPolicy", status: ev.addressValidation }] : []),
+        ],
         executionId: run.id,
         configurationId: run.configurationId,
+        centralPolicyRevision: run.centralPolicyRevision,
+        localPolicyRevision: run.localPolicyRevision,
+        dnsStatus: ev.dnsStatus,
+        addressValidation: ev.addressValidation,
         checkedAt,
         evidence,
       };
