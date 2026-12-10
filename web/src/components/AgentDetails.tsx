@@ -6,7 +6,8 @@ import {
   certificateDate,
   downloadCertificate,
 } from "./AgentIdentitySettings";
-import { DetailsList } from "./AdministrationUI";
+import { DetailsList, errorText, send, useAdminData } from "./AdministrationUI";
+import { executionReason, type MonitorSynchronization } from "./ExecutionQueue";
 import {
   DialogFeedback,
   Alert,
@@ -19,6 +20,8 @@ import {
   Drawer,
   DrawerContent,
   LoadingState,
+  FormField,
+  Input,
   StatusIndicator,
   Tooltip,
 } from "./ui";
@@ -202,7 +205,7 @@ export type AgentAudit = {
   actor: string;
   outcome: string;
 };
-type HistoricalRun = {
+export type HistoricalRun = {
   id: string;
   issued: number;
   state: string;
@@ -210,6 +213,47 @@ type HistoricalRun = {
   evidence?: { diagnosticCode: string };
 };
 type Result<T> = { data?: T; error?: string; loading: boolean };
+
+function AgentRuntimeSettings({ agent, editable }: { agent: Agent; editable: boolean }) {
+  const [override, setOverride] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const value = override ?? (agent.requestPollOverride ? String(agent.desiredRequestPollSeconds) : "");
+  const seconds = value ? Number(value) : 0;
+  const invalid = value !== "" && (!Number.isInteger(seconds) || seconds < 15 || seconds > 300);
+  async function apply() {
+    if (busy || invalid) return;
+    setBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      await send<void>(agentsURL + "/" + encodeURIComponent(agent.id) + "/runtime", "PUT", { requestPollSeconds: seconds });
+      setNotice("Saved. The Agent will apply this setting on synchronization.");
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <DetailsList items={[
+      ["Desired request polling", agent.desiredRequestPollSeconds ? `${agent.desiredRequestPollSeconds} s${agent.requestPollOverride ? " (override)" : " (default)"}` : undefined],
+      ["Applied request polling", agent.appliedRequestPollSeconds ? `${agent.appliedRequestPollSeconds} s` : undefined],
+    ]} />
+    {editable && <details>
+      <summary>Advanced settings</summary>
+      <FormField label="Request polling interval (seconds)" error={invalid ? "Enter a whole number between 15 and 300." : undefined}>
+        <Input type="number" min={15} max={300} step={1} value={value} placeholder="Inherit default"
+          disabled={busy} onChange={(event) => setOverride(event.target.value)} />
+      </FormField>
+      <small>Clear the field to inherit Core’s default.</small>
+      <div><Button onClick={() => void apply()} disabled={busy || invalid || override === undefined}>Apply settings</Button></div>
+      {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert">{error}</p>}
+    </details>}
+  </>;
+}
 
 export function AgentDetails({
   agent,
@@ -237,12 +281,16 @@ export function AgentDetails({
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const sync = agent?.synchronization;
+  const monitors = useAdminData<MonitorSynchronization[]>(agent?.id ? agentsURL + "/" + encodeURIComponent(agent.id) + "/monitors" : "");
   const syncTime = (ms?: number) => ms ? new Date(ms).toLocaleString() : undefined;
   const syncStatus = sync && ({
     Stale: "Stale telemetry",
     Expired: "Authorization expired",
     Pending: "Awaiting acknowledgement",
     Applied: "Applied",
+    Synchronized: "Synchronized",
+    Outdated: "Outdated",
+    Failed: "Failed",
   })[sync.state];
 
   async function download() {
@@ -360,6 +408,7 @@ export function AgentDetails({
                     ["Desired revision", <code title={sync.desiredRevision}>{sync.desiredRevision.slice(0, 12)}</code>],
                     ["Applied revision", sync.appliedRevision && <code title={sync.appliedRevision}>{sync.appliedRevision.slice(0, 12)}</code>],
                     ["Last report", syncTime(sync.reportedAtMs)],
+                    ["Last successful acknowledgment", syncTime(sync.acknowledgedAtMs)],
                     ["Authorization expires", syncTime(sync.authorizedUntilMs)],
                     ["Monitors in desired snapshot", sync.synchronizedChecks],
                     ["Pending results", sync.pendingResults],
@@ -368,9 +417,39 @@ export function AgentDetails({
                     ["SQLite storage", sync.storageBytes ? `${(sync.storageBytes / 1024).toFixed(0)} KiB` : undefined],
                     ["Result gaps", sync.dataGaps],
                   ]} />
+                  {sync.error && <Alert tone="warning" title="Configuration could not be applied">{sync.error === "AgentConfigurationOutsideDeploymentPolicy"
+                    ? "The Agent deployment policy did not permit the snapshot. Review the deployment boundary and the assigned destinations."
+                    : "The Agent rejected the configuration snapshot. Check its persistent storage and local diagnostics."}</Alert>}
                   {sync.storageError && <Alert tone="warning" title="Result storage is constrained">Check pending deliveries and the Agent’s persistent storage before resuming work.</Alert>}
                 </section>
               )}
+              <section>
+                <h3>Configuration</h3>
+                <AgentRuntimeSettings key={agent.id} agent={agent} editable={permissions.manage && available} />
+              </section>
+              <section>
+                <h3>Network access</h3>
+                <DetailsList items={[
+                  ["Deployment policy revision", agent.policyRevision],
+                  ["Additional credentialless capabilities", [agent.httpSupported && "HTTP / HTTPS", agent.dnsSupported && "DNS"].filter(Boolean).join(", ") || "None reported"],
+                ]} />
+                <a href="/network">Evaluate Network Policies</a>
+              </section>
+              <section>
+                <h3>Monitors</h3>
+                {monitors.loading && <LoadingState label="Loading assigned monitors" />}
+                {monitors.error && <p role="alert">{monitors.error}</p>}
+                {monitors.data?.length === 0 && <p>No assigned monitors.</p>}
+                {monitors.data?.map((monitor) => <DetailsList key={monitor.id} items={[
+                  ["Monitor", <a href={`/health/monitors/${encodeURIComponent(monitor.id)}`}>{monitor.name}</a>],
+                  ["Environment", environment(monitor.environmentId)],
+                  ["Synchronization", monitor.status],
+                  ["Reason", executionReason(monitor.reasonCode)],
+                  ["Desired revision", monitor.desiredRevision], ["Applied revision", monitor.appliedRevision || undefined],
+                  ["Last acknowledgment", syncTime(monitor.appliedAtMs)],
+                ]} />)}
+                <a href={`/execution-queue?agent=${encodeURIComponent(agent.id)}`}>View Agent execution requests</a>
+              </section>
               <section>
                 <h3>Identity &amp; security</h3>
                 <DetailsList

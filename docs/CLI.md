@@ -98,11 +98,9 @@ direct credentials. Both commands reject redirects.
 For standalone or associated checks, add `--agent-id AGENT_ID` to
 `alauda health checks create` or `alauda health checks configure CHECK_ID`.
 Use `--agent-id=` on configure to explicitly select Core. Omitting the
-flag preserves the saved executor when editing. For an Agent draft,
-include `"executionSource": "Agent"` and `"agentId": "AGENT_ID"` in the
-JSON passed to `alauda health checks test`. Use authorized HTTPS access
-and an installed Agent definition matching the draft. Review the
-[Agent deployment and preview requirements](AGENT.md).
+flag preserves the saved executor when editing. Use `health checks test` for
+Core drafts. Save Agent checks and wait for the Agent to acknowledge the
+current revision before requesting execution. See [Agent deployment](AGENT.md).
 
 Run `alauda health agents inspect AGENT_ID` over verified HTTPS with a human credential that has `agents.read` for the Agent's environments. The output includes readiness, desired and applied revisions, offline authorization expiry, queue depth and the latest delivery. `alauda-agent status --output json` reads the local Agent status on its host.
 
@@ -246,6 +244,8 @@ For v0.18.9, use `--database postgres --transport https --previous-image oamm/al
 
 For v0.18.10, use `--database postgres --transport https --previous-image oamm/alauda:0.18.9` to exercise migrations 056 and 057. The fixture checks that Agent assignments and due times transfer to their Health Checks, preserves Agent identities and evidence, and authenticates with the original credential.
 
+For v0.18.12, use `--database postgres --transport https --previous-image oamm/alauda:0.18.11` to exercise migration 058. The fixture preserves Agent assignments and credentials, confirms per-monitor acknowledgment, and exercises the shipped execution queue CLI.
+
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 
 Reviewed lifecycle example, using identifiers from actual `environments list --output json` output:
@@ -341,7 +341,22 @@ alauda health checks run --check-id CHECK_ID --agent-id AGENT_ID --output json
 alauda-agent status --output json
 ```
 
-The first command requires Agent read and assignment permissions and waits for the exact test job on the selected Agent. Its result includes the Agent ID and the central and local policy revisions. Core-only execution routes reject assigned Agent checks. The second command runs at the Agent deployment and reports the local identity, last authenticated heartbeat, readiness and safe failure reasons.
+The first command requires Agent read and assignment permissions. It returns a
+pending request ID. Use these commands to inspect synchronization and follow
+the request through its result.
+
+```sh
+alauda health agents monitors AGENT_ID --output json
+alauda health agents runtime AGENT_ID --request-poll-seconds 30
+alauda health requests list --agent AGENT_ID --status Pending --output json
+alauda health requests get REQUEST_ID --output json
+alauda health requests cancel REQUEST_ID
+```
+
+Use `--request-poll-seconds 0` to inherit Core's 15-second default. Agent
+management permission is required to change settings or cancel a pending
+request. `alauda-agent status` runs at the Agent deployment and reports the
+local identity, last authenticated heartbeat, readiness and safe failure reasons.
 
 The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.
 

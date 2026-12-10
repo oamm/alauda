@@ -16,7 +16,11 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const maxPending = 256
+const (
+	maxPending                = 256
+	maxExecutionReceipts      = 4096
+	executionReceiptRetention = 24 * time.Hour
+)
 
 var ErrOutboxFull = errors.New("Agent result outbox is full")
 var ErrInvalidSchedule = errors.New("Invalid or superseded Agent configuration")
@@ -74,7 +78,7 @@ func (s *Store) initialize() error {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != 0 && version != 1 {
+	if version < 0 || version > 2 {
 		return errors.New("Unsupported Agent storage schema")
 	}
 	tx, err := s.db.Begin()
@@ -90,6 +94,15 @@ func (s *Store) initialize() error {
 			CREATE INDEX outbox_delivery ON outbox(agent,started);
 			CREATE TABLE counters(agent TEXT PRIMARY KEY,gaps INTEGER NOT NULL DEFAULT 0,last_delivery INTEGER NOT NULL DEFAULT 0);
 			PRAGMA user_version=1;
+		`); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err := tx.Exec(`
+			CREATE TABLE execution_receipts(agent TEXT NOT NULL,id TEXT NOT NULL,at_ms INTEGER NOT NULL,PRIMARY KEY(agent,id));
+			CREATE INDEX execution_receipt_age ON execution_receipts(at_ms);
+			PRAGMA user_version=2;
 		`); err != nil {
 			return err
 		}
@@ -114,6 +127,14 @@ func readSchedule(ctx context.Context, row func(context.Context, string, ...any)
 		return snapshot, false, err
 	}
 	return snapshot, suspended, json.Unmarshal([]byte(raw), &snapshot)
+}
+
+func (s *Store) AppliedSchedule(ctx context.Context, agent string) (agentwire.Schedule, bool, error) {
+	schedule, suspended, err := readSchedule(ctx, s.db.QueryRowContext, agent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return schedule, false, nil
+	}
+	return schedule, suspended, err
 }
 
 func (s *Store) Apply(ctx context.Context, agent, policy string, grant agentwire.Schedule, now time.Time) error {
@@ -261,10 +282,35 @@ func (s *Store) ReserveLease(ctx context.Context, job agentwire.Job, started tim
 	if !agentwire.ID(job.Request.ID) || !job.Request.Deadline.After(started) || started.Before(job.Issued) {
 		return ErrInvalidSchedule
 	}
+	if job.Monitor != "" {
+		// Retain a small receipt after delivery, including after a lost start
+		// acknowledgment. A retry must never replay an uncertain operation.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM execution_receipts WHERE at_ms<?", started.Add(-executionReceiptRetention).UnixMilli()); err != nil {
+			return err
+		}
+		inserted, err := tx.ExecContext(ctx, `INSERT INTO execution_receipts(agent,id,at_ms)
+			SELECT ?,?,? WHERE (SELECT COUNT(*) FROM execution_receipts)<?
+			ON CONFLICT(agent,id) DO NOTHING`, job.Agent, job.Request.ID, started.UnixMilli(), maxExecutionReceipts)
+		if err != nil {
+			return err
+		}
+		count, err := inserted.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return ErrOutboxFull
+		}
+	}
 	if err := reserve(ctx, tx, job.Agent, job.Request.ID, started.UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) ReleaseLease(ctx context.Context, job agentwire.Job) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM outbox WHERE id=? AND agent=? AND result=''", job.Request.ID, job.Agent)
+	return err
 }
 
 func (s *Store) FinishLease(ctx context.Context, job agentwire.Job, started, finished time.Time, report agentwire.Report) error {

@@ -299,7 +299,7 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	defer tx.Rollback()
 	if name == "046_health_operations.sql" || name == "047_status_history_default.sql" || name == "048_independent_health_checks.sql" ||
 		name == "049_registered_secrets.sql" || name == "050_secret_cache.sql" || name == "051_instance_environments.sql" ||
-		name == "052_secret_environment_scope.sql" || name == "053_agent_host_pin.sql" || name == "054_agent_execution_capabilities.sql" || name == "055_agent_draft_jobs.sql" || name == "056_agent_monitor_dispatch.sql" || name == "057_autonomous_agent_schedule.sql" {
+		name == "052_secret_environment_scope.sql" || name == "053_agent_host_pin.sql" || name == "054_agent_execution_capabilities.sql" || name == "055_agent_draft_jobs.sql" || name == "056_agent_monitor_dispatch.sql" || name == "057_autonomous_agent_schedule.sql" || name == "058_agent_execution_requests.sql" {
 		// Recheck after obtaining the migration lock. Other startup attempts
 		// may have completed the upgrade after the initial check.
 		if d.provider == "postgres" {

@@ -1,0 +1,20 @@
+$kind: http-request
+name: List Agent execution requests
+order: 2714
+method: GET
+url: '{{baseUrl}}/api/v1/settings/execution-requests?agent={{agentId}}&pageSize=25'
+scripts:
+  - type: http:afterResponse
+    language: text/javascript
+    code: |
+      pm.test("Requests are scoped to the selected Agent and bounded", () => {
+        pm.response.to.have.status(200);
+        const page = pm.response.json();
+        pm.expect(page.items).to.be.an("array");
+        pm.expect(page.items.length).to.be.at.most(25);
+        for (const item of page.items) {
+          pm.expect(item.agentId).to.equal(pm.variables.get("agentId"));
+          pm.expect(item.operation).to.equal("HealthCheck");
+          pm.expect(item.requiredRevision).to.be.a("string").and.not.empty;
+        }
+      });

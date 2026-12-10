@@ -193,7 +193,7 @@ it("preserves the current page and selected drawer during a refresh", async () =
   let finishRefresh: (value: unknown) => void = () => {};
   let inventoryReads = 0;
   api.mockImplementation(async (path) => {
-    if (path.endsWith("/history")) return [];
+    if (path.endsWith("/history") || path.endsWith("/monitors")) return [];
     if (path.endsWith("/probe-25")) return others[25];
     if (inventoryReads++ === 0) return { ...page, agents: others };
     return new Promise((resolve) => {
@@ -357,7 +357,7 @@ it("presents certificate validity independently from connectivity and revocation
   };
   api.mockImplementation(async (path) => {
     if (path.endsWith("/a1")) return offline;
-    if (path.endsWith("/history")) return [];
+    if (path.endsWith("/history") || path.endsWith("/monitors")) return [];
     return { ...page, agents: [offline, revoked] };
   });
   render(<Agents environments={environments} />);

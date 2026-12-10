@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -243,6 +244,7 @@ func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 	if e != nil || len(history) != 1 || history[0].State != "Expired" {
 		t.Fatal("expired history", e)
 	}
+	requestExecutionContract(t, d, owner, a, key, other, otherKey, c)
 	if e = d.SetAgentStatus(ctx, owner, a.ID, "Disabled"); e != nil {
 		t.Fatal(e)
 	}
@@ -300,7 +302,7 @@ func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 	if err := d.SetAssignment(ctx, owner, replacement.ID, check.Id, b.Configuration, ""); err == nil {
 		t.Fatal("assigned a deleted agent")
 	}
-	if _, err := d.QueueAgentTest(ctx, owner, replacement, c); err == nil {
+	if _, err := d.QueueAgentExecution(ctx, owner, replacement, c, "obsolete", ""); err == nil {
 		t.Fatal("queued work for a deleted agent")
 	}
 	if _, e := d.AgentSession(ctx, replacementKey, 1); !errors.Is(e, sql.ErrNoRows) {
@@ -376,6 +378,123 @@ func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 	var imported int
 	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM health_results WHERE health_check_id=? AND id=?", check.Id, report.ID).Scan(&imported); err != nil || imported != 1 {
 		t.Fatalf("scheduled result was not written exactly once: %d %v", imported, err)
+	}
+}
+
+func requestExecutionContract(t *testing.T, d *Database, actor AdminActor, a AgentView, access string, other AgentView, otherAccess string, c AgentCheck) {
+	t.Helper()
+	ctx := t.Context()
+	var revision string
+	if err := d.QueryRow(ctx, "SELECT updated_at FROM health_checks WHERE id=?", c.savedID()).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	grant := agentwire.Schedule{Schema: agentwire.ScheduleSchema, Agent: a.ID, Grant: uuid.NewString(), LocalPolicy: a.Policy, Issued: now.UnixMilli(),
+		Until: now.Add(time.Minute).UnixMilli(), Runtime: &agentwire.RuntimeSettings{RequestPollSeconds: 15},
+		Checks: []agentwire.ScheduledCheck{{ID: c.savedID(), Revision: revision, Policy: c.Central, Definition: c.Definition,
+			Interval: c.Interval, Timeout: c.Timeout}}}
+	grant.Revision = grant.Digest()
+	checks, err := json.Marshal(grant.Checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := json.Marshal(agentwire.ScheduleStatus{ScheduleRequest: agentwire.ScheduleRequest{Schema: agentwire.ScheduleSchema}, Desired: grant.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, "UPDATE monitoring_agents SET autonomous=TRUE,sync_status=? WHERE id=?", string(status), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, "INSERT INTO monitoring_agent_schedule_snapshots(agent_id,revision,local_policy,checks_json,request_poll_seconds) VALUES(?,?,?,?,?)",
+		a.ID, grant.Revision, a.Policy, string(checks), grant.Runtime.RequestPollSeconds); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, "INSERT INTO monitoring_agent_schedule_grants(id,agent_id,revision,issued,expires) VALUES(?,?,?,?,?)",
+		grant.Grant, a.ID, grant.Revision, grant.Issued, grant.Until); err != nil {
+		t.Fatal(err)
+	}
+	ack := agentwire.ScheduleAcknowledgement{Grant: grant.Grant, Revision: grant.Revision}
+	if err := d.AcknowledgeAgentSchedule(ctx, other.ID, otherAccess, ack); !errors.Is(err, ErrAdminConflict) {
+		t.Fatal("cross-Agent acknowledgment accepted", err)
+	}
+	rejected := ack
+	rejected.Error = "AgentConfigurationOutsideDeploymentPolicy"
+	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, rejected); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := d.Agent(ctx, a.ID); err != nil || view.Synchronization == nil ||
+		view.Synchronization.State != "Failed" || view.Synchronization.Applied != "" {
+		t.Fatalf("failed configuration was recorded as applied: %+v %v", view.Synchronization, err)
+	}
+	if _, err := d.QueueAgentExecution(ctx, actor, a, c, revision, ""); !errors.Is(err, ErrMonitorNotSynchronized) {
+		t.Fatal("request queued before acknowledgment", err)
+	}
+	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AcknowledgeAgentSchedule(ctx, a.ID, access, ack); err != nil {
+		t.Fatal("duplicate acknowledgment did not return success", err)
+	}
+	if monitors, err := d.AgentMonitorSynchronization(ctx, a.ID); err != nil || len(monitors) != 1 || monitors[0].Status != "Synchronized" {
+		t.Fatalf("the monitor did not reflect the acknowledgment: %+v %v", monitors, err)
+	}
+	if catalog, err := NewHealthRepository(d).QueryHealthChecks(ctx, HealthChecksQuery{CheckID: c.savedID()}); err != nil ||
+		len(catalog.Items) != 1 || catalog.Items[0].Synchronization != "Synchronized" {
+		t.Fatalf("the health catalog did not reflect the acknowledgment: %+v %v", catalog, err)
+	}
+	if _, err := d.QueueAgentExecution(ctx, actor, a, c, "obsolete", ""); !errors.Is(err, ErrMonitorNotSynchronized) {
+		t.Fatal("obsolete monitor revision accepted", err)
+	}
+	id, err := d.QueueAgentExecution(ctx, actor, a, c, revision, uuid.NewString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := WithEnvironmentAccess(ctx, []string{uuid.NewString()})
+	if rows, err := d.ExecutionRequests(wrong, ExecutionRequestFilter{ID: id, Limit: 1}); err != nil || len(rows) != 0 {
+		t.Fatal("cross-environment request visible", err)
+	}
+	if err := d.AcquireAgentPoll(ctx, a.ID, access, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.AcquireAgentPoll(ctx, a.ID, access, false); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("per-agent polling floor was bypassed", err)
+	}
+	leases := make(chan *agentwire.Job, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			job, err := d.LeaseAgent(ctx, a, access, c)
+			if err != nil {
+				t.Error(err)
+			}
+			if job != nil {
+				leases <- job
+			}
+		})
+	}
+	wg.Wait()
+	close(leases)
+	if len(leases) != 1 {
+		t.Fatalf("expected exactly one claim, got %d", len(leases))
+	}
+	job := <-leases
+	if job.Request.ID != id || job.MonitorRevision != revision {
+		t.Fatalf("claim lost the saved revision: %+v", job)
+	}
+	if err := d.CancelExecutionRequest(ctx, actor, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("claimed request reported as cancelled", err)
+	}
+	if err := d.StartExecutionRequest(ctx, other.ID, otherAccess, id); !errors.Is(err, ErrMonitorNotSynchronized) {
+		t.Fatal("wrong Agent started the request", err)
+	}
+	if err := d.DeclineExecutionRequest(ctx, a.ID, access, id, "AgentResultStorageUnavailable"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := d.ExecutionRequests(ctx, ExecutionRequestFilter{ID: id, Limit: 1}); err != nil || len(rows) != 1 || rows[0].Status != "Failed" || rows[0].Result != nil {
+		t.Fatalf("unexpected storage rejection result: %+v %v", rows, err)
+	}
+	if counts, err := d.ExecutionRequestCounts(ctx, ExecutionRequestFilter{Agent: a.ID}); err != nil || counts["Failed"] != 1 {
+		t.Fatalf("queue counts do not match the stored request: %+v %v", counts, err)
 	}
 }
 

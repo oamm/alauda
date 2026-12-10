@@ -17,9 +17,10 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import * as Popover from "@radix-ui/react-popover";
-import { queryHealthChecks, runHealthCheck, testHealthCheck, type HealthProvider, type HealthCheckRecord, type HealthPreview, type HealthResult, restRequest, type Environment, type Service } from "../api";
-import { HealthExecutionStatus, TestDiagnostics } from "./HealthDiagnostics";
-import { agentsURL, agentOperationIssue, testAgent, type Agent } from "./Agents";
+import { queryHealthChecks, runHealthCheck, type HealthCheckRecord, type HealthResult, restRequest, type Environment, type Service } from "../api";
+import { HealthExecutionStatus } from "./HealthDiagnostics";
+import { agentsURL } from "./agent-inventory";
+import { requestMonitorExecution, type MonitorSynchronization } from "./ExecutionQueue";
 import { agentReadinessExplanation } from "./agent-inventory";
 import { SecurityWorkspace } from "./SecurityWorkspace";
 import { CredentialManagement } from "./CredentialManagement";
@@ -273,22 +274,26 @@ function EvaluationRecommendation({ result, input, actions }: { result: Decision
 function SavedCheckTest({ id, decision }: { id: string; decision: Decision }) {
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<HealthResult>();
-  const [agentResult, setAgentResult] = useState<HealthPreview>();
+  const [requestID, setRequestID] = useState("");
   const [error, setError] = useState("");
   const request = useRef<AbortController>();
   useEffect(() => () => request.current?.abort(), []);
   const agent = decision.assignedAgent;
+  const assignments = useAdminData<MonitorSynchronization[]>(agent ? agentsURL + "/" + encodeURIComponent(agent.id) + "/monitors" : "");
+  const monitor = assignments.data?.find((item) => item.id === id);
+  const canRequest = monitor?.status === "Synchronized" && decision.canRunSavedCheck;
   async function run() {
     const controller = new AbortController();
     request.current = controller;
     setWorking(true);
     setResult(undefined);
-    setAgentResult(undefined);
+    setRequestID("");
     setError("");
     try {
       if (agent) {
-        const observation = await testAgent({ ...agent, assignedCheck: id }, decision.destination, controller.signal);
-        if (!controller.signal.aborted) setAgentResult(observation);
+        if (!canRequest || !monitor) return;
+        const job = await requestMonitorExecution(agent.id, monitor, controller.signal);
+        if (!controller.signal.aborted) setRequestID(job.id);
         return;
       }
       const observation = await runHealthCheck(id);
@@ -303,8 +308,8 @@ function SavedCheckTest({ id, decision }: { id: string; decision: Decision }) {
   }
   return (
     <section aria-label="Saved check execution">
-      <Button size="sm" disabled={working || !decision.canRunSavedCheck} onClick={run}>
-        {working ? "Running saved check…" : agent ? "Run on assigned Agent" : "Run saved health check"}
+      <Button size="sm" disabled={working || (agent ? !canRequest : !decision.canRunSavedCheck)} onClick={run}>
+        {working ? "Running saved check…" : agent ? "Request execution" : "Run saved health check"}
       </Button>
       {error && <p role="alert">{error}</p>}
       {result && (
@@ -313,21 +318,8 @@ function SavedCheckTest({ id, decision }: { id: string; decision: Decision }) {
           <HealthExecutionStatus result={result} />
         </div>
       )}
-      {agentResult && agent && (
-        <div role="status">
-          <h4>Saved check result</h4>
-          <HealthExecutionStatus result={{ success: agentResult.status === "Passed", errorType: agentResult.reasonCode }} />
-          <p>Agent {agent.name} ({agent.id}){agent.hostname && ` · ${agent.hostname}`}</p>
-          <p>DNS {agentResult.diagnostics?.dnsStatus
-            ? `from Agent (system resolver) · ${agentResult.diagnostics.dnsStatus}`
-            : decision.dnsStatus === "Not applicable" ? "· Not applicable" : "· Not executed"}</p>
-          {agentResult.diagnostics?.addressValidation && <p>Resolved address policy · {agentResult.diagnostics.addressValidation}</p>}
-          {agentResult.evidence?.reachability && <p>TCP · {agentResult.evidence.reachability}</p>}
-          {agentResult.evidence?.tlsValidation && agentResult.evidence.tlsValidation !== "NotApplicable" && <p>TLS · {agentResult.evidence.tlsValidation}</p>}
-          <p>{agentResult.reasonCode} · {agentResult.durationMs} ms</p>
-          {agentResult.diagnostics?.centralPolicyRevision && <small>Core policy revision {agentResult.diagnostics.centralPolicyRevision}</small>}
-        </div>
-      )}
+      {agent && !canRequest && <p>{assignments.error || "Agent execution requires a synchronized monitor and an available Agent."}</p>}
+      {requestID && <p role="status">Execution requested. <a href={`/execution-queue?requestId=${encodeURIComponent(requestID)}`}>View request status</a></p>}
     </section>
   );
 }
@@ -501,68 +493,6 @@ function SavedConnectionFields({
   );
 }
 
-function AgentDraftDiagnostic({ target }: {target: Connection}) {
-  const sources = useAdminData<{agents: Agent[]; canAssign: boolean}>(
-    agentsURL + "/options/checks?environmentId=" + encodeURIComponent(target.environmentId),
-  );
-  const providers = useAdminData<{providers: HealthProvider[]}>("/api/v1/health/providers");
-  const provider = providers.data?.providers?.find(({id}) => id === target.protocol);
-  const operation = provider?.operationDetails?.find(({id, agentSupported}) => id === provider.defaultOperation && agentSupported);
-  const [selected, setSelected] = useState("");
-  const [path, setPath] = useState("/");
-  const [preview, setPreview] = useState<HealthPreview>();
-  const [error, setError] = useState("");
-  const [running, setRunning] = useState(false);
-  const controller = useRef<AbortController>();
-  useEffect(() => () => { controller.current?.abort(); }, []);
-  const agents = sources.data?.agents ?? [];
-  const selectedAgent = agents.find(({id}) => id === selected);
-  const issue = (a: Agent) => agentOperationIssue(a, operation?.agentCapability, target.environmentId);
-  function cancel() {
-    controller.current?.abort();
-    controller.current = undefined;
-    setRunning(false);
-  }
-  async function run() {
-    if (controller.current || !provider || !operation || !selectedAgent || issue(selectedAgent)) return;
-    const request = new AbortController();
-    controller.current = request;
-    setRunning(true);
-    setError("");
-    setPreview(undefined);
-    try {
-      const result = await testHealthCheck({
-        executionSource: "Agent", agentId: selected, instanceId: "", endpointId: "",
-        directTarget: {environmentId: target.environmentId, address: target.host, port: target.port,
-          ...(operation.agentCapability === "http" ? {path} : {})},
-        type: provider.type, timeoutSeconds: 5, metadata: {operation: operation.id},
-      }, request.signal);
-      if (controller.current === request) setPreview(result);
-    } catch (failure) {
-      if (controller.current === request) setError(errorText(failure));
-    } finally {
-      if (controller.current === request) cancel();
-    }
-  }
-  if (sources.error || providers.error) return <p role="status">Agent test options could not be loaded.</p>;
-  if (!sources.data?.canAssign || !operation) return null;
-  return <section aria-label="Agent destination test">
-    <Choice label="Agent" value={selected} set={(id) => {setSelected(id); setPreview(undefined); setError("");}}
-      disabled={running} placeholder="Select an Agent" choices={agents.map((a) => {
-        const reason = issue(a);
-        return {value: a.id, disabled: Boolean(reason), label: `${a.name} / ${a.connectivity} / ${a.readiness}${reason ? ` / ${reason}` : ""}`};
-      })} />
-    {operation.agentCapability === "http" && <FormField label="HTTP path">
-      <Input value={path} disabled={running} onChange={(event) => {setPath(event.target.value); setPreview(undefined); setError("");}} />
-    </FormField>}
-    <Button type="button" disabled={!selectedAgent || Boolean(issue(selectedAgent)) || !target.host || running} onClick={() => void run()}>
-      Test through Agent
-    </Button>
-    {(preview || error || running) && <TestDiagnostics preview={preview} error={error} running={running} stale={false}
-      requestedSource={selectedAgent?.name} target={target.host} timeout={5} onCancel={cancel} />}
-  </section>;
-}
-
 export function PolicyEvaluator({
   catalog,
   initial,
@@ -597,8 +527,6 @@ export function PolicyEvaluator({
     scope.protocol !== "dns" &&
     scope.protocol !== providerProtocol;
   const unsupportedAgent = !savedView && scope?.executionSource === "Agent" && !["dns", "tcp", "tls", "http", "https"].includes(scope.protocol);
-  const canTestAgentDraft = !savedView && !unsupportedAgent && scope?.executionSource === "Agent" &&
-    !!scope.environmentId && scope.environmentId !== "*" && (!scope.serviceId || scope.serviceId === "*");
   const mode = supportsValidation ? preferredMode : "policy-only";
   const key = JSON.stringify({
     source,
@@ -842,7 +770,7 @@ export function PolicyEvaluator({
           )
         )}
       </section>
-      {canTestAgentDraft && scope && <AgentDraftDiagnostic key={key} target={scope} />}
+      {!savedView && scope?.executionSource === "Agent" && !unsupportedAgent && <p>Use a synchronized health check to request Agent execution. Static policy evaluation remains available here.</p>}
       {savedView && savedId && savedResult && (savedResult.canRunSavedCheck || savedResult.assignedAgent) && (
         <SavedCheckTest key={savedId} id={savedId} decision={savedResult} />
       )}

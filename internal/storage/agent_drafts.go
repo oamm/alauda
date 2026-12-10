@@ -7,12 +7,36 @@ import (
 	"errors"
 	"time"
 
-	"github.com/company/service-registry/internal/agentwire"
 	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 )
 
-var ErrAgentDraftConfiguration = errors.New("Approve this target in the Agent deployment ceiling or install a matching local definition.")
+var ErrAgentDeploymentRestriction = errors.New("The Agent deployment policy does not permit this monitor operation or destination.")
+
+type agentPolicyRejection string
+
+func (r agentPolicyRejection) Error() string { return ErrAgentPolicy.Error() }
+func (r agentPolicyRejection) Unwrap() error { return ErrAgentPolicy }
+
+func AgentCheckRejection(err error) string {
+	var policy agentPolicyRejection
+	switch {
+	case errors.Is(err, ErrAgentDeploymentRestriction):
+		return "AgentDeploymentRestriction"
+	case errors.As(err, &policy):
+		return string(policy)
+	case errors.Is(err, ErrAgentPolicy):
+		return "AgentNetworkPolicyDenied"
+	case errors.Is(err, ErrAgentEnvironment):
+		return "AgentEnvironmentUnauthorized"
+	case errors.Is(err, ErrAgentCapability):
+		return "AgentOperationUnsupported"
+	case errors.Is(err, ErrAdminInvalid), errors.Is(err, sql.ErrNoRows):
+		return "AgentConfigurationChanged"
+	default:
+		return ""
+	}
+}
 
 func (d *Database) agentDestinationGrant(ctx context.Context, executor *health.Executor, c *AgentCheck) error {
 	def := c.Definition
@@ -25,6 +49,14 @@ func (d *Database) agentDestinationGrant(ctx context.Context, executor *health.E
 		decision, err = executor.EvaluatePolicy(ctx, scope)
 	}
 	if err != nil || decision.Decision != "Allowed" {
+		if err == nil && decision.Decision == "Denied" {
+			switch {
+			case decision.MatchedRuleID == "system:protected":
+				return agentPolicyRejection("ProtectedDestination")
+			case decision.ReasonCode == "ExplicitDenyRule", decision.ReasonCode == "NoMatchingAllowRule":
+				return agentPolicyRejection(decision.ReasonCode)
+			}
+		}
 		return ErrAgentPolicy
 	}
 	c.Central = decision.Version
@@ -56,7 +88,7 @@ func (d *Database) installedAgentCheck(ctx context.Context, executor *health.Exe
 		var pin, name string
 		if err := d.QueryRow(ctx, "SELECT local_host_pin,local_dns_name FROM monitoring_agents WHERE id=? AND local_check=?", a.ID, a.LocalCheck).Scan(&pin, &name); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return AgentCheck{}, ErrAgentDraftConfiguration
+				return AgentCheck{}, ErrAgentDeploymentRestriction
 			}
 			return AgentCheck{}, err
 		}
@@ -94,65 +126,23 @@ func (d *Database) installedAgentCheck(ctx context.Context, executor *health.Exe
 		}
 		return c, nil
 	}
-	return AgentCheck{}, ErrAgentDraftConfiguration
-}
-
-// QueueAgentDraft uses the existing slot without claiming a scheduled interval or
-// associating the observation with a monitor. The wire job carries only revisions.
-func (d *Database) QueueAgentDraft(ctx context.Context, actor AdminActor, executor *health.Executor, a AgentView, target HealthCheckTarget) (string, error) {
-	c, err := d.installedAgentCheck(ctx, executor, a, target, "")
-	if err != nil {
-		return "", err
-	}
-	c.DraftID = uuid.NewString()
-	data, err := json.Marshal(c)
-	if err != nil {
-		return "", err
-	}
-	now := time.Now()
-	err = agentChange(ctx, d, actor, "AgentDraftRequested", c.DraftID, func(tx *Tx) error {
-		if err := authorizeAgentMutation(ctx, tx, a.ID); err != nil {
-			return err
-		}
-		if _, err := lockAgentExecution(ctx, tx, a, c, "", now, true); err != nil {
-			return err
-		}
-		if err := validateAgentGrant(ctx, tx, a.ID, c); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Expired' WHERE agent_id=? AND state IN ('Pending','Leased') AND deadline<=?", a.ID, now.UnixMilli()); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NOT NULL AND deadline<? AND (leased_definition='' OR lease_execution_until<?)", a.ID, now.Add(-time.Minute).UnixMilli(), now.Add(-agentwire.ResultRetention).UnixMilli()); err != nil {
-			return err
-		}
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO monitoring_agent_jobs(id,agent_id,draft,config_rev,policy_rev,central_rev,objective,issued,deadline,state)
-VALUES(?,?,?,?,?,?,?,?,?,'Pending') ON CONFLICT DO NOTHING`, c.DraftID, a.ID, string(data), c.Definition.Revision(), a.Policy, c.Central, c.Definition.Objective, now.UnixMilli(), now.Add(20*time.Second).UnixMilli()))
-	})
-	return c.DraftID, err
+	return AgentCheck{}, ErrAgentDeploymentRestriction
 }
 
 // AgentDraft reauthorizes the exact installed definition. Only the selected
-// authenticated Agent can fetch its bounded pending or leased draft.
+// authenticated Agent can complete a draft that was leased before the upgrade.
 func (d *Database) AgentDraft(ctx context.Context, executor *health.Executor, a AgentView, id string) (AgentCheck, error) {
 	var c AgentCheck
-	query := "SELECT draft,central_rev FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NOT NULL AND deadline>?"
-	args := []any{a.ID, time.Now().UnixMilli()}
-	if id == "" {
-		query += " AND state='Pending'"
-	} else {
-		query += " AND id=?"
-		args = append(args, id)
-	}
 	var raw, central string
-	if err := d.QueryRow(ctx, query, args...).Scan(&raw, &central); err != nil {
+	if err := d.QueryRow(ctx, "SELECT draft,central_rev FROM monitoring_agent_jobs WHERE agent_id=? AND id=? AND draft IS NOT NULL AND state='Leased' AND deadline>?",
+		a.ID, id, time.Now().UnixMilli()).Scan(&raw, &central); err != nil {
 		return c, err
 	}
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		return c, err
 	}
 	if !a.hasInstalledDefinition(c.Definition) {
-		return c, ErrAgentDraftConfiguration
+		return c, ErrAgentDeploymentRestriction
 	}
 	if err := checkAgentEnvironment(ctx, d.QueryRow, a.ID, c.Definition.Environment); err != nil {
 		return c, err
@@ -164,33 +154,4 @@ func (d *Database) AgentDraft(ctx context.Context, executor *health.Executor, a 
 		return c, ErrAgentPolicy
 	}
 	return c, nil
-}
-
-func (d *Database) WaitAgentDraft(ctx context.Context, agent, job string) (*agentwire.Report, string, error) {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		var state, raw, revision string
-		var deadline int64
-		if err := d.QueryRow(ctx, "SELECT state,COALESCE(report,''),deadline,config_rev FROM monitoring_agent_jobs WHERE agent_id=? AND id=? AND draft IS NOT NULL", agent, job).Scan(&state, &raw, &deadline, &revision); err != nil {
-			return nil, "", err
-		}
-		if raw != "" {
-			var report agentwire.Report
-			return &report, revision, json.Unmarshal([]byte(raw), &report)
-		}
-		if state == "Cancelled" || state == "Expired" || deadline <= time.Now().UnixMilli() {
-			return nil, "", context.DeadlineExceeded
-		}
-		select {
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		case <-tick.C:
-		}
-	}
-}
-
-func (d *Database) CancelPendingAgentDraft(ctx context.Context, agent, job string) error {
-	_, err := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND id=? AND draft IS NOT NULL AND state='Pending'", agent, job)
-	return err
 }

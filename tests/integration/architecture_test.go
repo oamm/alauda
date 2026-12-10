@@ -95,7 +95,7 @@ func TestSecurityDelegationContracts(t *testing.T) {
 		{"internal/api/administration.go", "evaluate", []string{"HealthConnectionScope", "ExplainPolicy", "ExplainHealthPolicy"}},
 		{"internal/storage/agents.go", "AgentCheck", []string{"installedAgentCheck"}},
 		{"internal/storage/agent_drafts.go", "installedAgentCheck", []string{"agentDestinationGrant"}},
-		{"internal/storage/agent_drafts.go", "QueueAgentDraft", []string{"installedAgentCheck"}},
+		{"internal/storage/execution_requests.go", "QueueAgentExecution", []string{"lockCheckSource", "lockAgentExecution", "validateAgentGrant"}},
 		{"internal/storage/agent_drafts.go", "agentDestinationGrant", []string{"EvaluatePolicy", "EvaluateAgentDNS"}},
 		{"internal/storage/agents.go", "definitionForAgent", []string{"AgentDefinition"}},
 		{"internal/health/local_execution.go", "AgentDefinition", []string{"HealthConnectionScope"}},

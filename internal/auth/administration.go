@@ -14,6 +14,11 @@ func AdministrationPath(path string) bool {
 
 func administrationScope(method, path string) Scope {
 	switch {
+	case path == settingsPath+"/execution-requests" || strings.HasPrefix(path, settingsPath+"/execution-requests/"):
+		if method == http.MethodGet {
+			return "agents.read"
+		}
+		return "agents.manage"
 	case strings.HasPrefix(path, settingsPath+"/agents"):
 		switch {
 		case method == http.MethodGet:

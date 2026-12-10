@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -161,6 +162,7 @@ type channel struct {
 	origin       string
 	token        string
 	expires, seq int64
+	retryAfter   time.Time
 }
 
 func newChannel(origin string) (*channel, error) {
@@ -200,6 +202,14 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 		return 410, revoked
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			retry := resp.Header.Get("Retry-After")
+			if seconds, err := strconv.ParseInt(retry, 10, 32); err == nil && seconds > 0 {
+				c.retryAfter = time.Now().Add(time.Duration(min(seconds, 60)) * time.Second)
+			} else if until, err := http.ParseTime(retry); err == nil {
+				c.retryAfter = minTime(until, time.Now().Add(time.Minute))
+			}
+		}
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			c.expires = 0
 		}
@@ -374,6 +384,10 @@ func controlReason(err error) string {
 }
 
 func run(ctx context.Context) error {
+	return runAgent(ctx, local)
+}
+
+func runAgent(ctx context.Context, loadPolicy func() (health.LocalPolicy, agentwire.Beat)) error {
 	syncInterval := 15 * time.Second
 	if value := os.Getenv("ALAUDA_AGENT_SYNC_INTERVAL"); value != "" {
 		var err error
@@ -392,18 +406,26 @@ func run(ctx context.Context) error {
 		return errors.New("AgentStorageUnavailable")
 	}
 	defer store.Close()
+	var requests sync.WaitGroup
+	defer requests.Wait()
 	var execution sync.Mutex
+	var requestWaiting atomic.Bool
+	var scheduledTurnUntil atomic.Int64
 	scheduler, stopScheduler := context.WithCancel(ctx)
 	schedulerDone := make(chan struct{})
 	go func() {
 		defer close(schedulerDone)
-		runSchedule(scheduler, store, &execution)
+		runSchedule(scheduler, store, &execution, &requestWaiting, loadPolicy)
 	}()
 	defer func() {
 		stopScheduler()
 		<-schedulerDone
 	}()
 	var syncAttempt time.Time
+	var nextRequestPoll time.Time
+	var lastRequestPoll time.Time
+	var requestPollSeconds int
+	var stopRequest context.CancelFunc
 
 	var c *channel
 	var current localIdentity
@@ -426,9 +448,16 @@ func run(ctx context.Context) error {
 		}
 	}
 	delay := time.Second
+	if !sleep(ctx, time.Duration(rand.IntN(3000))*time.Millisecond) {
+		return nil
+	}
 	for ctx.Err() == nil {
 		var id localIdentity
 		if err := readFile(identity, false, &id); err != nil {
+			requestWaiting.Store(false)
+			if stopRequest != nil {
+				stopRequest()
+			}
 			if c != nil {
 				c.client.CloseIdleConnections()
 			}
@@ -441,6 +470,7 @@ func run(ctx context.Context) error {
 			continue
 		}
 		if rejected.ID != "" && rejected == id {
+			requestWaiting.Store(false)
 			if c != nil {
 				c.client.CloseIdleConnections()
 				c = nil
@@ -449,6 +479,10 @@ func run(ctx context.Context) error {
 			continue
 		}
 		if current != id || c == nil {
+			requestWaiting.Store(false)
+			if stopRequest != nil {
+				stopRequest()
+			}
 			if c != nil {
 				c.client.CloseIdleConnections()
 			}
@@ -465,6 +499,8 @@ func run(ctx context.Context) error {
 			current = id
 			e = nil
 			beat, syncAttempt = time.Time{}, time.Time{}
+			nextRequestPoll = time.Time{}
+			lastRequestPoll, requestPollSeconds = time.Time{}, 0
 			retryRenewal = time.Time{}
 			renewalDelay = time.Second
 			oldHeartbeatContract = false
@@ -488,12 +524,16 @@ func run(ctx context.Context) error {
 		}
 		if errors.Is(e, revoked) {
 			rejected = id
+			requestWaiting.Store(false)
+			if stopRequest != nil {
+				stopRequest()
+			}
 			_ = store.Suspend(ctx, id.ID)
 			recordFailure(id.ID, agentwire.AgentRevoked)
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
-			p, b := local()
+			p, b := loadPolicy()
 			if host, err := os.Hostname(); err == nil && agentwire.Label.MatchString(host) {
 				b.Hostname = host
 			}
@@ -527,34 +567,95 @@ func run(ctx context.Context) error {
 		}
 		if errors.Is(e, revoked) || e != nil && (e.Error() == agentwire.IdentityRejected || e.Error() == agentwire.AgentDisabled) {
 			_ = store.Suspend(ctx, id.ID)
+			if stopRequest != nil {
+				stopRequest()
+			}
 		}
 		var syncErr error
 		if e == nil && time.Since(syncAttempt) >= syncInterval && !oldHeartbeatContract {
-			p, b := local()
+			p, b := loadPolicy()
 			if b.Readiness == "Ready" {
 				syncAttempt = time.Now()
 				syncErr = renewSchedule(ctx, c, store, id.ID, b.Policy, p)
 				if c.expires == 0 || errors.Is(syncErr, revoked) {
 					e = syncErr
+				} else if syncErr == nil {
+					currentSnapshot, _, err := store.AppliedSchedule(ctx, id.ID)
+					if err == nil && currentSnapshot.Runtime != nil && requestPollSeconds != currentSnapshot.Runtime.RequestPollSeconds {
+						requestPollSeconds = currentSnapshot.Runtime.RequestPollSeconds
+						nextRequestPoll = lastRequestPoll.Add(time.Duration(requestPollSeconds) * time.Second)
+					}
 				}
 			}
 		}
-		if e == nil {
+		if e == nil && !time.Now().Before(c.retryAfter) {
 			e = deliverScheduledResults(ctx, c, store, id.ID)
 		}
-		if e == nil && execution.TryLock() {
-			execution.Unlock()
+		now := time.Now()
+		pollDue := e == nil && !now.Before(c.retryAfter) && !now.Before(nextRequestPoll) && now.UnixMilli() >= scheduledTurnUntil.Load()
+		requestWaiting.Store(pollDue)
+		if pollDue && execution.TryLock() {
+			requestWaiting.Store(false)
+			snapshot, suspended, err := store.AppliedSchedule(ctx, id.ID)
+			if err != nil {
+				execution.Unlock()
+				recordFailure(id.ID, "AgentStorageUnavailable")
+				sleep(ctx, 5*time.Second)
+				continue
+			}
+			if snapshot.Runtime != nil {
+				lastRequestPoll = time.Now()
+				nextRequestPoll = lastRequestPoll.Add(time.Duration(snapshot.Runtime.RequestPollSeconds)*time.Second + time.Duration(rand.IntN(1000))*time.Millisecond)
+			}
 			var job agentwire.Job
 			var code int
 			code, e = c.send(ctx, "jobs/poll", c.token, nil, &job)
-			if e == nil && code == 200 {
-				locked := execution.TryLock()
-				for !locked && job.Request.Deadline.After(time.Now()) && sleep(ctx, 100*time.Millisecond) {
-					locked = execution.TryLock()
+			if e != nil || code != 200 {
+				execution.Unlock()
+			} else if job.Monitor != "" {
+				started := time.Now()
+				err := validateRequestedCheck(job, snapshot, suspended, id.ID, started)
+				reason := "AgentConfigurationChanged"
+				if err == nil {
+					err = store.ReserveLease(ctx, job, started)
+					reason = "AgentResultStorageUnavailable"
 				}
-				if !locked {
+				if err != nil {
+					execution.Unlock()
+					_, _ = c.send(ctx, "jobs/start", c.token, map[string]string{"id": job.Request.ID, "error": reason}, nil)
+					recordFailure(id.ID, reason)
 					continue
 				}
+				_, e = c.send(ctx, "jobs/start", c.token, map[string]string{"id": job.Request.ID}, nil)
+				if e != nil {
+					// A lost response may have started the Core lease. The operation
+					// has not run and this reservation must never trigger a retry.
+					_ = store.ReleaseLease(ctx, job)
+					execution.Unlock()
+				} else {
+					work, cancel := context.WithDeadline(ctx, job.Request.Deadline)
+					stopRequest = cancel
+					requests.Add(1)
+					go func(identity localIdentity, job agentwire.Job) {
+						defer requests.Done()
+						defer execution.Unlock()
+						defer func() {
+							// Give scheduled work a turn after a manual execution
+							// even when another request poll is already due.
+							scheduledTurnUntil.Store(time.Now().Add(2 * time.Second).UnixMilli())
+							requestWaiting.Store(false)
+						}()
+						defer cancel()
+						p, beat := loadPolicy()
+						report := executeLocal(work, identity.Identity, job, p, beat)
+						persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+						defer stop()
+						if err := store.FinishLease(persist, job, started, time.Now(), report); err != nil {
+							fmt.Fprintln(os.Stderr, "Agent: AgentResultStorageUnavailable")
+						}
+					}(id, job)
+				}
+			} else {
 				started := time.Now()
 				stored, err := store.Status(ctx, id.ID)
 				durable := stored.Applied != ""
@@ -578,7 +679,7 @@ func run(ctx context.Context) error {
 							return
 						}
 						if time.Since(last) >= 3*time.Second {
-							_, b := local()
+							_, b := loadPolicy()
 							if b.Policy != job.Request.Policy || b.Readiness != "Ready" {
 								stop()
 								return
@@ -625,7 +726,7 @@ func run(ctx context.Context) error {
 			}
 			delay = 5 * time.Second
 		}
-		sleep(ctx, delay+time.Duration(rand.IntN(1000))*time.Millisecond)
+		sleep(ctx, max(delay, time.Until(c.retryAfter))+time.Duration(rand.IntN(1000))*time.Millisecond)
 	}
 	return nil
 }

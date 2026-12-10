@@ -12,23 +12,20 @@ import (
 )
 
 func TestRunUsesMatchingAssignedAgentJob(t *testing.T) {
-	var queued, history atomic.Int32
+	var queued, monitors atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/v1/settings/agents/runner/test":
 			var in map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in["healthCheckId"] != "check" {
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in["healthCheckId"] != "check" || in["requiredRevision"] != "applied" {
 				t.Error("request did not bind the saved check")
 			}
 			queued.Add(1)
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"id":"requested","state":"Pending"}`))
-		case "GET /api/v1/settings/agents/runner/history":
-			history.Add(1)
-			_, _ = w.Write([]byte(`[
-				{"id":"unrelated","state":"Completed","evidence":{"checkOutcome":"Passed"}},
-				{"id":"requested","state":"Completed","agentId":"runner","configurationId":"check","evidenceSource":"Agent","evidence":{"checkOutcome":"Passed"}}
-			]`))
+		case "GET /api/v1/settings/agents/runner/monitors":
+			monitors.Add(1)
+			_, _ = w.Write([]byte(`[{"id":"check","desiredRevision":"applied","status":"Synchronized"}]`))
 		default:
 			t.Errorf("unexpected execution request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -40,8 +37,8 @@ func TestRunUsesMatchingAssignedAgentJob(t *testing.T) {
 	cliConfig.ServerURL, cliConfig.Token, cliConfig.Output = server.URL, "fixture", "json"
 	cmd := newPublicHealthAction("run")
 	cmd.SetArgs([]string{"--check-id", "check", "--agent-id", "runner"})
-	if err := cmd.ExecuteContext(t.Context()); err != nil || queued.Load() != 1 || history.Load() != 1 {
-		t.Fatalf("expected one assigned Agent test and matching history lookup: %d %d %v", queued.Load(), history.Load(), err)
+	if err := cmd.ExecuteContext(t.Context()); err != nil || queued.Load() != 1 || monitors.Load() != 1 {
+		t.Fatalf("expected one assigned Agent test and acknowledged monitor lookup: %d %d %v", queued.Load(), monitors.Load(), err)
 	}
 }
 

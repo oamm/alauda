@@ -368,6 +368,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			writeJSON(w, 200, out)
 		}
 	})
+	registerExecutionRequests(manage, db)
 	manage("PUT "+agentsAPI+"/{id}/assignment", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			CheckID       string
@@ -387,7 +388,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		rev := ""
 		if in.CheckID != "" {
 			c, e := db.AgentCheck(r.Context(), executor, a.ID, in.CheckID)
-			if errors.Is(e, storage.ErrAgentDraftConfiguration) {
+			if errors.Is(e, storage.ErrAgentDeploymentRestriction) {
 				adminError(w, storage.ErrAdminInvalid)
 				return
 			}
@@ -403,7 +404,9 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	manage("POST "+agentsAPI+"/{id}/test", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var input struct {
-			Check string `json:"healthCheckId,omitempty"`
+			Check    string `json:"healthCheckId,omitempty"`
+			Revision string `json:"requiredRevision"`
+			Key      string `json:"idempotencyKey,omitempty"`
 		}
 		if r.ContentLength != 0 && !agentBody(w, r, &input) {
 			return
@@ -419,6 +422,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			publicError(w, 409, "AgentAssignedCheckRequired", "The saved check is no longer assigned to this Agent.", nil)
 			return
 		}
+		if input.Revision == "" {
+			publicError(w, 400, "AgentMonitorRevisionRequired", "Provide the acknowledged revision of the saved monitor.", nil)
+			return
+		}
 		if a.Connectivity != "Online" || a.Readiness != "Ready" {
 			reason := a.ReadinessReason
 			if reason == "" {
@@ -429,18 +436,30 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		}
 		c, e := db.AgentCheck(ctx, executor, a.ID, input.Check)
 		if errors.Is(e, storage.ErrAgentPolicy) {
-			publicError(w, 409, "AgentNetworkPolicyDenied", "The current network policy denies the assigned destination.", nil)
+			reason := storage.AgentCheckRejection(e)
+			message := "The current network policy denies the assigned destination."
+			switch reason {
+			case "ProtectedDestination":
+				message = "Alauda's mandatory destination protections deny this operation."
+			case "ExplicitDenyRule":
+				message = "A matching Core Deny rule blocks the assigned destination."
+			case "NoMatchingAllowRule":
+				message = "No active Core Allow rule matches this Agent, environment and destination."
+			}
+			publicError(w, 409, reason, message, nil)
 			return
 		}
-		if errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAgentDraftConfiguration) {
-			publicError(w, 409, "AgentCheckConfigurationUnavailable", "Install the local policy that matches the assigned check, including an address pin for a hostname.", nil)
+		if errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAgentDeploymentRestriction) {
+			publicError(w, 409, "AgentDeploymentRestriction", "The Agent deployment policy does not permit this monitor operation or destination.", nil)
 			return
 		}
 		if adminError(w, e) {
 			return
 		}
-		// Reserve this exact test ID so a previous/scheduled result cannot satisfy the preview.
-		job, e := db.QueueAgentTest(ctx, adminActor(r), a, c)
+		job, e := db.QueueAgentExecution(ctx, adminActor(r), a, c, input.Revision, input.Key)
+		if executionRequestError(w, e) {
+			return
+		}
 		if !adminError(w, e) {
 			writeJSON(w, 202, map[string]string{"id": job, "state": "Pending"})
 		}
@@ -449,8 +468,11 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		return
 	}
 	certificateSlots := make(chan struct{}, 8)
-	limit := newRateLimitMiddleware(config.RateLimitConfig{Enabled: true, RequestsPerMinute: 120, Burst: 30})
-	machine := limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	communicationSlots := make(chan struct{}, 64)
+	bootstrapLimit := &rateLimiter{clients: map[string]*rateBucket{}, rate: 2, burst: 30, now: time.Now}
+	agentLimit := &rateLimiter{clients: map[string]*rateBucket{}, rate: 2, burst: 30, now: time.Now}
+	globalLimit := &rateLimiter{clients: map[string]*rateBucket{}, rate: 600, burst: 600, now: time.Now}
+	machine := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.Method != "POST" || r.URL.RawQuery != "" {
 			http.Error(w, "Secure agent transport required", 403)
@@ -460,10 +482,24 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			http.Error(w, "AgentProtocolIncompatible", 426)
 			return
 		}
+		path := strings.TrimPrefix(r.URL.Path, agentwire.Prefix)
+		if !globalLimit.allow("agents") ||
+			(path == "enroll" || strings.HasPrefix(path, "auth/") || strings.HasPrefix(path, "certificates/")) && !bootstrapLimit.allow(clientAddress(r)) {
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "AgentCommunicationBusy", http.StatusTooManyRequests)
+			return
+		}
+		select {
+		case communicationSlots <- struct{}{}:
+			defer func() { <-communicationSlots }()
+		default:
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "AgentCommunicationBusy", http.StatusTooManyRequests)
+			return
+		}
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		hasToken := ok && len(token) == 46
 		ctx := r.Context()
-		path := strings.TrimPrefix(r.URL.Path, agentwire.Prefix)
 		now := time.Now()
 
 		certificateOperation := strings.HasPrefix(path, "certificates/")
@@ -472,6 +508,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			case certificateSlots <- struct{}{}:
 				defer func() { <-certificateSlots }()
 			default:
+				w.Header().Set("Retry-After", "2")
 				w.WriteHeader(429)
 				return
 			}
@@ -610,6 +647,11 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		if reject(e) {
 			return
 		}
+		if !agentLimit.allow(a.ID) {
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "AgentCommunicationBusy", http.StatusTooManyRequests)
+			return
+		}
 		switch path {
 		case "heartbeat":
 			var b agentwire.Beat
@@ -639,10 +681,18 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !agentBody(w, r, &request) {
 				return
 			}
+			if request.Schema != 0 && !allowAgentPoll(w, r, db, a.ID, hash, true) {
+				return
+			}
 			grant, err := db.SynchronizeAgentSchedule(ctx, executor, a, hash, request,
 				time.Duration(cfg.Agents.OfflineAuthorizationSeconds)*time.Second)
 			if !adminError(w, err) {
 				writeJSON(w, 200, grant)
+			}
+		case "schedule/ack":
+			var ack agentwire.ScheduleAcknowledgement
+			if agentBody(w, r, &ack) && !adminError(w, db.AcknowledgeAgentSchedule(ctx, a.ID, hash, ack)) {
+				w.WriteHeader(204)
 			}
 		case "schedule/result":
 			var result agentwire.ScheduledResult
@@ -658,22 +708,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				w.WriteHeader(204)
 				return
 			}
-			c, e := db.AgentDraft(ctx, executor, a, "")
-			if e == nil {
-				j, err := db.LeaseAgent(ctx, a, hash, c)
-				if !reject(err) && j != nil {
-					writeJSON(w, 200, j)
-				} else if err == nil {
-					w.WriteHeader(204)
-				}
+			if a.AppliedRequestPoll > 0 && !allowAgentPoll(w, r, db, a.ID, hash, false) {
 				return
 			}
-			if !errors.Is(e, sql.ErrNoRows) {
-				if agentExecutionBlocked(e) {
-					w.WriteHeader(204)
-				} else {
-					reject(e)
-				}
+			if reject(db.RejectStaleExecutionRequests(ctx, a)) {
 				return
 			}
 			checks, e := db.DueAgentChecks(ctx, a.ID)
@@ -682,8 +720,8 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			}
 			for _, check := range checks {
 				c, err := db.AgentCheck(ctx, executor, a.ID, check)
-				if agentExecutionBlocked(err) {
-					if reject(db.DeferAgentCheck(ctx, a.ID, check)) {
+				if reason := storage.AgentCheckRejection(err); reason != "" {
+					if reject(db.DeferAgentCheck(ctx, a.ID, check, reason)) {
 						return
 					}
 					continue
@@ -701,7 +739,23 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				}
 			}
 			w.WriteHeader(204)
-
+		case "jobs/start":
+			var in struct {
+				ID    string `json:"id"`
+				Error string `json:"error,omitempty"`
+			}
+			if !agentBody(w, r, &in) {
+				return
+			}
+			var err error
+			if in.Error != "" {
+				err = db.DeclineExecutionRequest(ctx, a.ID, hash, in.ID, in.Error)
+			} else {
+				err = db.StartExecutionRequest(ctx, a.ID, hash, in.ID)
+			}
+			if !executionRequestError(w, err) && !adminError(w, err) {
+				w.WriteHeader(204)
+			}
 		case "jobs/complete":
 			var report agentwire.Report
 			if !agentBody(w, r, &report) {
@@ -710,7 +764,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			c, e := db.AgentDraft(ctx, executor, a, report.ID)
 			if errors.Is(e, sql.ErrNoRows) {
 				var check string
-				e = db.QueryRow(ctx, "SELECT check_id FROM monitoring_agent_jobs WHERE id=? AND agent_id=? AND check_id IS NOT NULL", report.ID, a.ID).Scan(&check)
+				e = db.QueryRow(ctx, "SELECT check_id FROM monitoring_agent_jobs WHERE id=? AND agent_id=? AND check_id IS NOT NULL AND request_kind=''", report.ID, a.ID).Scan(&check)
 				if e == nil {
 					c, e = db.AgentCheck(ctx, executor, a.ID, check)
 				}
@@ -728,16 +782,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
 	root.Handle(agentwire.Prefix, machine)
 	endpoint, _ := url.Parse(origin) // Validated by agentwire.Origin above.
 	if endpoint.Path != "" {
 		root.Handle(endpoint.Path+agentwire.Prefix, http.StripPrefix(endpoint.Path, machine))
 	}
-}
-
-func agentExecutionBlocked(err error) bool {
-	return errors.Is(err, storage.ErrAgentPolicy) || errors.Is(err, storage.ErrAdminInvalid) ||
-		errors.Is(err, storage.ErrAgentDraftConfiguration) || errors.Is(err, storage.ErrAgentCapability) ||
-		errors.Is(err, storage.ErrAgentEnvironment) || errors.Is(err, sql.ErrNoRows)
 }

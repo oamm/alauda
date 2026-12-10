@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.12](docs/releases/v0.18.12.md) (2026-12-10)
+
+- Show which saved monitor revisions an Agent has acknowledged after applying them to SQLite.
+- Request asynchronous execution of synchronized Agent monitors and inspect progress, cancellation, and runtime evidence in Execution Queue.
+- Preserve Agent identity, monitor assignments, authorization grants, and execution evidence through migration 058.
+- Explain when an exact deployment policy permits TCP and excludes HTTP on the same destination.
+
 ## [0.18.11](docs/releases/v0.18.11.md) (2026-12-10)
 
 - Opt in to explicitly listed RFC6598 shared IPv4 sources on the registry-only HTTP listener. Existing policies default to private-only mode.

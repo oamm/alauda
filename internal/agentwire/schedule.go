@@ -13,7 +13,17 @@ const (
 	MaxScheduledChecks = 32
 	MaxOfflineGrant    = 5 * time.Minute
 	ResultRetention    = 48 * time.Hour
+	ScheduleSchema     = 1
+	DefaultRequestPoll = 15
 )
+
+type RuntimeSettings struct {
+	RequestPollSeconds int `json:"requestPollSeconds"`
+}
+
+func (s RuntimeSettings) Valid() bool {
+	return s.RequestPollSeconds >= 15 && s.RequestPollSeconds <= 300
+}
 
 // ScheduledCheck contains only an installed credentialless operation and its schedule.
 // The check revision identifies the monitor configuration independently of its local definition.
@@ -32,6 +42,7 @@ type ScheduledCheck struct {
 }
 
 type ScheduleRequest struct {
+	Schema       int    `json:"schemaVersion,omitempty"`
 	Applied      string `json:"appliedRevision,omitempty"`
 	Pending      int    `json:"pendingResults"`
 	Oldest       int64  `json:"oldestPending,omitempty"`
@@ -43,14 +54,24 @@ type ScheduleRequest struct {
 
 type ScheduleStatus struct {
 	ScheduleRequest
-	Desired string `json:"desiredRevision"`
-	At      int64  `json:"reportedAtMs"`
-	Until   int64  `json:"authorizedUntilMs"`
-	Checks  int    `json:"synchronizedChecks"`
-	State   string `json:"state"`
+	Desired        string `json:"desiredRevision"`
+	At             int64  `json:"reportedAtMs"`
+	Until          int64  `json:"authorizedUntilMs"`
+	Checks         int    `json:"synchronizedChecks"`
+	State          string `json:"state"`
+	AcknowledgedAt int64  `json:"acknowledgedAtMs,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+type ScheduleAcknowledgement struct {
+	Grant    string `json:"grantId"`
+	Revision string `json:"revision"`
+	Error    string `json:"error,omitempty"`
 }
 
 type Schedule struct {
+	Schema      int              `json:"schemaVersion,omitempty"`
+	Runtime     *RuntimeSettings `json:"runtime,omitempty"`
 	Agent       string           `json:"agentId"`
 	Grant       string           `json:"grantId"`
 	Revision    string           `json:"revision"`
@@ -65,12 +86,17 @@ func (s Schedule) Digest() string {
 	raw, _ := json.Marshal(struct {
 		LocalPolicy string
 		Checks      []ScheduledCheck
-	}{s.LocalPolicy, s.Checks})
+		Schema      int              `json:",omitempty"`
+		Runtime     *RuntimeSettings `json:",omitempty"`
+	}{s.LocalPolicy, s.Checks, s.Schema, s.Runtime})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
 func (s Schedule) Valid(agent string, now time.Time) bool {
+	if s.Schema != 0 && (s.Schema != ScheduleSchema || s.Runtime == nil || !s.Runtime.Valid()) || s.Schema == 0 && s.Runtime != nil {
+		return false
+	}
 	if s.Agent != agent || !ID(s.Agent) || !ID(s.Grant) || !Digest.MatchString(s.LocalPolicy) ||
 		s.Unchanged || s.Checks == nil || len(s.Checks) > MaxScheduledChecks ||
 		s.Issued <= 0 || s.Issued > now.Add(2*time.Second).UnixMilli() || s.Until <= now.UnixMilli() ||

@@ -140,6 +140,7 @@ SECRET_ENVIRONMENT_SCOPE = b"052_secret_environment_scope.sql\n"
 AGENT_HOST_PIN = b"053_agent_host_pin.sql\n"
 AGENT_EXECUTION = b"054_agent_execution_capabilities.sql\n055_agent_draft_jobs.sql\n"
 AGENT_AUTONOMY = b"056_agent_monitor_dispatch.sql\n057_autonomous_agent_schedule.sql\n"
+AGENT_EXECUTION_REQUESTS = b"058_agent_execution_requests.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -148,6 +149,29 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.12" and source_version.startswith("registry version 0.18.11 "):
+        if not schema.endswith(AGENT_AUTONOMY):
+            raise RuntimeError("The v0.18.12 upgrade requires migration 057 as the source schema head")
+        agents = rows("monitoring_agents", "id,name,display_name,environment_id,identity_mode,identity_hash,"
+                      "certificate_fingerprint,certificate_pem,local_host_pin")
+        grants = rows("monitoring_agent_environments", "agent_id,environment_id", "agent_id,environment_id")
+        checks_sql = rows("health_checks", "id,execution_agent_id,execution_environment_id,direct_environment_id,"
+                          "direct_address,direct_port,direct_path,agent_next_due,agent_owner_id,agent_authorized_until")
+        job_fields = "id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,"
+        jobs_before = rows("monitoring_agent_jobs", job_fields +
+                           "CASE WHEN state='Pending' AND draft IS NOT NULL THEN 'Cancelled' ELSE state END AS state,"
+                           "finished,report,draft,schedule_grant,leased_definition,lease_execution_until")
+        jobs_after = rows("monitoring_agent_jobs", job_fields +
+                          "state,finished,report,draft,schedule_grant,leased_definition,lease_execution_until")
+        snapshots = rows("monitoring_agent_schedule_snapshots", "agent_id,revision,local_policy,checks_json",
+                         "agent_id,revision")
+        authorizations = rows("monitoring_agent_schedule_grants", "id,agent_id,revision,issued,expires")
+        http = "SELECT document,revision FROM application_settings WHERE setting_key='http_api_transport'"
+        checks += [("credential bindings", BINDINGS, BINDINGS), ("Agent identities and hostname pins", agents, agents),
+                   ("Agent environment grants", grants, grants), ("Agent monitor assignments and due times", checks_sql, checks_sql),
+                   ("Agent jobs and evidence", jobs_before, jobs_after), ("Agent snapshots", snapshots, snapshots),
+                   ("Agent authorization grants", authorizations, authorizations), ("HTTP source policy", http, http)]
+        return schema + AGENT_EXECUTION_REQUESTS, checks
     if target_version == "v0.18.11" and source_version.startswith("registry version 0.18.10 "):
         transport = "SELECT document,revision FROM application_settings WHERE setting_key='http_api_transport'"
         return schema, checks + [("credential bindings", BINDINGS, BINDINGS), ("HTTP source policy", transport, transport)]

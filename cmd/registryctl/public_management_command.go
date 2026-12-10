@@ -1,12 +1,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"connectrpc.com/connect"
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -105,7 +104,13 @@ func newPublicHealthCommand() *cobra.Command {
 			printPublicOutput(view)
 			return nil
 		}})
-	c.AddCommand(agents)
+	agents.AddCommand(
+		&cobra.Command{Use: "monitors AGENT_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return readExecutionAdmin(http.MethodGet, "/api/v1/settings/agents/"+url.PathEscape(args[0])+"/monitors", nil)
+		}},
+		newAgentRuntimeCommand(),
+	)
+	c.AddCommand(agents, newExecutionRequestsCommand())
 	// Preserve the previous health alias grammar during migration.
 	for _, legacy := range []*cobra.Command{newHealthCheckCreateCommand(), newHealthCheckListCommand(), newHealthCheckRunCommand()} {
 		legacy.Deprecated = "use health checks commands with public resource names"
@@ -365,59 +370,80 @@ func newPublicHealthAction(action string) *cobra.Command {
 	return c
 }
 
-func runAssignedAgentCheck(cmd *cobra.Command, agentID, checkID string) error {
-	path := "/api/v1/settings/agents/" + url.PathEscape(agentID)
+func runAssignedAgentCheck(_ *cobra.Command, agentID, checkID string) error {
 	client := newNoRedirectHTTPClient()
-	if client.Timeout == 0 || client.Timeout > 10*time.Second {
-		client.Timeout = 10 * time.Second
-	}
-	var job struct{ ID string }
-	body := strings.NewReader(mustJSON(map[string]string{"healthCheckId": checkID}))
-	if err := doJSONWithClient(client, http.MethodPost, path+"/test", body, &job); err != nil {
+	path := "/api/v1/settings/agents/" + url.PathEscape(agentID)
+	var monitors []struct{ ID, DesiredRevision, Status string }
+	if err := doJSONWithClient(client, http.MethodGet, path+"/monitors", nil, &monitors); err != nil {
 		return err
 	}
-	if job.ID == "" {
-		return fmt.Errorf("the Agent test response has no job ID")
-	}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	deadline := time.NewTimer(45 * time.Second)
-	defer deadline.Stop()
-	for {
-		select {
-		case <-cmd.Context().Done():
-			return cmd.Context().Err()
-		case <-deadline.C:
-			return fmt.Errorf("Agent test %s did not return evidence before the deadline", job.ID)
-		case <-ticker.C:
+	for _, monitor := range monitors {
+		if monitor.ID != checkID {
+			continue
 		}
-		var rows []json.RawMessage
-		if err := doJSONWithClient(client, http.MethodGet, path+"/history", nil, &rows); err != nil {
+		if monitor.Status != "Synchronized" {
+			return fmt.Errorf("wait for the Agent to apply this monitor revision (%s)", monitor.Status)
+		}
+		var job map[string]string
+		body := strings.NewReader(mustJSON(map[string]string{"healthCheckId": checkID, "requiredRevision": monitor.DesiredRevision}))
+		if err := doJSONWithClient(client, http.MethodPost, path+"/test", body, &job); err != nil {
 			return err
 		}
-		for _, row := range rows {
-			var candidate struct {
-				ID, State, AgentID, ConfigurationID, EvidenceSource string
-				Evidence                                            json.RawMessage
-			}
-			if err := json.Unmarshal(row, &candidate); err != nil {
-				return err
-			}
-			if candidate.ID != job.ID {
-				continue
-			}
-			if candidate.AgentID != agentID || candidate.ConfigurationID != checkID || candidate.EvidenceSource != "Agent" {
-				return fmt.Errorf("Agent test returned mismatched execution context")
-			}
-			if len(candidate.Evidence) > 0 && string(candidate.Evidence) != "null" {
-				printPublicOutput(row)
-				return nil
-			}
-			if candidate.State == "Expired" || candidate.State == "Cancelled" {
-				return fmt.Errorf("Agent test %s was %s before returning evidence", job.ID, strings.ToLower(candidate.State))
+		printPublicOutput(job)
+		return nil
+	}
+	return fmt.Errorf("the health check is not assigned to the selected Agent")
+}
+
+func newAgentRuntimeCommand() *cobra.Command {
+	var polling int
+	command := &cobra.Command{Use: "runtime AGENT_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return readExecutionAdmin(http.MethodPut, "/api/v1/settings/agents/"+url.PathEscape(args[0])+"/runtime",
+			strings.NewReader(mustJSON(map[string]int{"requestPollSeconds": polling})))
+	}}
+	command.Flags().IntVar(&polling, "request-poll-seconds", 0, "Set 15?300 seconds, or 0 to inherit")
+	_ = command.MarkFlagRequired("request-poll-seconds")
+	return command
+}
+
+func newExecutionRequestsCommand() *cobra.Command {
+	const path = "/api/v1/settings/execution-requests"
+	root := &cobra.Command{Use: "requests", Short: "Inspect and cancel queued Agent executions"}
+	filters := url.Values{}
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		for _, key := range []string{"agent", "environment", "status", "search", "pageToken"} {
+			if value, _ := cmd.Flags().GetString(key); value != "" {
+				filters.Set(key, value)
 			}
 		}
+		return readExecutionAdmin(http.MethodGet, path+"?"+filters.Encode(), nil)
+	}}
+	for _, key := range []string{"agent", "environment", "status", "search", "pageToken"} {
+		list.Flags().String(key, "", "Filter by "+key)
 	}
+	root.AddCommand(list,
+		&cobra.Command{Use: "get REQUEST_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return readExecutionAdmin(http.MethodGet, path+"/"+url.PathEscape(args[0]), nil)
+		}},
+		&cobra.Command{Use: "cancel REQUEST_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return readExecutionAdmin(http.MethodPost, path+"/"+url.PathEscape(args[0])+"/cancel", nil)
+		}})
+	return root
+}
+
+func readExecutionAdmin(method, path string, body io.Reader) error {
+	client, err := healthManagementClient(true)
+	if err != nil {
+		return err
+	}
+	var out any
+	if err := doJSONWithClient(client, method, path, body, &out); err != nil {
+		return err
+	}
+	if out != nil {
+		printPublicOutput(out)
+	}
+	return nil
 }
 
 func cliDirectHealthTarget(environment, address string, port int32, path string) (*v1.DirectHealthTarget, error) {

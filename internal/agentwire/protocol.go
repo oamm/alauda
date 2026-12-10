@@ -111,10 +111,13 @@ func (b Beat) ValidReadyPolicy() bool {
 }
 
 type Job struct {
-	Agent       string              `json:"agentId"`
-	Environment string              `json:"environmentId"`
-	Issued      time.Time           `json:"issuedAt"`
-	Request     health.LocalRequest `json:"request"`
+	Agent           string              `json:"agentId"`
+	Environment     string              `json:"environmentId"`
+	Issued          time.Time           `json:"issuedAt"`
+	Monitor         string              `json:"monitorId,omitempty"`
+	MonitorRevision string              `json:"monitorRevision,omitempty"`
+	PolicyRevision  string              `json:"authorizationRevision,omitempty"`
+	Request         health.LocalRequest `json:"request"`
 }
 type Report struct {
 	Capabilities []string `json:"verifiedCapabilities"`

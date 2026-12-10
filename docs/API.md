@@ -1289,3 +1289,37 @@ raw check metadata or secret values enter this projection.
 DNS-only diagnostics accept protocol `dns` with port zero and an exact hostname.
 They retain the existing `health.allowedDnsNames` grant, Deny precedence and system
 resolver boundary. They cannot grant a service socket or public-IP eligibility.
+
+### Agent synchronization and execution requests
+
+Agent control traffic uses authenticated Agent-initiated HTTPS. Schema 1
+`POST /agent/v1/schedule/sync` returns the desired revision, a scoped grant,
+runtime settings and the assigned checks. For a matching applied revision it
+returns an unchanged response with a renewed grant. After persisting and
+applying the snapshot, Agent posts `grantId` and `revision` to
+`POST /agent/v1/schedule/ack`. Only the authenticated Agent that received the
+grant can acknowledge it. The optional `error` accepts a bounded diagnostic
+code. Core retains the last successful acknowledgment on rejection.
+
+Administrators use these HTTPS endpoints.
+
+| Method and route                                            | Purpose                                                                                                        | Scope           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------- |
+| `GET /api/v1/settings/agents/{id}/monitors`                 | Inspect desired and applied revisions for assigned monitors                                                    | `agents.read`   |
+| `PUT /api/v1/settings/agents/{id}/runtime`                  | Set `requestPollSeconds` from 15 to 300, or 0 to inherit                                                       | `agents.manage` |
+| `POST /api/v1/settings/agents/{id}/test`                    | Queue a saved synchronized monitor revision                                                                    | `agents.assign` |
+| `GET /api/v1/settings/execution-requests`                   | List scoped requests with `agent`, `environment`, `status`, `search`, `from`, `to`, `pageSize` and `pageToken` | `agents.read`   |
+| `GET /api/v1/settings/execution-requests/{request}`         | Read the lifecycle and sanitized evidence                                                                      | `agents.read`   |
+| `POST /api/v1/settings/execution-requests/{request}/cancel` | Cancel a pending request                                                                                       | `agents.manage` |
+
+Use millisecond Unix timestamps for the date filters. Provide `healthCheckId`,
+`requiredRevision` and an optional UUID `idempotencyKey` when creating a
+request. The endpoint returns HTTP 202 with `id` and `state`. An outdated or
+unacknowledged monitor returns HTTP 409 with `AgentMonitorNotSynchronized`.
+Agent draft tests return `AgentMonitorSynchronizationRequired`. Core draft
+tests still use `POST /api/v1/health/test/run`.
+
+Agent polls `jobs/poll`, reserves the execution in SQLite and confirms its
+start through `jobs/start`. It delivers evidence through `schedule/result`.
+The operation and required monitor revision can be verified before dialing.
+An execution request stores distinct lifecycle and check outcome fields.

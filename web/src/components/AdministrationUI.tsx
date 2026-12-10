@@ -85,6 +85,7 @@ export function useAdminPage<T, Extra extends object = object>(
   path: string,
   filters: Record<string, string>,
   revision?: number,
+  keepPrevious = false,
 ) {
   const key = JSON.stringify(filters);
   const [size, setSize] = useState("25");
@@ -96,7 +97,7 @@ export function useAdminPage<T, Extra extends object = object>(
   query.set("pageSize", size);
   if (tokens[tokens.length - 1])
     query.set("pageToken", tokens[tokens.length - 1]);
-  const result = useAdminData<Page<T> & Extra>(path ? path + "?" + query : "", revision);
+  const result = useAdminData<Page<T> & Extra>(path ? path + "?" + query : "", revision, keepPrevious);
   const pagination = (
     <div className="admin-pagination">
       <Choice

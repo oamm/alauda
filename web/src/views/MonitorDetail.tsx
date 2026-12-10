@@ -10,6 +10,7 @@ import {
   type HealthResultRecord,
 } from "../api";
 import { useRegisteredCredentialBinding } from "../components/HealthCredentials";
+import { executionReason } from "../components/ExecutionQueue";
 import {
   HealthExecutionStatus,
   diagnosticFromMetadata,
@@ -329,6 +330,13 @@ function MonitorOverview({
               ...(item.agentName
                 ? [{ label: "Agent", value: item.agentName }]
                 : []),
+              ...(item.executionSource === "Agent" ? [
+                { label: "Synchronization", value: item.synchronization ?? "Pending" },
+                { label: "Desired revision", value: item.desiredRevision ?? "Unavailable" },
+                { label: "Applied revision", value: item.appliedRevision || "Awaiting acknowledgment" },
+                { label: "Applied at", value: item.appliedAtMs ? new Date(item.appliedAtMs).toLocaleString() : "Awaiting acknowledgment" },
+                ...(item.synchronizationReason ? [{ label: "Synchronization reason", value: executionReason(item.synchronizationReason) }] : []),
+              ] : []),
               { label: "Timeout", value: item.timeoutSeconds + " s" },
               ...(metadata?.tlsMode
                 ? [
