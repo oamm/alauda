@@ -11,6 +11,7 @@ import {
 } from "../api";
 import { useRegisteredCredentialBinding } from "../components/HealthCredentials";
 import { executionReason } from "../components/ExecutionQueue";
+import { MonitorNetworkAuthorization } from "../components/NetworkSecurity";
 import {
   HealthExecutionStatus,
   diagnosticFromMetadata,
@@ -372,6 +373,9 @@ function MonitorOverview({
               </Fragment>
             ))}
           </DefinitionList>
+          {item.synchronizationReason && (
+            <MonitorNetworkAuthorization checkId={item.id} reason={item.synchronizationReason} />
+          )}
           {config.error && (
             <p className="monitor-secondary">
               Additional configuration is unavailable.

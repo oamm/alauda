@@ -148,10 +148,11 @@ func (s *Store) Apply(ctx context.Context, agent, policy string, grant agentwire
 		return err
 	}
 	if grant.Unchanged {
-		if previous.Revision != grant.Revision || grant.Checks != nil {
+		if previous.Revision != grant.Revision || grant.Checks != nil || grant.Network != nil {
 			return ErrInvalidSchedule
 		}
 		grant.Unchanged, grant.Checks = false, previous.Checks
+		grant.Network = previous.Network
 	}
 	if !grant.Valid(agent, now) || grant.LocalPolicy != policy || grant.Issued <= previous.Issued {
 		return ErrInvalidSchedule

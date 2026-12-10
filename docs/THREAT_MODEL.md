@@ -411,3 +411,32 @@ started operation is bounded by its local deadline. A lost start response or
 interrupted local run can leave a request expired without a result. Recovery
 does not replay an uncertain run. Central and local retention preserve result
 retransmission deduplication within the supported delivery window.
+
+## Synchronized Agent network policy
+
+A Core administrator can authorize credentialless, assigned operations within
+an operator-enabled deployment boundary. The operator retains the local file,
+the independent ceilings and workload egress controls. A Core policy update
+cannot enlarge those limits. Existing exact definitions retain their checks
+and address pins until the operator replaces them.
+
+The authenticated polling response binds the Agent identity, policy revision,
+monitor definitions, local policy digest and a short expiry. The Agent
+persists the revision atomically with its schedules, acknowledges application
+and rejects jobs whose monitor and policy revisions differ. A previous valid
+revision expires after the configured authorization window, at most five
+minutes. Immediate revocation while disconnected remains unavailable. SQLite
+and the local request handoff are trusted only within their existing protected
+deployment account. Their digest is a consistency and freshness check.
+
+Core and Agent enforce Deny precedence, protected addresses and all-answer
+validation through the same evaluator. Core does static matching for
+Agent-hosted targets. The Agent queries the absolute name through its local
+resolver, pins the dial and checks the connected peer. HTTP redirects remain
+disabled in the guarded health transport. HTTP methods and canonical routes
+belong to the connection context. Ambiguous routes fail closed against scoped
+Deny rules. Centrally managed operations remain credentialless.
+
+Migration 059 preserves rule documents and changes their storage column so a
+previous binary cannot silently ignore the extended Deny dimensions. Recover
+a matching data backup for any rollback across the migration.

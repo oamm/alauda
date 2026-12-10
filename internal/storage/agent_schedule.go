@@ -107,6 +107,7 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 		}
 		response.Schema, response.Runtime = request.Schema, &agentwire.RuntimeSettings{RequestPollSeconds: poll}
 	}
+	var scopes []health.ConnectionScope
 	for _, c := range authorized {
 		var active bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM health_checks WHERE id=? AND updated_at=? AND execution_agent_id=?
@@ -130,9 +131,34 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 		if !c.check.grantExpiresAt.IsZero() && c.check.grantExpiresAt.Before(deadline) {
 			deadline = c.check.grantExpiresAt
 		}
-		response.Checks = append(response.Checks, agentwire.ScheduledCheck{ID: c.id, Managed: c.check.Managed, Revision: c.revision, Definition: c.check.Definition,
+		response.Checks = append(response.Checks, agentwire.ScheduledCheck{ID: c.id, Managed: c.check.Managed, CentralPolicy: c.check.CentralPolicy, Revision: c.revision, Definition: c.check.Definition,
 			Instance: instance, Endpoint: endpoint, MeasurementStart: measurement, FirstDue: firstDue * 1000,
 			Policy: c.check.Central, Interval: c.check.Interval, Timeout: min(30, c.check.Timeout)})
+		if c.check.CentralPolicy {
+			scope := c.check.Definition.AgentScope()
+			scope.AgentID = a.ID
+			scopes = append(scopes, scope)
+		}
+	}
+	var networkRevision string
+	if a.CentralPolicy != nil && response.Schema == agentwire.ScheduleSchema {
+		query := "SELECT CAST(version AS TEXT) FROM network_policy_revision WHERE id=1"
+		if tx.provider == "postgres" {
+			query += " FOR SHARE"
+		}
+		if err := tx.QueryRowContext(ctx, query).Scan(&networkRevision); err != nil {
+			return agentwire.Schedule{}, err
+		}
+		current, err := readNetworkPolicy(ctx, tx.QueryContext)
+		if err != nil || current.Version != networkRevision {
+			return agentwire.Schedule{}, ErrAgentPolicy
+		}
+		network := health.AgentNetworkSnapshot{Agent: a.ID, Revision: networkRevision, Rules: current.Rules}
+		if ceiling := executor.NetworkBootstrap().Deployment; ceiling.CeilingEnabled {
+			network.CoreNetworks = &ceiling.CeilingNetworks
+		}
+		effective := network.Scope(scopes)
+		response.Network = &effective
 	}
 	response.Until = deadline.UnixMilli()
 	response.Revision = response.Digest()
@@ -163,8 +189,8 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 	if err := pruneExecutionRequests(ctx, tx, a.ID, issued); err != nil {
 		return agentwire.Schedule{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_agent_schedule_snapshots(agent_id,revision,local_policy,checks_json,request_poll_seconds) VALUES(?,?,?,?,?)
-		ON CONFLICT(agent_id,revision) DO NOTHING`, a.ID, response.Revision, a.Policy, string(data), poll); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_agent_schedule_snapshots(agent_id,revision,local_policy,checks_json,request_poll_seconds,network_revision) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(agent_id,revision) DO NOTHING`, a.ID, response.Revision, a.Policy, string(data), poll, networkRevision); err != nil {
 		return agentwire.Schedule{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO monitoring_agent_schedule_grants(id,agent_id,revision,issued,expires) VALUES(?,?,?,?,?)",
@@ -172,7 +198,7 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 		return agentwire.Schedule{}, err
 	}
 	status, err := json.Marshal(agentwire.ScheduleStatus{ScheduleRequest: request, Desired: response.Revision,
-		At: response.Issued, Until: response.Until, Checks: len(response.Checks)})
+		At: response.Issued, Until: response.Until, Checks: len(response.Checks), DesiredNetworkRevision: networkRevision})
 	if err != nil {
 		return agentwire.Schedule{}, err
 	}
@@ -184,6 +210,7 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 	}
 	if request.Applied == response.Revision {
 		response.Unchanged, response.Checks = true, nil
+		response.Network = nil
 	}
 	return response, nil
 }

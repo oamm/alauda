@@ -431,6 +431,13 @@ export function AgentDetails({
                 <h3>Network access</h3>
                 <DetailsList items={[
                   ["Deployment policy revision", agent.policyRevision],
+                  ["Desired Network Policies revision", sync?.desiredNetworkRevision],
+                  ["Applied Network Policies revision", sync?.appliedNetworkRevision],
+                  ["Authorization", agent.deploymentCeiling ? "Synchronized Network Policies" : "Installed deployment definitions"],
+                  ["Deployment domains", agent.deploymentCeiling?.domains?.map(({ value }) => value).join(", ")],
+                  ["Deployment networks", agent.deploymentCeiling?.networks?.join(", ")],
+                  ["Deployment ports", agent.deploymentCeiling?.ports],
+                  ["Deployment protocols", agent.deploymentCeiling?.protocols?.join(", ")],
                   ["Additional credentialless capabilities", [agent.httpSupported && "HTTP / HTTPS", agent.dnsSupported && "DNS"].filter(Boolean).join(", ") || "None reported"],
                 ]} />
                 <a href="/network">Evaluate Network Policies</a>

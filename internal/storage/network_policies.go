@@ -49,7 +49,7 @@ func (d *Database) NetworkPolicy(ctx context.Context) (health.PolicySnapshot, er
 }
 
 func readNetworkPolicy(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error)) (health.PolicySnapshot, error) {
-	rows, err := query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,p.authorization_document,r.document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
+	rows, err := query(ctx, `SELECT p.version,p.deployment_fingerprint,p.default_action,p.authorization_document,r.policy_document FROM network_policy_revision p LEFT JOIN network_policy_rules r ON 1=1 WHERE p.id=1 ORDER BY r.id`)
 	if err != nil {
 		return health.PolicySnapshot{}, err
 	}
@@ -166,7 +166,7 @@ func previouslyUnrestrictedPorts(after json.RawMessage) bool {
 func (d *Database) NetworkRule(ctx context.Context, id string) (health.NetworkRule, error) {
 	var raw string
 	var rule health.NetworkRule
-	if err := d.QueryRow(ctx, "SELECT document FROM network_policy_rules WHERE id=?", id).Scan(&raw); err != nil {
+	if err := d.QueryRow(ctx, "SELECT policy_document FROM network_policy_rules WHERE id=?", id).Scan(&raw); err != nil {
 		return rule, err
 	}
 	err := json.Unmarshal([]byte(raw), &rule)
@@ -199,7 +199,7 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 	if id != "" {
 		var raw string
 		var version int64
-		if err = tx.QueryRowContext(ctx, "SELECT version,document FROM network_policy_rules WHERE id=?", id).Scan(&version, &raw); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT version,policy_document FROM network_policy_rules WHERE id=?", id).Scan(&version, &raw); err != nil {
 			return rule, err
 		}
 		if version != rule.Version {
@@ -237,7 +237,7 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 		action = "delete"
 		_, err = tx.ExecContext(ctx, "DELETE FROM network_policy_rules WHERE id=?", id)
 	} else {
-		if err = validateNetworkScope(ctx, tx, rule.EnvironmentID, rule.ServiceID); err != nil {
+		if err = validateNetworkRuleScope(ctx, tx, rule); err != nil {
 			return rule, err
 		}
 		rule.ID, rule.Origin, rule.SystemManaged, rule.UpdatedAt, rule.UpdatedBy = id, "Custom", false, now, actor.Name
@@ -245,8 +245,8 @@ func (d *Database) SaveNetworkRule(ctx context.Context, actor AdminActor, id str
 		if marshalErr != nil {
 			return rule, marshalErr
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO network_policy_rules(id,version,document) VALUES(?,?,?)
- ON CONFLICT(id) DO UPDATE SET version=excluded.version,document=excluded.document`, id, rule.Version, string(raw))
+		_, err = tx.ExecContext(ctx, `INSERT INTO network_policy_rules(id,version,policy_document) VALUES(?,?,?)
+ ON CONFLICT(id) DO UPDATE SET version=excluded.version,policy_document=excluded.policy_document`, id, rule.Version, string(raw))
 		after = rule
 	}
 	if err != nil {
@@ -294,4 +294,30 @@ func (d *Database) ValidateNetworkScope(ctx context.Context, environment, servic
 		return ErrAdminInvalid
 	}
 	return validateNetworkScope(ctx, databaseRows{d}, environment, service)
+}
+
+func validateNetworkRuleScope(ctx context.Context, q rowQuerier, rule health.NetworkRule) error {
+	for _, id := range rule.Environments() {
+		if err := validateNetworkScope(ctx, q, id, rule.ServiceID); err != nil {
+			return err
+		}
+	}
+	for _, source := range rule.ExecutionSources {
+		if source == "Core" || source == "Agent" {
+			continue
+		}
+		var id string
+		err := q.QueryRowContext(ctx, "SELECT id FROM monitoring_agents WHERE id=? AND status <> 'Deleted'", source).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w Select an existing Agent.", ErrAdminInvalid)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Database) ValidateNetworkRuleScope(ctx context.Context, rule health.NetworkRule) error {
+	return validateNetworkRuleScope(ctx, databaseRows{d}, rule)
 }

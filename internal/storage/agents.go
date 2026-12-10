@@ -16,6 +16,7 @@ import (
 )
 
 type AgentView struct {
+	CentralPolicy       *health.AgentDeploymentCeiling `json:"deploymentCeiling,omitempty"`
 	Destinations        []health.DeploymentDestination `json:"-"`
 	Autonomous          bool                           `json:"autonomous"`
 	Synchronization     *agentwire.ScheduleStatus      `json:"synchronization,omitempty"`
@@ -56,15 +57,15 @@ type AgentView struct {
 
 const agentHeartbeatWindow = 60
 
-const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,http_supported,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE((SELECT string_agg(hc.id,',') FROM health_checks hc WHERE hc.execution_agent_id=monitoring_agents.id AND hc.deleted_at IS NULL),''),dns_supported,local_definitions,local_destinations,autonomous,sync_status,identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome,COALESCE((SELECT string_agg(m.environment_id,',') FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id),''),applied_schedule_revision,applied_schedule_at,applied_schedule_until,schedule_error,request_poll_seconds,applied_request_poll_seconds"
+const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,http_supported,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE((SELECT string_agg(hc.id,',') FROM health_checks hc WHERE hc.execution_agent_id=monitoring_agents.id AND hc.deleted_at IS NULL),''),dns_supported,local_definitions,local_destinations,autonomous,sync_status,identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome,COALESCE((SELECT string_agg(m.environment_id,',') FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id),''),applied_schedule_revision,applied_schedule_at,applied_schedule_until,schedule_error,request_poll_seconds,applied_request_poll_seconds,deployment_ceiling,COALESCE((SELECT network_revision FROM monitoring_agent_schedule_snapshots WHERE agent_id=monitoring_agents.id AND revision=applied_schedule_revision),'')"
 
 func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	var a AgentView
 	var pem, invitationResult, grants, assigned, localDefinitions, destinations, syncStatus string
-	var applied, syncError string
+	var applied, syncError, ceiling, networkRevision string
 	var expires, appliedAt, appliedUntil int64
 	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.HTTPSupported, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &assigned, &a.DNSSupported, &localDefinitions, &destinations, &a.Autonomous, &syncStatus, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome, &grants,
-		&applied, &appliedAt, &appliedUntil, &syncError, &a.DesiredRequestPoll, &a.AppliedRequestPoll)
+		&applied, &appliedAt, &appliedUntil, &syncError, &a.DesiredRequestPoll, &a.AppliedRequestPoll, &ceiling, &networkRevision)
 	if err != nil {
 		return a, err
 	}
@@ -75,6 +76,12 @@ func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 		if a.Synchronization != nil && a.Synchronization.Schema == agentwire.ScheduleSchema {
 			a.Synchronization.Applied, a.Synchronization.AcknowledgedAt, a.Synchronization.Error = applied, appliedAt, syncError
 			a.Synchronization.Until = appliedUntil
+			a.Synchronization.AppliedNetworkRevision = networkRevision
+		}
+	}
+	if ceiling != "" {
+		if err := json.Unmarshal([]byte(ceiling), &a.CentralPolicy); err != nil {
+			return a, err
 		}
 	}
 	a.RequestPollOverride = a.DesiredRequestPoll != 0
@@ -402,8 +409,12 @@ func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agen
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=?,local_host_pin=?,local_dns_name=?,local_environment=?,http_supported=?,dns_supported=?,local_definitions=?,local_destinations=? WHERE id=?",
-		b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, b.HostPin, b.DNSName, b.Environment, b.HTTP, b.DNS, string(definitions), string(destinations), id); err != nil {
+	ceiling, err := json.Marshal(b.CentralPolicy)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=?,local_host_pin=?,local_dns_name=?,local_environment=?,http_supported=?,dns_supported=?,local_definitions=?,local_destinations=?,deployment_ceiling=? WHERE id=?",
+		b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, b.HostPin, b.DNSName, b.Environment, b.HTTP, b.DNS, string(definitions), string(destinations), string(ceiling), id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -488,6 +499,7 @@ func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, chec
 }
 
 type AgentCheck struct {
+	CentralPolicy     bool
 	Managed           bool
 	CheckID           string
 	DraftID           string
@@ -569,13 +581,13 @@ func (d *Database) DeferAgentCheck(ctx context.Context, agent, check, reason str
 	return tx.Commit()
 }
 
-func definitionForAgent(t HealthCheckTarget, env, check, pin, dnsName string) (out AgentCheck, err error) {
+func definitionForAgent(t HealthCheckTarget, env, check, pin, dnsName string, central bool) (out AgentCheck, err error) {
 	if env != t.EnvironmentID || t.Check.TimeoutSeconds <= 0 {
 		return out, ErrAdminInvalid
 	}
 	d, err := health.AgentDefinition(health.Target{Check: t.Check, Address: t.Address, Port: t.Port, Path: t.Path,
 		EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: "Agent"}, check, pin, dnsName)
-	if err != nil || pin == "" && d.Protocol != "dns" && !health.AgentAddress(d.Host) || pin != "" && (!health.AgentHostname(d.Host) || !health.AgentAddress(pin)) {
+	if err != nil || pin == "" && d.Protocol != "dns" && !health.AgentAddress(d.Host) && !(central && health.AgentHostname(d.Host)) || pin != "" && (!health.AgentHostname(d.Host) || !health.AgentAddress(pin)) {
 		return out, ErrAdminInvalid
 	}
 	out.Definition = d
@@ -592,7 +604,7 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 		if err != nil {
 			return err
 		}
-		fresh, e = definitionForAgent(t, c.Definition.Environment, c.Definition.ID, c.Definition.HostPin, c.Definition.DNSName)
+		fresh, e = definitionForAgent(t, c.Definition.Environment, c.Definition.ID, c.Definition.HostPin, c.Definition.DNSName, c.CentralPolicy)
 		if e != nil {
 			return e
 		}
@@ -611,7 +623,7 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 	if !c.grantExpiresAt.IsZero() && !time.Now().Before(c.grantExpiresAt) {
 		return ErrAgentPolicy
 	}
-	fresh.CheckID, fresh.Managed = c.CheckID, c.Managed
+	fresh.CheckID, fresh.Managed, fresh.CentralPolicy = c.CheckID, c.Managed, c.CentralPolicy
 	fresh.Central = rev
 	fresh.grantExpiresAt = c.grantExpiresAt
 	if fresh != c {
@@ -641,7 +653,14 @@ func lockAgentExecution(ctx context.Context, tx *Tx, a AgentView, c AgentCheck, 
 		query += " AND readiness='Ready' AND heartbeat>?"
 		args = append(args, now.Unix()-agentHeartbeatWindow)
 	}
-	if c.Managed {
+	if c.CentralPolicy {
+		data, err := json.Marshal(a.CentralPolicy)
+		if err != nil {
+			return 0, err
+		}
+		query += " AND deployment_ceiling=?"
+		args = append(args, string(data))
+	} else if c.Managed {
 		data, err := json.Marshal(a.Destinations)
 		if err != nil {
 			return 0, err
@@ -698,6 +717,9 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 	if e = tx.QueryRowContext(ctx, "SELECT autonomous FROM monitoring_agents WHERE id=?", a.ID).Scan(&autonomous); e != nil {
 		return nil, e
 	}
+	if c.CentralPolicy && !autonomous {
+		return nil, nil
+	}
 	var busy bool
 	e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state IN ('Leased','Running') AND deadline>?)", a.ID, now.UnixMilli()).Scan(&busy)
 	if e != nil || busy {
@@ -719,7 +741,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 	if !c.grantExpiresAt.IsZero() && c.grantExpiresAt.Before(deadline) {
 		deadline = c.grantExpiresAt
 	}
-	j := agentwire.Job{Agent: a.ID, Environment: def.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
+	j := agentwire.Job{CentralPolicy: c.CentralPolicy, Agent: a.ID, Environment: def.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
 	if c.Managed {
 		j.Request.Managed = &def
 	}

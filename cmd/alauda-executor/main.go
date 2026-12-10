@@ -65,7 +65,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var executor *health.LocalExecution
 	var err error
-	if request.Managed != nil {
+	if request.Managed != nil && request.Network != nil {
+		executor, err = health.CentralAgentExecution(policy, *request.Managed, *request.Network)
+	} else if request.Managed != nil && request.Network == nil {
 		executor, err = health.ManagedExecution(policy, *request.Managed)
 	} else {
 		executor, err = health.NewLocalExecutionFor(policy, request.ConfigurationID)

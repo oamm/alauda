@@ -200,10 +200,10 @@ func (a *administration) listNetwork(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		scopeMatch := func(filter, value string) bool { return q.Get(filter) == "" || q.Get(filter) == value }
-		if !scopeMatch("environmentId", rule.EnvironmentID) || !scopeMatch("source", rule.Source) || !scopeMatch("action", rule.Action) || !scopeMatch("origin", rule.Origin) || !scopeMatch("status", status) {
+		if q.Get("environmentId") != "" && !rule.HasEnvironment(q.Get("environmentId")) || q.Get("source") != "" && !rule.HasExecutionSource(q.Get("source")) || !scopeMatch("action", rule.Action) || !scopeMatch("origin", rule.Origin) || !scopeMatch("status", status) {
 			continue
 		}
-		if !strings.Contains(strings.ToLower(rule.Name+" "+rule.Destination), search) && !rule.MatchesDestination(search) {
+		if !strings.Contains(strings.ToLower(rule.Name+" "+rule.DestinationLabel()), search) && !rule.MatchesDestination(search) {
 			continue
 		}
 		rule.Justification, rule.Description = "", ""
@@ -314,7 +314,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 			publicError(w, 400, "evaluation_unavailable", "A draft rule requires an explicit connection context.", nil)
 			return
 		}
-		if err := a.db.ValidateNetworkScope(r.Context(), input.Candidate.EnvironmentID, input.Candidate.ServiceID); adminError(w, err) {
+		if err := a.db.ValidateNetworkRuleScope(r.Context(), *input.Candidate); adminError(w, err) {
 			return
 		}
 	}
@@ -336,7 +336,7 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 		if assignedAgent != "" {
 			source = "Agent"
 		}
-		targetContext := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: source}
+		targetContext := health.Target{Check: target.Check, Address: target.Address, Port: target.Port, Path: target.Path, ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID, Source: source, AgentID: assignedAgent}
 		savedTarget = &targetContext
 		scope, err = health.HealthConnectionScope(targetContext)
 		if err != nil {
@@ -350,6 +350,16 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.db.ValidateNetworkScope(r.Context(), scope.EnvironmentID, service); adminError(w, err) {
 		return
+	}
+	if scope.AgentID != "" {
+		agent, err := a.db.Agent(r.Context(), scope.AgentID)
+		if adminError(w, err) {
+			return
+		}
+		if scope.Source != "Agent" || !slices.Contains(agent.Environments, scope.EnvironmentID) {
+			publicError(w, 400, "AgentEnvironmentUnauthorized", "Select an Agent authorized for the environment.", nil)
+			return
+		}
 	}
 	var result health.NetworkDecision
 	var err error
@@ -413,13 +423,21 @@ func (a *administration) evaluate(w http.ResponseWriter, r *http.Request) {
 			result.AssignedAgent = context
 			if r.TLS != nil && a.cfg.Agents.Enabled && auth.HasScope(principal.Scopes, "agents.assign") && savedTarget.Check.GetEnabled() && agent.Connectivity == "Online" && agent.Readiness == "Ready" {
 				_, err := a.db.AgentCheck(r.Context(), a.executor, agent.ID, input.CheckID)
-				switch {
-				case errors.Is(err, storage.ErrAgentPolicy):
-					context.Reason = "AgentNetworkPolicyDenied"
-				case err != nil:
-					context.Reason = "AgentCheckConfigurationUnavailable"
-				default:
-					result.CanRunSaved = true
+				if err != nil {
+					context.Reason = storage.AgentCheckRejection(err)
+					if context.Reason == "" {
+						context.Reason = "AgentCheckConfigurationUnavailable"
+					}
+				} else {
+					context.Reason = "AgentMonitorSynchronizationRequired"
+					if monitors, err := a.db.AgentMonitorSynchronization(r.Context(), agent.ID); err == nil {
+						for _, monitor := range monitors {
+							if monitor.ID == input.CheckID && monitor.Status == "Synchronized" {
+								result.CanRunSaved, context.Reason = true, ""
+								break
+							}
+						}
+					}
 				}
 			}
 		}
@@ -453,7 +471,7 @@ func (a *administration) previewNetwork(w http.ResponseWriter, r *http.Request) 
 		publicError(w, 400, "validation_failed", err.Error(), nil)
 		return
 	}
-	if err := a.db.ValidateNetworkScope(r.Context(), rule.EnvironmentID, rule.ServiceID); adminError(w, err) {
+	if err := a.db.ValidateNetworkRuleScope(r.Context(), rule); adminError(w, err) {
 		return
 	}
 	messages, err := a.executor.PreviewNetworkRule(r.Context(), rule)

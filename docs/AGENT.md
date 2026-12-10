@@ -195,7 +195,7 @@ Human administration is under `/api/v1/settings/agents`. The existing RBAC scope
 
 **Inventory states.** Each agent contributes to one summary bucket. Revoked and Disabled take precedence, followed by Pending enrollment, Offline after a previously observed connection is lost, Online for connected and ready agents, and Restricted for the remaining agents requiring attention. Connectivity, certificate state and readiness are displayed independently in the table and details.
 
-**Local readiness.** The stock policy is `{}`. It deliberately disables execution and reports `LocalExecutionDisabled` while an enrolled Agent can still send heartbeats. A configured default-deny policy can omit `definition` and report Ready with zero assigned checks. Give it a distinct `executorId`, a time budget between 1 and 30 seconds, and an empty `networks` list until targets are approved. Socket definitions also require nonempty operator-approved networks. DNS-only definitions use the exact name and the system resolver. Both a matching installed definition and an explicit central authorization remain necessary for a check to execute. Older Core builds report the idle policy as Restricted until Core supports its readiness heartbeat.
+**Local readiness.** The stock policy is `{}`. It deliberately disables execution and reports `LocalExecutionDisabled` while an enrolled Agent can still send heartbeats. A configured default-deny policy can omit `definition` and report Ready with zero assigned checks. Give it a distinct `executorId`, a time budget between 1 and 30 seconds, and an empty `networks` list until targets are approved. Socket definitions also require nonempty operator-approved networks. DNS-only definitions use the exact name and the system resolver. When the operator uses exact definitions, each check requires an installed definition and an explicit central authorization. The centrally managed mode allows Core to synchronize the definition within the operator's infrastructure ceiling. Older Core builds report the idle policy as Restricted until Core supports its readiness heartbeat.
 
 **Enrollment interrupted.** If Core consumes an invitation and the client fails to persist its identity, revoke the agent in Core and issue a fresh invitation. Join refuses to overwrite an existing identity. The daemon never enrolls itself.
 
@@ -235,3 +235,48 @@ networks and capability restrictions remain operator-owned and cannot be
 expanded through Core. Stale or unavailable central authorization blocks new
 dispatch; an already-admitted operation remains bounded by its lease and timeout.
 See [network authorization](NETWORK_AUTHORIZATION.md).
+
+## Centrally managed Network Policies
+
+Core can synchronize the effective policy revision along with the roster through
+the existing outbound HTTPS exchange. The Agent stores the rules and the roster
+in one SQLite transaction before acknowledging them. The scheduler and manual
+queue use the acknowledged copy with the shared destination evaluator. The
+executor verifies the local policy revision and the deployment boundary before
+each run. Policy edits take effect through polling. Disconnected grants expire
+in at most five minutes.
+
+On an upgraded Agent, the deployment operator can enable this mode with a
+non-null `centralPolicy` in the existing operator-owned security-policy JSON.
+Keep the current `executorId`, independent `networks` ceiling and timeout.
+An empty `centralPolicy` delegates check definitions to Core without imposing
+additional domain, protocol or port limits. It never grants a destination without
+an applicable Core Allow.
+
+```json
+{
+  "executorId": "6028dd82-30b4-404c-86dd-38e3c8a980b4",
+  "timeoutSeconds": 10,
+  "networks": ["192.168.10.0/24"],
+  "centralPolicy": {
+    "domains": [{"type": "Wildcard", "value": "*.lynx.internal"}],
+    "ports": "80,443,8080",
+    "protocols": ["http", "https"]
+  }
+}
+```
+
+Remove exact definitions only after reviewing which infrastructure limits must
+replace them. Previously installed exact definitions and destination pin rules
+retain their behavior. A Kubernetes ConfigMap mounted with `subPath` requires a
+pod replacement when the operator edits the local boundary. Policy-only changes
+in Core require no replacement. Fully qualified hostnames are resolved from the
+Agent. Deployments using relative DNS names can keep the existing explicit
+`dnsName` and `hostPin` bindings. Centrally managed checks continue to support
+credentialless TCP, TLS, HTTP and HTTPS. Exact DNS-only probes use their existing
+installed definition.
+
+Inspect desired and applied policy versions under Agent Details ? Network
+access or through `alauda health agents inspect AGENT_ID`. Core distinguishes
+a rejected deployment boundary from a missing Allow, explicit Deny and a
+destination that was unreachable during execution.

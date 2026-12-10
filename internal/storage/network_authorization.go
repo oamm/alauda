@@ -93,7 +93,7 @@ func syncNetworkAuthorization(ctx context.Context, tx *Tx, b health.NetworkBoots
 				if err != nil {
 					return false, err
 				}
-				if _, err = tx.ExecContext(ctx, "INSERT INTO network_policy_rules(id,version,document) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, 1, string(raw)); err != nil {
+				if _, err = tx.ExecContext(ctx, "INSERT INTO network_policy_rules(id,version,policy_document) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", id, 1, string(raw)); err != nil {
 					return false, err
 				}
 				if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "migration.import", "network_policy", id, "Materialized a legacy Core grant within the retained operator boundary.", "success", nil, rule); err != nil {
@@ -115,7 +115,7 @@ func syncNetworkAuthorization(ctx context.Context, tx *Tx, b health.NetworkBoots
 		if preservePublicOnly && (before == nil || !before.HostnameScopesMigrated) && rule.Action == "Allow" && rule.DestinationType == "Hostname" {
 			rule.LegacyPublicOnly = true
 		}
-		if rule == old {
+		if rule.Destination == old.Destination && rule.LegacyPublicOnly == old.LegacyPublicOnly {
 			continue
 		}
 		rule.Version++
@@ -124,7 +124,7 @@ func syncNetworkAuthorization(ctx context.Context, tx *Tx, b health.NetworkBoots
 		if err != nil {
 			return false, err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE network_policy_rules SET version=?,document=? WHERE id=?", rule.Version, string(raw), rule.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE network_policy_rules SET version=?,policy_document=? WHERE id=?", rule.Version, string(raw), rule.ID); err != nil {
 			return false, err
 		}
 		if err = adminAudit(ctx, tx, AdminActor{Name: "system"}, "migration.scope", "network_policy", rule.ID, "Preserved the effective legacy destination scope.", "success", old, rule); err != nil {

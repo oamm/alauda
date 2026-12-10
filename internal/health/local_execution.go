@@ -44,8 +44,12 @@ type LocalDefinition struct {
 
 // AgentScope describes the authorization context of the installed operation.
 func (d LocalDefinition) AgentScope() ConnectionScope {
-	return ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: d.Host, Port: int32(d.Port), Protocol: d.Protocol},
+	c := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: d.Host, Port: int32(d.Port), Protocol: d.Protocol},
 		EnvironmentID: d.Environment, ServiceID: d.Service, Source: "Agent", directCheck: d.Service == ""}
+	if d.Objective == LocalHTTPVerification {
+		c.HTTPPath, c.HTTPMethod = EffectiveHTTPPath(d.httpSettings(), ""), httpMethod(d.httpSettings())
+	}
+	return c
 }
 
 func supportsAgentOperation(provider, operation string) bool {
@@ -169,6 +173,7 @@ func agentUUID(raw string) bool {
 }
 
 type LocalPolicy struct {
+	CentralPolicy  *AgentDeploymentCeiling `json:"centralPolicy,omitempty"`
 	Destinations   []DeploymentDestination `json:"destinations,omitempty"`
 	Identity       string                  `json:"executorId"`
 	Networks       []string                `json:"networks"`
@@ -191,7 +196,8 @@ type LocalRevisions struct {
 	Policy        string `json:"policyRevision"`
 }
 type LocalRequest struct {
-	Managed *LocalDefinition `json:"managedDefinition,omitempty"`
+	Network *AgentNetworkSnapshot `json:"networkPolicy,omitempty"`
+	Managed *LocalDefinition      `json:"managedDefinition,omitempty"`
 	LocalRevisions
 	ID              string    `json:"executionId"`
 	ExecutorID      string    `json:"executorId"`
@@ -227,6 +233,9 @@ func LocalPolicyRevisions(policy LocalPolicy) (LocalRevisions, error) {
 		return LocalRevisions{}, invalid
 	}
 	if policy.TimeoutSeconds < 1 || policy.TimeoutSeconds > 30 || len(policy.Networks) > 32 {
+		return LocalRevisions{}, invalid
+	}
+	if policy.CentralPolicy != nil && (!policy.CentralPolicy.Valid() || len(policy.CentralPolicy.Networks) != 0) {
 		return LocalRevisions{}, invalid
 	}
 	for _, raw := range policy.Networks {

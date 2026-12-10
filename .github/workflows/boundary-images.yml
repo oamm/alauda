@@ -134,6 +134,13 @@ jobs:
             python3 scripts/test-distribution.py --image local/alauda:core \
               --database postgres --transport https --previous-image oamm/alauda:0.18.11
           fi
+      - name: Rehearse PostgreSQL Agent network policy migration
+        if: matrix.target == 'core'
+        run: |
+          if [ "$(tr -d '\r\n' < internal/buildinfo/VERSION)" = 0.18.13 ]; then
+            python3 scripts/test-distribution.py --image local/alauda:core \
+              --database postgres --transport https --previous-image oamm/alauda:0.18.12
+          fi
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.77.0

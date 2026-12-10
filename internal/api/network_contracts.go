@@ -36,7 +36,7 @@ func addNetworkContracts(schemas, paths schemaMap, add func(string, string, stri
 	rule := dtoSchema(reflect.TypeOf(health.NetworkRule{}))
 	schemas["NetworkRule"] = rule
 	fields := rule["properties"].(schemaMap)
-	required := []string{"name", "action", "destinationType", "destination", "ports", "protocol", "environmentId", "serviceId", "executionSource"}
+	required := []string{"name", "action", "ports", "serviceId"}
 	schemas["CreateNetworkRule"] = objectSchema(fields, required...)
 	schemas["UpdateNetworkRule"] = objectSchema(fields, append(required, "version")...)
 	schemas["DeleteNetworkRule"] = objectSchema(fields, "version")

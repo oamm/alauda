@@ -42,7 +42,14 @@ func renewSchedule(ctx context.Context, c *channel, store *agentstate.Store, id,
 		return err
 	}
 	for _, check := range next.Checks {
-		if check.Managed {
+		if check.CentralPolicy {
+			if next.Network == nil {
+				return reportSyncFailure(ctx, c, next, "AgentConfigurationRejected")
+			}
+			if _, err := health.CentralAgentExecution(policy, check.Definition, *next.Network); err != nil {
+				return reportSyncFailure(ctx, c, next, "AgentConfigurationOutsideDeploymentPolicy")
+			}
+		} else if check.Managed {
 			if _, err := health.ManagedExecution(policy, check.Definition); err != nil {
 				return reportSyncFailure(ctx, c, next, "AgentConfigurationOutsideDeploymentPolicy")
 			}
@@ -91,13 +98,13 @@ func validateRequestedCheck(job agentwire.Job, snapshot agentwire.Schedule, susp
 	rejected := errors.New("AgentConfigurationRejected")
 	if suspended || snapshot.Schema != agentwire.ScheduleSchema || !snapshot.Valid(agent, now) ||
 		job.Agent != agent || job.Request.Policy != snapshot.LocalPolicy || job.Request.Deadline.UnixMilli() > snapshot.Until ||
-		!job.Request.Deadline.After(now) {
+		!job.Request.Deadline.After(now) || job.Request.Network != nil {
 		return rejected
 	}
 	for _, check := range snapshot.Checks {
 		if check.ID == job.Monitor && check.Revision == job.MonitorRevision && check.Policy == job.PolicyRevision &&
 			check.Definition.Environment == job.Environment && check.Definition.ID == job.Request.ConfigurationID &&
-			check.Definition.Revision() == job.Request.Configuration && check.Managed == (job.Request.Managed != nil) &&
+			check.Definition.Revision() == job.Request.Configuration && check.Managed == (job.Request.Managed != nil) && check.CentralPolicy == job.CentralPolicy &&
 			(!check.Managed || *job.Request.Managed == check.Definition) {
 			return nil
 		}
@@ -144,6 +151,9 @@ func runScheduledCheck(ctx context.Context, store *agentstate.Store, loadPolicy 
 			Deadline:       deadline}}
 	if work.Check.Managed {
 		job.Request.Managed = &work.Check.Definition
+	}
+	if work.Check.CentralPolicy {
+		job.CentralPolicy, job.Request.Network = true, work.Schedule.Network
 	}
 	report := executeLocal(ctx, current.Identity, job, p, b)
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)

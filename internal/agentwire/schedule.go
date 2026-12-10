@@ -28,6 +28,7 @@ func (s RuntimeSettings) Valid() bool {
 // ScheduledCheck contains only an installed credentialless operation and its schedule.
 // The check revision identifies the monitor configuration independently of its local definition.
 type ScheduledCheck struct {
+	CentralPolicy    bool                   `json:"centralPolicy,omitempty"`
 	Managed          bool                   `json:"managed,omitempty"`
 	ID               string                 `json:"id"`
 	Instance         string                 `json:"instanceId,omitempty"`
@@ -54,13 +55,15 @@ type ScheduleRequest struct {
 
 type ScheduleStatus struct {
 	ScheduleRequest
-	Desired        string `json:"desiredRevision"`
-	At             int64  `json:"reportedAtMs"`
-	Until          int64  `json:"authorizedUntilMs"`
-	Checks         int    `json:"synchronizedChecks"`
-	State          string `json:"state"`
-	AcknowledgedAt int64  `json:"acknowledgedAtMs,omitempty"`
-	Error          string `json:"error,omitempty"`
+	Desired                string `json:"desiredRevision"`
+	At                     int64  `json:"reportedAtMs"`
+	Until                  int64  `json:"authorizedUntilMs"`
+	Checks                 int    `json:"synchronizedChecks"`
+	State                  string `json:"state"`
+	AcknowledgedAt         int64  `json:"acknowledgedAtMs,omitempty"`
+	Error                  string `json:"error,omitempty"`
+	DesiredNetworkRevision string `json:"desiredNetworkRevision,omitempty"`
+	AppliedNetworkRevision string `json:"appliedNetworkRevision,omitempty"`
 }
 
 type ScheduleAcknowledgement struct {
@@ -70,25 +73,27 @@ type ScheduleAcknowledgement struct {
 }
 
 type Schedule struct {
-	Schema      int              `json:"schemaVersion,omitempty"`
-	Runtime     *RuntimeSettings `json:"runtime,omitempty"`
-	Agent       string           `json:"agentId"`
-	Grant       string           `json:"grantId"`
-	Revision    string           `json:"revision"`
-	LocalPolicy string           `json:"localPolicyRevision"`
-	Issued      int64            `json:"issuedAtMs"`
-	Until       int64            `json:"authorizedUntilMs"`
-	Unchanged   bool             `json:"unchanged,omitempty"`
-	Checks      []ScheduledCheck `json:"checks"`
+	Network     *health.AgentNetworkSnapshot `json:"networkPolicy,omitempty"`
+	Schema      int                          `json:"schemaVersion,omitempty"`
+	Runtime     *RuntimeSettings             `json:"runtime,omitempty"`
+	Agent       string                       `json:"agentId"`
+	Grant       string                       `json:"grantId"`
+	Revision    string                       `json:"revision"`
+	LocalPolicy string                       `json:"localPolicyRevision"`
+	Issued      int64                        `json:"issuedAtMs"`
+	Until       int64                        `json:"authorizedUntilMs"`
+	Unchanged   bool                         `json:"unchanged,omitempty"`
+	Checks      []ScheduledCheck             `json:"checks"`
 }
 
 func (s Schedule) Digest() string {
 	raw, _ := json.Marshal(struct {
 		LocalPolicy string
 		Checks      []ScheduledCheck
-		Schema      int              `json:",omitempty"`
-		Runtime     *RuntimeSettings `json:",omitempty"`
-	}{s.LocalPolicy, s.Checks, s.Schema, s.Runtime})
+		Schema      int                          `json:",omitempty"`
+		Runtime     *RuntimeSettings             `json:",omitempty"`
+		Network     *health.AgentNetworkSnapshot `json:",omitempty"`
+	}{s.LocalPolicy, s.Checks, s.Schema, s.Runtime, s.Network})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -103,12 +108,18 @@ func (s Schedule) Valid(agent string, now time.Time) bool {
 		s.Until <= s.Issued || s.Until-s.Issued > MaxOfflineGrant.Milliseconds() || s.Digest() != s.Revision {
 		return false
 	}
+	if s.Network != nil && (s.Schema != ScheduleSchema || !s.Network.Valid(agent)) {
+		return false
+	}
 	previous := ""
 	for _, check := range s.Checks {
 		if !ID(check.ID) || check.ID <= previous || check.Revision == "" || len(check.Revision) > 64 ||
 			check.Policy == "" || len(check.Policy) > 64 || check.Timeout < 1 || check.Timeout > 30 ||
 			check.Interval < 1 || check.Interval > 86400 || check.FirstDue < 0 ||
 			!health.ValidAgentDefinitions([]health.LocalDefinition{check.Definition}) {
+			return false
+		}
+		if check.CentralPolicy && (!check.Managed || s.Network == nil || s.Network.Revision != check.Policy) {
 			return false
 		}
 		previous = check.ID
@@ -133,10 +144,11 @@ func (r ScheduledResult) Valid(s Schedule, check ScheduledCheck) bool {
 }
 
 func (r Report) ValidFor(def health.LocalDefinition) bool {
+	hostname := health.AgentHostname(def.Host)
 	return r.Valid(def.Objective) &&
 		(def.Protocol != "https" || r.Outcome != "Passed" || r.TLS == "Passed") &&
-		(def.HostPin != "" || def.Protocol == "dns" || r.DNS == "" && r.Addresses == "") &&
-		(def.HostPin == "" || r.Outcome != "Passed" || r.DNS == "Passed" && r.Addresses == "Passed")
+		(hostname || def.Protocol == "dns" || r.DNS == "" && r.Addresses == "") &&
+		(!hostname || def.Protocol == "dns" || r.Outcome != "Passed" || r.DNS == "Passed" && r.Addresses == "Passed")
 }
 
 type ResultAcknowledgement struct {

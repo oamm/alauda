@@ -24,6 +24,7 @@ import (
 )
 
 type Target struct {
+	AgentID string
 	// DraftBinding is set only by the permission-checked manual test handler.
 	DraftBinding  *secrets.Binding
 	DraftDirect   *DirectCredentials

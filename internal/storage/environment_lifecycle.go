@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -258,7 +259,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	}
 	for _, q := range []struct{ kind, query, reason string }{
 		{"secretProvider", `SELECT id,name,document FROM secret_providers ORDER BY id`, "Remove this source environment mapping through Secret Providers. Destination mappings must be independently configured; no secret context is copied."},
-		{"networkPolicy", `SELECT id,id,document FROM network_policy_rules ORDER BY id`, "Remove or explicitly reconfigure this source-scoped network rule. Allow rules are not copied and destination Deny rules remain effective."},
+		{"networkPolicy", `SELECT id,id,policy_document FROM network_policy_rules ORDER BY id`, "Remove or explicitly reconfigure this source-scoped network rule. Allow rules are not copied and destination Deny rules remain effective."},
 		{"statusConfiguration", `SELECT setting_key,setting_key,document FROM application_settings WHERE setting_key='public-service-status' ORDER BY setting_key`, "Remove this environment and its components from service status configuration first."},
 		{"applicationKey", `SELECT id,name,COALESCE(environment_ids,'[]') FROM application_keys WHERE enabled=TRUE ORDER BY id`, "Remove this environment assignment from the application key first. Destination access is never granted automatically."},
 		{"apiToken", `SELECT id,name,COALESCE(environment_ids,'[]') FROM api_tokens WHERE enabled=TRUE ORDER BY id`, "Remove this environment assignment from the API token first."},
@@ -348,7 +349,7 @@ func environmentDependencyMatches(kind, raw, id string, checks map[string]bool) 
 		if json.Unmarshal([]byte(raw), &rule) != nil {
 			return false, false
 		}
-		return rule.EnvironmentID == id, true
+		return slices.Contains(rule.Environments(), id), true
 	case "statusConfiguration":
 		var s PublicStatusSettings
 		if json.Unmarshal([]byte(raw), &s) != nil {

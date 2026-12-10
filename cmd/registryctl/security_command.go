@@ -24,6 +24,7 @@ func newSecurityCommand() *cobra.Command {
 	} {
 		var pageToken string
 		var pageSize int
+		var environment, source string
 		command := &cobra.Command{Use: op.name, Short: op.description, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 			var out any
 			path := "/api/v1/security/network-policies" + op.path
@@ -31,7 +32,14 @@ func newSecurityCommand() *cobra.Command {
 				if op.name == "blocked" {
 					path = "/api/v1/security/blocked-destinations"
 				}
-				path += "?" + url.Values{"pageSize": {strconv.Itoa(pageSize)}, "pageToken": {pageToken}}.Encode()
+				query := url.Values{"pageSize": {strconv.Itoa(pageSize)}, "pageToken": {pageToken}}
+				if environment != "" {
+					query.Set("environmentId", environment)
+				}
+				if source != "" {
+					query.Set("source", source)
+				}
+				path += "?" + query.Encode()
 			}
 			if err := doJSON(http.MethodGet, path, nil, &out); err != nil {
 				return err
@@ -42,6 +50,10 @@ func newSecurityCommand() *cobra.Command {
 		if op.name == "list" || op.name == "blocked" {
 			command.Flags().IntVar(&pageSize, "page-size", 25, "Page size 1..100 (validated by server)")
 			command.Flags().StringVar(&pageToken, "page-token", "", "Returned next page token")
+		}
+		if op.name == "list" {
+			command.Flags().StringVar(&environment, "environment-id", "", "Show policies applicable to an environment ID")
+			command.Flags().StringVar(&source, "source", "", "Show scope for Core, Agent, or a specific Agent ID")
 		}
 		policies.AddCommand(command)
 	}

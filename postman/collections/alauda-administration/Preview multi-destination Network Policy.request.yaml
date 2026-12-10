@@ -1,0 +1,35 @@
+$kind: http-request
+name: Preview multi-destination Network Policy
+order: 1005
+method: POST
+url: '{{baseUrl}}/api/v1/security/network-policies/preview'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {
+      "name": "Isolated HTTP health check policy",
+      "action": "Allow",
+      "enabled": true,
+      "destinations": [
+        {"type":"Hostname","value":"api.example.test"},
+        {"type":"Wildcard","value":"*.apps.example.test","pathPrefix":"/health/"},
+        {"type":"URL","value":"https://status.example.test/ready"}
+      ],
+      "protocols": ["http","https"],
+      "ports": "80,443,8080-8082",
+      "environmentIds": ["*"],
+      "executionSources": ["Core","Agent"],
+      "httpMethods": ["GET","HEAD"],
+      "serviceId": "*"
+    }
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The structured policy is accepted by the read-only preview", () => {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().warnings).to.be.an("array");
+      });

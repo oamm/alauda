@@ -1,7 +1,7 @@
 import { DateTimePicker } from "./ui/date-time";
 import { parseDateTime } from "@internationalized/date";
 import { AdministrationLayout, administrationRoute, replaceAdministrationSearch, useAdministrationLocation } from "./AdministrationLayout";
-import { createContext, useEffect, useId, useRef, useState, type ComponentPropsWithRef, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentPropsWithRef, type FormEvent, type ReactNode } from "react";
 import {
   Check,
   Ban,
@@ -46,6 +46,7 @@ import {
   FilterChip,
   FormField,
   Input,
+  MultiSelect,
   RadioGroup,
   StatusIndicator,
   Switch,
@@ -80,8 +81,17 @@ export type Connection = {
   environmentId: string;
   serviceId: string;
   executionSource: string;
+  agentId?: string;
+  httpPath?: string;
+  httpMethod?: string;
 };
+type RuleDestination = { type: string; value: string; pathPrefix?: string };
 type Rule = {
+  destinations?: RuleDestination[];
+  protocols?: string[];
+  environmentIds?: string[];
+  executionSources?: string[];
+  httpMethods?: string[];
   id?: string;
   name: string;
   action: string;
@@ -232,8 +242,10 @@ const emptyConnection: Connection = {
 
 // Rule and history rows have read-only evidence fields. Only send connection
 // configuration to the strict evaluator request.
-function connectionFields({ host, port, protocol, environmentId, serviceId, executionSource }: Connection): Connection {
-  return { host, port, protocol, environmentId, serviceId, executionSource };
+function connectionFields({ host, port, protocol, environmentId, serviceId, executionSource, agentId, httpPath, httpMethod }: Connection): Connection {
+  return { host, port, protocol, environmentId, serviceId, executionSource, agentId: executionSource === "Agent" ? agentId : undefined,
+    httpPath: ["http", "https"].includes(protocol) ? httpPath : undefined,
+    httpMethod: ["http", "https"].includes(protocol) ? httpMethod : undefined };
 }
 
 function ruleConnection(rule: Rule): Connection {
@@ -248,11 +260,16 @@ function ruleConnection(rule: Rule): Connection {
 }
 
 function allowDraft(input: Connection): Partial<Rule> {
-  return {
+  const rule: Partial<Rule> = {
     action: "Allow", destination: input.host, ports: String(input.port), protocol: input.protocol,
     destinationType: input.host.includes(":") || /^\d+(\.\d+){3}$/.test(input.host) ? "IP" : "Hostname",
-    environmentId: input.environmentId, serviceId: input.protocol === providerProtocol ? "*" : input.serviceId, executionSource: input.executionSource,
+    environmentId: input.environmentId, serviceId: input.protocol === providerProtocol ? "*" : (input.serviceId || "*"), executionSource: input.executionSource,
   };
+  if (input.executionSource === "Agent" && input.agentId) {
+    rule.executionSources = [input.agentId];
+    rule.executionSource = "";
+  }
+  return rule;
 }
 
 type EvaluationActions = {
@@ -371,6 +388,8 @@ function ConnectionFields({
   standalone?: boolean;
 }) {
   const required = standalone;
+  const [chooseAgent, setChooseAgent] = useState(Boolean(input.agentId));
+  const agents = useAdminData<{ agents: { id: string; name: string }[] }>(standalone && input.executionSource === "Agent" && chooseAgent ? agentsURL : "");
   return (
     <div className="network-connection-fields">
       {pick.host && (
@@ -431,6 +450,18 @@ function ConnectionFields({
           required={required}
         />
       )}
+      {standalone && input.executionSource === "Agent" && !chooseAgent && (
+        <Button size="sm" type="button" onClick={() => setChooseAgent(true)}>Choose a specific agent</Button>
+      )}
+      {standalone && input.executionSource === "Agent" && chooseAgent && (
+        <Choice label="Agent" value={input.agentId ?? ""} set={(value) => set("agentId", value || undefined)}
+          placeholder="Any agent" choices={(agents.data?.agents ?? []).map(({id, name}) => ({value: id, label: name}))} />
+      )}
+      {standalone && ["http", "https"].includes(input.protocol) && <>
+        <Field label="HTTP path" value={input.httpPath ?? ""} set={(value) => set("httpPath", value || undefined)} maxLength={512} />
+        <Choice label="HTTP method" value={input.httpMethod ?? ""} choices={options("GET", "HEAD")}
+          placeholder="Select method" set={(value) => set("httpMethod", value || undefined)} />
+      </>}
       {pick.serviceId && input.protocol !== providerProtocol && (
         <Choice
           label="Service"
@@ -832,7 +863,9 @@ export function PolicyEvaluatorDialog({
 
 function ruleScopeLabel(rule: Rule, catalog: PolicyContext) {
   const environment =
-    rule.environmentId === "*"
+    rule.environmentIds?.length
+      ? rule.environmentIds.map((id) => id === "*" ? "all environments" : valueLabel(id, scopes.environments(catalog.environments))).join(", ")
+      : rule.environmentId === "*"
       ? "all environments"
       : valueLabel(
           rule.environmentId,
@@ -853,7 +886,10 @@ function ruleScopeLabel(rule: Rule, catalog: PolicyContext) {
   );
 }
 
-function ruleSourceLabel(rule: Rule) {
+function ruleSourceLabel(rule: Rule, agents: { id: string; name: string }[] = []) {
+  if (rule.executionSources?.length)
+    return rule.executionSources.map((source) => source === "Core" ? "Core health checks" : source === "Agent" ? "All agents" :
+      agents.find(({ id }) => id === source)?.name ?? source).join(", ");
   if (rule.executionSource === "Core")
     return rule.protocol === providerProtocol
       ? "Alauda Core"
@@ -867,6 +903,8 @@ function ruleSourceLabel(rule: Rule) {
 }
 
 function ruleDestinationLabel(rule: Rule) {
+  if (rule.destinations?.length)
+    return rule.destinations.map(({ value, pathPrefix }) => value + (pathPrefix || "")).join(", ") + " · ports " + rule.ports;
   if (!rule.ports) return rule.destination;
   if (/^\d+$/.test(rule.ports) && rule.destinationType !== "CIDR") {
     return target(rule.destination, Number(rule.ports));
@@ -1047,7 +1085,7 @@ export function NetworkRuleDialog({
   onClose: () => void;
   onSaved: (rule: Rule) => void;
 }) {
-  const [rule, setRule] = useState<Rule>(() => ({
+  const [rule, setRule] = useState<Rule>(() => toEditorRule({
     ...initialRule,
     ...initial,
     serviceId: initial.serviceId || "*",
@@ -1078,6 +1116,8 @@ export function NetworkRuleDialog({
   }>();
   const deleting = mode === "delete";
   const editing = mode === "edit";
+  const structured = rule.destinations !== undefined;
+  const choiceAgents = useAdminData<{ agents: { id: string; name: string }[] }>(structured && !deleting ? agentsURL : "");
   const provider = rule.protocol === providerProtocol;
   const title = deleting
     ? "Delete network policy"
@@ -1093,12 +1133,12 @@ export function NetworkRuleDialog({
   const proposed = JSON.stringify(configured);
   const ready = !!(
     rule.name.trim() &&
-    rule.destination.trim() &&
+    (structured ? rule.destinations?.length && rule.destinations.every(({ value }) => value.trim()) : rule.destination.trim()) &&
     rule.ports.trim() &&
-    rule.protocol &&
-    rule.environmentId &&
+    (structured ? rule.protocols?.length : rule.protocol) &&
+    (structured ? rule.environmentIds?.length : rule.environmentId) &&
     rule.serviceId &&
-    rule.executionSource
+    (structured ? rule.executionSources?.length : rule.executionSource)
   );
 
   useEffect(() => {
@@ -1174,6 +1214,15 @@ export function NetworkRuleDialog({
     setError("");
   }
 
+  function useMultipleScopes() {
+    setRule((current) => toEditorRule(current, true));
+    setDirty(true);
+  }
+
+  function editDestination(index: number, next: RuleDestination) {
+    set("destinations", rule.destinations?.map((item, at) => at === index ? next : item));
+  }
+
   function validateFields(form: HTMLFormElement) {
     const fields = Array.from(
       form.querySelectorAll<
@@ -1197,6 +1246,10 @@ export function NetworkRuleDialog({
     event.preventDefault();
     event.stopPropagation();
     if (saving) return;
+    if (!deleting && !ready) {
+      setError("Provide a destination, protocol, environment, and execution source.");
+      return;
+    }
     setSaving(true);
     setError("");
     setValidation({});
@@ -1241,13 +1294,15 @@ export function NetworkRuleDialog({
     { value: "IP", label: "IP address" },
     { value: "CIDR", label: "CIDR" },
   ];
+  const extendedDestinationTypes = [...destinationTypes, { value: "Wildcard", label: "Wildcard domain" }, { value: "URL", label: "Exact URL" }];
+  const structuredHTTP = !!rule.protocols?.length && rule.protocols.every((value) => value === "http" || value === "https");
   const publicScope =
     editing && rule.legacyPublicOnly && rule.destinationType === "Hostname";
   const currentPreview = preview?.key === proposed ? preview : undefined;
-  const destination = rule.destination
+  const destination = rule.destination || structured
     ? ruleDestinationLabel(rule)
     : "Select destination";
-  const protocol = valueLabel(
+  const protocol = structured ? (rule.protocols ?? []).map((value) => valueLabel(value, ruleProtocols)).join(", ") : valueLabel(
     rule.protocol,
     ruleProtocols,
     "Selected protocol",
@@ -1407,7 +1462,39 @@ export function NetworkRuleDialog({
                       <Globe size={16} aria-hidden="true" />
                       Destination
                     </h3>
+                    {!structured && !provider && (
+                      <Button type="button" size="sm" onClick={useMultipleScopes}>Multiple destinations and scopes</Button>
+                    )}
+                    {structured && (
+                      <div className="network-rule-fields">
+                        {rule.destinations?.map((item, index) => (
+                          <fieldset className="network-rule-fields network-rule-wide network-rule-destination" key={index}>
+                            <legend>Destination {index + 1}</legend>
+                            <Choice label="Destination type" value={item.type} choices={extendedDestinationTypes}
+                              set={(type) => editDestination(index, { ...item, type, pathPrefix: undefined })} required />
+                            <Field label="Destination address" value={item.value} set={(value) => editDestination(index, { ...item, value })} maxLength={1024} required />
+                            {structuredHTTP && (item.type === "Hostname" || item.type === "Wildcard") && (
+                              <Field label="Path prefix" value={item.pathPrefix ?? ""} placeholder="/health/"
+                                set={(pathPrefix) => editDestination(index, { ...item, pathPrefix })} maxLength={512} />
+                            )}
+                            <Button className="network-remove-destination" type="button" size="sm" disabled={rule.destinations?.length === 1}
+                              onClick={() => set("destinations", rule.destinations?.filter((_, at) => at !== index))}>Remove destination {index + 1}</Button>
+                          </fieldset>
+                        ))}
+                        <Button type="button" size="sm" disabled={(rule.destinations?.length ?? 0) >= 32}
+                          onClick={() => set("destinations", [...(rule.destinations ?? []), { type: "Hostname", value: "" }])}>Add destination</Button>
+                        <FormField label="Protocols">
+                          <MultiSelect options={ruleProtocols.filter(({ value }) => value !== providerProtocol)}
+                            value={rule.protocols ?? []} onValueChange={(value) => set("protocols", value)} />
+                        </FormField>
+                        {structuredHTTP && <FormField label="HTTP methods">
+                          <MultiSelect options={options("GET", "HEAD")} value={rule.httpMethods ?? []}
+                            onValueChange={(value) => set("httpMethods", value)} placeholder="All supported methods" />
+                        </FormField>}
+                      </div>
+                    )}
                     <div className="network-rule-fields">
+                      {!structured && <>
                       <Choice
                         label="Destination type"
                         value={rule.destinationType}
@@ -1433,6 +1520,7 @@ export function NetworkRuleDialog({
                         maxLength={253}
                         error={validation.Address}
                       />
+                      </>}
                       <Field
                         label="Ports"
                         value={rule.ports}
@@ -1463,6 +1551,19 @@ export function NetworkRuleDialog({
                       Scope and execution
                     </h3>
                     <div className="network-rule-fields">
+                      {structured ? <>
+                        <FormField label="Environments">
+                          <MultiSelect options={environments} value={rule.environmentIds ?? []}
+                            onValueChange={(value) => set("environmentIds", value)} />
+                        </FormField>
+                        <FormField label="Execution sources">
+                          <MultiSelect options={[
+                            { value: "Core", label: "Alauda Core" },
+                            { value: "Agent", label: "All agents" },
+                            ...(choiceAgents.data?.agents ?? []).map(({ id, name }) => ({ value: id, label: name })),
+                          ]} value={rule.executionSources ?? []} onValueChange={(value) => set("executionSources", value)} />
+                        </FormField>
+                      </> : <>
                       <Choice
                         label="Environment"
                         value={rule.environmentId}
@@ -1481,6 +1582,7 @@ export function NetworkRuleDialog({
                         placeholder="Select executor"
                         error={validation["Execution source"]}
                       />
+                      </>}
                       {(!provider || rule.serviceId !== "*") && (
                         <div className="network-rule-wide">
                           <Choice
@@ -1560,7 +1662,7 @@ export function NetworkRuleDialog({
                                 "all services",
                               ) +
                               " using " +
-                              ruleSourceLabel(rule) +
+                              ruleSourceLabel(rule, choiceAgents.data?.agents) +
                               "."
                             : "Complete the destination and scope to preview this rule."}
                     </p>
@@ -1569,7 +1671,7 @@ export function NetworkRuleDialog({
                         ["Action", <State value={rule.action} />],
                         ["Service scope", ruleScopeLabel(rule, catalog)],
                         ["Destination", destination],
-                        ["Execution source", ruleSourceLabel(rule)],
+                        ["Execution source", ruleSourceLabel(rule, choiceAgents.data?.agents)],
                         ...(expiryText
                           ? [["Expiration", expiryText] as [string, ReactNode]]
                           : []),
@@ -1596,11 +1698,11 @@ export function NetworkRuleDialog({
                       </ul>
                     )}
                   </section>
-                  <DraftPolicyEvaluation
+                  {!structured && <DraftPolicyEvaluation
                     rule={configured}
                     catalog={catalog}
                     existingId={editing ? rule.id : undefined}
-                  />
+                  />}
                 </aside>
               </div>
             </DialogBody>
@@ -1637,6 +1739,74 @@ export function NetworkRuleDialog({
   );
 }
 
+function toEditorRule(rule: Rule, structured = false): Rule {
+  if (!structured && !rule.destinations && !rule.protocols && !rule.environmentIds && !rule.executionSources && !rule.httpMethods) return rule;
+  return {
+    ...rule,
+    destinations: rule.destinations ?? [{ type: rule.destinationType, value: rule.destination }],
+    protocols: rule.protocols ?? (rule.protocol ? [rule.protocol] : []),
+    environmentIds: rule.environmentIds ?? (rule.environmentId ? [rule.environmentId] : []),
+    executionSources: rule.executionSources ?? (rule.executionSource === "*"
+      ? rule.action === "Deny" ? ["Core", "Agent"] : ["Core"]
+      : rule.executionSource ? [rule.executionSource] : []),
+    destination: "", destinationType: "", protocol: "", environmentId: "", executionSource: "",
+  };
+}
+
+export function MonitorNetworkAuthorization({ checkId, reason }: { checkId: string; reason: string }) {
+  const catalog = useContext(PolicyAccess);
+  const [review, setReview] = useState(false);
+  const [ruleId, setRuleId] = useState("");
+  const [editing, setEditing] = useState<{ initial: Partial<Rule>; mode: "create" | "edit" }>();
+  const [error, setError] = useState("");
+  const evaluation = useNetworkEvaluation(checkId, useCoreBuild());
+  const result = evaluation.evidence?.result;
+  const deploymentBlocked = reason === "AgentDeploymentRestriction" || result?.assignedAgent?.reasonCode === "AgentDeploymentRestriction";
+  const noAllow = result?.reasonCode === "NoMatchingAllowRule" || result?.assignedAgent?.reasonCode === "NoMatchingAllowRule";
+  const editable = review && noAllow && !deploymentBlocked && result?.environmentId && result.environmentId !== "*";
+  const choices = useAdminData<NetworkPage>(editable ? networkURL + "?" + new URLSearchParams({
+    action: "Allow", origin: "Custom", environmentId: result.environmentId!, pageSize: "100",
+  }) : "");
+  if (!catalog || !["AgentDeploymentRestriction", "NoMatchingAllowRule", "ExplicitDenyRule", "ProtectedDestination", "AgentNetworkPolicyDenied"].includes(reason)) return null;
+  const run = () => evaluation.evaluate({ healthCheckId: checkId }, (value) => evaluationContext(savedConnection(value), catalog));
+  const context = result && { ...savedConnection(result), agentId: result.assignedAgent?.id };
+  async function openExisting() {
+    if (!context || !ruleId) return;
+    try {
+      const current = await restRequest<Rule>(networkURL + "/" + encodeURIComponent(ruleId));
+      const draft = toEditorRule(current, true);
+      const entry = allowDraft(context);
+      const destination = { type: entry.destinationType!, value: entry.destination! };
+      setEditing({ mode: "edit", initial: { ...draft, destinations: [
+        ...(draft.destinations ?? []),
+        ...(draft.destinations?.some(({ type, value }) => type === destination.type && value === destination.value) ? [] : [destination]),
+      ] } });
+      setError("");
+    } catch (problem) { setError(errorText(problem)); }
+  }
+  return <div className="admin-stack">
+    <Button size="sm" type="button" onClick={() => { setReview(true); void run(); }}>Review network authorization</Button>
+    {review && <>
+      {evaluation.error && <Alert tone="warning" title="Evaluation unavailable">{evaluation.error}</Alert>}
+      {evaluation.evidence && <NetworkEvaluationResult evidence={evaluation.evidence} />}
+      {deploymentBlocked && <p>Review the operator-owned boundary in the assigned Agent’s Network access details.</p>}
+      {editable && context && <>
+        <Button size="sm" type="button" onClick={() => setEditing({
+          mode: "create", initial: { ...allowDraft(context), name: context.protocol + " " + context.host },
+        })}>Create reusable Allow rule</Button>
+        {!!choices.data?.items.length && <div className="network-rule-fields">
+          <Choice label="Existing Allow rule" value={ruleId} set={setRuleId} placeholder="Select rule"
+            choices={choices.data.items.map(({ id, name }) => ({ value: id!, label: name }))} />
+          <Button size="sm" type="button" disabled={!ruleId} onClick={() => void openExisting()}>Add destination to rule</Button>
+        </div>}
+        {error && <Alert tone="warning" title="Rule unavailable">{error}</Alert>}
+      </>}
+    </>}
+    {editing && <NetworkRuleDialog catalog={catalog} mode={editing.mode} initial={editing.initial}
+      onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); void run(); }} />}
+  </div>;
+}
+
 
 function NetworkPolicies({
   catalog,
@@ -1664,6 +1834,10 @@ function NetworkPolicies({
   });
   const [draft, setDraft] = useState(advanced);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showPolicySync, setShowPolicySync] = useState(false);
+  const policyAgents = useAdminData<{ agents: { id: string; name: string; connectivity: string; synchronization?: {
+    appliedNetworkRevision?: string; authorizedUntilMs?: number;
+  } }[] }>(showPolicySync || filtersOpen ? agentsURL : "", refresh);
   const { source, status, origin } = advanced;
   const emptyAdvanced = { source: "", status: "", origin: "" };
   const extraCount = Object.values(advanced).filter(Boolean).length;
@@ -1671,7 +1845,10 @@ function NetworkPolicies({
     all("All environments scope"),
     ...scopes.environments(catalog.environments),
   ];
-  const sources = [...options("Core", "Agent"), all("All sources scope")];
+  const sources = [
+    ...options("Core", "Agent"), all("All sources scope"),
+    ...(policyAgents.data?.agents ?? []).map(({ id, name }) => ({value: id, label: name})),
+  ];
   const chips = [
     { label: "Search", value: search, remove: () => setSearch("") },
     {
@@ -1753,6 +1930,24 @@ function NetworkPolicies({
     rows.every((rule) => rule.isSystemManaged);
   return (
     <div className="network-policies">
+      <details onToggle={(event) => setShowPolicySync(event.currentTarget.open)}>
+        <summary>Agent policy synchronization{configuration.data?.policyVersion ? " · revision " + configuration.data.policyVersion : ""}</summary>
+        {showPolicySync && (
+          <div className="admin-stack">
+            {policyAgents.error && <Alert tone="warning" title="Agent synchronization unavailable">{policyAgents.error}</Alert>}
+            {policyAgents.loading && <p role="status">Loading Agent revisions…</p>}
+            {(policyAgents.data?.agents ?? []).map((agent) => {
+              const applied = agent.synchronization?.appliedNetworkRevision;
+              const current = agent.connectivity === "Online" && applied === configuration.data?.policyVersion &&
+                (agent.synchronization?.authorizedUntilMs ?? 0) > Date.now();
+              return <div key={agent.id}>
+                <a href={"/agents?agentId=" + encodeURIComponent(agent.id)}>{agent.name}</a>
+                {" · "}{applied ? "Applied revision " + applied + (current ? " · Synchronized" : " · Stale") : "No applied network revision"}
+              </div>;
+            })}
+          </div>
+        )}
+      </details>
       <section aria-label="Network overview">
         <Metrics
           items={[
