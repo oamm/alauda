@@ -112,7 +112,7 @@ func (d *Database) EditAgent(ctx context.Context, actor AdminActor, id, name str
 	if view.LocalCheck != "" {
 		err = checkAgentAssignmentEnvironment(ctx, tx, id, view.LocalCheck)
 		if err == sql.ErrNoRows {
-			_, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET local_check='',readiness='Restricted',policy_rev='',config_rev='',executor_id='',local_timeout=0 WHERE id=?", id)
+			_, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET local_check='',readiness='Restricted',policy_rev='',config_rev='',executor_id='',local_timeout=0,local_host_pin='' WHERE id=?", id)
 		}
 		if err != nil {
 			return err

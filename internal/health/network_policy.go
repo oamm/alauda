@@ -97,6 +97,16 @@ type NetworkDecision struct {
 	AddressStatus string            `json:"destinationSecurity,omitempty"`
 	Addresses     []AddressEvidence `json:"addresses,omitempty"`
 	CanRunSaved   bool              `json:"canRunSavedCheck,omitempty"`
+	AssignedAgent *AgentExecution   `json:"assignedAgent,omitempty"`
+}
+
+type AgentExecution struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Hostname     string `json:"hostname"`
+	Connectivity string `json:"connectivity"`
+	Readiness    string `json:"readiness"`
+	Reason       string `json:"reasonCode,omitempty"`
 }
 
 const (
@@ -336,10 +346,35 @@ func protectedHost(host string) bool {
 	return host == "metadata.google.internal" || host == "instance-data.ec2.internal" || host == "metadata.azure.internal"
 }
 
-// AgentAddress limits distributed jobs to a literal that both policy engines can evaluate.
+// AgentAddress validates literals that both policy engines can evaluate.
 func AgentAddress(host string) bool {
 	ip, err := netip.ParseAddr(host)
 	return err == nil && ip.String() == host && !ip.Is4In6() && !ip.IsLoopback() && ip.Zone() == "" && address.ProtectedAddressReason(ip) == ""
+}
+
+func AgentHostname(host string) bool {
+	normalized, err := normalizeHost(host)
+	if _, numeric := netip.ParseAddr(host); numeric == nil {
+		return false
+	}
+	return err == nil && normalized == host && !protectedHost(host) && host != "localhost" && !strings.HasSuffix(host, ".localhost")
+}
+
+// EvaluateAgentPin checks the exact hostname/address pair at Core without
+// resolving DNS. The lease binds the same pin in the installed definition.
+func (e *Executor) EvaluateAgentPin(ctx context.Context, scope ConnectionScope, pin string) (NetworkDecision, error) {
+	if scope.Source != "Agent" || !AgentHostname(scope.Host) || !AgentAddress(pin) {
+		return NetworkDecision{}, ErrAgentDestinationUnsupported
+	}
+	scope, _, err := normalizeEvaluationScope(scope)
+	if err != nil {
+		return NetworkDecision{}, err
+	}
+	s, err := e.snapshot(ctx)
+	if err != nil {
+		return NetworkDecision{}, ErrNetworkPolicyUnavailable
+	}
+	return e.evaluatePolicyAt(scope, netip.MustParseAddr(pin), s, time.Now().UTC(), nil, nil)
 }
 
 func (e *Executor) EvaluatePolicy(ctx context.Context, c ConnectionScope) (NetworkDecision, error) {
@@ -397,11 +432,13 @@ func normalizeEvaluationScope(c ConnectionScope) (ConnectionScope, netip.Addr, e
 	if dnsQuestion && ip.IsValid() {
 		return c, ip, errors.New("DNS questions require an exact hostname.")
 	}
-	if c.Source == "Agent" && (!AgentAddress(host) || c.Protocol != "tcp" && c.Protocol != "tls") {
-		return c, ip, errors.New("Agent v0.1 requires an approved non-loopback IP and TCP or TLS.")
+	if c.Source == "Agent" && (!AgentAddress(host) && !AgentHostname(host) || c.Protocol != "tcp" && c.Protocol != "tls") {
+		return c, ip, ErrAgentDestinationUnsupported
 	}
 	return c, ip, nil
 }
+
+var ErrAgentDestinationUnsupported = errors.New("Agent execution requires TCP or TLS and an approved literal IP or a hostname with an installed address pin.")
 
 func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	c, ip, err := normalizeEvaluationScope(c)
@@ -417,7 +454,11 @@ func (e *Executor) evaluatePolicy(ctx context.Context, c ConnectionScope, trace 
 
 func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySnapshot, now time.Time, trace policyTrace, draft *NetworkRuleDraft) (NetworkDecision, error) {
 	if c.Source == "Agent" {
-		trace.set(traceSource, "Passed", "The target meets the Core-side Agent address and protocol requirements.", "")
+		if ip.IsValid() {
+			trace.set(traceSource, "Passed", "The target meets the Core-side Agent address and protocol requirements.", "")
+		} else {
+			trace.set(traceSource, "Indeterminate", "A hostname requires a saved Agent check with an installed address pin.", "")
+		}
 	} else {
 		trace.set(traceSource, "Not applicable", "This connection uses Core.", "")
 		trace.set(traceLocal, "Not applicable", "This connection uses Core.", "")
@@ -485,7 +526,7 @@ func (e *Executor) evaluatePolicyAt(c ConnectionScope, ip netip.Addr, s PolicySn
 			}
 		}
 	}
-	if c.Source == "Agent" && result.Decision == "Allowed" {
+	if c.Source == "Agent" && result.Decision != "Denied" {
 		trace.set(traceLocal, "Indeterminate", "The assigned agent and its installed executor policy are checked independently during execution.", "")
 	}
 	return result, nil

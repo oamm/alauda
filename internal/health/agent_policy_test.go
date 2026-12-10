@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 )
 
@@ -31,5 +32,35 @@ func TestAgentPolicyRequiresExplicitSourceAndFixedAddress(t *testing.T) {
 		if AgentAddress(host) {
 			t.Errorf("invalid fixed address accepted: %s", host)
 		}
+	}
+}
+
+func TestAgentPinnedHostnameAuthorizationNeverResolvesInCore(t *testing.T) {
+	const pin = "192.168.0.109"
+	scope := ConnectionScope{DiagnosticTarget: DiagnosticTarget{Host: "redis.cluster.test", Port: 5432, Protocol: "tcp"}, Source: "Agent", EnvironmentID: "dev", ServiceID: "postgres"}
+	allow := testRule()
+	allow.Protocol, allow.Source = "tcp", "Agent"
+	allow.DestinationType, allow.Destination = "Hostname", scope.Host
+	provider := &testPolicyProvider{rules: []NetworkRule{allow}}
+	executor := NewPolicyExecutor(TargetPolicy{Networks: []string{"192.168.0.0/24"}, Provider: provider})
+	executor.resolver = destinationResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Fatal("Core resolved an Agent destination")
+		return nil, nil
+	})
+	static, err := executor.EvaluatePolicy(t.Context(), scope)
+	if err != nil || static.Decision != "Indeterminate" || len(static.Addresses) != 0 {
+		t.Fatalf("unexpected static result: %+v %v", static, err)
+	}
+	allowed, err := executor.EvaluateAgentPin(t.Context(), scope, pin)
+	if err != nil || allowed.Decision != "Allowed" {
+		t.Fatalf("address pin excluded: %+v %v", allowed, err)
+	}
+	deny := allow
+	deny.ID, deny.Action, deny.Source = "address-deny", "Deny", "*"
+	deny.DestinationType, deny.Destination = "CIDR", "192.168.0.0/25"
+	provider.rules = append(provider.rules, deny)
+	blocked, err := executor.EvaluateAgentPin(t.Context(), scope, pin)
+	if err != nil || blocked.ReasonCode != "ExplicitDenyRule" {
+		t.Fatalf("address pin bypassed explicit Deny: %+v %v", blocked, err)
 	}
 }

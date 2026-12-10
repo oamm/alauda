@@ -1345,6 +1345,10 @@ export type HealthDiagnostic = {
   recommendedActionCode?: string;
   executionId: string;
   configurationId?: string;
+  centralPolicyRevision?: string;
+  localPolicyRevision?: string;
+  dnsStatus?: string;
+  addressValidation?: string;
   checkedAt: string;
 };
 

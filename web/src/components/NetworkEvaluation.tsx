@@ -246,6 +246,11 @@ function snapshotFields(evidence: EvaluationEvidence): [string, string][] {
       "Execution source",
       result.executionSource || context.connection.executionSource,
     ],
+    ...(result.assignedAgent ? [
+      ["Assigned Agent", `${result.assignedAgent.name} (${result.assignedAgent.id})`],
+      ["Agent hostname", result.assignedAgent.hostname || "Not reported"],
+      ["Agent readiness", result.assignedAgent.readiness],
+    ] as [string, string][] : []),
     [
       "Evaluation type",
       result.hypothetical

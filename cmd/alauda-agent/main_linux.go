@@ -109,7 +109,9 @@ func save(path string, v any, exclusive bool) error {
 }
 func local() (health.LocalPolicy, agentwire.Beat) { return readPolicy(policy) }
 func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
-	if readFile(path, true, &p) != nil {
+	if err := readFile(path, true, &p); os.IsNotExist(err) {
+		return p, agentwire.Beat{Version: agentwire.Version, Readiness: agentwire.ExecutionPolicyUnavailable}
+	} else if err != nil {
 		return p, agentwire.Beat{Version: agentwire.Version, Readiness: "Invalid policy"}
 	}
 	return p, policyReadiness(p)
@@ -118,22 +120,27 @@ func readPolicy(path string) (p health.LocalPolicy, b agentwire.Beat) {
 func policyReadiness(p health.LocalPolicy) (b agentwire.Beat) {
 	b.Version = agentwire.Version
 	b.Readiness = "Invalid policy"
-	if p.Identity == "" && len(p.Networks) == 0 {
+	if p.Identity == "" && len(p.Networks) == 0 && p.TimeoutSeconds == 0 && p.Definition == (health.LocalDefinition{}) {
 		b.Readiness = "Restricted"
 		return
 	}
-	if !health.AgentAddress(p.Definition.Host) {
-		return
+	if def := p.Definition; def != (health.LocalDefinition{}) {
+		if def.HostPin == "" && !health.AgentAddress(def.Host) {
+			return
+		}
 	}
-	x, e := health.NewLocalExecution(p)
+	revisions, e := health.LocalPolicyRevisions(p)
 	if e != nil {
 		return
 	}
 	b.Readiness = "Ready"
-	b.LocalRevisions = x.Revisions()
+	b.LocalRevisions = revisions
 	b.Executor = p.Identity
-	b.Check = p.Definition.ID
-	b.Timeout = p.TimeoutSeconds
+	if revisions.Configuration != "" {
+		b.Check = p.Definition.ID
+		b.HostPin = p.Definition.HostPin
+		b.Timeout = p.TimeoutSeconds
+	}
 	return
 }
 
@@ -170,15 +177,26 @@ func (c *channel) send(ctx context.Context, path, token string, in, out any) (in
 	r.Header.Set("Content-Type", "application/json")
 	resp, e := c.client.Do(r)
 	if e != nil {
-		return 0, unavailable
+		var certificate *tls.CertificateVerificationError
+		if errors.As(e, &certificate) {
+			return 0, errors.New(agentwire.CoreTLSValidationFailed)
+		}
+		return 0, errors.New(agentwire.CoreUnreachable)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 410 {
 		return 410, revoked
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == 401 {
+		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			c.expires = 0
+		}
+		if (path == "auth/token" || path == "auth/status") && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+			if strings.TrimSpace(string(body)) == agentwire.AgentDisabled {
+				return resp.StatusCode, errors.New(agentwire.AgentDisabled)
+			}
+			return resp.StatusCode, errors.New(agentwire.IdentityRejected)
 		}
 		if path == "certificates/enroll" || path == "enroll" {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
@@ -298,13 +316,27 @@ func executeLocal(ctx context.Context, id agentwire.Identity, j agentwire.Job, p
 	r.Level = ev.Level
 	r.Reachability = ev.Reachability
 	r.Code = ev.Code
+	if p.Definition.HostPin != "" {
+		for _, stage := range out.Diagnostic.Stages {
+			switch stage.Name {
+			case "DnsResolution":
+				if stage.Status == "Passed" || stage.Status == "Failed" || stage.Status == "Timeout" {
+					r.DNS = stage.Status
+				}
+			case "ResolvedAddressPolicy":
+				if stage.Status == "Passed" || stage.Status == "Denied" || stage.Status == "Failed" {
+					r.Addresses = stage.Status
+				}
+			}
+		}
+	}
 	if r.Outcome == "Passed" {
 		r.Code = "Verified"
 	} else if r.Outcome == "Blocked" {
 		r.Code = "SecurityPolicyDenied"
 	} else {
 		switch r.Code {
-		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable":
+		case "ConnectionRefused", "ConnectionTimeout", "TlsCertificateInvalid", "TlsHandshakeFailed", "TlsValidationFailed", "CertificateExpired", "ConnectionReset", "NetworkUnreachable", "HostUnreachable", "DnsResolutionFailed", "DnsTimeout":
 		default:
 			r.Code = "ExecutionFailed"
 		}
@@ -329,6 +361,19 @@ type live struct {
 	ID        string
 	Heartbeat int64
 	Readiness string
+	Reason    string `json:",omitempty"`
+}
+
+func controlReason(err error) string {
+	if errors.Is(err, revoked) {
+		return agentwire.AgentRevoked
+	}
+	switch err.Error() {
+	case agentwire.IdentityRejected, agentwire.IdentityUnreadable, agentwire.AgentDisabled, agentwire.CredentialExpired, agentwire.CoreTLSValidationFailed, agentwire.CoreUnreachable:
+		return err.Error()
+	default:
+		return agentwire.CoreRequestRejected
+	}
 }
 
 func run(ctx context.Context) error {
@@ -339,9 +384,24 @@ func run(ctx context.Context) error {
 	defer lock.Close()
 	var c *channel
 	var current localIdentity
+	var rejected localIdentity
 	var retryRenewal time.Time
 	renewalDelay := time.Second
 	var beat time.Time
+	var status live
+	statusPath := state + "/status.json"
+	_ = readFile(statusPath, false, &status)
+	var oldHeartbeatContract bool
+	recordFailure := func(id, reason string) {
+		if status.ID != id || status.Reason != reason {
+			if status.ID != id {
+				status = live{ID: id}
+			}
+			status.Reason = reason
+			_ = save(statusPath, status, false)
+			fmt.Fprintln(os.Stderr, "Agent:", reason)
+		}
+	}
 	delay := time.Second
 	for ctx.Err() == nil {
 		var id localIdentity
@@ -350,11 +410,19 @@ func run(ctx context.Context) error {
 				c.client.CloseIdleConnections()
 			}
 			if !os.IsNotExist(err) {
-				fmt.Fprintln(os.Stderr, "Agent local identity is unreadable")
+				recordFailure("", agentwire.IdentityUnreadable)
 			}
 			c = nil
 			current = localIdentity{}
 			sleep(ctx, 3*time.Second)
+			continue
+		}
+		if rejected.ID != "" && rejected == id {
+			if c != nil {
+				c.client.CloseIdleConnections()
+				c = nil
+			}
+			sleep(ctx, 15*time.Second)
 			continue
 		}
 		if current != id || c == nil {
@@ -363,8 +431,9 @@ func run(ctx context.Context) error {
 			}
 			c, e = id.channel()
 			if e != nil {
-				fmt.Fprintln(os.Stderr, "Agent local identity or Core trust is unavailable")
-				sleep(ctx, 10*time.Second)
+				recordFailure(id.ID, controlReason(e))
+				delay = min(time.Minute, max(2*time.Second, delay*2))
+				sleep(ctx, delay)
 				continue
 			}
 			current = id
@@ -372,6 +441,7 @@ func run(ctx context.Context) error {
 			beat = time.Time{}
 			retryRenewal = time.Time{}
 			renewalDelay = time.Second
+			oldHeartbeatContract = false
 		}
 		if id.Mode == agentwire.Managed && id.RenewalAt > 0 && time.Now().Unix() >= id.RenewalAt && time.Now().After(retryRenewal) {
 			_, err := renewIdentity(ctx, c, id)
@@ -391,28 +461,37 @@ func run(ctx context.Context) error {
 			e = c.auth(ctx, id.Identity)
 		}
 		if errors.Is(e, revoked) {
-			if lock, err := lockFile(state + "/identity.lock"); err == nil {
-				var active localIdentity
-				if readFile(identity, false, &active) == nil && active == id {
-					_ = save(state+"/revoked.json", id.ID, false)
-					_ = os.Remove(identity + ".pending")
-					if err = os.Remove(identity); err != nil {
-						lock.Close()
-						return errors.New("Unable to invalidate revoked identity")
-					}
-				}
-				lock.Close()
-			}
-			fmt.Fprintln(os.Stderr, "AgentIdentityRevoked")
-			sleep(ctx, 3*time.Second)
+			rejected = id
+			recordFailure(id.ID, agentwire.AgentRevoked)
 			continue
 		}
 		if e == nil && time.Since(beat) >= 15*time.Second {
 			_, b := local()
-			_, e = c.send(ctx, "heartbeat", c.token, b, nil)
+			if host, err := os.Hostname(); err == nil && agentwire.Label.MatchString(host) {
+				b.Hostname = host
+			}
+			compat := b
+			compat.Hostname = ""
+			if b.Readiness == "Ready" && b.Check == "" {
+				compat = agentwire.Beat{Version: b.Version, Readiness: "Restricted"}
+			} else if b.Readiness == agentwire.ExecutionPolicyUnavailable {
+				compat = agentwire.Beat{Version: b.Version, Readiness: "Invalid policy"}
+			}
+			canRetry := b.HostPin == "" && compat != b
+			if canRetry && oldHeartbeatContract {
+				b = compat
+			}
+			code, err := c.send(ctx, "heartbeat", c.token, b, nil)
+			e = err
+			if canRetry && code == http.StatusBadRequest && !oldHeartbeatContract {
+				oldHeartbeatContract = true
+				b = compat
+				_, e = c.send(ctx, "heartbeat", c.token, b, nil)
+			}
 			if e == nil {
 				beat = time.Now()
-				_ = save(state+"/status.json", live{id.ID, beat.Unix(), b.Readiness}, false)
+				status = live{ID: id.ID, Heartbeat: beat.Unix(), Readiness: b.Readiness}
+				_ = save(statusPath, status, false)
 			}
 		}
 		if e == nil {
@@ -458,6 +537,7 @@ func run(ctx context.Context) error {
 			}
 		}
 		if e != nil {
+			recordFailure(id.ID, controlReason(e))
 			delay = min(time.Minute, max(2*time.Second, 2*delay))
 		} else {
 			delay = 5 * time.Second
@@ -531,12 +611,12 @@ func enrollmentToken(value string, inline, stdin bool) (string, error) {
 	return value, nil
 }
 func verifyInstallation() error {
-	for _, path := range []string{binary, filepath.Join(filepath.Dir(binary), "alauda-agent"), "/etc/systemd/system/alauda-agent.service"} {
+	for _, path := range []string{binary, filepath.Join(filepath.Dir(binary), "alauda-agent")} {
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode().Perm()&022 != 0 {
-			return errors.New("Invalid ownership or permissions on installed service files")
+			return errors.New("Invalid ownership or permissions on installed executables")
 		}
-		if path != "/etc/systemd/system/alauda-agent.service" && unix.Access(path, unix.X_OK) != nil {
+		if unix.Access(path, unix.X_OK) != nil {
 			return errors.New("Installed executable unavailable")
 		}
 	}
@@ -547,6 +627,59 @@ func verifyInstallation() error {
 		}
 	}
 	return nil
+}
+
+func statusJSON(w io.Writer) error {
+	_, beat := local()
+	out := map[string]any{
+		"version": agentwire.Version, "protocol": agentwire.Protocol, "localReadiness": beat.Readiness,
+		"readiness": "Restricted", "enrollment": "Pending", "connectivity": "Never connected",
+		"authentication": "Unverified", "reasonCode": agentwire.EnrollmentRequired,
+	}
+	var id localIdentity
+	if err := readFile(identity, false, &id); err != nil {
+		if !os.IsNotExist(err) {
+			out["reasonCode"] = agentwire.IdentityUnreadable
+		} else {
+			var prior string
+			if readFile(state+"/revoked.json", false, &prior) == nil && agentwire.ID(prior) {
+				out["agentId"], out["enrollment"], out["reasonCode"], out["authentication"] = prior, "Revoked", agentwire.AgentRevoked, "Rejected"
+			}
+		}
+	} else {
+		mode := id.Mode
+		if mode == "" {
+			mode = agentwire.Legacy
+		}
+		out["agentId"], out["name"], out["identityMode"] = id.ID, id.Name, mode
+		out["enrollment"], out["reasonCode"] = "Consumed", agentwire.HeartbeatStale
+		var s live
+		if readFile(state+"/status.json", false, &s) == nil && s.ID == id.ID {
+			if s.Readiness != "" {
+				out["reportedReadiness"] = s.Readiness
+			}
+			if s.Heartbeat > 0 {
+				out["lastHeartbeat"], out["connectivity"] = s.Heartbeat, "Offline"
+			}
+			switch s.Reason {
+			case agentwire.IdentityRejected, agentwire.AgentRevoked, agentwire.AgentDisabled, agentwire.CredentialExpired:
+				out["authentication"] = "Rejected"
+			}
+			if s.Reason != "" {
+				out["reasonCode"] = s.Reason
+			} else if s.Heartbeat > time.Now().Unix()-60 {
+				out["authentication"], out["connectivity"] = "Authenticated", "Online"
+				out["reasonCode"] = agentwire.LocalReadinessReason(beat.Readiness)
+				if beat.Readiness == "Ready" && s.Readiness == "Ready" {
+					out["readiness"] = "Ready"
+				} else if beat.Readiness == "Ready" {
+					out["reasonCode"] = "ReadinessNotReported"
+				}
+			}
+		}
+		out["policyRevision"], out["configurationRevision"] = beat.Policy, beat.Configuration
+	}
+	return json.NewEncoder(w).Encode(out)
 }
 
 func cli(ctx context.Context, args []string) error {
@@ -569,6 +702,9 @@ func cli(ctx context.Context, args []string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("Run as the dedicated alauda-agent user")
 	}
+	if len(args) == 3 && args[0] == "status" && args[1] == "--output" && args[2] == "json" {
+		return statusJSON(os.Stdout)
+	}
 	if len(args) == 1 && args[0] == "run" {
 		return run(ctx)
 	}
@@ -581,6 +717,9 @@ func cli(ctx context.Context, args []string) error {
 		if b.Readiness == "Invalid policy" {
 			return errors.New("Invalid local policy")
 		}
+		if b.Readiness == agentwire.ExecutionPolicyUnavailable {
+			return errors.New("Local execution policy is missing")
+		}
 		return nil
 	}
 	var id localIdentity
@@ -589,10 +728,13 @@ func cli(ctx context.Context, args []string) error {
 			if err := verifyInstallation(); err != nil {
 				return err
 			}
-			fmt.Println("Installed service files and private state permissions verified")
+			fmt.Println("Installed executables and private state permissions verified")
 		}
 		_, b := local()
 		fmt.Printf("Version %s / protocol %s\nLocal policy: %s\n", agentwire.Version, agentwire.Protocol, b.Readiness)
+		if reason := agentwire.LocalReadinessReason(b.Readiness); reason != "" {
+			fmt.Println("Local execution:", reason)
+		}
 		if e := readFile(identity, false, &id); e != nil {
 			if os.IsNotExist(e) {
 				var previous string
@@ -607,10 +749,15 @@ func cli(ctx context.Context, args []string) error {
 		}
 		var s live
 		_ = readFile(state+"/status.json", false, &s)
-		online := s.ID == id.ID && s.Heartbeat > time.Now().Unix()-60
+		online := s.ID == id.ID && s.Reason == "" && s.Heartbeat > time.Now().Unix()-60
 		fmt.Printf("Enrolled: %s (%s)\nCore: %s\nEnvironment: %s\nRecent heartbeat: %t\n", id.Name, id.ID, id.Core, id.Environment, online)
 		if s.ID == id.ID {
-			fmt.Println("Last heartbeat:", time.Unix(s.Heartbeat, 0).UTC())
+			if s.Heartbeat > 0 {
+				fmt.Println("Last heartbeat:", time.Unix(s.Heartbeat, 0).UTC())
+			}
+			if s.Reason != "" {
+				fmt.Println("Control channel:", s.Reason)
+			}
 		}
 		if id.Mode == agentwire.Managed || id.Mode == agentwire.External {
 			fmt.Println("Client certificate mode:", id.Mode)
@@ -652,19 +799,20 @@ func cli(ctx context.Context, args []string) error {
 			return errors.New("Cannot read enrolled identity")
 		}
 		c, channelErr := id.channel()
-		if e = os.Remove(identity); e != nil {
-			return e
-		}
-		_ = os.Remove(identity + ".pending")
 		if channelErr != nil {
-			return errors.New("Local identity removed. Remote revocation pending in Core")
+			return channelErr
 		}
+		defer c.client.CloseIdleConnections()
 		if e = c.auth(ctx, id.Identity); e == nil {
 			_, e = c.send(ctx, "leave", c.token, nil, nil)
 		}
 		if e != nil && !errors.Is(e, revoked) {
-			return errors.New("Local identity removed. Remote revocation pending in Core")
+			return errors.New("Core did not confirm revocation. The local identity was retained.")
 		}
+		if e = os.Remove(identity); e != nil {
+			return e
+		}
+		_ = os.Remove(identity + ".pending")
 		fmt.Println("Identity revoked")
 		return nil
 	}

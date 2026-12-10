@@ -3,6 +3,8 @@ package health
 import (
 	"context"
 	"net"
+	"net/netip"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,6 +85,64 @@ func TestLocalExecutionRejectsBeforeDial(t *testing.T) {
 	res, err := confined.Run(t.Context(), localJob(confined))
 	if err != nil || ResultEvidence(res).Outcome != "Blocked" || ResultEvidence(res).Operational != "Unknown" {
 		t.Fatalf("local ceiling result %v %v", res, err)
+	}
+}
+
+func TestLocalExecutionResolvesOnlyTheInstalledPin(t *testing.T) {
+	const host = "redis.cluster.test"
+	for _, tc := range []struct {
+		name, cidr, pin string
+		answers         []string
+		dial            bool
+	}{
+		{"IPv4", "10.0.0.0/8", "10.20.30.40", []string{"10.20.30.40"}, true},
+		{"IPv6", "fd00::/8", "fd00::42", []string{"fd00::42"}, true},
+		{"different address inside ceiling", "10.0.0.0/8", "10.20.30.40", []string{"10.20.30.40", "10.20.30.41"}, false},
+		{"mixed families", "10.0.0.0/8", "10.20.30.40", []string{"10.20.30.40", "fd00::42"}, false},
+		{"protected answer", "10.0.0.0/8", "10.20.30.40", []string{"10.20.30.40", "169.254.169.254"}, false},
+		{"no answer", "10.0.0.0/8", "10.20.30.40", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := localTestPolicy(443)
+			policy.Networks = []string{tc.cidr}
+			policy.Definition.Host, policy.Definition.HostPin = host, tc.pin
+			executor, err := NewLocalExecution(policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lookups, dials int
+			executor.engine.resolver = destinationResolverFunc(func(_ context.Context, family, name string) ([]netip.Addr, error) {
+				lookups++
+				if family != "ip" || name != host+"." {
+					t.Fatalf("lookup %s %s", family, name)
+				}
+				answers := make([]netip.Addr, 0, len(tc.answers))
+				for _, ip := range tc.answers {
+					answers = append(answers, netip.MustParseAddr(ip))
+				}
+				return answers, nil
+			})
+			executor.engine.dialContext = func(_ context.Context, network, target string) (net.Conn, error) {
+				dials++
+				if !tc.dial || network != "tcp" || target != net.JoinHostPort(tc.pin, "443") {
+					t.Fatalf("unexpected dial %s %s", network, target)
+				}
+				return nil, syscall.ECONNREFUSED
+			}
+			job := localJob(executor)
+			stale := job
+			stale.Configuration = localTestPolicy(443).Definition.Revision()
+			if _, err := executor.Run(t.Context(), stale); err == nil || lookups != 0 {
+				t.Fatal("stale execution grant reached DNS")
+			}
+			result, err := executor.Run(t.Context(), job)
+			if err != nil || lookups != 1 || (dials == 1) != tc.dial {
+				t.Fatalf("dials=%d lookups=%d result=%v err=%v", dials, lookups, result, err)
+			}
+			if len(tc.answers) > 0 && !tc.dial && ResultEvidence(result).Outcome != "Blocked" {
+				t.Fatal("unexpected DNS answer did not block the entire operation")
+			}
+		})
 	}
 }
 

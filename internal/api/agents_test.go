@@ -35,9 +35,14 @@ type agentFixture struct {
 
 func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	t.Helper()
+	return agentSetupTarget(t, agentFixtureIP, port, runtimeMode...)
+}
+
+func agentSetupTarget(t *testing.T, host string, port int, runtimeMode ...bool) *agentFixture {
+	t.Helper()
 	f := newPublicFixture(t)
 	ctx := context.Background()
-	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"agent-fixture","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":%d}]}`, agentFixtureIP, port)))
+	reg := requireRegistration(t, f.request("POST", registerRoute, fmt.Sprintf(`{"environment":"stg","instance":{"name":"agent-fixture","address":%q},"endpoints":[{"name":"probe","kind":"tcp","port":%d}]}`, host, port)))
 	check, e := storage.NewHealthRepository(f.db).CreateHealthCheck(ctx, &v1.CreateHealthCheckRequest{InstanceId: reg.Instance.ID, EndpointId: reg.Endpoints[0].ID, Name: "Agent reachability", Enabled: true, Type: health.ParseProviderType("tcp"), TimeoutSeconds: 5, IntervalSeconds: 60, Metadata: map[string]string{health.OperationKey: health.OperationConnect}})
 	if e != nil {
 		t.Fatal(e)
@@ -53,11 +58,15 @@ func agentSetup(t *testing.T, port int, runtimeMode ...bool) *agentFixture {
 	cfg.Agents.Enabled = true
 	cfg.Agents.CoreURL = s.URL
 	RegisterRoutesWithConfig(f.mux, f.db, cfg)
-	rule, _ := json.Marshal(health.NetworkRule{Name: "Fixture Agent TCP", Action: "Allow", Justification: "Controlled local fixture", Source: "Agent", Protocol: "tcp", DestinationType: "IP", Destination: agentFixtureIP, Ports: strconv.Itoa(port), EnvironmentID: f.environmentID, ServiceID: f.serviceID, Enabled: true})
+	kind, pin := "IP", ""
+	if host != agentFixtureIP {
+		kind, pin = "Hostname", agentFixtureIP
+	}
+	rule, _ := json.Marshal(health.NetworkRule{Name: "Fixture Agent TCP", Action: "Allow", Justification: "Controlled local fixture", Source: "Agent", Protocol: "tcp", DestinationType: kind, Destination: host, Ports: strconv.Itoa(port), EnvironmentID: f.environmentID, ServiceID: f.serviceID, Enabled: true})
 	if r := f.request("POST", networkAPI, string(rule)); r.Code != 201 {
 		t.Fatalf("fixture policy %d", r.Code)
 	}
-	return &agentFixture{f, s, check.Id, health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{agentFixtureIP + "/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: check.Id, Environment: f.environmentID, Service: f.serviceID, Host: agentFixtureIP, Port: port, Protocol: "tcp", Objective: health.LocalTCPVerification}}}
+	return &agentFixture{f, s, check.Id, health.LocalPolicy{Identity: uuid.NewString(), Networks: []string{agentFixtureIP + "/32"}, TimeoutSeconds: 5, Definition: health.LocalDefinition{ID: check.Id, Environment: f.environmentID, Service: f.serviceID, Host: host, HostPin: pin, Port: port, Protocol: "tcp", Objective: health.LocalTCPVerification}}}
 }
 func (f *agentFixture) call(method, path, token string, seq int, body any) (int, []byte, error) {
 	raw, e := json.Marshal(body)
@@ -100,6 +109,47 @@ func (f *agentFixture) invite(t *testing.T) invitation {
 	var out invitation
 	f.want(t, 201, "POST", agentsAPI+"/enrollments", f.token, 0, map[string]any{"name": "Local runner", "environmentId": f.environmentID}, &out)
 	return out
+}
+
+func TestAgentPinnedHostnameUsesAssignedLeaseAndReportsDNS(t *testing.T) {
+	f := agentSetupTarget(t, "agent-only.invalid", 16379, true)
+	const prefix = agentwire.Prefix
+	invite := f.invite(t)
+	var id agentwire.Identity
+	f.want(t, 201, "POST", prefix+"enroll", invite.EnrollmentToken, 0, agentwire.Enrollment{Host: "pod", Architecture: "amd64", Version: agentwire.Version}, &id)
+	var session agentwire.Session
+	f.want(t, 200, "POST", prefix+"auth/token", id.Credential, 0, nil, &session)
+	assign := agentsAPI + "/" + id.ID + "/assignment"
+	selection := map[string]string{"checkId": f.check}
+	f.want(t, 400, "PUT", assign, f.token, 0, selection, nil)
+	revisions, err := health.LocalPolicyRevisions(f.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beat := agentwire.Beat{LocalRevisions: revisions, Check: f.check, Executor: f.policy.Identity, Version: agentwire.Version, Readiness: "Ready", Timeout: 5, HostPin: f.policy.Definition.HostPin, Hostname: "replacement-pod"}
+	f.want(t, 204, "POST", prefix+"heartbeat", session.Token, 1, beat, nil)
+	f.want(t, 200, "PUT", assign, f.token, 0, selection, nil)
+	var evaluated health.NetworkDecision
+	f.want(t, 200, "POST", networkAPI+"/evaluate", f.token, 0, map[string]string{"healthCheckId": f.check}, &evaluated)
+	if evaluated.Source != "Agent" || !evaluated.CanRunSaved || evaluated.AssignedAgent == nil || evaluated.AssignedAgent.Hostname != "replacement-pod" || evaluated.Connectivity != "NotTested" || evaluated.Decision != "Indeterminate" {
+		t.Fatalf("static evaluation reported runtime evidence or blocked the assigned Agent: %+v", evaluated)
+	}
+	var ticket struct{ ID string }
+	f.want(t, 202, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, map[string]string{"healthCheckId": f.check}, &ticket)
+	var job agentwire.Job
+	f.want(t, 200, "POST", prefix+"jobs/poll", session.Token, 2, nil, &job)
+	if job.Agent != id.ID || job.Request.ID != ticket.ID || job.Request.LocalRevisions != revisions || job.Environment != f.environmentID {
+		t.Fatalf("lease does not bind the requested Agent, check and pinned configuration: %+v", job)
+	}
+	report := agentwire.Report{ID: job.Request.ID, Outcome: "Passed", Level: "TCP", Reachability: "Reachable", Code: "Verified", Operational: "NotApplicable", Protocol: "NotApplicable", TLS: "NotApplicable", Capabilities: []string{"TCP"}}
+	f.want(t, 400, "POST", prefix+"jobs/complete", session.Token, 3, report, nil)
+	report.DNS, report.Addresses = "Passed", "Passed"
+	f.want(t, 204, "POST", prefix+"jobs/complete", session.Token, 4, report, nil)
+	var history []storage.AgentObservation
+	f.want(t, 200, "GET", agentsAPI+"/"+id.ID+"/history", f.token, 0, nil, &history)
+	if len(history) != 1 || history[0].Report == nil || history[0].Report.DNS != "Passed" || history[0].Report.Addresses != "Passed" || history[0].CentralRevision == "" {
+		t.Fatalf("missing stored Agent evidence: %+v", history)
+	}
 }
 func TestAgentLifecycleTLS(t *testing.T) {
 	f := agentSetup(t, 16379)
@@ -171,8 +221,20 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	if e != nil || claimed {
 		t.Fatal("Core claimed the assigned check", e)
 	}
+	var evaluation health.NetworkDecision
+	f.want(t, 200, "POST", networkAPI+"/evaluate", f.token, 0, map[string]string{"healthCheckId": f.check}, &evaluation)
+	if evaluation.AssignedAgent == nil || evaluation.AssignedAgent.ID != id.ID || !evaluation.CanRunSaved ||
+		evaluation.Source != "Agent" || evaluation.Connectivity != "NotTested" || evaluation.DNSStatus != "Not applicable" {
+		t.Fatalf("unexpected static Agent evaluation: %+v", evaluation)
+	}
+	var failure map[string]any
+	f.want(t, 400, "POST", networkAPI+"/evaluate", f.token, 0, map[string]string{"healthCheckId": f.check, "mode": "validate-destination"}, &failure)
+	if failure["code"] != "AgentAssignedCheckRequired" {
+		t.Fatalf("unexpected result for a Core destination validation request on an Agent check: %+v", failure)
+	}
+	f.want(t, 409, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, map[string]string{"healthCheckId": uuid.NewString()}, nil)
 	var ticket struct{ ID string }
-	f.want(t, 202, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, nil, &ticket)
+	f.want(t, 202, "POST", agentsAPI+"/"+id.ID+"/test", f.token, 0, map[string]string{"healthCheckId": f.check}, &ticket)
 	var job agentwire.Job
 	f.want(t, 200, "POST", prefix+"jobs/poll", s.Token, 4, nil, &job)
 	if job.Agent != id.ID || job.Request.ID != ticket.ID || job.Environment != f.environmentID || id.Environment != first.Id || job.Request.LocalRevisions != x.Revisions() {
@@ -253,6 +315,42 @@ func TestAgentLifecycleTLS(t *testing.T) {
 	// Credential lifetime is independent from heartbeat freshness.
 	if time.Now().Unix() >= s.Expires || s.Expires > time.Now().Unix()+121 {
 		t.Fatal("unbounded session")
+	}
+}
+
+func TestIdleAgentReadinessAndExecutionRestriction(t *testing.T) {
+	f := agentSetup(t, 16379)
+	invite := f.invite(t)
+	var id agentwire.Identity
+	f.want(t, 201, "POST", agentwire.Prefix+"enroll", invite.EnrollmentToken, 0,
+		agentwire.Enrollment{Host: "idle", Architecture: "amd64", Version: agentwire.Version}, &id)
+	var session agentwire.Session
+	f.want(t, 200, "POST", agentwire.Prefix+"auth/token", id.Credential, 0, nil, &session)
+	beat := agentwire.Beat{Readiness: "Ready", Version: agentwire.Version, Executor: f.policy.Identity,
+		LocalRevisions: health.LocalRevisions{Policy: strings.Repeat("a", 64)}}
+	f.want(t, 204, "POST", agentwire.Prefix+"heartbeat", session.Token, 1, beat, nil)
+	var idle storage.AgentView
+	f.want(t, 200, "GET", agentsAPI+"/"+id.ID, f.token, 0, nil, &idle)
+	if idle.Readiness != "Ready" || idle.Connectivity != "Online" || idle.Check != "" || idle.LocalCheck != "" || idle.ReadinessReason != "" {
+		t.Fatalf("idle execution readiness: %+v", idle)
+	}
+	f.want(t, 204, "POST", agentwire.Prefix+"jobs/poll", session.Token, 2, nil, nil)
+	beat.Configuration = strings.Repeat("a", 64)
+	f.want(t, 400, "POST", agentwire.Prefix+"heartbeat", session.Token, 3, beat, nil)
+	f.want(t, 204, "POST", agentwire.Prefix+"heartbeat", session.Token, 4,
+		agentwire.Beat{Version: agentwire.Version, Readiness: "Restricted"}, nil)
+	f.want(t, 200, "GET", agentsAPI+"/"+id.ID, f.token, 0, nil, &idle)
+	if idle.ReadinessReason != agentwire.LocalExecutionDisabled || idle.Connectivity != "Online" {
+		t.Fatalf("default installer policy classification: %+v", idle)
+	}
+	f.want(t, 200, "POST", agentsAPI+"/"+id.ID+"/disable", f.token, 0, nil, nil)
+	code, body, err := f.call("POST", agentwire.Prefix+"auth/token", id.Credential, 0, nil)
+	if err != nil || code != http.StatusForbidden || strings.TrimSpace(string(body)) != agentwire.AgentDisabled {
+		t.Fatalf("disabled credential classification: HTTP %d %q (%v)", code, body, err)
+	}
+	f.want(t, 200, "GET", agentsAPI+"/"+id.ID, f.token, 0, nil, &idle)
+	if idle.Readiness != "Disabled" || idle.ReadinessReason != agentwire.AgentDisabled {
+		t.Fatalf("disabled execution readiness: %+v", idle)
 	}
 }
 
@@ -345,9 +443,16 @@ func TestAgentPermissionAndDeploymentBoundaries(t *testing.T) {
 	f.want(t, 400, "POST", agentwire.Prefix+"heartbeat", session.Token, 1, agentwire.Beat{Readiness: "Ready", Version: agentwire.Version}, nil)
 	f.want(t, 400, "POST", agentwire.Prefix+"heartbeat", session.Token, 2, agentwire.Beat{Readiness: "invalid", Version: agentwire.Version}, nil)
 	f.want(t, 400, "POST", agentwire.Prefix+"heartbeat", session.Token, 3, agentwire.Beat{Readiness: "Restricted", Version: "injected\nvalue"}, nil)
-	f.want(t, 204, "POST", agentwire.Prefix+"heartbeat", session.Token, 4, agentwire.Beat{Readiness: "Invalid policy", Version: agentwire.Version}, nil)
+	for index, status := range []string{"Invalid policy", agentwire.ExecutionPolicyUnavailable} {
+		f.want(t, 204, "POST", agentwire.Prefix+"heartbeat", session.Token, 4+index, agentwire.Beat{Readiness: status, Version: agentwire.Version}, nil)
+		var view storage.AgentView
+		f.want(t, 200, "GET", agentsAPI+"/"+id.ID, f.token, 0, nil, &view)
+		if view.Connectivity != "Online" || view.Readiness != "Restricted" || view.ReadinessReason != agentwire.LocalReadinessReason(status) {
+			t.Fatalf("incorrect readiness after %q: %s %s", status, view.Readiness, view.ReadinessReason)
+		}
+	}
 	f.want(t, 200, "GET", agentsAPI+"/options/checks/"+f.check, f.token, 0, nil, nil)
-	f.want(t, 204, "POST", agentwire.Prefix+"leave", session.Token, 5, nil, nil)
+	f.want(t, 204, "POST", agentwire.Prefix+"leave", session.Token, 6, nil, nil)
 	f.want(t, 410, "POST", agentwire.Prefix+"auth/token", id.Credential, 0, nil, nil)
 }
 

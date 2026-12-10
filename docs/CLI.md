@@ -295,10 +295,16 @@ use the documented API body, current `policyVersion` and explicit `confirmed`
 when expanding authorization. Configuration reports migration markers,
 restrictions and active revision. Stale mutations return conflict. Evaluation
 returns policy diagnostics and any address evidence collected by the selected mode.
-Use `alauda security network-policies blocked` to inspect the recorded environment, check, reason and rule revision of denied Core attempts. A blocked observation has unknown operational health. Select the saved check in the Network evaluator to run the same server-authorized Core check and inspect its execution evidence. Agent-local results are available in the assigned Agent's journal.
+Use `alauda security network-policies blocked` to inspect the recorded environment, check, reason and rule revision of denied Core attempts. A blocked observation has unknown operational health. Policy matching is a static assessment. Connection and transport evidence comes from the runtime check.
 
-Use `alauda health checks run` for an existing authorized saved check; static
-policy matching does not establish TCP, TLS or authentication success.
+For a saved check assigned to an Agent, use the assigned Agent action in the evaluator or run:
+
+```sh
+alauda health checks run --check-id CHECK_ID --agent-id AGENT_ID --output json
+alauda-agent status --output json
+```
+
+The first command requires Agent read and assignment permissions and waits for the exact test job on the selected Agent. Its result includes the Agent ID and the central and local policy revisions. Core-only execution routes reject assigned Agent checks. The second command runs at the Agent deployment and reports the local identity, last authenticated heartbeat, readiness and safe failure reasons.
 
 The configuration command reports the active revision, Default deny, migration completion and retained operator limits. Legacy eligibility and Default allow commands were removed.
 

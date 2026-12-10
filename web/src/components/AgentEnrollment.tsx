@@ -306,7 +306,7 @@ export function AgentEnrollment({
               ? "Managed certificates"
               : mode === "External"
                 ? "External certificates"
-                : "Legacy credential"}
+                : "Agent token"}
           </dd>
         </div>
       </dl>

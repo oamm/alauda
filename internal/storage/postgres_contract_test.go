@@ -23,6 +23,35 @@ func TestPostgresCategoryUpgrade(t *testing.T) {
 	runPostgresCategoryContract(t, true)
 }
 
+func TestPostgresAgentHostPinMigrationPreservesIdentity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db := openPostgresContractDB(t, ctx)
+	if err := runMigrationsBefore(ctx, db, "053_agent_host_pin.sql"); err != nil {
+		t.Fatal(err)
+	}
+	env, err := NewEnvironmentRepository(db).Create(ctx, &registryv1.CreateEnvironmentRequest{Key: "agent-fixture", Name: "Agent fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(ctx, `INSERT INTO monitoring_agents(id,name,environment_id,enrollment_expires,identity_hash,heartbeat,policy_rev,config_rev)
+VALUES('saved-agent','saved-agent',?,0,'fixture-hash',123,'fixture-policy','fixture-config')`, env.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.RunMigrations(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hash, policy, config, pin string
+	var heartbeat int64
+	err = db.QueryRow(ctx, "SELECT identity_hash,policy_rev,config_rev,local_host_pin,heartbeat FROM monitoring_agents WHERE id='saved-agent'").Scan(&hash, &policy, &config, &pin, &heartbeat)
+	if err != nil || hash != "fixture-hash" || policy != "fixture-policy" || config != "fixture-config" || pin != "" || heartbeat != 123 {
+		t.Fatalf("migration did not preserve the saved Agent: %v", err)
+	}
+}
+
 func runPostgresCategoryContract(t *testing.T, upgrade bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

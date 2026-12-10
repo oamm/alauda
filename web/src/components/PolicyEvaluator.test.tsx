@@ -49,6 +49,53 @@ beforeEach(() => {
   });
 });
 
+it("runs an assigned Agent hostname check and reports its DNS evidence", async () => {
+  vi.mocked(queryHealthChecks).mockResolvedValue({
+    items: [{ id: "check", name: "Saved TCP check" } as never],
+    total: 1, page: 1, pageSize: 100,
+  });
+  vi.mocked(restRequest).mockImplementation(async (path) => {
+    if (path.endsWith("/test")) return { id: "job" };
+    if (path.endsWith("/history")) return [{
+      id: "job", configurationId: "check", agentId: "runner", evidenceSource: "Agent",
+      state: "Completed", finished: Date.now(), objective: "NetworkReachability",
+      centralPolicyRevision: "42",
+      evidence: {
+        checkOutcome: "Passed", diagnosticCode: "Verified", durationMs: 1,
+        dnsStatus: "Passed", addressValidation: "Passed",
+      },
+    }];
+    return {
+      ...baseResult,
+      destination: { ...input, host: "redis.cluster.test", protocol: "tcp", executionSource: "Agent" },
+      executionSource: "Agent", canRunSavedCheck: true,
+      assignedAgent: { id: "runner", name: "Lynx", connectivity: "Online", readiness: "Ready", hostname: "worker" },
+    };
+  });
+  render(<PolicyEvaluator catalog={catalog} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Saved health check" }));
+  const select = screen.getByRole("combobox", { name: "Saved health check" });
+  await within(select).findByRole("option", { name: "Saved TCP check" });
+  fireEvent.change(select, { target: { value: "check" } });
+  expect(await screen.findByLabelText("Assigned Agent")).toHaveValue("Lynx");
+  expect(screen.getByRole("radio", { name: "Validate destination" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Run on assigned Agent" }));
+  expect(await screen.findByText(/Agent Lynx \(runner\)/, {}, { timeout: 4000 })).toBeVisible();
+  expect(screen.getByText("DNS from Agent (system resolver) · Passed")).toBeVisible();
+  expect(screen.getByText("Resolved address policy · Passed")).toBeVisible();
+  expect(restRequest).toHaveBeenCalledWith(expect.stringContaining("/runner/test"),
+    expect.objectContaining({ body: JSON.stringify({ healthCheckId: "check" }) }));
+  expect(runHealthCheck).not.toHaveBeenCalled();
+});
+
+it("keeps an explicitly selected Agent when the protocol becomes unsupported", () => {
+  render(<PolicyEvaluator catalog={catalog} initial={{...input, protocol: "tcp", executionSource: "Agent"}} />);
+  fireEvent.change(screen.getByLabelText("Protocol"), { target: { value: "http" } });
+  expect(screen.getByLabelText("Execution source")).toHaveValue("Agent");
+  expect(screen.getByRole("button", { name: "Evaluate" })).toBeDisabled();
+  expect(restRequest).not.toHaveBeenCalled();
+});
+
 it.each([
   [
     "MatchingAllow",

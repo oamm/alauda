@@ -123,7 +123,7 @@ ALAUDA_FIXTURE_ENROLL=$fixture/enroll ALAUDA_FIXTURE_UPGRADE=$fixture/upgrade ba
 sudo /usr/local/bin/alauda-agent version | grep -Fx "alauda-agent $next protocol 1"
 reject "Downgrades are not supported" run_installer "$upgrader" --version "$base" --assets-dir "$fixture/base"
 
-preserved=$(sudo sha256sum /etc/alauda-agent/security-policy.json /var/lib/alauda-agent/state/revoked.json)
+preserved=$(sudo sha256sum /etc/alauda-agent/security-policy.json /var/lib/alauda-agent/state/status.json /var/lib/alauda-agent/identity/core.json)
 reject "Interactive confirmation" sudo bash "$uninstaller" --purge </dev/null
 reject "Unmount filesystems" run_with /dev/null /etc/alauda-agent/security-policy.json "$uninstaller" --purge --yes
 sudo bash "$uninstaller"

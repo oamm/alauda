@@ -43,6 +43,11 @@ func lockCheckSource(ctx context.Context, tx *Tx, id string) error {
 	return tx.QueryRowContext(ctx, "SELECT id FROM health_checks WHERE id=? FOR UPDATE", id).Scan(&locked)
 }
 
+func (r *HealthRepository) IsAgentCheck(ctx context.Context, checkID string) (bool, error) {
+	id, err := r.db.CheckAgent(ctx, checkID)
+	return id != "", err
+}
+
 // ClaimHealthCheck serializes execution across workers and Core replicas.
 func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.HealthCheck, scheduled bool) (func(), bool, error) {
 	now := time.Now().UTC()

@@ -1,6 +1,6 @@
 import { restRequest } from "../api";
 import { useState } from "react";
-import { agentReadiness, agentsURL } from "./agent-inventory";
+import { agentReadiness, agentReadinessExplanation, agentsURL } from "./agent-inventory";
 import {
   CertificateMetadata,
   certificateDate,
@@ -101,7 +101,7 @@ export function AgentCertificateStatus({ agent }: { agent: Agent }) {
       </span>
     );
   if (!agent.identityMode || agent.identityMode === "Legacy")
-    return <span className="agent-muted">Legacy credential</span>;
+    return <span className="agent-muted">Agent token</span>;
   return (
     <StatusIndicator
       domain="certificate"
@@ -316,6 +316,7 @@ export function AgentDetails({
                 <DetailsList
                   items={[
                     ["Connectivity", <AgentConnectivity agent={agent} />],
+                    ["Last authenticated heartbeat", <AgentLastSeen timestamp={agent.lastHeartbeat} />],
                     [
                       "Readiness",
                       <StatusIndicator
@@ -326,13 +327,7 @@ export function AgentDetails({
                     ],
                   ]}
                 />
-                {agent.administrativeStatus === "Enabled" &&
-                  agentReadiness(agent) === "Restricted" && (
-                    <p className="agent-muted">
-                      Review the last heartbeat and the agent's local execution
-                      policy.
-                    </p>
-                  )}
+                {agentReadinessExplanation(agent) && <p className="agent-muted">{agentReadinessExplanation(agent)}</p>}
               </section>
               <section>
                 <h3>Platform and version</h3>
@@ -360,7 +355,7 @@ export function AgentDetails({
                         : agent.identityMode === "Managed" ||
                             agent.identityMode === "External"
                           ? "Mutual TLS"
-                          : "Individual legacy credential",
+                          : "Individual Agent token",
                     ],
                     [
                       "Certificate management",

@@ -61,7 +61,7 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
  enrollment_receipt=NULL,enrollment_expires=0,invitation_result='',identity_hash=NULL,access_hash=NULL,access_expires=0,sequence_no=0,
 	certificate_pem='',certificate_expires=0,renewal_at=0,
 	staged_pem='',staged_expires=0,staged_renewal_at=0,staged_until=0,
- readiness='Restricted',next_due=0,local_check='',policy_rev='',config_rev='',executor_id='' WHERE id=?`, time.Now().Unix(), id); err != nil {
+ readiness='Restricted',next_due=0,local_check='',policy_rev='',config_rev='',executor_id='',local_host_pin='' WHERE id=?`, time.Now().Unix(), id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id); err != nil {
