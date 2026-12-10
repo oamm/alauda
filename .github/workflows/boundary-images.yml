@@ -120,6 +120,13 @@ jobs:
             python3 scripts/test-distribution.py --image local/alauda:core \
               --database postgres --transport https --previous-image oamm/alauda:0.18.9
           fi
+      - name: Rehearse PostgreSQL HTTP source policy preservation
+        if: matrix.target == 'core'
+        run: |
+          if [ "$(tr -d '\r\n' < internal/buildinfo/VERSION)" = 0.18.11 ]; then
+            python3 scripts/test-distribution.py --image local/alauda:core \
+              --database postgres --transport https --previous-image oamm/alauda:0.18.10
+          fi
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.77.0

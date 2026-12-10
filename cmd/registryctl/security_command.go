@@ -99,8 +99,41 @@ func newSecurityCommand() *cobra.Command {
 	}}
 	evaluate.Flags().StringVar(&file, "file", "", "JSON connection context or healthCheckId; optional mode: policy-only (default) or validate-destination for Core services; drafts are policy-only")
 	policies.AddCommand(evaluate)
-	security.AddCommand(policies, newSecretCacheCommand(), newSecretVerificationCommand(false), newSecretVerificationCommand(true))
+	security.AddCommand(policies, newHTTPAPICommand(), newSecretCacheCommand(), newSecretVerificationCommand(false), newSecretVerificationCommand(true))
 	return security
+}
+
+func newHTTPAPICommand() *cobra.Command {
+	const path = "/api/v1/settings/tls/http-api"
+	root := &cobra.Command{Use: "http-api", Short: "Manage trusted HTTP source networks"}
+	for _, op := range []struct{ name, method, suffix, description string }{
+		{"configuration", http.MethodGet, "", "Inspect the effective HTTP source policy"},
+		{"validate", http.MethodPost, "/validate", "Validate and classify proposed source networks"},
+		{"configure", http.MethodPut, "", "Apply a complete policy using its current revision"},
+	} {
+		var file string
+		command := &cobra.Command{Use: op.name, Short: op.description, Args: cobra.NoArgs, RunE: func(_ *cobra.Command, _ []string) error {
+			var input io.Reader
+			if op.method != http.MethodGet {
+				data, err := readSecurityRequest(file)
+				if err != nil {
+					return err
+				}
+				input = bytes.NewReader(data)
+			}
+			var out any
+			if err := doJSONWithClient(newNoRedirectHTTPClient(), op.method, path+op.suffix, input, &out); err != nil {
+				return err
+			}
+			printAny(out)
+			return nil
+		}}
+		if op.method != http.MethodGet {
+			command.Flags().StringVar(&file, "file", "", "JSON policy input")
+		}
+		root.AddCommand(command)
+	}
+	return root
 }
 
 // Keep administration inputs bounded and local. Policy validation and authorization

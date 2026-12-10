@@ -6,28 +6,65 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/company/service-registry/internal/servertls"
 	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/company/service-registry/internal/servertls"
 )
 
 type Policy struct {
 	Revision  int64    `json:"revision"`
 	AllowHTTP bool     `json:"allowHttp" yaml:"allowHttp"`
+	Mode      string   `json:"sourceNetworkMode" yaml:"sourceNetworkMode"`
 	Networks  []string `json:"allowedHttpNetworks" yaml:"allowedHttpNetworks"`
 }
 
-var privateNetworks = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fc00::/7"),
+const (
+	PrivateOnly      = "private-only"
+	PrivateAndShared = "private-and-shared"
+	privateIPv4      = "Private IPv4"
+	uniqueLocalIPv6  = "Unique local IPv6"
+	sharedIPv4       = "Shared IPv4"
+)
+
+var sourceRanges = []struct {
+	prefix         netip.Prefix
+	classification string
+}{
+	{netip.MustParsePrefix("10.0.0.0/8"), privateIPv4},
+	{netip.MustParsePrefix("172.16.0.0/12"), privateIPv4},
+	{netip.MustParsePrefix("192.168.0.0/16"), privateIPv4},
+	{netip.MustParsePrefix("fc00::/7"), uniqueLocalIPv6},
+	{netip.MustParsePrefix("100.64.0.0/10"), sharedIPv4},
 }
 
-// Normalize accepts complete private subnets, never a prefix that merely starts in one.
-func Normalize(values []string) ([]string, error) {
+func classify(p netip.Prefix) string {
+	for _, boundary := range sourceRanges {
+		if p.Bits() >= boundary.prefix.Bits() && boundary.prefix.Contains(p.Addr()) {
+			return boundary.classification
+		}
+	}
+	return ""
+}
+
+func (p Policy) Canonical() (Policy, error) {
+	if p.Mode == "" {
+		p.Mode = PrivateOnly
+	}
+	networks, err := Normalize(p.Networks, p.Mode)
+	p.Networks = networks
+	return p, err
+}
+
+// Normalize checks that each complete prefix fits an eligible range.
+func Normalize(values []string, mode string) ([]string, error) {
+	if mode != PrivateOnly && mode != PrivateAndShared {
+		return nil, errors.New("Choose private-only or private-and-shared for the source network mode.")
+	}
 	if len(values) > 64 {
 		return nil, errors.New("At most 64 source networks are supported.")
 	}
@@ -39,7 +76,7 @@ func Normalize(values []string) ([]string, error) {
 		if err != nil {
 			ip, e := netip.ParseAddr(raw)
 			if e != nil || ip.Zone() != "" {
-				return nil, errors.New("Enter a valid private IP address or CIDR network.")
+				return nil, errors.New("Enter a valid IP address or CIDR network.")
 			}
 			ip = ip.Unmap()
 			p = netip.PrefixFrom(ip, ip.BitLen())
@@ -50,14 +87,13 @@ func Normalize(values []string) ([]string, error) {
 			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}
 		p = p.Masked()
-		valid := false
-		for _, boundary := range privateNetworks {
-			if p.Addr().BitLen() == boundary.Addr().BitLen() && p.Bits() >= boundary.Bits() && boundary.Contains(p.Addr()) {
-				valid = true
+		switch classify(p) {
+		case "":
+			return nil, errors.New("The entire CIDR must be within a supported private or shared range. Use HTTPS for clients outside those ranges.")
+		case sharedIPv4:
+			if mode != PrivateAndShared {
+				return nil, errors.New("This network belongs to RFC6598 shared IPv4 space. Select Private and shared networks or remove the shared CIDR.")
 			}
-		}
-		if !valid {
-			return nil, errors.New("Only private IPv4 (RFC1918) or private IPv6 (RFC4193) source networks are supported. Public, universal, loopback and link-local ranges are not permitted.")
 		}
 		canonical := p.String()
 		if seen[canonical] {
@@ -69,18 +105,53 @@ func Normalize(values []string) ([]string, error) {
 	return out, nil
 }
 
+type SourceNetwork struct {
+	CIDR           string `json:"cidr"`
+	Classification string `json:"classification"`
+}
+
+// SourceNetworks describes the canonical CIDRs returned by the policy API.
+func (p Policy) SourceNetworks() []SourceNetwork {
+	out := make([]SourceNetwork, 0, len(p.Networks))
+	for _, cidr := range p.Networks {
+		prefix, err := netip.ParsePrefix(cidr)
+		if err == nil {
+			out = append(out, SourceNetwork{CIDR: cidr, Classification: classify(prefix)})
+		}
+	}
+	return out
+}
+
 func (p Policy) Permits(ip netip.Addr) bool {
-	if !p.AllowHTTP || !ip.IsValid() || ip.Zone() != "" {
-		return false
+	return p.denial(ip) == ""
+}
+
+func (p Policy) denial(ip netip.Addr) string {
+	if !p.AllowHTTP {
+		return "http_disabled"
+	}
+	if p.Mode != "" && p.Mode != PrivateOnly && p.Mode != PrivateAndShared {
+		return "policy_unavailable"
+	}
+	if !ip.IsValid() || ip.Zone() != "" {
+		return "source"
 	}
 	ip = ip.Unmap()
+	switch classify(netip.PrefixFrom(ip, ip.BitLen())) {
+	case "":
+		return "unsupported_source_classification"
+	case sharedIPv4:
+		if p.Mode != PrivateAndShared {
+			return "shared_source_disabled"
+		}
+	}
 	for _, raw := range p.Networks {
 		prefix, err := netip.ParsePrefix(raw)
 		if err == nil && prefix.Contains(ip) {
-			return true
+			return ""
 		}
 	}
-	return false
+	return "source_not_authorized"
 }
 
 var key = `[A-Za-z0-9_.-]{1,128}`
@@ -194,8 +265,8 @@ func (s SourceResolver) Wrap(next http.Handler, load func(context.Context) (Poli
 			return
 		}
 		revision = policy.Revision
-		if !policy.Permits(source) {
-			reject("source_policy")
+		if reason := policy.denial(source); reason != "" {
+			reject(reason)
 			return
 		}
 		r = r.Clone(r.Context())

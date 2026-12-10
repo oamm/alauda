@@ -87,7 +87,8 @@ def migration_probe(query, source_version, target_tag, migration):
     journal_sql = updater["SCHEMA"]
     journal, checks = updater["preservation_plan"](source_version, target_tag, query(journal_sql))
     fingerprints = updater["snapshot"](query, checks, 0)
-    context = f"Migration {migration} distribution fixture"
+    label = f"migration {migration}" if migration else "HTTP source policy upgrade"
+    context = f"Distribution fixture for {label}"
 
     def verify():
         check_snapshot = updater["verify_snapshot"]
@@ -103,16 +104,16 @@ def migration_probe(query, source_version, target_tag, migration):
             except RuntimeError as error:
                 assert str(error).endswith(expected)
             else:
-                raise AssertionError(f"Migration {migration} verification accepted altered data")
+                raise AssertionError(f"Verification of {label} accepted altered data")
 
         reject(journal_sql, "unexpected migration journal")
         for name, _, destination in checks:
             if name in ("secret group mappings", "credential bindings", "Agent identities and assignments",
                         "Agent identities, assignments and hostname pins", "Agent identities and hostname pins",
                         "Agent environment grants", "Health Check targets", "Agent jobs and evidence",
-                        "Agent monitor assignments and due times"):
+                        "Agent monitor assignments and due times", "HTTP source policy"):
                 reject(destination, "did not preserve " + name)
-        print(f"PASS migration {migration} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
+        print(f"PASS {label} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
     return verify
 
@@ -135,6 +136,7 @@ def exercise(image, database, transport, previous_image):
             containers.append(redis)
             redis_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", redis)
             migration = ""
+            http_policy_upgrade = False
             if previous_image and database == "postgres" and transport == "https":
                 source_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
                                         previous_image, "version")
@@ -149,6 +151,8 @@ def exercise(image, database, transport, previous_image):
                     migration = "055"
                 elif source_version.startswith("registry version 0.18.9 ") and target_tag == "v0.18.10":
                     migration = "057"
+                elif source_version.startswith("registry version 0.18.10 ") and target_tag == "v0.18.11":
+                    http_policy_upgrade = True
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -159,7 +163,7 @@ def exercise(image, database, transport, previous_image):
             config.write_text(f"""server:
   tlsMode: {'auto' if transport == 'https' else 'disabled'}
   tlsHosts: [localhost, 127.0.0.1]
-  httpPort: 0
+  httpPort: {9701 if transport == 'https' else 0}
   logLevel: error
 health:
 {legacy_boundary}  checkInterval: 1h
@@ -295,6 +299,7 @@ agents:
             assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
             cli("services", "resolve", "SmokeRedis", "--environment", "source", "--health", "healthy", expected=7)
 
+            http_policy_path = "/api/v1/settings/tls/http-api"
             if previous_image:
                 retained = api("/api/v1/security/network-policies", {
                     "name": "Retained denial", "justification": "Upgrade persistence fixture",
@@ -335,7 +340,12 @@ agents:
                         "timeoutSeconds": 5}, expected=204, machine_token=session["token"], sequence=1)
                     api("/api/v1/settings/agents/" + prior_identity["agentId"] + "/assignment", {"checkId": local_check},
                         method="PUT")
-                if migration:
+                if http_policy_upgrade:
+                    previous_policy = api(http_policy_path)
+                    api(http_policy_path, {"revision": previous_policy["revision"], "allowHttp": True,
+                        "allowedHttpNetworks": ["192.168.0.0/24"], "confirmed": True}, method="PUT")
+
+                if migration or http_policy_upgrade:
                     def query(sql):
                         result = docker("exec", pg, "psql", "-U", "fixture", "-d", "fixture", "-XAt",
                                         "-v", "ON_ERROR_STOP=1", "-c", sql)
@@ -346,7 +356,7 @@ agents:
                 docker("rm", core)
                 containers.remove(core)
                 create(image)
-                if migration:
+                if migration or http_policy_upgrade:
                     verify_migration()
                 if migration in ("053", "055", "057"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
@@ -358,6 +368,34 @@ agents:
                 assert restored["action"] == "Deny" and not restored["enabled"]
                 api("/api/v1/security/network-policies/" + restored["id"], {"version": restored["version"]}, method="DELETE", expected=200)
                 assert cli("services", "resolve", "SmokeRedis", "--environment", "source", value=True) == expected_endpoint
+
+            retained_http_policy = None
+            if transport == "https":
+                current_http = api(http_policy_path)
+                if "sourceNetworkMode" in current_http:
+                    assert current_http["sourceNetworkMode"] == "private-only"
+                    if http_policy_upgrade:
+                        assert current_http["allowHttp"] and current_http["allowedHttpNetworks"] == ["192.168.0.0/24"]
+                    assert cli("security", "http-api", "configuration")["revision"] == current_http["revision"]
+                    source_policy = root / "http-source-policy.json"
+                    requested = {"revision": current_http["revision"], "allowHttp": True,
+                                 "sourceNetworkMode": "private-and-shared",
+                                 "allowedHttpNetworks": ["::ffff:100.107.180.164"]}
+
+                    def put_source_file(value):
+                        source_policy.write_text(json.dumps(value), encoding="utf-8")
+                        docker("cp", str(source_policy), core + ":/tmp/http-source-policy.json")
+
+                    put_source_file(requested)
+                    path_args = ("--file", "/tmp/http-source-policy.json")
+                    assert cli("security", "http-api", "validate", *path_args)["sourceNetworks"] == [
+                        {"cidr": "100.107.180.164/32", "classification": "Shared IPv4"}]
+                    cli("security", "http-api", "configure", *path_args, expected=2)
+                    put_source_file({**requested, "confirmed": True})
+                    retained_http_policy = cli("security", "http-api", "configure", *path_args)
+                    assert retained_http_policy["allowedHttpNetworks"] == ["100.107.180.164/32"]
+                    assert retained_http_policy["sourceNetworkMode"] == "private-and-shared"
+                    print(f"PASS {database}/https: shipped CLI shared CIDR classification, confirmation and apply.", flush=True)
 
             docker("exec", core, "alauda", "security", "secret-cache", "--help")
             cache_policy = cli("security", "secret-cache", "configuration")
@@ -463,6 +501,8 @@ agents:
             assert saved_after_restart["version"] == restart_rule["version"] and not saved_after_restart["enabled"]
             assert cli("security", "network-policies", "configuration")["policyVersion"] == restart_revision
             assert cli("security", "secret-cache", "configuration") == invalidated_cache_policy
+            if retained_http_policy is not None:
+                assert cli("security", "http-api", "configuration") == retained_http_policy
             assert all(row["id"] != allow["id"] for row in cli("security", "network-policies", "list", "--page-size", "100")["items"])
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             if transport == "https":

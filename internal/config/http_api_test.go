@@ -15,6 +15,14 @@ func TestHTTPAPIBootstrapEnvironment(t *testing.T) {
 	if err := server.applyHTTPEnvironment(); err != nil || !server.API.AllowHTTP || server.HTTPPort != 9702 || len(server.API.Networks) != 2 {
 		t.Fatal(server, err)
 	}
+	t.Setenv("REGISTRY_API_ALLOWED_HTTP_NETWORKS", "100.107.180.164")
+	if err := server.applyHTTPEnvironment(); err == nil {
+		t.Fatal("bootstrap accepted shared source without opt-in")
+	}
+	t.Setenv("REGISTRY_API_SOURCE_NETWORK_MODE", "private-and-shared")
+	if err := server.applyHTTPEnvironment(); err != nil {
+		t.Fatal(err)
+	}
 	for _, value := range []string{"0.0.0.0/0", "8.8.8.8", "192.168.1.1,192.168.1.1/32"} {
 		t.Setenv("REGISTRY_API_ALLOWED_HTTP_NETWORKS", value)
 		if err := server.applyHTTPEnvironment(); err == nil {

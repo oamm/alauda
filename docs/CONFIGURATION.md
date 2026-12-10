@@ -34,6 +34,12 @@ rateLimit:
 
 ### Core transport
 
+`server.api.sourceNetworkMode` selects `private-only` (default) or
+`private-and-shared`. The latter makes RFC6598 ranges eligible for explicit
+entries in `server.api.allowedHttpNetworks`. `REGISTRY_API_SOURCE_NETWORK_MODE`
+overrides the YAML bootstrap value. The persisted policy takes precedence and
+can be changed at runtime. [HTTP registry compatibility](HTTP_API_COMPATIBILITY.md)
+
 `server.tlsMode` selects `auto`, `manual`, `external`, or `disabled`. Settings can activate all four modes on the same bound port. Set `server.tlsOwnership: deployment` or `REGISTRY_TLS_OWNERSHIP=deployment` to keep deployment ownership. A confirmed transport transaction persists the listener protocol, public origin and trusted proxies. In external mode, specify an HTTPS origin in `server.publicBaseURL` and the proxy's source IP addresses or CIDRs in `server.trustedProxies`. The deployment overrides are `REGISTRY_TLS_MODE`, `REGISTRY_PUBLIC_BASE_URL`, and `REGISTRY_TRUSTED_PROXIES` (comma-separated). [Transport configuration, deployment examples, and recovery](SERVER_TLS.md)
 
 ## Discovery Insights

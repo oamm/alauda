@@ -3,8 +3,9 @@
 Contract: GET and PUT /api/v1/settings/tls/http-api require an unrestricted human
 administrator over native or verified proxy HTTPS (or the existing explicitly
 configured HTTP-only administration origin). PUT replaces {revision, allowHttp,
-allowedHttpNetworks, confirmed}; enabling access or adding ranges requires
-confirmed=true. A stale revision is 409, invalid networks are 400, and unavailable
+sourceNetworkMode, allowedHttpNetworks, confirmed}. Activating shared sources,
+enabling HTTP access, or adding networks to the active allowlist requires
+`confirmed: true`. Omitting the mode preserves the effective mode. A stale revision is 409, invalid networks are 400, and unavailable
 listener capability is 409. Reads and writes are no-store. This policy is
 independent of outbound network authorization and does not change Agent transport.
 
@@ -18,16 +19,20 @@ Existing authentication, resource/environment authorization and registry writer
 restrictions apply after HTTP admission. The main explicitly HTTP-only listener
 retains its previous behavior.
 
-Only RFC1918 IPv4 and RFC4193 IPv6 source ranges may be configured. Universal,
-public, loopback, link-local and ambiguous addresses are rejected. IPv4-mapped
-addresses are normalized. A trusted proxy must overwrite forwarding headers;
+`private-only` (the default) accepts complete RFC1918 IPv4 and RFC4193 IPv6 ranges.
+`private-and-shared` also accepts CIDRs fully within [RFC6598 shared IPv4](https://www.rfc-editor.org/info/rfc6598/),
+`100.64.0.0/10`. Every range requires an explicit allowlist entry in either mode.
+Public, universal, loopback, link-local, multicast and ambiguous addresses are rejected.
+Individual addresses become `/32` or `/128`. IPv4-mapped IPv6 is normalized to IPv4
+when it represents an entire IPv4 subnet. A trusted proxy must overwrite forwarding headers;
 validated chains are walked from the socket towards the first untrusted peer.
 Missing or ambiguous source evidence fails closed. Forwarding headers from
 untrusted sockets confer no authority. HTTPS ingress on the primary listener
 retains its independent verification.
 
-Source IP restrictions provide neither encryption nor cryptographic client
-identity. HTTPS with provisioned client trust remains recommended.
+An RFC6598 source address can originate from an ISP, a VPN, or an overlay.
+The address alone establishes neither ownership nor tunnel membership. HTTP does not encrypt
+bearer credentials or requests. Prefer HTTPS with provisioned client trust.
 
 ## Configuration, persistence and migration
 
@@ -44,6 +49,7 @@ server:
   httpPort: 9701
   api:
     allowHttp: false
+    sourceNetworkMode: private-only
     allowedHttpNetworks: []
 ```
 
@@ -52,13 +58,15 @@ server:
   new socket. The Docker image, example YAML and development launcher provision
   9701 as a denied-by-default capability. Binding failure or a port collision
   leaves the primary transport running and reports HTTP capability unavailable.
-- `REGISTRY_API_ALLOW_HTTP` and `REGISTRY_API_ALLOWED_HTTP_NETWORKS` (comma-separated)
+- `REGISTRY_API_ALLOW_HTTP`, `REGISTRY_API_SOURCE_NETWORK_MODE` and
+  `REGISTRY_API_ALLOWED_HTTP_NETWORKS` (comma-separated)
   override YAML **bootstrap values only**. They do not enforce or overwrite the
   stored policy on subsequent startups.
 - The first successful startup inserts `http_api_transport` into the existing
   `application_settings` table with revision 1. ON CONFLICT leaves existing
-  settings intact, including intentionally empty networks. No new tables or
-  destructive SQL migration is required. SQLite and PostgreSQL share this path.
+  settings intact, including intentionally empty networks. Stored documents
+  without the mode are read as `private-only`. SQLite and PostgreSQL share this
+  path and require no schema migration.
 - Saves use the existing transaction, compare-and-swap revision and audit
   infrastructure. Policy and audit commit together. No separate in-memory apply
   step can diverge from persistence. Every admitted HTTP request reads the
@@ -76,9 +84,11 @@ server:
 
 The validation action `POST /api/v1/settings/tls/http-api/validate` canonicalizes the
 complete proposed network list without saving it. The UI uses this action for
-inline add/edit validation; invalid entries block Save. It accepts the policy
-change shape (only the network list is needed for validation) and returns
-`{allowedHttpNetworks: [...]}`. Successful PUT responses describe the committed
+inline add/edit validation. It accepts `allowedHttpNetworks` and optional
+`sourceNetworkMode`, using the effective mode when omitted. Responses return the
+normalized `allowedHttpNetworks`, `sourceNetworkMode`, and `sourceNetworks` with a
+classification for each CIDR. Switching to private-only requires editing or removing
+shared CIDRs in the same update. Successful PUT responses describe the committed
 policy, local listener capability, primary transport, bootstrap values and source.
 An application key cannot administer this policy, even with an admin scope.
 Enabling or expanding active access requires explicit confirmation. Empty active
@@ -127,11 +137,25 @@ the operator. Requests claiming HTTPS on this secondary listener are denied;
 the primary external-TLS listener retains its existing HTTPS origin, proxy and
 client-IP verification and continues to serve legitimate HTTPS traffic.
 
-Do not authorize a NAT gateway or Docker bridge as a substitute for unknown
-original sources. A network device that masks clients can collapse source
-identity; Core cannot reconstruct information that infrastructure discards.
+NAT and container networking can replace several client addresses with a single
+peer address. Core cannot recover the original address unless a configured trusted
+proxy preserves it. A gateway allowlist entry would authorize every eligible caller
+observed under that address. Preserve client attribution and isolate ingress with
+deployment-controlled routing and firewall rules.
 
 ## Deployment examples
+
+In TLS & Certificates, use **Trusted HTTP Source Networks** to select **Private and
+shared networks**, add `100.107.180.164/32`, and confirm the policy update for the
+HTTP endpoint `http://192.168.0.211:9701`. Use a CIDR such as `100.107.180.0/24`
+when your organization controls that entire routed subnet and intends to allow
+its clients. A configured mode with an empty allowlist denies every source.
+
+Infrastructure owns VPN authentication, tunnel encryption, routing, and firewall
+isolation. Ensure shared-address traffic can reach the HTTP listener only through
+the approved path. Core checks the visible source address, the explicit allowlist,
+and the caller's application permissions. The same policy works across LANs,
+containers, Kubernetes, virtual machines and bare-metal deployments.
 
 Keep the database volume **and existing TLS storage** persistent. Existing
 container recreation does not dynamically publish new host ports. `EXPOSE 9701`
@@ -183,7 +207,10 @@ These remain development utilities, not production deployment procedures.
 
 The inspected .NET SDK in `D:/Git/lynx/packages/Alauda` accepts absolute HTTP and
 HTTPS BaseAddress values, preserves the chosen scheme, disables automatic
-redirects and uses normal certificate/hostname validation. Optional private CA
+redirects and uses normal certificate/hostname validation. Clients can use their
+existing `ALAUDA_BASE_ADDRESS=http://192.168.0.211:9701` configuration. The .NET SDK
+requires its existing explicit HTTP opt-in for remote authenticated requests.
+Optional private CA
 trust is explicitly HTTPS-only and does not bypass verification. No SDK change
 is necessary. Administrative SDK operations excluded from the table above must
 continue using HTTPS. The SDK's unencrypted credential warning does not provide
@@ -203,7 +230,7 @@ A request already admitted before a restrictive commit may finish. Every later
 admission reads the new record, even on a pooled socket and across Core instances
 sharing the database. This deliberately adds one bounded settings read per
 eligible compatibility request rather than a permissive cache propagation window.
-HTTPS and Agent traffic are unaffected by compatibility revocation.
+The inbound mode has no effect on HTTPS, Agent traffic, or outbound Network Policies.
 
 ## Residual risk
 

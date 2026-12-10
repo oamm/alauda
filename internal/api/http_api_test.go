@@ -74,4 +74,16 @@ func TestHTTPAPIAdministrationContract(t *testing.T) {
 	if actual.Revision != view.Revision || actual.AllowHTTP != view.AllowHTTP {
 		t.Fatal("effective policy mismatch")
 	}
+	if view.Mode != httpaccess.PrivateOnly {
+		t.Fatal("legacy policy did not default to private-only", view)
+	}
+	call("POST", "/validate", f.token, `{"allowedHttpNetworks":["100.107.180.164"]}`, true, 400)
+	shared := call("POST", "/validate", f.token, `{"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["::ffff:100.107.180.164"]}`, true, 200)
+	if !strings.Contains(shared.Body.String(), `"cidr":"100.107.180.164/32","classification":"Shared IPv4"`) {
+		t.Fatal("shared source not canonical or classified", shared.Body.String())
+	}
+	call("PUT", "", f.token, `{"revision":2,"allowHttp":false,"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["100.107.180.164"]}`, true, 400)
+	call("PUT", "", f.token, `{"revision":2,"allowHttp":false,"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["100.107.180.164"],"confirmed":true}`, true, 200)
+	call("PUT", "", f.token, `{"revision":3,"allowHttp":false,"sourceNetworkMode":"private-only","allowedHttpNetworks":["100.107.180.164"],"confirmed":true}`, true, 400)
+	call("POST", "/validate", f.token, `{"allowedHttpNetworks":["100.107.180.164"]}`, true, 200)
 }

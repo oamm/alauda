@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,48 @@ import (
 	"github.com/company/service-registry/internal/storage"
 	"github.com/spf13/cobra"
 )
+
+func TestHTTPAPICommandDelegatesPolicyConfiguration(t *testing.T) {
+	const policy = `{"revision":7,"allowHttp":true,"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["100.107.180.164"],"confirmed":true}`
+	file := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(file, []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	methods := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods <- r.Method + " " + r.URL.Path
+		if r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("CLI did not authenticate the administration request")
+		}
+		if r.Method != http.MethodGet {
+			var input map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input["sourceNetworkMode"] != "private-and-shared" ||
+				input["revision"] != float64(7) || input["confirmed"] != true {
+				t.Errorf("CLI changed the revisioned policy: %v %v", input, err)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"sourceNetworkMode":"private-and-shared","allowedHttpNetworks":["100.107.180.164/32"]}`)
+	}))
+	t.Cleanup(server.Close)
+	previous := cliConfig
+	cliConfig = &config{ServerURL: server.URL, Timeout: time.Second, Token: "fixture-token"}
+	t.Cleanup(func() { cliConfig = previous })
+	runCommand(t, newHTTPAPICommand(), "configuration")
+	runCommand(t, newHTTPAPICommand(), "validate", "--file", file)
+	runCommand(t, newHTTPAPICommand(), "configure", "--file", file)
+	want := []string{"GET /api/v1/settings/tls/http-api", "POST /api/v1/settings/tls/http-api/validate", "PUT /api/v1/settings/tls/http-api"}
+	for _, route := range want {
+		select {
+		case got := <-methods:
+			if got != route {
+				t.Fatalf("got %q, want %q", got, route)
+			}
+		default:
+			t.Fatalf("missing %s", route)
+		}
+	}
+}
 
 func TestCatalogCommandExecutionPaths(t *testing.T) {
 	ctx := context.Background()

@@ -30,13 +30,16 @@ func (s *ServerConfig) applyHTTPEnvironment() error {
 			s.API.Networks = strings.Split(value, ",")
 		}
 	}
+	if value, present := os.LookupEnv("REGISTRY_API_SOURCE_NETWORK_MODE"); present {
+		s.API.Mode = strings.TrimSpace(value)
+	}
 	return s.validateHTTP()
 }
 func (s ServerConfig) validateHTTP() error {
 	if s.HTTPPort < 0 || s.HTTPPort > 65535 {
 		return errors.New("server.httpPort must be a port, or zero to disable the compatibility listener")
 	}
-	_, err := httpaccess.Normalize(s.API.Networks)
+	_, err := s.API.Canonical()
 	if err != nil {
 		return err
 	}

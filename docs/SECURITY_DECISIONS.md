@@ -27,13 +27,17 @@ Status presentation groups are stored in existing revisioned settings rather tha
 ### ADR — Registry HTTP compatibility
 
 Retain secure primary TLS and Agent channels. An independently bound registry-only
-HTTP capability uses explicit operation and private-source admission with existing
+HTTP capability checks operation eligibility, source classification, and explicit
+CIDR admission before existing
 bearer/resource authorization. Bootstrap seeds one application setting once;
 complete updates and audit commit atomically with CAS. Read committed policy per
 request instead of a mutable admission cache. This trades one bounded database
 read per eligible request for immediate fail-closed revocation across pooled
 connections and shared-database Core instances. HTTP source restrictions cannot
-provide confidentiality or cryptographic identity.
+provide confidentiality or cryptographic identity. A persisted private-and-shared
+mode represents explicit RFC6598 opt-in independently of the authorized CIDRs.
+Existing documents inherit private-only behavior. Infrastructure remains responsible
+for the origin and protection of traffic on shared-address paths.
 
 ## ADR - Reviewed environment lifecycle
 

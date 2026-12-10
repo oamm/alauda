@@ -18,22 +18,53 @@ func TestNormalizePrivateNetworks(t *testing.T) {
 		{"::ffff:192.168.0.1", "192.168.0.1/32"}, {"::ffff:192.168.0.1/120", "192.168.0.0/24"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			got, err := Normalize([]string{tc.input})
+			got, err := Normalize([]string{tc.input}, PrivateOnly)
 			if err != nil || !reflect.DeepEqual(got, []string{tc.want}) {
 				t.Fatal(got, err)
 			}
 		})
 	}
 	for _, value := range []string{"0.0.0.0/0", "::/0", "8.8.8.8", "100.61.160.33", "100.64.0.0/10", "172.16.0.0/11", "192.168.0.0/15", "10.0.0.0/7", "fc00::/6", "2001:4860::/32", "127.0.0.1", "169.254.0.0/16", "fe80::/10", "ff00::/8", "fd00::1%eth0", "::ffff:10.0.0.1/80", "192.168.1.1:80", "010.0.0.1", "bad", "10.0.0.0/33"} {
-		if _, err := Normalize([]string{value}); err == nil {
+		if _, err := Normalize([]string{value}, PrivateOnly); err == nil {
 			t.Errorf("accepted %q", value)
 		}
 	}
-	if _, err := Normalize([]string{"192.168.0.2/24", "192.168.0.1/24"}); err == nil {
+	if _, err := Normalize([]string{"192.168.0.2/24", "192.168.0.1/24"}, PrivateOnly); err == nil {
 		t.Fatal("canonical duplicates accepted")
 	}
-	if _, err := Normalize([]string{"192.168.0.0/24", "192.168.0.2/32"}); err != nil {
+	if _, err := Normalize([]string{"192.168.0.0/24", "192.168.0.2/32"}, PrivateOnly); err != nil {
 		t.Fatal("safe overlap rejected", err)
+	}
+}
+
+func TestSharedNetworksRequireModeAndExplicitCIDRs(t *testing.T) {
+	for _, value := range []string{"100.64.0.0/9", "100.128.0.1", "100.63.255.255", "::ffff:100.107.180.164/105", "::ffff:100.107.180.164/95", "0.0.0.0/0", "::/0", "127.0.0.1", "169.254.0.1", "224.0.0.1", "2001:db8::1", "8.8.8.8"} {
+		if _, err := Normalize([]string{value}, PrivateAndShared); err == nil {
+			t.Errorf("accepted %s", value)
+		}
+	}
+	if _, err := Normalize([]string{"100.107.180.164"}, PrivateOnly); err == nil {
+		t.Fatal("accepted shared source without opt-in")
+	}
+	p, err := (Policy{AllowHTTP: true, Mode: PrivateAndShared, Networks: []string{"::ffff:100.107.180.164", "100.64.5.1/24", "fd00::1"}}).Canonical()
+	if err != nil || !reflect.DeepEqual(p.Networks, []string{"100.107.180.164/32", "100.64.5.0/24", "fd00::1/128"}) {
+		t.Fatal(p, err)
+	}
+	if p.SourceNetworks()[0].Classification != sharedIPv4 || p.SourceNetworks()[2].Classification != uniqueLocalIPv6 {
+		t.Fatal(p.SourceNetworks())
+	}
+	for ip, want := range map[string]string{"100.107.180.164": "", "::ffff:100.107.180.164": "", "100.64.5.4": "", "100.64.5.70": "", "100.107.180.165": "source_not_authorized", "8.8.8.8": "unsupported_source_classification"} {
+		if got := p.denial(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("%s: got %s, want %s", ip, got, want)
+		}
+	}
+	p.Mode = PrivateOnly
+	if got := p.denial(netip.MustParseAddr("::ffff:100.107.180.164")); got != "shared_source_disabled" {
+		t.Fatal("mapped peer bypassed mode", got)
+	}
+	p.AllowHTTP = false
+	if got := p.denial(netip.MustParseAddr("100.107.180.164")); got != "http_disabled" {
+		t.Fatal(got)
 	}
 }
 func TestSourcePolicyBoundaries(t *testing.T) {
@@ -63,6 +94,7 @@ func TestForwardingTrust(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, peer, xff, proto, want string }{
 		{"direct ignores spoof", "203.0.113.4:50", "192.168.0.2", "https", "203.0.113.4"},
+		{"direct ignores shared spoof", "203.0.113.4:50", "100.107.180.164", "http", "203.0.113.4"},
 		{"direct private", "192.168.0.2:50", "8.8.8.8", "https", "192.168.0.2"},
 		{"trusted proxy source", "127.0.0.1:50", "192.168.0.2", "http", "192.168.0.2"},
 		{"trusted chain", "127.0.0.1:50", "192.168.0.2, 10.1.0.4", "http", "192.168.0.2"},

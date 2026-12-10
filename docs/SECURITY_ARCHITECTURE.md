@@ -105,7 +105,8 @@ Status composition extends the existing revisioned settings document. Anonymous 
 ### Registry-only HTTP compatibility
 
 The dedicated server.httpPort listener uses the existing registry handlers after
-private source/operation admission and normal bearer authorization. Its persistent
+source classification, explicit CIDR and operation admission, then normal bearer
+authorization. RFC6598 eligibility requires explicit opt-in. Its persistent
 http_api_transport application setting is read for every request; it is independent
 of outbound eligibility and primary TLS/Agent transport. No browser cookies or
 privileged routes are admitted. Trusted proxy networks reuse ingress parsing and

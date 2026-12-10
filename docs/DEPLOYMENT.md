@@ -46,6 +46,11 @@ Historical cleanup is configured in Settings and starts paused. The scheduler ap
 
 ## Security Checklist
 
+For unencrypted registry access from RFC6598 addresses, isolate the listener at
+ingress and explicitly allow the approved clients in **Trusted HTTP Source Networks**.
+Check the source address visible after NAT or proxying. Core cannot determine tunnel
+membership or verify firewall isolation. [HTTP deployment examples](HTTP_API_COMPATIBILITY.md#deployment-examples)
+
 - Keep authentication enabled; production cannot disable it.
 - Keep `server.devMode` disabled.
 - Protect the bootstrap credential file and remove it after securely recording the temporary credential.

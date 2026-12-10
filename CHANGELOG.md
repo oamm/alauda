@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.18.11](docs/releases/v0.18.11.md) (2026-12-10)
+
+- Opt in to explicitly listed RFC6598 shared IPv4 sources on the registry-only HTTP listener. Existing policies default to private-only mode.
+- Inspect and update trusted HTTP source networks through the administration screen, API, and CLI. The validation endpoint normalizes CIDRs and returns their classifications.
+- Verify that transport policy survives PostgreSQL upgrades and that the shipped CLI enforces opt-in, confirmation, and source classification.
+
 ## [0.18.10](docs/releases/v0.18.10.md) (2026-12-10)
 
 - Keep eligible Agents selectable across HTTP, HTTPS, TCP, and TLS Health Checks, including Agents with existing assignments.
