@@ -5,9 +5,11 @@ Only bootstrap/password rotation and operations absent from the CLI use HTTP.
 No production configuration, accounts, databases or Docker resources are reused.
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import socket
 import ssl
@@ -42,6 +44,71 @@ def ready(container):
     run = subprocess.run(["docker", "exec", container, "registry", "probe"],
                          capture_output=True, timeout=12)
     return run.returncode == 0
+
+
+def seed_secret_bindings(api, environment, address):
+    settings = "/api/v1/settings"
+    references = [
+        api(settings + "/secret-references", {
+            "name": "Migration " + alias, "source": "Local", "value": secrets.token_urlsafe(24),
+            "environmentId": environment, "enabled": True,
+        })
+        for alias in ("password", "username")
+    ]
+    group = api(settings + "/secret-groups", {
+        "name": "Migration credential group", "environmentId": environment, "enabled": True,
+        "references": [{"id": ref["id"], "alias": alias}
+                       for ref, alias in zip(references, ("password", "username"))],
+    })
+    for grouped in (True, False):
+        check = api("/registry.v1.HealthService/CreateHealthCheck", {
+            "name": "Grouped migration fixture" if grouped else "Individual migration fixture",
+            "type": "HEALTH_CHECK_TYPE_REDIS", "enabled": False, "intervalSeconds": 30, "timeoutSeconds": 3,
+            "directTarget": {"environmentId": environment, "address": address, "port": 6379},
+            "metadata": {"authenticationMode": "ExternalSecretProvider", "tlsMode": "verify-full"},
+        })["healthCheck"]
+        path = settings + "/secret-bindings/" + check["id"]
+        state = api(path)
+        mapping = {key: state[key] for key in ("configurationRevision", "checkUpdatedAt")}
+        for ref, field in zip(references, ("credential", "username")):
+            group_id = group["id"] if grouped else ""
+            choice = next(item for item in state["choices"] if item["id"] == ref["id"]
+                          and item["role"] == field and item.get("groupId", "") == group_id)
+            mapping[field + "Id"] = ref["id"]
+            mapping[field + "Revision"] = choice["revision"]
+        if grouped:
+            mapping.update(groupId=group["id"], usernameGroupId=group["id"])
+        api(path, mapping, method="PUT")
+
+
+def migration_052_probe(query, source_version):
+    updater = runpy.run_path(str(Path(__file__).with_name("update-production.py")))
+    journal_sql = updater["SCHEMA"]
+    journal, checks = updater["preservation_plan"](source_version, "v0.18.5", query(journal_sql))
+    fingerprints = updater["snapshot"](query, checks, 0)
+
+    def verify():
+        check_snapshot = updater["verify_snapshot"]
+        check_snapshot(query, journal, checks, fingerprints, "Migration 052 distribution fixture")
+
+        def reject(sql, expected):
+            def altered(statement):
+                return b"" if statement == sql else query(statement)
+
+            try:
+                check_snapshot(altered, journal, checks, fingerprints, "Migration 052 distribution fixture")
+            except RuntimeError as error:
+                assert str(error).endswith(expected)
+            else:
+                raise AssertionError("Migration 052 verification accepted altered data")
+
+        reject(journal_sql, "unexpected migration journal")
+        for name, _, destination in checks:
+            if name in ("secret group mappings", "credential bindings"):
+                reject(destination, "did not preserve " + name)
+        print("PASS migration 052 preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
+
+    return verify
 
 
 def exercise(image, database, transport, previous_image):
@@ -84,6 +151,17 @@ agents:
                     del child_env[key]
             create_args = ["--name", core, "--network", prefix, "-p", "127.0.0.1::9700",
                            "-v", prefix + ":/data", "-e", "REGISTRY_CONFIG=/tmp/fixture.yaml"]
+            migration_052 = False
+            if previous_image and database == "postgres" and transport == "https":
+                source_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
+                                        previous_image, "version")
+                target_version = docker("run", "--rm", "--network", "none", "--entrypoint", "registry",
+                                        image, "version")
+                migration_052 = (source_version.startswith("registry version 0.18.4 ")
+                                 and target_version.startswith("registry version 0.18.5 "))
+                if migration_052:
+                    child_env["ALAUDA_INFISICAL_CUSTODY_KEY"] = base64.b64encode(secrets.token_bytes(32)).decode()
+                    create_args += ["-e", "ALAUDA_INFISICAL_CUSTODY_KEY"]
             if database == "postgres":
                 child_env["POSTGRES_PASSWORD"] = secrets.token_hex(24)
                 docker("run", "-d", "--name", pg, "--network", prefix, "-e", "POSTGRES_PASSWORD",
@@ -201,10 +279,21 @@ agents:
                     "ports": "6380", "protocol": "redis", "environmentId": source["id"],
                     "serviceId": service["id"], "executionSource": "Core", "enabled": False,
                 }, expected=201)
+                if migration_052:
+                    seed_secret_bindings(api, dest["id"], redis_ip)
+
+                    def query(sql):
+                        result = docker("exec", pg, "psql", "-U", "fixture", "-d", "fixture", "-XAt",
+                                        "-v", "ON_ERROR_STOP=1", "-c", sql)
+                        return (result + "\n").encode() if result else b""
+
+                    verify_migration = migration_052_probe(query, source_version)
                 docker("stop", "--time", "15", core)
                 docker("rm", core)
                 containers.remove(core)
                 create(image)
+                if migration_052:
+                    verify_migration()
                 restored = cli("security", "network-policies", "show", retained["id"])
                 assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
                 assert restored["action"] == "Deny" and not restored["enabled"]

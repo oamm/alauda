@@ -6,6 +6,7 @@
 - Support explicit multi-environment scopes and stable mapping IDs for reusable secrets and groups.
 - Restore inline Health Check credentials and distinguish registered secrets from group aliases. Reuse searchable selectors in the credential and group editors.
 - Add API and CLI support for verifying drafts and saved configurations. Migration 052 preserves existing scopes, encrypted values, and bindings.
+- Rehearse migration 052 in the standalone PostgreSQL updater and verify preservation of existing scopes, mappings, and credentials.
 
 ## [0.18.4](docs/releases/v0.18.4.md) (2026-12-09)
 

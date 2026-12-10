@@ -35,7 +35,7 @@ Check readiness with `docker exec alauda registry probe`. Export the public `ca.
 Use `scripts/update-production.py` for a standalone Core with managed HTTPS, PostgreSQL, a named `/data` volume, and read-only configuration files on Docker's default bridge. Run it on the Linux Docker host or supply an existing SSH target. Use an installed PostgreSQL image matching the database major version and a root-owned GPG passphrase file with mode `0600`.
 
 ```sh
-python scripts/update-production.py v0.18.4 --ssh-target root@registry.example \
+python scripts/update-production.py v0.18.5 --ssh-target root@registry.example \
   --origin https://registry.example:9700 --postgres-image postgres:17-alpine \
   --backup-directory /root/alauda-upgrades --backup-key /root/.config/alauda/backup-key
 ```
@@ -45,6 +45,8 @@ The updater reads the digest from the published stable release, checks its versi
 For v0.17.0 to v0.18.0, the updater verifies that migration 049 is the sole addition to the migration journal and checks the existing secret providers, references, groups, memberships, and bindings against the migrated data. If cutover fails after the schema changes, use the encrypted cutover backup to recover v0.17.0. Other schema-changing upgrades require their release-specific migration procedure.
 
 For v0.18.0 to v0.18.1, the updater expects exactly migrations 050 and 051. It checks that every existing instance and registered monitor retains its environment, and verifies the original instances, endpoints, Network policy, and credential configuration. After a schema-changing cutover, use the matching encrypted cutover backup to restore v0.18.0.
+
+For v0.18.4 to v0.18.5, the updater expects exactly migration 052. It verifies the existing providers, encrypted secret definitions, instance and Health Check environments, group scopes and aliases, and Health Check bindings. The comparison checks that each migrated mapping uses the original secret ID and that ungrouped credentials retain null mapping IDs. After a schema-changing cutover, use the matching encrypted cutover backup to restore v0.18.4.
 
 ## Enable Agent enrollment
 

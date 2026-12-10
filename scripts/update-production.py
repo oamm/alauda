@@ -136,6 +136,7 @@ POLICY = "SELECT version, default_action, authorization_document FROM network_po
 BINDINGS = "SELECT row_to_json(b)::text FROM health_secret_bindings b ORDER BY check_id"
 REGISTERED_SECRETS = b"049_registered_secrets.sql\n"
 SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS = b"050_secret_cache.sql\n051_instance_environments.sql\n"
+SECRET_ENVIRONMENT_SCOPE = b"052_secret_environment_scope.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -144,6 +145,31 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.5" and source_version.startswith("registry version 0.18.4 "):
+        if not schema.endswith(SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS):
+            raise RuntimeError("The v0.18.5 upgrade requires migration 051 as the source schema head")
+        for label, table, fields, order in [
+            ("secret providers", "secret_providers", "*", "id"),
+            ("registered secret definitions", "secret_references", "*", "id"),
+            ("instance environments", "instance_environments", "instance_id,environment_id", "instance_id,environment_id"),
+            ("check execution environments", "health_checks", "id,execution_environment_id", "id"),
+        ]:
+            probe = rows(table, fields, order)
+            checks.append((label, probe, probe))
+        group = "id,name,description,environment_id,enabled,revision,created_at,updated_at,created_by,updated_by"
+        members = "group_id,secret_id,alias"
+        binding = "check_id,credential_id,username_id,group_id,username_group_id,document"
+        checks += [
+            ("secret groups", rows("secret_groups", group + ",'null'::text AS environment_ids"),
+             rows("secret_groups", group + ",environment_ids")),
+            ("secret group mappings", rows("secret_group_members", members + ",secret_id AS mapping_id", members),
+             rows("secret_group_members", members + ",mapping_id", members)),
+            ("credential bindings", rows("health_secret_bindings", binding +
+             ",CASE WHEN group_id IS NOT NULL THEN credential_id END AS credential_mapping_id"
+             ",CASE WHEN username_group_id IS NOT NULL THEN username_id END AS username_mapping_id", "check_id"),
+             rows("health_secret_bindings", binding + ",credential_mapping_id,username_mapping_id", "check_id")),
+        ]
+        return schema + SECRET_ENVIRONMENT_SCOPE, checks
     if target_version == "v0.18.1" and source_version.startswith("registry version 0.18.0 "):
         if not schema.endswith(REGISTERED_SECRETS):
             raise RuntimeError("The v0.18.1 upgrade requires migration 049 as the source schema head")
