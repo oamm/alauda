@@ -138,6 +138,7 @@ REGISTERED_SECRETS = b"049_registered_secrets.sql\n"
 SECRET_CACHE_AND_INSTANCE_ENVIRONMENTS = b"050_secret_cache.sql\n051_instance_environments.sql\n"
 SECRET_ENVIRONMENT_SCOPE = b"052_secret_environment_scope.sql\n"
 AGENT_HOST_PIN = b"053_agent_host_pin.sql\n"
+AGENT_EXECUTION = b"054_agent_execution_capabilities.sql\n055_agent_draft_jobs.sql\n"
 
 
 def rows(table, fields, order="id"):
