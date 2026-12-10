@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/company/service-registry/internal/secrets"
@@ -24,6 +25,11 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 		ref.Source != "Local" && ref.Source != "External" {
 		return ref, ErrAdminInvalid
 	}
+	var err error
+	ref.Environment, ref.EnvironmentIDs, err = secrets.NormalizeEnvironmentScope(ref.Environment, ref.EnvironmentIDs)
+	if err != nil {
+		return ref, ErrAdminInvalid
+	}
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return ref, err
@@ -34,14 +40,14 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 			return ref, err
 		}
 	}
-	if ref.Environment != "" {
-		if err = validateSecretEnvironment(ctx, tx, ref.Environment); err != nil {
+	for _, id := range ref.Scope() {
+		if err = validateSecretEnvironment(ctx, tx, id); err != nil {
 			return ref, err
 		}
 	}
 	prior := ref.Revision
 	ref = secrets.Reference{
-		ID: ref.ID, Name: ref.Name, Description: ref.Description, Environment: ref.Environment,
+		ID: ref.ID, Name: ref.Name, Description: ref.Description, Environment: ref.Environment, EnvironmentIDs: ref.EnvironmentIDs,
 		Source: ref.Source, Enabled: ref.Enabled, ProviderID: ref.ProviderID, Path: ref.Path,
 		Key: ref.Key, Reusable: true, Revision: prior + 1, DefinitionRevision: 1, CacheTTLSeconds: ref.CacheTTLSeconds,
 	}
@@ -53,6 +59,10 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 	if ref.ID != "" {
 		var before secrets.Reference
 		var raw string
+		// Serialize scope edits with new consumers before checking dependencies.
+		if _, err = tx.ExecContext(ctx, "UPDATE secret_references SET revision=revision WHERE id=? AND revision=?", ref.ID, prior); err != nil {
+			return ref, err
+		}
 		if err = tx.QueryRowContext(ctx, "SELECT document,envelope FROM secret_references WHERE id=? AND revision=?", ref.ID, prior).Scan(&raw, &envelope); err != nil {
 			if err == sql.ErrNoRows {
 				err = ErrAdminConflict
@@ -66,7 +76,8 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 			return ref, ErrAdminInvalid
 		}
 		ref.DefinitionRevision = before.DefinitionRevision
-		if ref.Environment != before.Environment {
+		scopeChanged := !slices.Equal(ref.Scope(), before.Scope())
+		if scopeChanged {
 			var used bool
 			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM health_secret_bindings WHERE credential_id=? OR username_id=?)
 				OR EXISTS(SELECT 1 FROM secret_group_members WHERE secret_id=?)`, ref.ID, ref.ID, ref.ID).Scan(&used); err != nil {
@@ -76,7 +87,7 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 				return ref, fmt.Errorf("%w: detach the secret or provide a replacement value before changing its scope", ErrAdminConflict)
 			}
 		}
-		if ref.ProviderID != before.ProviderID || ref.Path != before.Path || ref.Key != before.Key || ref.Environment != before.Environment {
+		if ref.ProviderID != before.ProviderID || ref.Path != before.Path || ref.Key != before.Key || scopeChanged {
 			ref.DefinitionRevision = max(1, before.DefinitionRevision+1)
 		}
 		// Older reusable definitions used the storage revision in their binding.
@@ -95,7 +106,7 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 	}
 	if ref.Source == "Local" {
 		if seal != nil {
-			envelope, err = seal(ref.ID, ref.Environment)
+			envelope, err = seal(ref.ID, ref.LocalCustodyScope())
 			if err != nil {
 				return ref, err
 			}
@@ -115,8 +126,12 @@ func (d *Database) SaveRegisteredSecret(ctx context.Context, actor AdminActor, r
 		if err = decodeProvider(raw, &provider); err != nil {
 			return ref, err
 		}
-		_, mapped := provider.Mapping(ref.Environment)
-		if ref.Environment != "" && !mapped || !(provider.Path == "/" || ref.Path == provider.Path || strings.HasPrefix(ref.Path, provider.Path+"/")) {
+		for _, id := range ref.Scope() {
+			if _, mapped := provider.Mapping(id); !mapped {
+				return ref, ErrAdminInvalid
+			}
+		}
+		if !(provider.Path == "/" || ref.Path == provider.Path || strings.HasPrefix(ref.Path, provider.Path+"/")) {
 			return ref, ErrAdminInvalid
 		}
 	}

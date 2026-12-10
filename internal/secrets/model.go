@@ -260,15 +260,17 @@ func (d Destination) Valid() bool {
 }
 
 type Reference struct {
-	CacheTTLSeconds    *int   `json:"cacheTTLSeconds,omitempty"`
-	GroupID            string `json:"groupId,omitempty"`
-	Alias              string `json:"alias,omitempty"`
-	Reusable           bool   `json:"reusable,omitempty"`
-	Source             string `json:"source,omitempty"`
-	Description        string `json:"description,omitempty"`
-	Environment        string `json:"environmentId,omitempty"`
-	DefinitionRevision int64  `json:"definitionRevision,omitempty"`
-	BindingRevision    int64  `json:"bindingRevision,omitempty"`
+	CacheTTLSeconds    *int     `json:"cacheTTLSeconds,omitempty"`
+	GroupID            string   `json:"groupId,omitempty"`
+	MappingID          string   `json:"mappingId,omitempty"`
+	Alias              string   `json:"alias,omitempty"`
+	Reusable           bool     `json:"reusable,omitempty"`
+	Source             string   `json:"source,omitempty"`
+	Description        string   `json:"description,omitempty"`
+	Environment        string   `json:"environmentId,omitempty"`
+	EnvironmentIDs     []string `json:"environmentIds,omitempty"`
+	DefinitionRevision int64    `json:"definitionRevision,omitempty"`
+	BindingRevision    int64    `json:"bindingRevision,omitempty"`
 	Lifecycle
 	UsedBy              int         `json:"usedBy,omitempty"`
 	ID                  string      `json:"id"`
@@ -294,12 +296,13 @@ func (r Reference) Valid(p Provider) bool {
 }
 
 type Entry struct {
-	CacheRevision    int64 `json:"-"`
-	GroupRevision    int64 `json:"-"`
-	Provider         Provider
-	Reference        Reference
-	Envelope         string `json:"-"`
-	GroupEnvironment string `json:"-"`
+	CacheRevision       int64 `json:"-"`
+	GroupRevision       int64 `json:"-"`
+	Provider            Provider
+	Reference           Reference
+	Envelope            string   `json:"-"`
+	GroupEnvironment    string   `json:"-"`
+	GroupEnvironmentIDs []string `json:"-"`
 }
 
 func (e Entry) Stamp(profile Profile) string {
@@ -307,6 +310,7 @@ func (e Entry) Stamp(profile Profile) string {
 	if !r.Reusable {
 		r.GroupID = ""
 		r.Alias = ""
+		r.MappingID = ""
 	}
 	r.Approval = ""
 	r.UsedBy = 0
@@ -359,7 +363,11 @@ type Adapter interface {
 func (e Entry) DefinitionStamp() string {
 	r := e.Reference
 	if r.DefinitionRevision != 0 {
-		return Digest([]any{r.ID, r.GroupID, r.Source, r.Environment, r.Path, r.Key, r.DefinitionRevision, e.Provider.ID, e.Provider.Revision})
+		identity := []any{r.ID, r.GroupID, r.Source, r.Environment, r.Path, r.Key, r.DefinitionRevision, e.Provider.ID, e.Provider.Revision}
+		if len(r.EnvironmentIDs) > 0 {
+			identity = append(identity, r.EnvironmentIDs)
+		}
+		return Digest(identity)
 	}
 	revision := r.Revision
 	if r.BindingRevision != 0 {
@@ -367,6 +375,73 @@ func (e Entry) DefinitionStamp() string {
 	}
 	return Digest([]any{r.ID, r.GroupID, r.Path, r.Key, revision, r.Enabled, e.Provider.ID, e.Provider.Revision})
 }
+
+// NormalizeEnvironmentScope retains the scalar environment for existing data
+// and older readers. New selections may specify a nonempty list.
+func NormalizeEnvironmentScope(environment string, ids []string) (string, []string, error) {
+	if ids == nil {
+		return environment, nil, nil
+	}
+	if len(ids) == 0 || len(ids) > 256 {
+		return "", nil, Code("EnvironmentScopeMismatch")
+	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	if ids[0] == "" || len(slices.Compact(slices.Clone(ids))) != len(ids) ||
+		environment != "" && environment != ids[0] {
+		return "", nil, Code("EnvironmentScopeMismatch")
+	}
+	if len(ids) == 1 {
+		return ids[0], nil, nil
+	}
+	return ids[0], ids, nil
+}
+
+func ScopedEnvironmentIDs(environment string, ids []string) []string {
+	if len(ids) > 0 {
+		return ids
+	}
+	if environment != "" {
+		return []string{environment}
+	}
+	return nil
+}
+
+func ScopeAllows(scope []string, environment string) bool {
+	return len(scope) == 0 || slices.Contains(scope, environment)
+}
+
+func ScopeIncludes(scope, requested []string) bool {
+	if len(scope) == 0 {
+		return true
+	}
+	if len(requested) == 0 {
+		return false
+	}
+	for _, id := range requested {
+		if !slices.Contains(scope, id) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r Reference) Scope() []string {
+	return ScopedEnvironmentIDs(r.Environment, r.EnvironmentIDs)
+}
+
+func (r Reference) LocalCustodyScope() string {
+	if len(r.EnvironmentIDs) == 0 {
+		return r.Environment
+	}
+	return Digest(r.EnvironmentIDs)
+}
+
+func (e Entry) AllowsEnvironment(environment string) bool {
+	return ScopeAllows(e.Reference.Scope(), environment) &&
+		ScopeAllows(ScopedEnvironmentIDs(e.GroupEnvironment, e.GroupEnvironmentIDs), environment)
+}
+
 func (e Entry) ForConsumption(dest Destination, role string, profile Profile) (Entry, error) {
 	if !e.Reference.Reusable {
 		return e, nil
@@ -374,7 +449,7 @@ func (e Entry) ForConsumption(dest Destination, role string, profile Profile) (E
 	if !e.Reference.Enabled {
 		return e, Code("SecretReferenceDisabled")
 	}
-	if !dest.Valid() || e.Reference.Environment != "" && e.Reference.Environment != dest.Environment || e.GroupEnvironment != "" && e.GroupEnvironment != dest.Environment {
+	if !dest.Valid() || !e.AllowsEnvironment(dest.Environment) {
 		return e, Code("SecretAccessDenied")
 	}
 	if e.Reference.Source == "Local" {

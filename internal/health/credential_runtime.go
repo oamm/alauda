@@ -299,9 +299,12 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 	if b.CheckID == "" || b.CheckID != t.Check.GetId() || b.Configuration != CredentialFingerprint(t) {
 		return out, secrets.Code("SecretBindingRevisionMismatch")
 	}
-	load := func(id, group, stamp, role string) (secrets.Entry, error) {
-		entry, err := r.Store.SecretEntry(ctx, id, group)
+	load := func(id, group, mapping, stamp, role string) (secrets.Entry, error) {
+		entry, err := r.Store.SecretEntry(ctx, id, group, mapping)
 		if err != nil {
+			return entry, secrets.Code("SecretAccessDenied")
+		}
+		if !entry.AllowsEnvironment(t.EnvironmentID) {
 			return entry, secrets.Code("SecretAccessDenied")
 		}
 		if entry.Reference.Reusable {
@@ -326,13 +329,13 @@ func (r *CredentialRuntime) entries(ctx context.Context, t Target, b secrets.Bin
 		}
 		return entry, entry.Authorize(r.Profile(entry.Provider), dest)
 	}
-	out.credential, err = load(b.CredentialID, b.GroupID, b.CredentialStamp, "credential")
+	out.credential, err = load(b.CredentialID, b.GroupID, b.CredentialMappingID, b.CredentialStamp, "credential")
 	if err != nil {
 		return out, err
 	}
 	d := out.credential.Reference.Destination
 	if b.UsernameID != "" {
-		out.username, err = load(b.UsernameID, b.UsernameGroupID, b.UsernameStamp, "username")
+		out.username, err = load(b.UsernameID, b.UsernameGroupID, b.UsernameMappingID, b.UsernameStamp, "username")
 		if err != nil {
 			return out, err
 		}
@@ -354,10 +357,22 @@ func (r *CredentialRuntime) OpenLocalSecret(ctx context.Context, entry secrets.E
 	if ref.Source != "Local" || !ref.Enabled {
 		return nil, secrets.Code("SecretReferenceDisabled")
 	}
-	return r.DirectCustody.OpenBound(secrets.LocalSecretContext(ref.ID, ref.Environment), entry.Envelope)
+	return r.DirectCustody.OpenBound(secrets.LocalSecretContext(ref.ID, ref.LocalCustodyScope()), entry.Envelope)
 }
 
 func (r *CredentialRuntime) resolveSecret(ctx context.Context, entry secrets.Entry) (secrets.ResolvedValue, error) {
+	return r.resolveSecretValue(ctx, entry, nil)
+}
+
+// VerifySecret performs a fresh administrative read without consulting or updating
+// the execution cache. The caller must authorize the verification and supply its live guard.
+func (r *CredentialRuntime) VerifySecret(ctx context.Context, entry secrets.Entry, environment string) error {
+	value, err := r.resolveSecretValue(ctx, entry, &environment)
+	clear(value.Value)
+	return err
+}
+
+func (r *CredentialRuntime) resolveSecretValue(ctx context.Context, entry secrets.Entry, verificationEnvironment *string) (secrets.ResolvedValue, error) {
 	if entry.Reference.Source == "Local" {
 		value, err := r.OpenLocalSecret(ctx, entry)
 		return secrets.ResolvedValue{Value: value}, err
@@ -370,6 +385,14 @@ func (r *CredentialRuntime) resolveSecret(ctx context.Context, entry secrets.Ent
 		return secrets.ResolvedValue{}, secrets.Code("AuthenticationProfileUnavailable")
 	}
 	profile := r.Profile(entry.Provider)
+	if verificationEnvironment != nil && entry.Reference.Reusable {
+		verifier, ok := adapter.(*secrets.Infisical)
+		if !ok || verifier == nil {
+			return secrets.ResolvedValue{}, secrets.Code("AuthenticationProfileUnavailable")
+		}
+		value, err := verifier.Retrieve(ctx, entry.Provider, entry.Reference, profile, *verificationEnvironment)
+		return secrets.ResolvedValue{Value: value}, err
+	}
 	if leased, ok := adapter.(secrets.ExpiringAdapter); ok {
 		return leased.ResolveWithExpiry(ctx, entry, profile)
 	}

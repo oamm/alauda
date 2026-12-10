@@ -98,3 +98,11 @@ Some SQL remains provider-specific inside `internal/storage`: PostgreSQL placeho
 Migration `048_independent_health_checks.sql` makes the Registry association optional and adds direct target and measurement-boundary fields to `health_checks`. Direct targets reference an Environment. Existing checks keep their IDs, Registry associations, credential envelopes, and provider bindings. Health Results and incidents keep their historical IDs and references. SQLite rebuilds the affected tables transactionally and checks foreign keys before committing. PostgreSQL alters the existing tables in place. Concurrent startup attempts recheck the migration ledger after taking the migration lock.
 
 Core writes the resolved target context to new result history. Earlier versions may have recorded only partial destination details. An earlier measurement cannot contribute to current health or availability after reassociation. Back up the data and custody key before upgrading. A binary built for the earlier schema cannot administer direct targets.
+
+
+Migration `052_secret_environment_scope.sql` adds explicit multi-environment
+scopes for secret groups and stable mapping IDs for both new and existing
+aliases. Existing IDs, scalar scopes, binding revisions and ciphertext are
+preserved. New local envelopes bind a canonical set of environment IDs when
+several are selected. Upgrade Core replicas together before using the new
+fields. Restore a compatible backup for a downgrade.

@@ -17,6 +17,11 @@ type DirectCredentials struct {
 	Secret   []byte `json:"-"`
 }
 
+func DirectCredentialSettingsFields() []string {
+	return []string{"authenticationMode", "credentialOperation", "scheme", TLSModeKey, OperationKey,
+		"portOverride", "path", "httpMethod", "database"}
+}
+
 func DirectCredentialSettings(config map[string]string) string {
 	// Preserve the sealed v1 domain for existing checks. New fixed operations
 	// bind the envelope to the selected operation even when two share a path.
@@ -24,8 +29,16 @@ func DirectCredentialSettings(config map[string]string) string {
 	if op := fixedHTTPDefinition(config[OperationKey]); op != nil {
 		operation = op.ID
 	}
-	return secrets.Digest([]string{config["authenticationMode"], config["credentialOperation"], config["scheme"],
-		config[TLSModeKey], operation, config["portOverride"], config["path"], config["httpMethod"], config["database"], "OperationalHealth"})
+	fields := DirectCredentialSettingsFields()
+	settings := make([]string, 0, len(fields)+1)
+	for _, field := range fields {
+		value := config[field]
+		if field == OperationKey {
+			value = operation
+		}
+		settings = append(settings, value)
+	}
+	return secrets.Digest(append(settings, "OperationalHealth"))
 }
 
 func (r *CredentialRuntime) directDestination(t Target) (secrets.Destination, string, error) {

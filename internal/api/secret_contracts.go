@@ -45,6 +45,7 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 	referenceInput["cacheTTLSeconds"] = schemaMap{"type": "integer", "nullable": true, "minimum": 0, "maximum": secrets.MaxCacheTTLSeconds,
 		"description": "External secret override. Omit to inherit the default TTL or set zero to disable caching."}
 	schemas["SecretReference"].(schemaMap)["properties"].(schemaMap)["providerName"] = stringSchema()
+	schemas["SecretReference"].(schemaMap)["properties"].(schemaMap)["providerEnvironmentIds"] = arraySchema(stringSchema())
 	schemas["SecretReferencePage"].(schemaMap)["properties"].(schemaMap)["summary"] = objectSchema(schemaMap{
 		"total": schemaMap{"type": "integer"}, "local": schemaMap{"type": "integer"}, "external": schemaMap{"type": "integer"},
 	}, "total", "local", "external")
@@ -65,7 +66,19 @@ func addSecretContracts(schemas schemaMap, add func(string, string, string, stri
 	schemas["CredentialProfiles"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("AuthenticationProfile")), "directProfiles": arraySchema(schemaRef("AuthenticationProfile")), "profiles": arraySchema(schemaRef("AuthenticationProfile")), "status": stringSchema(), "resolutionEnabled": schemaMap{"type": "boolean"}, "capabilities": arraySchema(stringSchema()), "providerCapabilities": dtoSchema(reflect.TypeOf(map[string]secrets.Capabilities{})), "credentialManagement": schemaRef("CredentialManagement")}, "items", "profiles", "status", "resolutionEnabled", "capabilities", "providerCapabilities", "credentialManagement")
 	schemas["CredentialChoices"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("CredentialChoice")), "groupCount": schemaMap{"type": "integer", "minimum": 0, "description": "Optional configured group count for unrestricted human administrators."}, "enabledReferenceCount": schemaMap{"type": "integer", "minimum": 0, "description": "Optional count of enabled references in enabled groups, before provider/environment eligibility."}}, "items")
 	schemas["CredentialBindingState"] = objectSchema(schemaMap{"binding": schemaRef("CredentialBinding"), "stale": schemaMap{"type": "boolean"}, "choices": arraySchema(schemaRef("CredentialChoice")), "configurationRevision": stringSchema(), "checkUpdatedAt": stringSchema()}, "binding", "stale", "choices", "configurationRevision", "checkUpdatedAt")
-	schemas["SecretTestResult"] = objectSchema(schemaMap{"result": stringSchema()}, "result")
+	schemas["SecretTestResult"] = dtoSchema(reflect.TypeOf(secrets.VerificationResult{}))
+	scopes := schemaMap{"type": "array", "items": stringSchema(), "minItems": 1, "maxItems": 256, "uniqueItems": true,
+		"description": "Explicit environment IDs. Omit for a legacy single environmentId or a global definition."}
+	referenceInput["environmentIds"] = scopes
+	draftReference := objectSchema(schemaMap{
+		"id": stringSchema(), "revision": schemaMap{"type": "integer"}, "source": referenceInput["source"],
+		"name": stringSchema(), "description": stringSchema(), "enabled": schemaMap{"type": "boolean"},
+		"environmentId": stringSchema(), "environmentIds": scopes, "testEnvironmentId": stringSchema(),
+		"providerId": stringSchema(), "secretPath": stringSchema(), "secretName": stringSchema(),
+		"value": referenceInput["value"], "cacheTTLSeconds": referenceInput["cacheTTLSeconds"],
+	}, "source")
+	schemas["SecretDraftTest"] = draftReference
+	add(referencesPath+"/test", "post", "Verify a proposed secret without storing it or updating the execution cache", "admin and secrets.references.manage and secrets.use", "SecretTestResult", "200", "SecretDraftTest", false, false)
 	schemas["SecretRevision"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}}, "revision")
 	schemas["SecretTestInput"] = objectSchema(schemaMap{"revision": schemaMap{"type": "integer"}, "environmentId": stringSchema()}, "revision")
 	schemas["BindingRevision"] = objectSchema(schemaMap{"revision": stringSchema()}, "revision")

@@ -1297,7 +1297,7 @@ export type HealthProvider = {
 };
 
 export function listHealthProviders(signal: AbortSignal) {
-  return restRequest<{providers: HealthProvider[];technologies?: ServiceTechnology[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;agentAdministration?:boolean;minimumTLSMode?:string}>("/api/v1/health/providers", {signal});
+  return restRequest<{providers: HealthProvider[];technologies?: ServiceTechnology[];externalAuthenticationAvailable?:boolean;directAuthenticationAvailable?:boolean;directCredentialSettingsFields?:string[];agentAdministration?:boolean;minimumTLSMode?:string}>("/api/v1/health/providers", {signal});
 }
 
 export type HealthEvidence = {

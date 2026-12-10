@@ -81,6 +81,28 @@ func secretGroupsContract(t *testing.T, d *Database) {
 	if _, err = d.SaveSecretGroup(ctx, actor, removed, false); !errors.Is(err, ErrAdminConflict) {
 		t.Fatal("deleted used reference", err)
 	}
+	g.References = append(g.References, secrets.Reference{ID: password.ID, Alias: "fallback"})
+	g, err = d.SaveSecretGroup(ctx, actor, g, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fallback secrets.Reference
+	for _, member := range g.References {
+		if member.Alias == "fallback" {
+			fallback = member
+		}
+	}
+	if fallback.MappingID == "" || fallback.MappingID == password.ID {
+		t.Fatal("aliases did not get distinct mapping identities", fallback)
+	}
+	second, err := d.SecretEntry(ctx, password.ID, g.ID, fallback.MappingID)
+	if err != nil || second.Reference.Alias != "fallback" {
+		t.Fatal("alias retrieval mismatch", err)
+	}
+	if _, err := d.SecretEntry(ctx, username.ID, g.ID, fallback.MappingID); err == nil {
+		t.Fatal("mapping ID could be reassigned to a different secret at resolution")
+	}
+
 	password.Key = "NEW_PASSWORD"
 	password, err = d.SaveRegisteredSecret(ctx, actor, password, nil)
 	if err != nil {

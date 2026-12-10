@@ -97,6 +97,10 @@
 .secret-mappings .secret-mapping-alias {
   width: 7.5rem;
 }
+.admin-filters.secret-scope-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 @media (max-width: 620px) {
   .secret-inventory .admin-metrics[data-count="3"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -106,7 +110,33 @@
     padding-inline: var(--space-2);
   }
   .secret-mappings .secret-mapping-alias {
-    width: 6rem;
+    width: 100%;
+  }
+  .secret-mappings .admin-table {
+    table-layout: fixed;
+    width: 100%;
+    min-width: 0;
+  }
+  .secret-mappings .admin-table :is(th, td) {
+    padding-inline: var(--space-1);
+    overflow-wrap: anywhere;
+  }
+  .secret-mappings .admin-table :is(th, td):first-child {
+    width: 24%;
+  }
+  .secret-mappings .admin-table :is(th, td):nth-child(3):not(:last-child) {
+    width: 22%;
+  }
+  .secret-mappings .admin-table :is(th, td):last-child {
+    width: 3rem;
+  }
+  .secret-mappings .secret-mapping-picker {
+    min-width: 0;
+  }
+}
+@media (max-width: 360px) {
+  .admin-filters.secret-scope-row {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .admin-metric small,

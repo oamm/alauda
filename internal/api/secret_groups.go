@@ -1,10 +1,11 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
-	"slices"
+	"strings"
 
-	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
@@ -45,21 +46,22 @@ func (a secretAdmin) registerGroups(route func(string, http.HandlerFunc)) {
 	}))
 	save := guard(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			ID          string                       `json:"id,omitempty"`
-			Name        string                       `json:"name"`
-			Description string                       `json:"description,omitempty"`
-			Environment string                       `json:"environmentId,omitempty"`
-			Enabled     bool                         `json:"enabled"`
-			Revision    int64                        `json:"revision"`
-			References  []struct{ ID, Alias string } `json:"references"`
+			ID             string              `json:"id,omitempty"`
+			Name           string              `json:"name"`
+			Description    string              `json:"description,omitempty"`
+			Environment    string              `json:"environmentId,omitempty"`
+			EnvironmentIDs []string            `json:"environmentIds,omitempty"`
+			Enabled        bool                `json:"enabled"`
+			Revision       int64               `json:"revision"`
+			References     []groupMappingInput `json:"references"`
 		}
 		if !adminCollectionDecode(w, r, &request) {
 			return
 		}
 		g := storage.SecretGroup{ID: r.PathValue("id"), Name: request.Name, Description: request.Description,
-			Environment: request.Environment, Enabled: request.Enabled, Revision: request.Revision}
+			Environment: request.Environment, EnvironmentIDs: request.EnvironmentIDs, Enabled: request.Enabled, Revision: request.Revision}
 		for _, member := range request.References {
-			g.References = append(g.References, secrets.Reference{ID: member.ID, Alias: member.Alias})
+			g.References = append(g.References, secrets.Reference{ID: member.ID, Alias: member.Alias, MappingID: member.MappingID})
 		}
 		saved, err := a.db.SaveSecretGroup(r.Context(), adminActor(r), g, r.Method == "DELETE")
 		if !adminError(w, err) {
@@ -70,43 +72,180 @@ func (a secretAdmin) registerGroups(route func(string, http.HandlerFunc)) {
 	route("POST "+secretGroupsPath, save)
 	route("PUT "+secretGroupsPath+"/{id}", save)
 	route("DELETE "+secretGroupsPath+"/{id}", save)
+	route("POST "+secretGroupsPath+"/test", guard(a.testGroup))
 	route("POST "+secretGroupsPath+"/{id}/test", guard(a.testGroup))
 }
 
+type groupMappingInput struct {
+	MappingID string `json:"mappingId,omitempty"`
+	ID        string `json:"id"`
+	Alias     string `json:"alias"`
+}
+
+type groupTestInput struct {
+	Environment     string              `json:"environmentId,omitempty"`
+	EnvironmentIDs  []string            `json:"environmentIds,omitempty"`
+	TestEnvironment string              `json:"testEnvironmentId,omitempty"`
+	ReferenceIDs    []string            `json:"referenceIds,omitempty"`
+	References      []groupMappingInput `json:"references,omitempty"`
+}
+
 func (a secretAdmin) testGroup(w http.ResponseWriter, r *http.Request) {
-	principal, _ := auth.PrincipalFromContext(r.Context())
-	if !auth.HasScope(principal.Scopes, "secrets.use") {
-		adminError(w, storage.ErrAdminPermission)
+	ctx, done, ok := startSecretVerification(w, r, a.verificationSlots)
+	if !ok {
 		return
 	}
-	var input struct {
-		Environment string   `json:"environmentId"`
-		References  []string `json:"referenceIds"`
-	}
+	defer done()
+	var input groupTestInput
 	if !adminCollectionDecode(w, r, &input) {
 		return
 	}
-	group, err := a.db.SecretGroup(r.Context(), r.PathValue("id"))
-	if adminError(w, err) {
-		return
-	}
-	if len(input.References) != 1 || !slices.ContainsFunc(group.References, func(ref secrets.Reference) bool { return ref.ID == input.References[0] }) {
+	if len(input.ReferenceIDs) > 256 {
 		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
-	entry, err := a.db.SecretEntry(r.Context(), input.References[0], group.ID)
-	if adminError(w, err) {
+	id := r.PathValue("id")
+	scope, scopeIDs, err := secrets.NormalizeEnvironmentScope(input.Environment, input.EnvironmentIDs)
+	if err != nil {
+		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
-	if (entry.Reference.Source == "Local" || entry.Provider.CredentialSource == "Direct") && !requireProviderHTTPS(w, r) {
+	environment := input.TestEnvironment
+	members := input.References
+	var groupRevision int64
+	if id != "" {
+		if len(members) != 0 {
+			adminError(w, storage.ErrAdminInvalid)
+			return
+		}
+		group, err := a.db.SecretGroup(ctx, id)
+		if adminError(w, err) {
+			return
+		}
+		scope, scopeIDs = group.Environment, group.EnvironmentIDs
+		groupRevision = group.Revision
+		if environment == "" {
+			environment = input.Environment
+		}
+		selected := make(map[string]bool, len(input.ReferenceIDs))
+		for _, key := range input.ReferenceIDs {
+			selected[key] = false
+		}
+		for _, ref := range group.References {
+			_, requested := selected[ref.ID]
+			if len(selected) == 0 || requested {
+				members = append(members, groupMappingInput{ID: ref.ID, Alias: ref.Alias, MappingID: ref.MappingID})
+			}
+			if requested {
+				selected[ref.ID] = true
+			}
+		}
+		for _, found := range selected {
+			if !found {
+				adminError(w, storage.ErrAdminInvalid)
+				return
+			}
+		}
+
+	} else if len(input.ReferenceIDs) != 0 {
+		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
-	if !entry.Reference.Reusable && entry.Reference.Destination.Environment != input.Environment {
-		adminError(w, storage.ErrAdminPermission)
+	aliases := make(map[string]bool, len(members))
+	if len(members) == 0 || len(members) > 256 {
+		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
-	result, err := a.verifyRegisteredSecret(r, entry, input.Environment)
-	if !adminError(w, err) {
-		writeJSON(w, 200, map[string]any{"items": []map[string]string{{"id": entry.Reference.ID, "alias": entry.Reference.Alias, "status": result}}})
+	for i := range members {
+		members[i].Alias = strings.TrimSpace(members[i].Alias)
+		alias := strings.ToLower(members[i].Alias)
+		if members[i].ID == "" || !secrets.ValidAlias(alias) || aliases[alias] {
+			publicError(w, 400, "validation_failed", "Select a secret and enter a unique alias for every mapping.", nil)
+			return
+		}
+		aliases[alias] = true
 	}
+	if environment == "" {
+		environment = scope
+	}
+	// Load and authorize the entire request's transport before resolving any member.
+	entries := make(map[string]secrets.Entry, len(members))
+	failures := make(map[string]secrets.VerificationResult)
+	for _, member := range members {
+		if _, loaded := entries[member.ID]; loaded {
+			continue
+		}
+		if _, failed := failures[member.ID]; failed {
+			continue
+		}
+		mappingID := ""
+		if id != "" {
+			mappingID = member.MappingID
+		}
+		entry, err := a.db.SecretEntry(ctx, member.ID, id, mappingID)
+		if errors.Is(err, sql.ErrNoRows) {
+			failures[member.ID] = secrets.VerificationResult{Result: "Not found", Reason: "SecretNotFound", Message: "Secret not found"}
+			continue
+		}
+		if adminError(w, err) {
+			return
+		}
+		if id != "" && entry.GroupRevision != groupRevision {
+			adminError(w, storage.ErrAdminConflict)
+			return
+		}
+		if (entry.Reference.Source == "Local" || entry.Provider.CredentialSource == "Direct") && !requireProviderHTTPS(w, r) {
+			return
+		}
+		if !entry.Reference.Reusable && id == "" {
+			failures[member.ID] = secrets.VerificationResult{Result: "Access denied", Reason: "SecretAccessDenied", Message: "Select a registered reusable secret"}
+			continue
+		}
+		entries[member.ID] = entry
+	}
+	items := make([]secrets.MappingVerification, 0, len(members))
+	results := failures
+	resolved := 0
+	for _, member := range members {
+		result, tested := results[member.ID]
+		if !tested {
+			entry := entries[member.ID]
+			guard := a.savedSecretGuard(ctx, entry)
+			if id == "" {
+				entry.GroupEnvironment, entry.GroupEnvironmentIDs = scope, scopeIDs
+			}
+			switch {
+			case ctx.Err() != nil:
+				result = secrets.VerificationResult{Result: "Provider unavailable", Reason: "SecretProviderTimeout", Message: "Verification timed out"}
+			case entry.Reference.Reusable && !groupIncludesSecret(entry, secrets.ScopedEnvironmentIDs(scope, scopeIDs)):
+				result = secrets.VerificationResult{Result: "Configuration error", Reason: "EnvironmentScopeMismatch", Message: "Environment scope mismatch"}
+			default:
+				var err error
+				result, err = a.verifyRegisteredSecret(ctx, r, entry, environment, guard, false)
+				if adminError(w, err) {
+					return
+				}
+			}
+			results[member.ID] = result
+		}
+		if result.Result == "Available" {
+			resolved++
+		}
+		items = append(items, secrets.MappingVerification{MappingID: member.MappingID, ID: member.ID, Alias: member.Alias, Status: result.Result, Reason: result.Reason, Message: result.Message})
+	}
+	writeJSON(w, 200, secrets.GroupVerification{Items: items, Resolved: resolved, Total: len(items)})
+}
+
+func groupIncludesSecret(entry secrets.Entry, scope []string) bool {
+	if !secrets.ScopeIncludes(entry.Reference.Scope(), scope) {
+		return false
+	}
+	if entry.Reference.Source != "Local" {
+		for _, id := range scope {
+			if _, mapped := entry.Provider.Mapping(id); !mapped {
+				return false
+			}
+		}
+	}
+	return true
 }

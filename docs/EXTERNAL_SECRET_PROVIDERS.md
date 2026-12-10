@@ -261,9 +261,9 @@ GET or HEAD after a 401. Permission denials, transport errors and failed result
 assertions do not trigger retries. A refresh failure retains the original
 authentication rejection and records the refresh outcome in stage details.
 
-Use **Cache and test resolution** from a registered secret's actions to inspect
+Use **Test secret** from a registered secret's actions to inspect
 this Core process's metadata, invalidate its cached values, or test provider
-resolution for a selected environment. **Test resolution** always checks the
+resolution for a selected environment. **Test secret** always checks the
 provider for an external reference, returns a masked outcome and leaves the
 execution cache untouched. During a provider outage, **Technical details** in
 the health execution shows whether secret resolution used memory, contacted the

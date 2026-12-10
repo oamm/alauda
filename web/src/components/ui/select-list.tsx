@@ -15,6 +15,8 @@ import "./select-list.css";
 export type SelectOption = {
   value: string;
   label?: string;
+  searchText?: string;
+  triggerContent?: ReactNode;
   content?: ReactNode;
   disabled?: boolean;
 };
@@ -25,6 +27,8 @@ type PickerProps = {
   groups?: readonly SelectGroup[];
   placeholder?: string;
   searchLabel?: string;
+  onSearchChange?: (value: string) => void;
+  emptyMessage?: string;
   disabled?: boolean;
   className?: string;
   id?: string;
@@ -75,6 +79,8 @@ function OptionPicker({
   multiple = false,
   placeholder = "No options",
   searchLabel,
+  onSearchChange,
+  emptyMessage = "No matching options",
   disabled,
   className,
   ...props
@@ -110,6 +116,7 @@ function OptionPicker({
         (option) =>
           !query ||
           (
+            option.searchText ??
             option.label ??
             (typeof option.content === "string" ? option.content : "")
           )
@@ -148,7 +155,10 @@ function OptionPicker({
     setOpen(next);
     setActiveValue(undefined);
     setKeyboardScroll(next);
-    if (!next) setFilter("");
+    if (!next) {
+      setFilter("");
+      onSearchChange?.("");
+    }
   }
 
   function finish() {
@@ -164,7 +174,7 @@ function OptionPicker({
   }
 
   function navigate(event: KeyboardEvent<HTMLElement>) {
-    if (disabled || !all.length) return;
+    if (disabled || (!open && !all.length && !onSearchChange)) return;
     switch (event.key) {
       case "ArrowDown":
       case "ArrowUp": {
@@ -217,7 +227,7 @@ function OptionPicker({
         {...field}
         type="button"
         role={multiple ? undefined : "combobox"}
-        disabled={disabled || all.length === 0}
+        disabled={disabled || (all.length === 0 && !onSearchChange)}
         aria-haspopup="listbox"
         aria-controls={open ? listId : undefined}
         aria-activedescendant={
@@ -233,7 +243,7 @@ function OptionPicker({
               ? selected.map((option) => option.label).join(", ")
               : placeholder
             : selected[0]
-              ? label(selected[0])
+              ? selected[0].triggerContent ?? label(selected[0])
               : placeholder}
         </span>
         <ChevronDown size={14} aria-hidden="true" />
@@ -280,6 +290,7 @@ function OptionPicker({
                   value={filter}
                   onChange={(event) => {
                     setFilter(event.target.value);
+                    onSearchChange?.(event.target.value);
                     setActiveValue(undefined);
                     setKeyboardScroll(false);
                     if (viewport.current) viewport.current.scrollTop = 0;
@@ -371,7 +382,7 @@ function OptionPicker({
             </div>
             {!visible.length && (
               <p className="alauda-picker-empty" role="status">
-                No matching options
+                {emptyMessage}
               </p>
             )}
           </div>

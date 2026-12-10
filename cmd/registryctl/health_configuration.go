@@ -181,7 +181,7 @@ func newHealthPreviewCommand() *cobra.Command {
 
 func newHealthReferenceCommand() *cobra.Command {
 	root := &cobra.Command{Use: "references", Short: "Manage Secret Provider reference mappings"}
-	var credential, credentialRevision, user, userRevision string
+	var credential, credentialRevision, user, userRevision, group, credentialMapping, userMapping string
 	for _, action := range []string{"list", "bind", "remove"} {
 		c := &cobra.Command{Use: action + " CHECK_ID", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -201,8 +201,12 @@ func newHealthReferenceCommand() *cobra.Command {
 					result = current
 				case "bind":
 					input := secrets.Binding{CredentialID: credential, CredentialStamp: credentialRevision,
-						UsernameID: user, UsernameStamp: userRevision, Revision: current.Binding.Revision,
+						UsernameID: user, UsernameStamp: userRevision, GroupID: group, Revision: current.Binding.Revision,
+						CredentialMappingID: credentialMapping, UsernameMappingID: userMapping,
 						Configuration: current.ConfigurationRevision, Updated: current.CheckUpdatedAt}
+					if user != "" {
+						input.UsernameGroupID = group
+					}
 					err = doJSON(http.MethodPut, path, strings.NewReader(mustJSON(input)), &result)
 				case "remove":
 					err = doJSON(http.MethodDelete, path, strings.NewReader(mustJSON(map[string]string{"revision": current.Binding.Revision})), &result)
@@ -213,6 +217,9 @@ func newHealthReferenceCommand() *cobra.Command {
 				return err
 			}}
 		if action == "bind" {
+			c.Flags().StringVar(&group, "group-id", "", "Secret group identifier for the selected aliases")
+			c.Flags().StringVar(&credentialMapping, "credential-mapping-id", "", "Stable mapping ID of the credential alias")
+			c.Flags().StringVar(&userMapping, "username-mapping-id", "", "Stable mapping ID of the username alias")
 			c.Flags().StringVar(&credential, "credential-id", "", "Credential reference identifier")
 			c.Flags().StringVar(&credentialRevision, "credential-revision", "", "Credential reference revision")
 			c.Flags().StringVar(&user, "username-id", "", "Username reference identifier")

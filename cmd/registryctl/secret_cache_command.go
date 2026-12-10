@@ -3,7 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 
@@ -60,27 +61,80 @@ func newSecretCacheCommand() *cobra.Command {
 			return nil
 		}},
 	)
+	cache.AddCommand(newSecretVerificationTest(false, false))
+	return cache
+}
+
+func newSecretVerificationCommand(group bool) *cobra.Command {
+	name := "secrets"
+	if group {
+		name = "secret-groups"
+	}
+	root := &cobra.Command{Use: name, Short: "Verify registered or draft secret configuration"}
+	root.AddCommand(newSecretVerificationTest(group, true))
+	return root
+}
+
+func newSecretVerificationTest(group, allowDraft bool) *cobra.Command {
+	path, resource := "/api/v1/settings/secret-references", "SECRET_ID"
+	if group {
+		path, resource = "/api/v1/settings/secret-groups", "GROUP_ID"
+	}
+	use, description, args := "test "+resource, "Test fresh resolution and display the masked outcome", cobra.ExactArgs(1)
+	if allowDraft {
+		use, description, args = "test ["+resource+"]", "Verify by ID or read draft JSON from stdin", cobra.MaximumNArgs(1)
+	}
+
 	var revision int64
 	var environment string
-	test := &cobra.Command{Use: "test SECRET_ID", Short: "Test fresh resolution and display the masked outcome", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, args []string) error {
-		if revision < 1 {
-			return fmt.Errorf("--revision must be the current secret revision")
-		}
-		body, err := json.Marshal(map[string]any{"revision": revision, "environmentId": environment})
-		if err != nil {
-			return err
-		}
-		var out struct {
-			Result string `json:"result"`
-		}
-		if err := doJSONWithClient(newNoRedirectHTTPClient(), http.MethodPost, referencePath+url.PathEscape(args[0])+"/test", bytes.NewReader(body), &out); err != nil {
-			return err
-		}
-		printAny(map[string]string{"result": out.Result})
-		return nil
-	}}
-	test.Flags().Int64Var(&revision, "revision", 0, "Current registered secret revision")
-	test.Flags().StringVar(&environment, "environment-id", "", "Environment ID for a provider-mapped secret")
-	cache.AddCommand(test)
-	return cache
+	test := &cobra.Command{
+		Use: use, Short: description, Args: args,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target := path + "/test"
+			client := newNoRedirectHTTPClient()
+			var body []byte
+			if len(args) == 1 {
+				target = path + "/" + url.PathEscape(args[0]) + "/test"
+				options := map[string]any{"environmentId": environment}
+				if !group {
+					if revision < 1 {
+						return errors.New("--revision must be the current secret revision")
+					}
+					options["revision"] = revision
+				}
+				body, _ = json.Marshal(options)
+			} else {
+				if environment != "" || revision != 0 {
+					return errors.New("include the environment and revision for a draft in the JSON input")
+				}
+				var err error
+				body, err = io.ReadAll(io.LimitReader(cmd.InOrStdin(), 65537))
+				defer clear(body)
+				trimmed := bytes.TrimSpace(body)
+				if err != nil || len(body) > 65536 || len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(body) {
+					return errors.New("provide one draft configuration object on stdin, up to 64 KiB")
+				}
+				if !group {
+					client, err = healthManagementClient(true)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			var result any = &secrets.VerificationResult{}
+			if group {
+				result = &secrets.GroupVerification{}
+			}
+			if err := doJSONWithClient(client, http.MethodPost, target, bytes.NewReader(body), result); err != nil {
+				return err
+			}
+			printAny(result)
+			return nil
+		},
+	}
+	if !group {
+		test.Flags().Int64Var(&revision, "revision", 0, "Current secret revision for a registered secret")
+	}
+	test.Flags().StringVar(&environment, "environment-id", "", "Execution environment to verify")
+	return test
 }

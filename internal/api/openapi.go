@@ -15,6 +15,7 @@ import (
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/httpaccess"
 	"github.com/company/service-registry/internal/problem"
+	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/storage"
 )
 
@@ -335,7 +336,7 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["SecretGroup"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupInput"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupInput"].(schemaMap)["required"] = []string{"name", "enabled", "references"}
-	referenceInput := objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema()}, "id", "alias")
+	referenceInput := objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema(), "mappingId": stringSchema()}, "id", "alias")
 	schemas["SecretGroupInput"].(schemaMap)["properties"].(schemaMap)["references"] = arraySchema(referenceInput)
 	schemas["SecretGroupUpdate"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupUpdate"].(schemaMap)["required"] = []string{"name", "enabled", "references", "revision"}
@@ -343,13 +344,19 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["SecretGroupDelete"] = dtoSchema(reflect.TypeOf(storage.SecretGroup{}))
 	schemas["SecretGroupDelete"].(schemaMap)["required"] = []string{"revision"}
 	schemas["SecretGroups"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("SecretGroup")), "nextPageToken": stringSchema()}, "items", "nextPageToken")
-	schemas["SecretGroupTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "referenceIds": schemaMap{"type": "array", "items": stringSchema(), "minItems": 1, "maxItems": 1}}, "referenceIds")
-	schemas["SecretRetrievalResults"] = objectSchema(schemaMap{"items": arraySchema(objectSchema(schemaMap{"id": stringSchema(), "alias": stringSchema(), "status": stringSchema()}, "id", "alias", "status"))}, "items")
+	schemas["SecretGroupTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "testEnvironmentId": stringSchema(),
+		"referenceIds": schemaMap{"type": "array", "items": stringSchema(), "minItems": 1, "maxItems": 256}})
+	schemas["SecretGroupDraftTest"] = objectSchema(schemaMap{"environmentId": stringSchema(), "environmentIds": arraySchema(stringSchema()),
+		"testEnvironmentId": stringSchema(), "references": arraySchema(referenceInput)}, "references")
+	schemas["SecretMappingResult"] = dtoSchema(reflect.TypeOf(secrets.MappingVerification{}))
+	schemas["SecretRetrievalResults"] = objectSchema(schemaMap{"items": arraySchema(schemaRef("SecretMappingResult")),
+		"resolved": schemaMap{"type": "integer"}, "total": schemaMap{"type": "integer"}}, "items", "resolved", "total")
 	add(secretGroupsPath, "get", "List reusable secret groups (global human administrator)", "admin", "SecretGroups", "200", "", false, true)
 	add(secretGroupsPath, "post", "Create a collection of registered secrets", "admin", "SecretGroup", "200", "SecretGroupInput", false, false)
 	add(secretGroupsPath+"/{id}", "put", "Atomically update the complete group at its revision", "admin", "SecretGroup", "200", "SecretGroupUpdate", false, false)
 	add(secretGroupsPath+"/{id}", "delete", "Remove an unused secret group", "admin", "SecretGroup", "200", "SecretGroupDelete", false, false)
-	add(secretGroupsPath+"/{id}/test", "post", "Retrieve references without disclosing full values or authorizing consumption", "admin", "SecretRetrievalResults", "200", "SecretGroupTest", false, false)
+	add(secretGroupsPath+"/test", "post", "Verify draft group mappings without persisting a group", "admin and secrets.use", "SecretRetrievalResults", "200", "SecretGroupDraftTest", false, false)
+	add(secretGroupsPath+"/{id}/test", "post", "Verify registered group mappings and return value-free statuses", "admin and secrets.use", "SecretRetrievalResults", "200", "SecretGroupTest", false, false)
 	add(statusSettingsPath+"/catalog", "get", "List authorized monitored checks for composition", "admin", "StatusCatalog", "200", "", false, false)
 	add(statusSettingsPath+"/preview", "post", "Preview an authenticated unsaved composition; public projection is sanitized", "admin", "PublicServiceStatus", "200", "StatusDraft", false, false)
 	paths[statusSettingsPath+"/preview"].(schemaMap)["post"].(schemaMap)["responses"] = schemaMap{"200": schemaMap{"description": "Draft public or internal projection, according to public input.", "content": schemaMap{"application/json": schemaMap{"schema": schemaMap{"oneOf": []any{schemaRef("PublicServiceStatus"), schemaRef("InternalServiceStatus")}}}}}}
@@ -387,7 +394,7 @@ func buildPublicOpenAPI() schemaMap {
 	add("/api/v1/health/service-overview", "get", "Read compact monitoring observations for a service", "health.read", "ServiceMonitoringOverview", "200", "", false, false)
 	overviewOp := paths["/api/v1/health/service-overview"].(schemaMap)["get"].(schemaMap)
 	overviewOp["parameters"] = append(overviewOp["parameters"].([]any), queryParameter("serviceId", true, key), queryParameter("environmentId", false, key))
-	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "technologies": arraySchema(dtoSchema(reflect.TypeOf(health.Technology{}))), "minimumTLSMode": stringSchema(), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}, "directAuthenticationAvailable": schemaMap{"type": "boolean"}}, "providers", "technologies")
+	schemas["HealthProviderCatalogue"] = objectSchema(schemaMap{"providers": arraySchema(dtoSchema(reflect.TypeOf(health.Definition{}))), "technologies": arraySchema(dtoSchema(reflect.TypeOf(health.Technology{}))), "minimumTLSMode": stringSchema(), "externalAuthenticationAvailable": schemaMap{"type": "boolean"}, "directAuthenticationAvailable": schemaMap{"type": "boolean"}, "directCredentialSettingsFields": arraySchema(stringSchema())}, "providers", "technologies")
 	schemas["HealthDiagnostic"] = dtoSchema(reflect.TypeOf(health.Diagnostic{}))
 	schemas["HealthEvidence"] = dtoSchema(reflect.TypeOf(health.Evidence{}))
 	schemas["HealthEvidence"].(schemaMap)["description"] = "Evidence obtained during execution. Check outcome evaluates the requested objective. Operational health is assessed independently. Legacy results without evidence omit this object."

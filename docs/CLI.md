@@ -98,9 +98,34 @@ direct credentials. Both commands reject redirects.
 For references, select `authenticationMode=ExternalSecretProvider` and use
 `health checks references list CHECK_ID` to obtain approved choices and
 revisions. Use `references bind CHECK_ID --credential-id ID --credential-revision REV`
-with `--username-id ID --username-revision REV` where required. The check's
+with `--username-id ID --username-revision REV` where required. For a group,
+pass `--group-id GROUP_ID` and the eligible `--credential-mapping-id` and
+`--username-mapping-id` reported by `references list`. The check's
 operation determines how each reference is used. `references remove CHECK_ID`
 detaches the binding. Change the check's source explicitly to select None.
+
+## Verify secrets and groups
+
+```sh
+alauda security secrets test SECRET_ID --revision REV --environment-id ENVIRONMENT_ID
+alauda security secret-groups test GROUP_ID --environment-id ENVIRONMENT_ID
+alauda security secrets test < protected-secret-draft.json
+alauda security secret-groups test < group-draft.json
+```
+
+The draft secret is a JSON object with `source` and either a local `value` or
+`providerId`, `secretPath`, and `secretName`. Set `testEnvironmentId` to select
+the provider mapping. To verify an existing local value while editing, supply
+its `id` and current `revision` and omit `value`. Draft secret submission uses
+verified HTTPS. Supply sensitive input through protected stdin.
+
+A draft group accepts `references` containing `id` and `alias` for each mapping,
+its optional `environmentId` or nonempty `environmentIds` scope, and the
+`testEnvironmentId`. Use an explicit environment when verifying external
+references with multiple provider mappings. Results identify the resolution
+outcome and the group successful-mapping count. Secret verification returns
+a fixed full mask on success. Group verification returns only status per mapping.
+Verification leaves the execution cache and its expiry untouched.
 
 ## Secret cache administration
 

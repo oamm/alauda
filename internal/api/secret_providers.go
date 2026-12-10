@@ -25,10 +25,11 @@ type secretAdmin struct {
 	custody             *secrets.Custody
 	protection          providerCustody
 	applicationVerifier *secrets.Infisical
+	verificationSlots   chan struct{}
 }
 
 func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runtime *health.CredentialRuntime, catalog []deploymentProfile, executor *health.Executor, resolution bool, protection providerCustody, verifier *secrets.Infisical) {
-	a := secretAdmin{db: db, runtime: runtime, catalog: catalog, executor: executor, resolution: resolution, custody: protection.key, protection: protection, applicationVerifier: verifier}
+	a := secretAdmin{db: db, runtime: runtime, catalog: catalog, executor: executor, resolution: resolution, custody: protection.key, protection: protection, applicationVerifier: verifier, verificationSlots: make(chan struct{}, 4)}
 	route := func(pattern string, f http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			p, ok := auth.PrincipalFromContext(r.Context())
@@ -58,6 +59,7 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 	route("DELETE "+providersPath+"/{id}/credentials", a.removeCredentials)
 	route("GET "+credentialManagementPath, a.credentialManagement)
 	route("PUT "+credentialManagementPath, a.credentialManagement)
+	route("POST "+referencesPath+"/test", a.testRegisteredDraft)
 	route("POST "+referencesPath+"/{id}/test", a.test)
 	route("POST "+referencesPath+"/{id}/approve", a.save)
 	route("GET "+referencesPath+"/{id}/usages", a.usages)
@@ -65,6 +67,14 @@ func registerSecretAdministration(mux *http.ServeMux, db *storage.Database, runt
 	route("GET "+bindingsPath+"/{id}", a.binding)
 	route("PUT "+bindingsPath+"/{id}", a.binding)
 	route("DELETE "+bindingsPath+"/{id}", a.binding)
+}
+
+func providerScopeIDs(provider secrets.Provider) []string {
+	ids := make([]string, 0, len(provider.Mappings))
+	for _, mapping := range provider.Mappings {
+		ids = append(ids, mapping.Environment)
+	}
+	return ids
 }
 
 func (a secretAdmin) providerProfile(p secrets.Provider) secrets.Profile {
@@ -176,8 +186,9 @@ func (a secretAdmin) list(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, struct {
 				secrets.Reference
-				ProviderName string `json:"providerName,omitempty"`
-			}{view, e.Provider.Name})
+				ProviderName           string   `json:"providerName,omitempty"`
+				ProviderEnvironmentIDs []string `json:"providerEnvironmentIds,omitempty"`
+			}{view, e.Provider.Name, providerScopeIDs(e.Provider)})
 		} else {
 			p, err := a.db.SecretProvider(r.Context(), id)
 			if adminError(w, err) {
@@ -267,7 +278,8 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		secrets.Reference
 		Value *string `json:"value,omitempty"`
 	}
-	if !adminDecode(w, r, &request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if !decodePublic(w, r, &request) {
 		return
 	}
 	ref := request.Reference
@@ -284,7 +296,7 @@ func (a secretAdmin) save(w http.ResponseWriter, r *http.Request) {
 		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
-	if ref.Reusable || ref.GroupID != "" {
+	if ref.Reusable || ref.GroupID != "" || ref.MappingID != "" {
 		adminError(w, storage.ErrAdminInvalid)
 		return
 	}
@@ -387,7 +399,6 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	actor := adminActor(r)
-	var err error
 	if strings.HasPrefix(r.URL.Path, providersPath) {
 		p, e := a.db.SecretProvider(ctx, id)
 		if adminError(w, e) {
@@ -413,70 +424,35 @@ func (a secretAdmin) test(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, result)
 		}
 		return
-	} else {
-		principal, _ := auth.PrincipalFromContext(ctx)
-		if !auth.HasScope(principal.Scopes, "secrets.use") {
-			adminError(w, storage.ErrAdminPermission)
-			return
-		}
-		entry, e := a.db.SecretEntry(ctx, id)
-		if adminError(w, e) {
-			return
-		}
-		if entry.Reference.Revision != in.Revision {
-			adminError(w, storage.ErrAdminConflict)
-			return
-		}
-		if entry.Reference.Reusable {
-			if (entry.Reference.Source == "Local" || entry.Provider.CredentialSource == "Direct") && !requireProviderHTTPS(w, r) {
-				return
-			}
-			status, err := a.verifyRegisteredSecret(r, entry, in.Environment)
-			if !adminError(w, err) {
-				writeJSON(w, 200, map[string]string{"result": status})
-			}
-			return
-		}
-		if entry.Provider.CredentialSource == "Direct" && !requireProviderHTTPS(w, r) {
-			return
-		}
-		profile := a.runtime.Profile(entry.Provider)
-		err = entry.Authorize(profile, entry.Reference.Destination)
-		event := secrets.Event{Actor: actor.Name, ExecutionID: actor.CorrelationID, Provider: entry.Provider.ID, Reference: id, Source: "Core", Service: entry.Reference.Destination.Service, Environment: entry.Reference.Destination.Environment, Action: "secret.access.test", Outcome: "Attempted"}
-		if adminError(w, a.db.SecretEvent(ctx, event)) {
-			return
-		}
-		if err == nil {
-			adapter := a.runtime.Adapter(entry.Provider)
-			if adapter == nil {
-				err = secrets.Code("AuthenticationProfileUnavailable")
-			} else {
-				var value []byte
-				guarded := secrets.WithGuard(ctx, func() error {
-					live, err := a.db.SecretEntry(ctx, id)
-					if err != nil || live.Reference.Approval != entry.Reference.Approval {
-						return secrets.Code("SecretBindingRevisionMismatch")
-					}
-					return live.Authorize(profile, entry.Reference.Destination)
-				})
-				value, err = adapter.Resolve(guarded, entry, profile)
-				clear(value)
-			}
-		}
-		event.Outcome = "Passed"
-		if err != nil {
-			event.Outcome = string(secrets.Diagnostic(err))
-		}
-		if adminError(w, a.db.SecretEvent(ctx, event)) {
-			return
-		}
 	}
-	status := "Passed"
-	if err != nil {
-		status = string(secrets.Diagnostic(err))
+	ctx, done, ok := startSecretVerification(w, r, a.verificationSlots)
+	if !ok {
+		return
 	}
-	writeJSON(w, 200, map[string]string{"result": status})
+	defer done()
+	entry, err := a.db.SecretEntry(ctx, id)
+	if adminError(w, err) {
+		return
+	}
+	if entry.Reference.Revision != in.Revision {
+		adminError(w, storage.ErrAdminConflict)
+		return
+	}
+	if (entry.Reference.Source == "Local" || entry.Provider.CredentialSource == "Direct") && !requireProviderHTTPS(w, r) {
+		return
+	}
+	result, err := a.verifyRegisteredSecret(ctx, r, entry, in.Environment, a.savedSecretGuard(ctx, entry), false)
+	if !adminError(w, err) {
+		if !entry.Reference.Reusable {
+			result.Result = result.Reason
+			if result.Reason == "" {
+				result.Result = "Passed"
+			}
+		}
+		writeJSON(w, 200, result)
+	}
 }
+
 func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -529,14 +505,14 @@ func (a secretAdmin) binding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.CheckID = id
-	selected, selectErr := a.db.SecretEntry(ctx, input.CredentialID, input.GroupID)
+	selected, selectErr := a.db.SecretEntry(ctx, input.CredentialID, input.GroupID, input.CredentialMappingID)
 	if selectErr != nil {
 		adminError(w, selectErr)
 		return
 	}
 	usernameReusable := false
 	if input.UsernameID != "" {
-		username, err := a.db.SecretEntry(ctx, input.UsernameID, input.UsernameGroupID)
+		username, err := a.db.SecretEntry(ctx, input.UsernameID, input.UsernameGroupID, input.UsernameMappingID)
 		if adminError(w, err) {
 			return
 		}

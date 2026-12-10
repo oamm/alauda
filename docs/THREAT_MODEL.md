@@ -334,3 +334,29 @@ authentication rejection within its original deadline using the existing
 pinned transport. Redis and PostgreSQL retry before the fixed probe runs. HTTP
 retries are restricted to GET and HEAD. The provider transport's admission,
 concurrency and rate limits still apply. The cache keeps stale reuse disabled.
+
+
+### Draft secret and group verification
+
+Verification through the Settings API uses separate administrative authority
+from Health Check consumption. Draft external reads require an unrestricted
+human administrator with secret-use authority and an existing provider.
+Core revalidates identity, scope, provider revision and the guarded provider
+connection before returning an outcome. Saved local reads and application
+provider credentials retain the native HTTPS requirement. Draft inputs and
+resolved values stay request-local. Results use a fixed mask for opaque
+values and a closed diagnostic vocabulary. Groups receive value-free
+mapping results. Verification is limited to four concurrent requests per
+Core process with a 30-second request deadline and the existing provider
+budgets. Repeated aliases share a single verification in the selected
+environment. Verification leaves TTL entries and their absolute expiry untouched.
+
+Migration 052 retains existing scalar scopes and the exact group-to-secret
+relationship of existing bindings. Multiple-environment local envelopes
+authenticate the canonical scope set. Runtime checks the resolved execution
+environment against the secret, group, and provider before consumption.
+A saved binding constrains the selected mapping to its exact group and secret.
+Dependency checks block scope changes that would invalidate existing authority.
+A bounded admitted operation can still complete during a concurrent revocation.
+Provider credential rotation and denial behavior require verification against
+each deployment's actual provider and Network policies.

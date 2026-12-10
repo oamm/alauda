@@ -147,15 +147,25 @@ func (d *Database) SecretEntry(ctx context.Context, id string, groups ...string)
 	if err := json.Unmarshal([]byte(raw), &e.Reference); err != nil {
 		return e, err
 	}
-	e.Reference.GroupID, e.Reference.Alias = "", ""
+	e.Reference.GroupID, e.Reference.Alias, e.Reference.MappingID = "", "", ""
+	if len(groups) > 1 && groups[1] != "" && groups[0] == "" {
+		return e, ErrAdminInvalid
+	}
 	if len(groups) > 0 && groups[0] != "" {
+		mappingID := id
+		if len(groups) > 1 && groups[1] != "" {
+			mappingID = groups[1]
+		}
 		var active int
-		var scope string
-		if err := d.QueryRow(ctx, "SELECT g.enabled,g.environment_id,m.alias,g.revision FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.group_id=? AND m.secret_id=?", groups[0], id).Scan(&active, &scope, &e.Reference.Alias, &e.GroupRevision); err != nil {
+		var scope, scopeJSON string
+		if err := d.QueryRow(ctx, "SELECT g.enabled,g.environment_id,g.environment_ids,m.alias,g.revision FROM secret_group_members m JOIN secret_groups g ON g.id=m.group_id WHERE m.group_id=? AND m.secret_id=? AND m.mapping_id=?", groups[0], id, mappingID).Scan(&active, &scope, &scopeJSON, &e.Reference.Alias, &e.GroupRevision); err != nil {
 			return e, err
 		}
-		e.Reference.GroupID = groups[0]
+		e.Reference.GroupID, e.Reference.MappingID = groups[0], mappingID
 		e.GroupEnvironment = scope
+		if err := json.Unmarshal([]byte(scopeJSON), &e.GroupEnvironmentIDs); err != nil {
+			return e, err
+		}
 		e.Reference.Enabled = e.Reference.Enabled && active != 0
 	} else if !e.Reference.Reusable {
 		var disabled bool
@@ -170,8 +180,8 @@ func (d *Database) SecretEntry(ctx context.Context, id string, groups ...string)
 func (d *Database) SecretBinding(ctx context.Context, id string) (secrets.Binding, error) {
 	var b secrets.Binding
 	var raw, updated string
-	var group, usernameGroup sql.NullString
-	err := d.QueryRow(ctx, "SELECT b.document,h.updated_at,b.group_id,b.username_group_id FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id WHERE b.check_id=? AND h.deleted_at IS NULL", id).Scan(&raw, &updated, &group, &usernameGroup)
+	var group, usernameGroup, credentialMapping, usernameMapping sql.NullString
+	err := d.QueryRow(ctx, "SELECT b.document,h.updated_at,b.group_id,b.username_group_id,b.credential_mapping_id,b.username_mapping_id FROM health_secret_bindings b JOIN health_checks h ON h.id=b.check_id WHERE b.check_id=? AND h.deleted_at IS NULL", id).Scan(&raw, &updated, &group, &usernameGroup, &credentialMapping, &usernameMapping)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
 	}
@@ -182,6 +192,7 @@ func (d *Database) SecretBinding(ctx context.Context, id string) (secrets.Bindin
 		return b, err
 	}
 	b.GroupID, b.UsernameGroupID = group.String, usernameGroup.String
+	b.CredentialMappingID, b.UsernameMappingID = credentialMapping.String, usernameMapping.String
 	if b.Updated != updated {
 		return b, secrets.Code("SecretBindingRevisionMismatch")
 	}
@@ -193,8 +204,25 @@ func secretEnabled(v bool) int {
 	}
 	return 0
 }
+
+// secretScopeMatch adds the secondary environments to the indexed legacy scalar.
+func secretScopeMatch(provider, column string, document bool) string {
+	if provider == "postgres" {
+		expr := column + "::jsonb"
+		if document {
+			expr += "->'environmentIds'"
+		}
+		return "EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(" + expr + ")='array' THEN " + expr + " ELSE '[]'::jsonb END) AS member(value) WHERE member.value=?)"
+	}
+	expr := column
+	if document {
+		expr += ",'$.environmentIds'"
+	}
+	return "EXISTS (SELECT 1 FROM json_each(" + expr + ") AS member WHERE member.value=?)"
+}
+
 func (d *Database) CandidateSecretEntries(ctx context.Context, environment, service string) ([]secrets.Entry, error) {
-	rows, err := d.Query(ctx, "SELECT id FROM secret_references WHERE enabled>0 AND (environment_id='' OR environment_id=?) AND (service_id='' OR service_id=?) ORDER BY name,id", environment, service)
+	rows, err := d.Query(ctx, "SELECT id FROM secret_references WHERE enabled>0 AND (environment_id='' OR environment_id=? OR "+secretScopeMatch(d.provider, "document", true)+") AND (service_id='' OR service_id=?) ORDER BY name,id", environment, environment, service)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +240,7 @@ func (d *Database) CandidateSecretEntries(ctx context.Context, environment, serv
 			return nil, err
 		}
 		_, mapped := e.Provider.Mapping(environment)
-		if e.Reference.Enabled && (e.Reference.Source == "Local" || e.Provider.Enabled && mapped) && (e.Reference.Reusable || e.Reference.Destination.Environment == environment && e.Reference.Destination.Service == service) {
+		if e.Reference.Enabled && e.AllowsEnvironment(environment) && (e.Reference.Source == "Local" || e.Provider.Enabled && mapped) && (e.Reference.Reusable || e.Reference.Destination.Environment == environment && e.Reference.Destination.Service == service) {
 			out = append(out, e)
 		}
 	}
@@ -226,13 +254,20 @@ func (d *Database) SecretIDs(ctx context.Context, refs bool, offset, limit int, 
 	}
 	var args []any
 	if search != "" {
-		q += " AND LOWER(name) LIKE LOWER(?)"
-		args = append(args, "%"+search+"%")
+		term := "%" + search + "%"
+		if refs {
+			q += " AND (LOWER(name) LIKE LOWER(?) OR EXISTS (SELECT 1 FROM secret_providers p WHERE p.id=secret_references.provider_id AND LOWER(p.name) LIKE LOWER(?)))"
+			args = append(args, term, term)
+		} else {
+			q += " AND LOWER(name) LIKE LOWER(?)"
+			args = append(args, term)
+		}
 	}
 	if environment != "" {
 		switch {
 		case refs:
-			q += " AND (environment_id=? OR environment_id='')"
+			q += " AND (environment_id=? OR environment_id='' OR " + secretScopeMatch(d.provider, "document", true) + ")"
+			args = append(args, environment)
 		case d.provider == "postgres":
 			q += " AND EXISTS (SELECT 1 FROM jsonb_array_elements(document::jsonb->'environmentMappings') m WHERE m->>'environmentId'=?)"
 		default:
@@ -432,6 +467,11 @@ func validateProviderReferences(ctx context.Context, tx *Tx, p secrets.Provider)
 			return err
 		}
 		if ref.Reusable {
+			for _, id := range ref.Scope() {
+				if _, mapped := p.Mapping(id); !mapped {
+					return fmt.Errorf("%w: a registered secret requires this environment mapping", ErrAdminConflict)
+				}
+			}
 			if !secrets.ValidLocation(ref.Path, ref.Key) || !(p.Path == "/" || p.Path == ref.Path || strings.HasPrefix(ref.Path, p.Path+"/")) {
 				return ErrAdminConflict
 			}
@@ -441,7 +481,34 @@ func validateProviderReferences(ctx context.Context, tx *Tx, p secrets.Provider)
 			return fmt.Errorf("%w: a secret reference uses this project, environment mapping or path. Review dependent references before changing the provider", ErrAdminConflict)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	groups, err := tx.QueryContext(ctx, `SELECT DISTINCT g.environment_id,g.environment_ids FROM secret_groups g
+  JOIN secret_group_members m ON m.group_id=g.id JOIN secret_references r ON r.id=m.secret_id WHERE r.provider_id=?`, p.ID)
+	if err != nil {
+		return err
+	}
+	defer groups.Close()
+	for groups.Next() {
+		var environment, raw string
+		var ids []string
+		if err := groups.Scan(&environment, &raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+			return err
+		}
+		for _, id := range secrets.ScopedEnvironmentIDs(environment, ids) {
+			if _, mapped := p.Mapping(id); !mapped {
+				return fmt.Errorf("%w: a secret group requires this environment mapping", ErrAdminConflict)
+			}
+		}
+	}
+	return groups.Err()
 }
 
 func updateCredentialMetadata(p *secrets.Provider, actor AdminActor) {
@@ -607,15 +674,63 @@ func (d *Database) SaveSecretBinding(ctx context.Context, actor AdminActor, b se
 	if previous != old.Revision {
 		return ErrAdminConflict
 	}
+	if !remove && b.Destination.Environment != "" {
+		// Hold the same rows that scope edits lock before checking dependencies.
+		// Validation during execution still uses the current authorized target.
+		for _, group := range []string{b.GroupID, b.UsernameGroupID} {
+			if group == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE secret_groups SET revision=revision WHERE id=?", group); err != nil {
+				return err
+			}
+			var scope, raw string
+			var ids []string
+			if err := tx.QueryRowContext(ctx, "SELECT environment_id,environment_ids FROM secret_groups WHERE id=?", group).Scan(&scope, &raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+				return err
+			}
+			if !secrets.ScopeAllows(secrets.ScopedEnvironmentIDs(scope, ids), b.Destination.Environment) {
+				return ErrAdminConflict
+			}
+		}
+		for _, id := range []string{b.CredentialID, b.UsernameID} {
+			if id == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE secret_references SET revision=revision WHERE id=?", id); err != nil {
+				return err
+			}
+			var raw string
+			var ref secrets.Reference
+			if err := tx.QueryRowContext(ctx, "SELECT document FROM secret_references WHERE id=?", id).Scan(&raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(raw), &ref); err != nil {
+				return err
+			}
+			if !secrets.ScopeAllows(ref.Scope(), b.Destination.Environment) {
+				return ErrAdminConflict
+			}
+		}
+	}
+	if b.GroupID != "" && b.CredentialMappingID == "" {
+		b.CredentialMappingID = b.CredentialID
+	}
+	if b.UsernameGroupID != "" && b.UsernameMappingID == "" {
+		b.UsernameMappingID = b.UsernameID
+	}
 	b.Revision = uuid.NewString()
 	raw, _ := json.Marshal(b)
 	switch {
 	case remove:
 		res, err = tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=? AND document=?", b.CheckID, rawBefore)
 	case previous == "":
-		res, err = tx.ExecContext(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,username_id,group_id,username_group_id,document) VALUES(?,?,?,?,?,?)", b.CheckID, b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), string(raw))
+		res, err = tx.ExecContext(ctx, "INSERT INTO health_secret_bindings(check_id,credential_id,username_id,group_id,username_group_id,credential_mapping_id,username_mapping_id,document) VALUES(?,?,?,?,?,?,?,?)", b.CheckID, b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), nullIfEmpty(b.CredentialMappingID), nullIfEmpty(b.UsernameMappingID), string(raw))
 	default:
-		res, err = tx.ExecContext(ctx, "UPDATE health_secret_bindings SET credential_id=?,username_id=?,group_id=?,username_group_id=?,document=? WHERE check_id=? AND document=?", b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), string(raw), b.CheckID, rawBefore)
+		res, err = tx.ExecContext(ctx, "UPDATE health_secret_bindings SET credential_id=?,username_id=?,group_id=?,username_group_id=?,credential_mapping_id=?,username_mapping_id=?,document=? WHERE check_id=? AND document=?", b.CredentialID, nullIfEmpty(b.UsernameID), nullIfEmpty(b.GroupID), nullIfEmpty(b.UsernameGroupID), nullIfEmpty(b.CredentialMappingID), nullIfEmpty(b.UsernameMappingID), string(raw), b.CheckID, rawBefore)
 	}
 	return finishSecretMutation(ctx, tx, actor, res, err, "bind", "health_check", b.CheckID, b.Revision)
 }

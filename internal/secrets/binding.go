@@ -3,17 +3,19 @@ package secrets
 import "context"
 
 type Binding struct {
-	GroupID         string      `json:"groupId,omitempty"`
-	UsernameGroupID string      `json:"usernameGroupId,omitempty"`
-	Destination     Destination `json:"destination,omitempty"`
-	CheckID         string      `json:"checkId"`
-	CredentialID    string      `json:"credentialId"`
-	UsernameID      string      `json:"usernameId,omitempty"`
-	CredentialStamp string      `json:"credentialRevision"`
-	UsernameStamp   string      `json:"usernameRevision,omitempty"`
-	Configuration   string      `json:"configurationRevision"`
-	Updated         string      `json:"checkUpdatedAt"`
-	Revision        string      `json:"revision"`
+	GroupID             string      `json:"groupId,omitempty"`
+	CredentialMappingID string      `json:"credentialMappingId,omitempty"`
+	UsernameMappingID   string      `json:"usernameMappingId,omitempty"`
+	UsernameGroupID     string      `json:"usernameGroupId,omitempty"`
+	Destination         Destination `json:"destination,omitempty"`
+	CheckID             string      `json:"checkId"`
+	CredentialID        string      `json:"credentialId"`
+	UsernameID          string      `json:"usernameId,omitempty"`
+	CredentialStamp     string      `json:"credentialRevision"`
+	UsernameStamp       string      `json:"usernameRevision,omitempty"`
+	Configuration       string      `json:"configurationRevision"`
+	Updated             string      `json:"checkUpdatedAt"`
+	Revision            string      `json:"revision"`
 }
 type ExecutionTarget struct {
 	Check, Instance, Endpoint, Service, Environment, Host, Path, Stamp string

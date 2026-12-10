@@ -17,16 +17,21 @@ func canRunCheck(ctx context.Context, c *v1.HealthCheck) bool {
 }
 
 type referenceChoice struct {
-	GroupID             string              `json:"groupId,omitempty"`
-	ProviderEnvironment string              `json:"providerEnvironment,omitempty"`
-	GroupName           string              `json:"groupName,omitempty"`
-	ID                  string              `json:"id"`
-	Name                string              `json:"name"`
-	Role                string              `json:"role"`
-	Stamp               string              `json:"revision"`
-	Operation           string              `json:"operation"`
-	Provider            string              `json:"provider"`
-	Destination         secrets.Destination `json:"destination"`
+	MappingID             string              `json:"mappingId,omitempty"`
+	GroupID               string              `json:"groupId,omitempty"`
+	ProviderEnvironment   string              `json:"providerEnvironment,omitempty"`
+	SecretName            string              `json:"secretName,omitempty"`
+	SecretPath            string              `json:"secretPath,omitempty"`
+	EnvironmentScope      []string            `json:"environmentScope,omitempty"`
+	GroupEnvironmentScope []string            `json:"groupEnvironmentScope,omitempty"`
+	GroupName             string              `json:"groupName,omitempty"`
+	ID                    string              `json:"id"`
+	Name                  string              `json:"name"`
+	Role                  string              `json:"role"`
+	Stamp                 string              `json:"revision"`
+	Operation             string              `json:"operation"`
+	Provider              string              `json:"provider"`
+	Destination           secrets.Destination `json:"destination"`
 }
 
 func (a secretAdmin) choices(w http.ResponseWriter, r *http.Request) {
@@ -96,25 +101,24 @@ func (a secretAdmin) matchingChoices(r *http.Request, t health.Target) ([]refere
 			if entry.Reference.Source == "Local" {
 				provider = "Local"
 			}
-			add := func(candidate secrets.Entry, groupName, name string) {
+			add := func(candidate secrets.Entry, groupName, name string, groupScope []string) {
 				for _, role := range []string{"credential", "username"} {
 					if role == "username" && !(dest.Operation == "RedisPing" || dest.Operation == "PostgresSelectOne" || dest.Operation == "HttpsBasic") {
 						continue
 					}
-					items = append(items, referenceChoice{GroupID: candidate.Reference.GroupID, GroupName: groupName, ProviderEnvironment: remote, ID: candidate.Reference.ID, Name: name, Role: role, Stamp: candidate.DefinitionStamp(), Operation: dest.Operation, Provider: provider, Destination: dest})
+					items = append(items, referenceChoice{GroupID: candidate.Reference.GroupID, MappingID: candidate.Reference.MappingID, GroupName: groupName, ProviderEnvironment: remote, SecretName: candidate.Reference.Key, SecretPath: candidate.Reference.Path, EnvironmentScope: candidate.Reference.Scope(), GroupEnvironmentScope: groupScope, ID: candidate.Reference.ID, Name: name, Role: role, Stamp: candidate.DefinitionStamp(), Operation: dest.Operation, Provider: provider, Destination: dest})
 				}
 			}
-			add(entry, "", entry.Reference.Name)
+			add(entry, "", entry.Reference.Name, nil)
 			for _, group := range groups {
-				if !group.Enabled || group.Environment != "" && group.Environment != dest.Environment {
+				if !group.Enabled || !secrets.ScopeAllows(group.Scope(), dest.Environment) {
 					continue
 				}
 				for _, member := range group.References {
 					if member.ID == entry.Reference.ID {
 						candidate := entry
-						candidate.Reference.GroupID = group.ID
-						add(candidate, group.Name, member.Alias)
-						break
+						candidate.Reference.GroupID, candidate.Reference.MappingID = group.ID, member.MappingID
+						add(candidate, group.Name, member.Alias, group.Scope())
 					}
 				}
 			}

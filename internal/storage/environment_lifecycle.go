@@ -210,7 +210,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	if err = scan(`SELECT r.id,r.name,r.document,COALESCE(p.document,'{}'),COALESCE(CAST(g.enabled AS TEXT),'1')
 		FROM secret_references r LEFT JOIN secret_providers p ON p.id=r.provider_id
 		LEFT JOIN secret_group_members m ON m.secret_id=r.id AND r.service_id<>''
-		LEFT JOIN secret_groups g ON g.id=m.group_id WHERE r.environment_id=? ORDER BY r.id`, []any{id}, func(v []string) {
+		LEFT JOIN secret_groups g ON g.id=m.group_id WHERE (r.environment_id=? OR `+secretScopeMatch(tx.provider, "r.document", true)+`) ORDER BY r.id`, []any{id, id}, func(v []string) {
 		evidence = append(evidence, v)
 		var ref secrets.Reference
 		var provider secrets.Provider
@@ -226,7 +226,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	}); err != nil {
 		return out, err
 	}
-	if err = scan(`SELECT id,name FROM secret_groups WHERE environment_id=? AND enabled>0 ORDER BY id`, []any{id}, func(v []string) {
+	if err = scan(`SELECT id,name FROM secret_groups WHERE (environment_id=? OR `+secretScopeMatch(tx.provider, "environment_ids", false)+`) AND enabled>0 ORDER BY id`, []any{id, id}, func(v []string) {
 		evidence = append(evidence, v)
 		add("secretGroup", v[0], v[1], "resolution", "Disable or remove this source-scoped group before deleting the environment.", 1)
 	}); err != nil {

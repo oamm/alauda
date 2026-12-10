@@ -499,6 +499,37 @@ describe("Health result history", () => {
 });
 
 describe("Canonical health-check editor", () => {
+  it("keeps stored inline credentials on an unrelated edit and requests replacement for changed recipient settings", async () => {
+    const saved = { ...check, type: "HEALTH_CHECK_TYPE_POSTGRES",
+      metadata: { authenticationMode: "Direct", operation: "postgres-readiness", tlsMode: "verify-full" } };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = input.toString();
+      if (url.endsWith("/health/providers")) return response({
+        directAuthenticationAvailable: true,
+        directCredentialSettingsFields: ["authenticationMode", "tlsMode"],
+        providers: [{ id: "postgres", type: saved.type, name: "PostgreSQL",
+          verificationLevel: "Protocol", defaultOperation: "postgres-connect",
+          fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }] }],
+      });
+      if (url.includes("/security/health-credentials/")) return response({ configured: true });
+      if (init?.method === "POST") return response({ healthCheck: saved });
+      return response({});
+    });
+    const onSaved = vi.fn();
+    render(<HealthCheckForm {...context} check={saved} onSaved={onSaved} onCancel={vi.fn()} />);
+    expect(await screen.findByLabelText("Stored credentials")).toHaveValue("keep");
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("TLS mode"), { target: { value: "require" } });
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("TLS mode"), { target: { value: "verify-full" } });
+    expect(screen.getByLabelText("Stored credentials")).toHaveValue("keep");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(vi.mocked(fetch).mock.calls.filter(([url, request]) =>
+      url.toString().includes("/security/health-credentials/") && request?.method && request.method !== "GET",
+    )).toHaveLength(0);
+  });
+
   it("configures a fixed cluster-health operation without sending an editable HTTP request", async () => {
     vi.mocked(fetch).mockImplementation(async (input) => {
       if (input.toString().endsWith("/health/providers")) return response({ providers: [{
@@ -539,8 +570,8 @@ describe("Canonical health-check editor", () => {
       metadata: { operation: id === "redis" ? "redis-ping" : id === "postgres" ? "postgres-readiness" : "http-request",
         authenticationMode: "ExternalSecretProvider", tlsMode: "verify-full" } }}
       onSaved={vi.fn()} onCancel={vi.fn()} />);
-    expect(await screen.findByLabelText("Password / credential")).toBeVisible();
-    expect(screen.getByLabelText("Credential source")).toHaveValue("ExternalSecretProvider");
+    expect(await screen.findByLabelText("Password")).toBeVisible();
+    expect(screen.getByLabelText("Credential source")).toHaveValue("registered");
   });
 
   it("shows the TLS floor, restricts weak modes, and reveals trust only for verification modes", async () => {
@@ -590,7 +621,7 @@ describe("Canonical health-check editor", () => {
     }
     const mode = await screen.findByLabelText("TLS mode");
     fireEvent.change(mode, { target: { value: "disable" } });
-    for (const source of ["Direct", "ExternalSecretProvider"]) {
+    for (const source of ["Direct", "registered", "group"]) {
       fireEvent.change(screen.getByLabelText("Credential source"), { target: { value: source } });
       expect(mode).toHaveValue("disable");
       expect(screen.getByText("Connection traffic and authentication data may be exposed to network interception.")).toBeVisible();

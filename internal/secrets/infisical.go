@@ -277,7 +277,14 @@ func (i *Infisical) Retrieve(ctx context.Context, p Provider, r Reference, profi
 	if !p.Enabled || !r.Enabled {
 		return nil, Code("SecretReferenceDisabled")
 	}
-	if !p.Valid(profile) || r.ProviderID != p.ID || !ValidLocation(r.Path, r.Key) || !profile.AllowsPath(r.Path) || !(p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/")) {
+	if !p.Valid(profile) {
+		return nil, Code("SecretProviderConfigurationInvalid")
+	}
+	if r.ProviderID != p.ID || !ValidLocation(r.Path, r.Key) ||
+		!(p.Path == "/" || p.Path == r.Path || strings.HasPrefix(r.Path, p.Path+"/")) {
+		return nil, Code("InvalidSecretReference")
+	}
+	if !profile.AllowsPath(r.Path) {
 		return nil, Code("SecretAccessDenied")
 	}
 	e := Entry{Provider: p, Reference: r}

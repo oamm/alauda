@@ -406,6 +406,16 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 	expectedChoices := 1
 	if groupMode {
 		expectedChoices = len(group.References) * 4
+		invalidDraft.CheckID = ""
+		if standalone {
+			invalidDraft.InstanceID, invalidDraft.EndpointID, invalidDraft.DirectTarget = "", "", direct
+		}
+		invalidDraft.CredentialMapping = &credentialMapping{
+			CredentialID: reference.ID, GroupID: group.ID, CredentialMappingID: "not-a-mapping",
+		}
+		req("POST", "/api/v1/health/test/run", invalidDraft, 404, nil)
+		invalidDraft.CredentialMapping.GroupID = ""
+		req("POST", "/api/v1/health/test/run", invalidDraft, 400, nil)
 	}
 	if len(choices.Items) != expectedChoices {
 		t.Fatal("authorized mapping missing from configuration preview")
@@ -414,6 +424,13 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		t.Fatal("missing compatible reference")
 	}
 	mapping := secrets.Binding{GroupID: group.ID, CredentialID: reference.ID, CredentialStamp: reference.Approval, Configuration: state.Configuration, Updated: state.Updated}
+	if groupMode {
+		for _, member := range group.References {
+			if member.ID == reference.ID {
+				mapping.CredentialMappingID = member.MappingID
+			}
+		}
+	}
 	if acl {
 		var userID string
 		for _, r := range group.References {
@@ -434,7 +451,7 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		Evidence health.Evidence `json:"evidence"`
 	}
 	if groupMode {
-		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{GroupID: mapping.GroupID, UsernameGroupID: mapping.UsernameGroupID, CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
+		preview := healthPreviewInput{Type: "redis", InstanceID: reg.Instance.ID, EndpointID: reg.Endpoints[0].ID, ExecutionSource: "Core", TimeoutSeconds: 2, Metadata: map[string]string{"authenticationMode": "ExternalSecretProvider"}, CredentialMapping: &credentialMapping{GroupID: mapping.GroupID, CredentialMappingID: mapping.CredentialMappingID, UsernameGroupID: mapping.UsernameGroupID, CredentialID: mapping.CredentialID, CredentialRevision: mapping.CredentialStamp, UsernameID: mapping.UsernameID, UsernameRevision: mapping.UsernameStamp}}
 		if standalone {
 			preview.InstanceID, preview.EndpointID, preview.DirectTarget = "", "", direct
 		}
@@ -510,7 +527,37 @@ func testPersistedRedisCredentialBindingExecution(t *testing.T, source string) {
 		if verification.Result != "Provider unavailable" {
 			t.Fatal("fresh provider test reused the health cache", verification)
 		}
+		var afterFailure secrets.CacheMetadata
+		req("GET", cachePath, nil, 200, &afterFailure)
+		if afterFailure.ExpiresAt == nil || !cache.ExpiresAt.Equal(*afterFailure.ExpiresAt) {
+			t.Fatal("failed verification changed the live cache expiry")
+		}
 		retrievalFailure.Store(0)
+		draftReference := map[string]any{"source": "External", "providerId": provider.ID, "secretPath": reference.Path,
+			"secretName": reference.Key, "testEnvironmentId": f.environmentID}
+		var draftResult secrets.VerificationResult
+		req("POST", referencesPath+"/test", draftReference, 200, &draftResult)
+		expectedReads++
+		if draftResult.Result != "Available" || draftResult.MaskedValue == "" || gets.Load() != expectedReads {
+			t.Fatal("draft did not retrieve from the provider independently of the warm cache", draftResult)
+		}
+		var afterDraft secrets.CacheMetadata
+		req("GET", cachePath, nil, 200, &afterDraft)
+		if afterDraft.ExpiresAt == nil || !cache.ExpiresAt.Equal(*afterDraft.ExpiresAt) {
+			t.Fatal("draft verification modified a persisted cache entry")
+		}
+		var checkedGroup struct {
+			Resolved int
+			Items    []secrets.MappingVerification
+		}
+		req("POST", secretGroupsPath+"/test", map[string]any{
+			"testEnvironmentId": f.environmentID,
+			"references":        []map[string]string{{"id": reference.ID, "alias": "primary"}, {"id": reference.ID, "alias": "secondary"}},
+		}, 200, &checkedGroup)
+		expectedReads++
+		if checkedGroup.Resolved != 2 || gets.Load() != expectedReads {
+			t.Fatal("draft group did not coalesce aliases for one resource in one environment", checkedGroup)
+		}
 		before := authAttempts.Load()
 		rotated.Store(true)
 		run()

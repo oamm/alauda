@@ -1,10 +1,11 @@
-import { useContext, useState, type FormEvent } from "react";
+import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
 import { Cloud, KeyRound, LockKeyhole, Plus } from "lucide-react";
 import {
-  AdminTable, Choice, Field, Metrics, options, send, settingsURL, State, useAdminData, useAdminPage, errorText,
+  AdminTable, Choice, Field, Metrics, options, send, settingsURL, useAdminData, useAdminPage, errorText,
 } from "./AdministrationUI";
 import { PolicyAccess } from "./NetworkSecurity";
 import { providers, providerMappings, type Provider } from "./SecretProviderEditor";
+import { readSecretScope, scopeLabel, SecretEnvironmentScope, secretScopeInput, type SecretScope, type ScopeSelection } from "./SecretEnvironmentScope";
 import { useAdministrationLocation } from "./AdministrationLayout";
 import { SecretCacheDetails, SecretCaching, secretCachePath, type SecretCachePolicy } from "./SecretCaching";
 import { formatDuration } from "../utils/format";
@@ -24,7 +25,8 @@ export type RegisteredSecret = {
   source: "Local" | "External";
   providerId?: string;
   providerName?: string;
-  environmentId?: string;
+  providerEnvironmentIds?: string[];
+
   secretPath?: string;
   secretName?: string;
   enabled: boolean;
@@ -32,27 +34,70 @@ export type RegisteredSecret = {
   revision: number;
   cacheTTLSeconds?: number;
   usedBy?: number;
+} & SecretScope;
+
+type SecretVerification = {
+  result: string;
+  message?: string;
+  source?: string;
+  resolution?: string;
+  durationMs?: number;
+  maskedValue?: string;
 };
+
+function VerificationResult({ result }: { result: SecretVerification }) {
+  const passed = result.result === "Available" || result.result === "Passed";
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => container.current?.scrollIntoView?.({ block: "nearest" }), [result]);
+  return <div ref={container}><Alert tone={passed ? "success" : "danger"} title={passed ? result.resolution === "Supplied value" ? "Value validated" : "Resolved successfully" : result.message || result.result}>
+    <div className="flex flex-wrap gap-x-3 gap-y-1">
+      {result.maskedValue && <span>Value {result.maskedValue}</span>}
+      {result.source && <span>{result.source}</span>}
+      {passed && result.resolution && <span>{result.resolution}</span>}
+      {result.durationMs !== undefined && <span>{result.durationMs} ms</span>}
+    </div>
+  </Alert></div>;
+}
+
+function externalScopeLabel(secret: RegisteredSecret) {
+  return secret.source === "External" ? "Provider-mapped environments" : "All environments";
+}
+
+function secretDefinitionInput(secret: RegisteredSecret, scope = readSecretScope(secret)) {
+  return {
+    name: secret.name, description: secret.description, source: secret.source,
+    ...secretScopeInput(scope), enabled: secret.enabled, revision: secret.revision,
+    ...(secret.source === "External" ? {
+      providerId: secret.providerId, secretPath: secret.secretPath, secretName: secret.secretName, cacheTTLSeconds: secret.cacheTTLSeconds,
+    } : {}),
+  };
+}
 
 export function SecretSource({ source }: { source: RegisteredSecret["source"] }) {
   const Icon = source === "Local" ? LockKeyhole : Cloud;
   return <span className="inline-flex items-center gap-2 whitespace-nowrap"><Icon className="shrink-0" size={14} aria-hidden="true" />{source}</span>;
 }
 
-export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
+export function SecretEditor({ initial, initialScope, onClose, onSaved }: {
   initial?: RegisteredSecret;
-  initialScope?: string;
+  initialScope?: SecretScope;
   onClose: () => void;
   onSaved: (secret: RegisteredSecret) => void;
 }) {
   const access = useContext(PolicyAccess);
   const [draft, update] = useState<RegisteredSecret>(initial ?? {
-    id: "", name: "", source: "Local", environmentId: initialScope, revision: 0,
+    id: "", name: "", source: "Local", revision: 0,
     enabled: true, secretPath: "/", reusable: true,
   });
+  const [scope, setScope] = useState(() => readSecretScope(initial ?? initialScope));
   const [value, setValue] = useState("");
   const [replace, setReplace] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testEnvironment, setTestEnvironment] = useState("");
+  const [verification, setVerification] = useState<SecretVerification>();
+  const [testError, setTestError] = useState("");
+  const busy = saving || testing;
   const [error, setError] = useState("");
   const external = draft.source === "External";
   const cachePolicy = useAdminData<SecretCachePolicy>(external ? secretCachePath : "").data;
@@ -60,14 +105,58 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
   const inheritedTTL = cachePolicy?.enabled ? cachePolicy.defaultTTLSeconds : 0;
   const providerPage = useAdminPage<Provider>(external ? providers : "", {});
   const provider = providerPage.data?.items.find((item) => item.id === draft.providerId);
-  const mappings = provider ? providerMappings(provider) : [];
+  const mappedEnvironments = provider ? providerMappings(provider).map(({ environmentId }) => environmentId) :
+    draft.providerId === initial?.providerId ? initial?.providerEnvironmentIds : undefined;
   const environments = (access?.environments ?? []).filter((item) =>
-    item.enabled && (!external || !provider || mappings.some((mapping) => mapping.environmentId === item.id)),
+    !external || !mappedEnvironments || mappedEnvironments.includes(item.id) || scope.ids.includes(item.id),
   );
-  const patch = (change: Partial<RegisteredSecret>) => update((current) => ({ ...current, ...change }));
+  const testEnvironments = environments.filter(({ id, enabled }) => enabled &&
+    (scope.mode === "all" || scope.ids.includes(id)) &&
+    (!external || !mappedEnvironments || mappedEnvironments.includes(id)));
+  const editedScope = initial && [...scope.ids].sort().join() !== [...readSecretScope(initial).ids].sort().join();
+  const valueNeeded = !external && (!initial || replace || editedScope);
+  const dependency = useAdminData<{ groups?: string[]; checks?: { id: string; name: string }[] }>(
+    initial?.usedBy && editedScope ? secretsPath + "/" + initial.id + "/usages" : "",
+  ).data;
+  const scopeInvalid = scope.mode === "selected" && (!scope.ids.length || scope.ids.some((id) =>
+    !environments.some((item) => item.id === id && item.enabled) || external && mappedEnvironments && !mappedEnvironments.includes(id),
+  ));
+  function clearTest() {
+    setVerification(undefined);
+    setTestError("");
+  }
+  const patch = (change: Partial<RegisteredSecret>) => {
+    clearTest();
+    update((current) => ({ ...current, ...change }));
+  };
+  const body = {
+    ...secretDefinitionInput(draft, scope),
+    ...(valueNeeded ? { value } : {}),
+  };
+  const verificationEnvironment = scope.ids.length === 1 ? scope.ids[0] :
+    testEnvironments.some(({ id }) => id === testEnvironment) ? testEnvironment :
+    testEnvironments.length === 1 ? testEnvironments[0].id : "";
+  async function verify() {
+    setTesting(true);
+    clearTest();
+    try {
+      const persisted = initial && !replace && !editedScope &&
+        draft.enabled === initial.enabled && draft.providerId === initial.providerId &&
+        draft.secretPath === initial.secretPath && draft.secretName === initial.secretName;
+      setVerification(await (persisted
+        ? send<SecretVerification>(secretsPath + "/" + initial.id + "/test", "POST", {
+            revision: initial.revision, environmentId: verificationEnvironment,
+          })
+        : send<SecretVerification>(secretsPath + "/test", "POST", { ...body, id: draft.id, testEnvironmentId: verificationEnvironment })));
+    } catch (failure) {
+      setTestError(errorText(failure));
+    } finally {
+      setTesting(false);
+    }
+  }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (busy || scopeInvalid || (valueNeeded && !value)) return;
     if (external && !draft.providerId) {
       setError("Select a secret provider.");
       return;
@@ -78,12 +167,7 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
       const saved = await send<RegisteredSecret>(
         draft.id ? secretsPath + "/" + draft.id : secretsPath,
         draft.id ? "PUT" : "POST",
-        {
-          name: draft.name, description: draft.description, source: draft.source,
-          environmentId: draft.environmentId, enabled: draft.enabled, revision: draft.revision,
-          ...(external ? { providerId: draft.providerId, secretPath: draft.secretPath, secretName: draft.secretName, cacheTTLSeconds: draft.cacheTTLSeconds } :
-            { ...(!initial || replace ? { value } : {}) }),
-        },
+        body,
       );
       setValue("");
       onSaved(saved);
@@ -93,36 +177,43 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
       setSaving(false);
     }
   }
-  return <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
-    <DialogContent size="md" dismissLocked={saving}>
+  return <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+    <DialogContent size="md" dismissLocked={busy}>
       <form className="contents" onSubmit={save}>
         <DialogHeader>
           <DialogTitle>{initial ? "Edit secret" : "Create secret"}</DialogTitle>
           <DialogDescription>{initial ? initial.name : "Register a reusable secret."}</DialogDescription>
         </DialogHeader>
-        <DialogBody className="grid gap-3">
+        <DialogBody><fieldset disabled={busy} className="grid gap-3">
           {error && <DialogFeedback title="Unable to save secret" message={error} />}
-          <FormField label="Name"><Input maxLength={100} required value={draft.name} onChange={(event) => patch({ name: event.target.value })} /></FormField>
-          <FormField label="Description"><Textarea rows={2} maxLength={500} value={draft.description ?? ""} onChange={(event) => patch({ description: event.target.value })} /></FormField>
-          <Choice label="Secret source" value={draft.source} disabled={!!initial} choices={options("Local", "External")} set={(source) => {
+          <div className="admin-filters items-start">
+            <FormField label="Name"><Input maxLength={100} required value={draft.name} onChange={(event) => patch({ name: event.target.value })} /></FormField>
+            <Choice label="Secret source" value={draft.source} disabled={!!initial} choices={options("Local", "External")} set={(source) => {
             setValue("");
-            patch({ source: source as RegisteredSecret["source"], environmentId: initialScope });
-          }} />
+              patch({ source: source as RegisteredSecret["source"] });
+            }} />
+          </div>
+          <FormField label="Description"><Textarea rows={2} maxLength={500} value={draft.description ?? ""} onChange={(event) => patch({ description: event.target.value })} /></FormField>
           {external && <>
             <Choice label="Secret provider" placeholder="Select a provider" value={draft.providerId ?? ""}
               choices={[
                 ...(draft.providerId && !provider ? [{ value: draft.providerId, label: draft.providerName || draft.providerId }] : []),
                 ...providerPage.data?.items.map(({ id, name }) => ({ value: id, label: name })) ?? [],
-              ]} set={(providerId) => patch({ providerId, environmentId: initialScope })} />
+              ]} set={(providerId) => patch({ providerId })} />
             {(providerPage.offset > 0 || providerPage.data?.nextPageToken) && providerPage.pagination}
             {providerPage.error && <Alert tone="danger" title="Providers unavailable">{providerPage.error}</Alert>}
           </>}
-          <Choice label="Environment scope" placeholder={external ? "Provider-mapped environments" : "All environments"}
-            value={draft.environmentId ?? ""} choices={environments.map(({ id, name }) => ({ value: id, label: name }))}
-            set={(environmentId) => {
+          <SecretEnvironmentScope scope={scope} environments={environments} disabled={busy}
+            change={(next: ScopeSelection) => {
               if (initial && !external) setReplace(true);
-              patch({ environmentId });
+              clearTest();
+              setScope(next);
             }} />
+          {editedScope && !!initial?.usedBy && <Alert tone="warning" title="This secret has dependencies">
+            Detach the dependencies before changing its environment scope.
+            {dependency && <ul>{[...(dependency.groups ?? []), ...(dependency.checks ?? []).map(({ name }) => name)]
+              .map((name, index) => <li key={index}>{name}</li>)}</ul>}
+          </Alert>}
           {external ? <>
             {provider && <p className="admin-secondary">Provider environments are set by {provider.name} mappings.</p>}
             <FormField label="Secret path"><Input value={draft.secretPath ?? "/"} required maxLength={300} onChange={(event) => patch({ secretPath: event.target.value })} /></FormField>
@@ -138,17 +229,25 @@ export function SecretEditor({ initial, initialScope = "", onClose, onSaved }: {
             </FormField>}
           </> : <>
             {initial && <FormField label="Replace stored value">
-              <Switch checked={replace} onCheckedChange={(checked) => { setReplace(checked); setValue(""); }} />
+              <Switch checked={replace || !!editedScope} disabled={!!editedScope} onCheckedChange={(checked) => { setReplace(checked); setValue(""); clearTest(); }} />
             </FormField>}
-            {(!initial || replace) && <FormField label="Secret value" hint="The value is encrypted and can be replaced after saving.">
-              <PasswordInput autoComplete="new-password" value={value} required maxLength={8192} onChange={(event) => setValue(event.target.value)} />
+            {valueNeeded && <FormField label="Secret value" hint="The value is encrypted and can be replaced after saving.">
+              <PasswordInput autoComplete="new-password" value={value} required maxLength={8192} onChange={(event) => { setValue(event.target.value); clearTest(); }} />
             </FormField>}
           </>}
           <FormField label="Enabled"><Switch checked={draft.enabled} onCheckedChange={(enabled) => patch({ enabled })} /></FormField>
-        </DialogBody>
+          {external && testEnvironments.length > 1 && <Choice label="Test environment"
+            value={verificationEnvironment} placeholder="Select an environment"
+            set={(id) => { setTestEnvironment(id); clearTest(); }}
+            choices={testEnvironments.map(({ id, name }) => ({ value: id, label: name }))} />}
+          {verification && <VerificationResult result={verification} />}
+          {testError && <DialogFeedback title="Secret verification failed" message={testError} />}
+        </fieldset></DialogBody>
         <DialogFooter>
-          <DialogCancel disabled={saving}>Cancel</DialogCancel>
-          <Button type="submit" variant="primary" loading={saving}>{initial ? "Save changes" : "Create secret"}</Button>
+          <DialogCancel disabled={busy}>Cancel</DialogCancel>
+          <Button loading={testing} disabled={busy || scopeInvalid || (external ? !draft.providerId || !draft.secretName || !verificationEnvironment : valueNeeded && !value)}
+            onClick={() => void verify()}>Test secret</Button>
+          <Button type="submit" variant="primary" disabled={busy || scopeInvalid || !!(editedScope && initial?.usedBy)} loading={saving}>{initial ? "Save changes" : "Create secret"}</Button>
         </DialogFooter>
       </form>
     </DialogContent>
@@ -165,8 +264,9 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
   const provider = useAdminData<{ items: Provider[] }>(operation === "test" && secret.source === "External" ? providers + "?pageSize=100" : "");
   const connection = provider.data?.items.find(({ id }) => id === secret.providerId);
   const mappings = connection ? providerMappings(connection) : [];
-  const [environment, setEnvironment] = useState(secret.environmentId ?? "");
-  const [result, setResult] = useState("");
+  const scope = readSecretScope(secret);
+  const [environment, setEnvironment] = useState(scope.ids.length === 1 ? scope.ids[0] : "");
+  const [result, setResult] = useState<SecretVerification>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cacheRevision, refreshCache] = useState(0);
@@ -182,17 +282,17 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
   const testing = operation === "test";
   const external = secret.source === "External";
   const changing = operation === "toggle" || removing;
-  const label = testing ? "Test resolution" : operation === "uses" ? "Secret dependencies" :
+  const label = testing ? "Test secret" : operation === "uses" ? "Secret dependencies" :
     removing ? "Delete secret" : secret.enabled ? "Disable secret" : "Enable secret";
   async function run() {
     setBusy(true);
     setError("");
     try {
       if (testing) {
-        setResult((await send<{ result: string }>(base + "/test", "POST", { revision: secret.revision, environmentId: environment })).result);
+        setResult(await send<SecretVerification>(base + "/test", "POST", { revision: secret.revision, environmentId: environment }));
       } else {
         await send(base, removing ? "DELETE" : "PUT", removing ? { revision: secret.revision } :
-          { ...secret, enabled: !secret.enabled });
+          secretDefinitionInput({ ...secret, enabled: !secret.enabled }));
         onSaved();
       }
     } catch (failure) {
@@ -221,11 +321,11 @@ function SecretAction({ secret, operation, onClose, onSaved }: {
         {testing ? <>
           <SecretCacheDetails path={base + "/cache"} revision={cacheRevision} disabled={busy} onInvalidate={() => void invalidate()} />
           {external && <Choice label="Environment" placeholder="Select an environment" value={environment}
-            set={(id) => { setEnvironment(id); setResult(""); }}
-            disabled={!!secret.environmentId}
-            choices={(access?.environments ?? []).filter(({ id }) => id === secret.environmentId || mappings.some((mapping) => mapping.environmentId === id))
+            set={(id) => { setEnvironment(id); setResult(undefined); }}
+            disabled={scope.ids.length === 1}
+            choices={(access?.environments ?? []).filter(({ id }) => scope.ids.length ? scope.ids.includes(id) : (secret.providerEnvironmentIds?.includes(id) || mappings.some((mapping) => mapping.environmentId === id)))
               .map(({ id, name }) => ({ value: id, label: name }))} />}
-          {result && <div role="status"><State value={result} /></div>}
+          {result && <VerificationResult result={result} />}
         </> : <>
           {usage.loading && <p role="status">Loading dependencies</p>}
           {usage.error && <Alert tone="danger" title="Dependencies unavailable">{usage.error}</Alert>}
@@ -297,12 +397,12 @@ export function Secrets() {
         <div className="grid gap-0.5"><strong>{secret.name}</strong>{secret.description && <small className="admin-secondary">{secret.description}</small>}</div>,
         <SecretSource source={secret.source} />,
         secret.providerName || "—",
-        secret.environmentId ? environments.find(({ id }) => id === secret.environmentId)?.name || secret.environmentId : "All environments",
+        scopeLabel(secret, environments, externalScopeLabel(secret)),
         secret.usedBy || 0,
         <StatusIndicator domain="configuration" status={secret.enabled ? "enabled" : "disabled"} />,
         <ActionMenu label={`Actions for ${secret.name}`} items={[
           { label: "Edit secret", disabled: !secret.reusable, onSelect: () => edit(secret) },
-          { label: "Cache and test resolution", onSelect: () => setAction({ secret, operation: "test" }) },
+          { label: "Test secret", onSelect: () => setAction({ secret, operation: "test" }) },
           { label: "View dependencies", onSelect: () => setAction({ secret, operation: "uses" }) },
           { label: secret.enabled ? "Disable" : "Enable", disabled: !secret.reusable, onSelect: () => setAction({ secret, operation: "toggle" }) },
           { label: "Delete", destructive: true, onSelect: () => setAction({ secret, operation: "delete" }) },

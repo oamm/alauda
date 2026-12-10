@@ -78,41 +78,30 @@ it("leaves the provider untouched for a new credentialless check", async () => {
   expect(read).not.toHaveBeenCalled();
 });
 
-it("maps group aliases and independent secrets in the same credential binding", async () => {
-  const groupChoice = {
-    ...choice,
-    groupId: "g1",
-    groupName: "Redis credentials",
-  };
-  read.mockResolvedValue({
-    items: [
-      groupChoice,
-      { ...groupChoice, id: "username", role: "username", groupId: undefined, groupName: undefined },
-      {
-        ...groupChoice,
-        id: "other",
-        groupId: "g2",
-        groupName: "Other credentials",
-      },
-    ],
-  });
-  const { result } = renderHook(() =>
-    useCheckCredentials("", { instanceId: "a" }, true, false),
-  );
+it("isolates group choices and suggests exact aliases with stable mapping IDs", async () => {
+  const groupChoice = { ...choice, name: "password", groupId: "g1", groupName: "Redis credentials", mappingId: "mapping-1" };
+  read.mockResolvedValue({ items: [
+    groupChoice,
+    { ...groupChoice, id: "username", name: "username", role: "username", mappingId: "mapping-2" },
+    { ...choice, id: "independent" },
+    { ...groupChoice, id: "other", groupId: "g2", groupName: "Other credentials" },
+  ] });
+  const { result } = renderHook(() => useCheckCredentials("", { instanceId: "a" }, true, false));
   await waitFor(() => expect(result.current.loading).toBe(false));
-  act(() => result.current.set("credential", "key", "g1"));
-  expect(result.current.valid).toBe(true); // Redis password-only is supported.
-  act(() => result.current.set("username", "username"));
-  expect(result.current.selection.usernameId).toBe("username");
-  expect(result.current.selection.groupId).toBe("g1");
-  expect(result.current.selection.usernameGroupId).toBe("");
-  act(() => result.current.set("credential", "other", "g2"));
-  expect(result.current.selection.groupId).toBe("g2");
-  expect(result.current.selection.usernameId).toBe("username");
+  expect(result.current.passwordChoices.map(({ id }) => id)).toEqual(["independent"]);
+  act(() => result.current.chooseSource("group"));
+  act(() => result.current.chooseGroup("g1"));
+  expect(result.current.selection.credentialMappingId).toBe("mapping-1");
+  expect(result.current.selection.usernameMappingId).toBe("mapping-2");
   expect(result.current.valid).toBe(true);
+  expect(result.current.passwordChoices.map(({ id }) => id)).toEqual(["key"]);
+  act(() => result.current.chooseSource("registered"));
+  expect(result.current.selection.credentialId).toBe("");
+  expect(result.current.selection.usernameId).toBe("");
+  expect(result.current.passwordChoices.map(({ id }) => id)).toEqual(["independent"]);
 });
 
-it("keeps an eligible group and credential across protocols and drops a hidden username", async () => {
+it("retains the selection for review when the username becomes incompatible", async () => {
   read.mockImplementation(async (_, init) => {
     const type = JSON.parse(String(init?.body)).type;
     const credential = {
@@ -133,11 +122,15 @@ it("keeps an eligible group and credential across protocols and drops a hidden u
     { initialProps: { type: "redis" } },
   );
   await waitFor(() => expect(result.current.loading).toBe(false));
+  act(() => result.current.chooseSource("group"));
+  act(() => result.current.chooseGroup("g"));
   act(() => result.current.set("credential", "key", "g"));
   act(() => result.current.set("username", "user", "g"));
   rerender({ type: "https" });
   await waitFor(() => expect(result.current.loading).toBe(false));
-  await waitFor(() => expect(result.current.selection.usernameId).toBe(""));
+  expect(result.current.selection.usernameId).toBe("user");
+  expect(result.current.valid).toBe(false);
+  act(() => result.current.set("username", ""));
   expect(result.current.selection.groupId).toBe("g");
   expect(result.current.selection.credentialId).toBe("key");
   expect(result.current.valid).toBe(true);

@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.5](docs/releases/v0.18.5.md) (2026-12-09)
+
+- Restore saved and draft secret verification with fresh provider reads and masked results. Add per-alias verification for Secret Groups.
+- Support explicit multi-environment scopes and stable mapping IDs for reusable secrets and groups.
+- Restore inline Health Check credentials and distinguish registered secrets from group aliases. Reuse searchable selectors in the credential and group editors.
+- Add API and CLI support for verifying drafts and saved configurations. Migration 052 preserves existing scopes, encrypted values, and bindings.
+
 ## [0.18.4](docs/releases/v0.18.4.md) (2026-12-09)
 
 - Anchor the Service Status history popover to the selected interval, including at viewport edges and in fullscreen.

@@ -79,6 +79,16 @@ const providers = Object.entries(groups).flatMap(([category, entries]) =>
     name,
     category,
     defaultOperation: id === "http" ? "http-request" : undefined,
+    ...(id === "postgres" ? {
+      defaultOperation: "postgres-connect",
+      defaultPort: 5432,
+      operations: ["postgres-connect", "postgres-readiness"],
+      operationDetails: [
+        {id: "postgres-connect", name: "PostgreSQL connection", category: "Protocol", description: "Checks the handshake."},
+        {id: "postgres-readiness", name: "Built-in readiness query", category: "Readiness",
+          description: "Checks a fixed readiness query.", authentication: ["PostgresSelectOne"], authenticationRequired: true},
+      ],
+    } : {}),
     ...(id === "http" ? {
       operations: ["http-request", "opensearch-cluster-health"],
       operationDetails: [{id: "opensearch-cluster-health", name: "OpenSearch cluster health", category: "Readiness",
@@ -115,6 +125,21 @@ const agentEnvironments = [
     enabled: true,
   })),
 ];
+const secretFixtures = Array.from({length: 24}, (_, index) => ({
+  id: `secret-${index}`,
+  name: index === 21 ? "monitor-password" : `fixture-secret-${index}`,
+  source: index < 16 ? "Local" : "External",
+  providerName: index < 16 ? undefined : "Infisical",
+  secretPath: index < 16 ? undefined : "/monitor",
+  secretName: index < 16 ? undefined : `KEY_${index}`,
+  environmentIds: index < 16 ? undefined : ["dev", "agent-env-0"],
+  revision: 3, enabled: true, reusable: true,
+}));
+const choice = (id, name, role, provider, group = false) => ({
+  id, name, role, provider, operation: "PostgresSelectOne", revision: "approved",
+  destination: {environmentId: "dev"},
+  ...(group ? {groupId: "group-postgres", groupName: "PostgreSQL credentials", mappingId: id + "-mapping"} : {}),
+});
 const wheelSettled = (page) =>
   page.evaluate(
     () =>
@@ -137,6 +162,7 @@ try {
       (value) => localStorage.setItem("alauda.theme", value),
       theme,
     );
+    let savedMutation = false;
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
@@ -162,7 +188,29 @@ try {
       if (p === "/api/v1/health/checks")
         json = { items: [], total: 0, page: 1, pageSize: 25 };
       if (p === "/api/v1/health/providers")
-        json = { minimumTLSMode: "disable", providers };
+        json = { minimumTLSMode: "disable", providers, directAuthenticationAvailable: true, externalAuthenticationAvailable: true };
+      if (p === "/api/v1/settings/secret-bindings/choices")
+        json = {items: [
+          choice("secret-1", "independent-password", "credential", "Local"),
+          choice("secret-2", "independent-username", "username", "Local"),
+          choice("secret-3", "password", "credential", "Infisical", true),
+          choice("secret-4", "username", "username", "Local", true),
+        ]};
+      if (p === "/api/v1/settings/secret-references") {
+        const search = url.searchParams.get("search") || "";
+        json = {items: secretFixtures.filter(({name, providerName}) =>
+          name.includes(search) || providerName?.includes(search)), nextPageToken: ""};
+        if (route.request().method() === "POST") savedMutation = true;
+      }
+      if (p === "/api/v1/settings/secret-references/test")
+        json = {result: "Available", source: "Local", resolution: "Supplied value", maskedValue: "\u2022".repeat(8), durationMs: 0};
+      if (p === "/api/v1/settings/secret-groups" && route.request().method() === "POST")
+        savedMutation = true;
+      if (p === "/api/v1/settings/secret-groups/test") {
+        const { references } = route.request().postDataJSON();
+        json = {resolved: references.length, total: references.length,
+          items: references.map((row) => ({...row, status: "Available"}))};
+      }
       if (p === "/api/v1/settings/agents")
         json = { enabled: true, permissions: { enroll: true }, items: [] };
       return route.fulfill({ json });
@@ -570,6 +618,90 @@ try {
       console.log(
         `PASS ${theme}: Agent MultiSelect, lock cleanup and non-modal placement above the viewport edge`,
       );
+
+      await page.setViewportSize({width: theme === "dark" ? 430 : 1100, height: 760});
+      await page.goto(origin + "/settings/secrets");
+      await page.getByRole("button", {name: "Create secret", exact: true}).click();
+      const secretEditor = page.getByRole("dialog", {name: "Create secret"});
+      await secretEditor.getByLabel("Name", {exact: true}).fill("Fixture secret");
+      await secretEditor.getByLabel("Secret value").fill("short-fixture");
+      await secretEditor.getByRole("button", {name: "Test secret"}).click();
+      await secretEditor.getByText("Value validated").waitFor();
+      await page.screenshot({path: path.join(output, `secret-editor-${theme}${viewportSuffix}.png`)});
+      await secretEditor.getByRole("button", {name: "Cancel"}).click();
+
+      await page.goto(origin + "/settings/secret-groups");
+      await page.getByRole("button", {name: "Create group", exact: true}).click();
+      const groupEditor = page.getByRole("dialog", {name: "Create group"});
+      await groupEditor.getByLabel("Name", {exact: true}).fill("Database credentials");
+      await groupEditor.getByRole("button", {name: "Add mapping"}).click();
+      await groupEditor.getByLabel("Alias 1").fill("password");
+      const picker = groupEditor.getByRole("combobox", {name: "Secret 1"});
+      await picker.click();
+      const secretPopup = groupEditor.locator(".alauda-picker");
+      const secretSearch = secretPopup.getByRole("combobox", {name: "Search secrets"});
+      const secretOptions = secretPopup.getByRole("listbox", {name: "Secret 1"});
+      const heading = secretOptions.getByText("Local secrets", {exact: true});
+      const secretFrame = secretPopup.locator(".alauda-picker-viewport");
+      await heading.click();
+      assert.equal(await secretPopup.count(), 1);
+      assert.equal(await heading.getAttribute("tabindex"), null);
+      const groupFrame = groupEditor.locator(".alauda-dialog-viewport");
+      const groupScroll = await scrollTop(groupFrame);
+      await heading.hover();
+      await page.mouse.wheel(0, 300);
+      await page.waitForFunction(() => document.querySelector(".alauda-picker-viewport")?.scrollTop > 0);
+      assert.equal(await scrollTop(groupFrame), groupScroll);
+      const secretPopupBounds = await secretFrame.boundingBox();
+      assert(secretPopupBounds.y >= 0 && secretPopupBounds.y + secretPopupBounds.height <= 760);
+      await page.screenshot({path: path.join(output, `secret-picker-${theme}${viewportSuffix}.png`)});
+      await secretSearch.fill("fixture-secret-7");
+      await secretOptions.getByRole("option", {name: /fixture-secret-7/}).waitFor();
+      await secretSearch.press("Enter");
+      await secretPopup.waitFor({state: "hidden"});
+      assert(await picker.evaluate((node) => node === document.activeElement));
+      await groupEditor.getByRole("button", {name: "Test group"}).click();
+      await groupEditor.getByText("1 of 1 mappings resolved successfully.").waitFor();
+      const mappingScroll = groupEditor.locator(".secret-mappings .alauda-table-scroll");
+      const mappingWidths = await mappingScroll.evaluate((node) => {
+        const table = node.querySelector("table");
+        return { scroll: node.scrollWidth, viewport: node.clientWidth, table: table.getBoundingClientRect().width,
+          columns: [...table.querySelectorAll("th")].map((column) => ({ label: column.textContent, width: column.getBoundingClientRect().width })) };
+      });
+      assert(mappingWidths.scroll <= mappingWidths.viewport + 1, JSON.stringify(mappingWidths));
+      await page.screenshot({path: path.join(output, `secret-group-${theme}${viewportSuffix}.png`)});
+      await groupEditor.getByRole("button", {name: "Cancel"}).click();
+      assert.equal(savedMutation, false);
+
+      await page.goto(origin + "/health/checks");
+      await page.getByRole("button", {name: "Create health check", exact: true}).click();
+      await type.click();
+      await popup.getByRole("option", {name: "PostgreSQL", exact: true}).click();
+      await dialog.getByRole("combobox", {name: "Environment", exact: true}).click();
+      await dialog.getByRole("option", {name: "Development", exact: true}).click();
+      await dialog.getByLabel("Hostname or IP address").fill("database.example.test");
+      const source = dialog.getByLabel("Credential source");
+      await source.selectOption("Direct");
+      await dialog.getByLabel("Username", {exact: true}).fill("fixture");
+      await dialog.getByLabel("Password", {exact: true}).fill("fixture");
+      await page.screenshot({path: path.join(output, `inline-credentials-${theme}${viewportSuffix}.png`)});
+      await source.selectOption("registered");
+      const password = dialog.getByRole("combobox", {name: "Password", exact: true});
+      await password.click();
+      await dialog.getByRole("option", {name: /independent-password/}).waitFor();
+      assert.equal(await dialog.getByRole("option", {name: /^password/}).count(), 0);
+      await page.keyboard.press("Escape");
+      await source.selectOption("group");
+      const groups = dialog.getByRole("combobox", {name: "Secret group", exact: true});
+      await groups.click();
+      await dialog.getByRole("option", {name: /PostgreSQL credentials/}).click();
+      assert.match((await password.textContent()).trim(), /^password$/);
+      await password.click();
+      await dialog.getByRole("option", {name: /^password/}).waitFor();
+      assert.equal(await dialog.getByRole("option", {name: /independent-password/}).count(), 0);
+      await page.keyboard.press("Escape");
+      await page.screenshot({path: path.join(output, `group-credentials-${theme}${viewportSuffix}.png`)});
+      console.log(`PASS ${theme}: secret and group drafts, isolated picker scroll and focus, and separate Health Check credential sources`);
 
       if (theme === "dark") {
         await page.setViewportSize({ width: 430, height: 800 });

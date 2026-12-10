@@ -16,12 +16,14 @@ import (
 )
 
 type credentialMapping struct {
-	GroupID            string `json:"groupId,omitempty"`
-	UsernameGroupID    string `json:"usernameGroupId,omitempty"`
-	CredentialID       string `json:"credentialId"`
-	CredentialRevision string `json:"credentialRevision"`
-	UsernameID         string `json:"usernameId,omitempty"`
-	UsernameRevision   string `json:"usernameRevision,omitempty"`
+	CredentialMappingID string `json:"credentialMappingId,omitempty"`
+	UsernameMappingID   string `json:"usernameMappingId,omitempty"`
+	GroupID             string `json:"groupId,omitempty"`
+	UsernameGroupID     string `json:"usernameGroupId,omitempty"`
+	CredentialID        string `json:"credentialId"`
+	CredentialRevision  string `json:"credentialRevision"`
+	UsernameID          string `json:"usernameId,omitempty"`
+	UsernameRevision    string `json:"usernameRevision,omitempty"`
 }
 
 type directTargetInput struct {
@@ -70,7 +72,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				}
 			}
 		}
-		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "technologies": health.Technologies(), "minimumTLSMode": executor.MinimumTLSMode(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute, "directAuthenticationAvailable": executor.SupportsDirectCredentials() && r.TLS != nil && directCredentialAuthority(r)})
+		writeJSON(w, 200, map[string]any{"providers": health.Definitions(), "technologies": health.Technologies(), "minimumTLSMode": executor.MinimumTLSMode(), "agentAdministration": showAgents, "externalAuthenticationAvailable": executor.SupportsCredentials() && secrets.ExecutionAuthority(r.Context()).Execute, "directCredentialSettingsFields": health.DirectCredentialSettingsFields(), "directAuthenticationAvailable": executor.SupportsDirectCredentials() && r.TLS != nil && directCredentialAuthority(r)})
 	})
 	mux.HandleFunc("/api/v1/health/test/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -175,7 +177,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			}
 			t.Check.Id = "preview-" + uuid.NewString()
 			mapping := input.CredentialMapping
-			b := &secrets.Binding{GroupID: mapping.GroupID, UsernameGroupID: mapping.UsernameGroupID, CredentialID: mapping.CredentialID, CredentialStamp: mapping.CredentialRevision, UsernameID: mapping.UsernameID, UsernameStamp: mapping.UsernameRevision}
+			b := &secrets.Binding{CredentialMappingID: mapping.CredentialMappingID, UsernameMappingID: mapping.UsernameMappingID, GroupID: mapping.GroupID, UsernameGroupID: mapping.UsernameGroupID, CredentialID: mapping.CredentialID, CredentialStamp: mapping.CredentialRevision, UsernameID: mapping.UsernameID, UsernameStamp: mapping.UsernameRevision}
 			if _, err := uuid.Parse(b.CredentialID); err != nil {
 				publicError(w, 400, "invalid_reference", "Select a registered credential reference.", nil)
 				return
@@ -189,13 +191,13 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 			b.CheckID = t.Check.Id
 			b.Configuration = health.CredentialFingerprint(t)
 			b.Revision = "preview"
-			entry, entryErr := db.SecretEntry(r.Context(), b.CredentialID, b.GroupID)
+			entry, entryErr := db.SecretEntry(r.Context(), b.CredentialID, b.GroupID, b.CredentialMappingID)
 			if adminError(w, entryErr) {
 				return
 			}
 			usernameReusable := false
 			if b.UsernameID != "" {
-				username, err := db.SecretEntry(r.Context(), b.UsernameID, b.UsernameGroupID)
+				username, err := db.SecretEntry(r.Context(), b.UsernameID, b.UsernameGroupID, b.UsernameMappingID)
 				if adminError(w, err) {
 					return
 				}

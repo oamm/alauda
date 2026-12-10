@@ -131,9 +131,11 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   const [agentAdministration, setAgentAdministration] = useState(false);
   const [canAuthenticate, setCanAuthenticate] = useState(false);
   const [canConfigureDirect, setCanConfigureDirect] = useState(false);
+  const [recipientSettings, setRecipientSettings] = useState<string[]>([]);
   const [directUser, setDirectUser] = useState("");
   const [directSecret, setDirectSecret] = useState("");
-  const [removeDirect, setRemoveDirect] = useState(false);
+  const [inlineAction, setInlineAction] = useState("keep");
+  const removeDirect = inlineAction === "remove";
   const [credentialEdit, setCredentialEdit] = useState(0);
   const [minimumTLSMode, setMinimumTLSMode] = useState("disable");
   const [options, setOptions] = useState<Record<string, string>>(
@@ -168,6 +170,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
           providers,
           externalAuthenticationAvailable,
           directAuthenticationAvailable,
+          directCredentialSettingsFields,
           agentAdministration,
           minimumTLSMode,
         }) => {
@@ -180,6 +183,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             setCanAuthenticate(Boolean(externalAuthenticationAvailable));
           if (!controller.signal.aborted)
             setCanConfigureDirect(Boolean(directAuthenticationAvailable));
+          if (!controller.signal.aborted)
+            setRecipientSettings(directCredentialSettingsFields ?? []);
           if (!controller.signal.aborted && Array.isArray(providers))
             setProviders(providers);
         },
@@ -291,8 +296,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     ? `${encryptedHTTP ? "https" : "http"}://${effectiveTarget}${operationDetails?.path || (httpOperation ? value.path || selectedEndpoint?.path || "/" : "")}`
     : effectiveTarget;
   // configuration() reads this while testInput is initialized below.
-  const authSupported = usesHttp ? httpAuthenticationOptions.length > 0 && (httpOperation || fixedHTTP)
-    : ["postgres", "redis"].includes(provider?.id ?? "") && operation !== "connect" && operation !== "tls-handshake";
+  const authSupported = Boolean(operationDetails?.authentication?.length ||
+    (operationDetails && provider?.id === "postgres" && operation === provider.defaultOperation && provider.operationDetails?.some(({ authenticationRequired }) => authenticationRequired))) ||
+    (!operationDetails && (usesHttp ? httpAuthenticationOptions.length > 0 && (httpOperation || fixedHTTP) :
+      ["postgres", "redis"].includes(provider?.id ?? "") && operation !== "connect" && operation !== "tls-handshake"));
+  const noAuthenticationAvailable = !operationDetails?.authenticationRequired ||
+    (provider?.id === "postgres" && provider.operationDetails?.some(({ id, authenticationRequired }) =>
+      id === provider.defaultOperation && id !== operation && !authenticationRequired)) === true;
   const targetInput = {
     instanceId: directTargeting ? "" : value.instanceId,
     endpointId: directTargeting ? "" : value.endpointId,
@@ -339,8 +349,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       ? directPath + encodeURIComponent(props.check.id)
       : "",
   );
+  const recipientChanged = changedOptions && recipientSettings.some((key) =>
+    (testInput.metadata[key] ?? "") !== (props.check?.metadata?.[key] ?? ""),
+  );
+  const directMayKeep = editing && !targetChanged && !recipientChanged && (directSaved.data?.configured ||
+    !canConfigureDirect && props.check?.metadata?.authenticationMode === "Direct");
   const directInput =
-    direct && directSecret && !removeDirect
+    direct && directSecret && (!directSaved.data?.configured || targetChanged || inlineAction === "replace")
       ? { username: directUser || undefined, secret: directSecret }
       : undefined;
   const credentials = useCheckCredentials(
@@ -378,7 +393,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   function resetTargetCredentials() {
     setDirectUser("");
     setDirectSecret("");
-    setRemoveDirect(false);
+    setInlineAction("keep");
     credentials.reset();
     setPreview(undefined);
   }
@@ -528,8 +543,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   function executionErrors() {
     const next: Record<string, string> = {};
     if (!directTargeting && memberships.length > 1 && !selectedExecutionEnvironment) next.executionEnvironmentId = "Select an execution environment.";
-    if (direct && (scope !== "Instance" || ((!editing || targetChanged) && !directInput)))
+    if (direct && (scope !== "Instance" || (!directInput && !removeDirect &&
+      (!directMayKeep || inlineAction === "replace"))))
       next.authenticationMode = "Enter credentials for this target.";
+    if (direct && directInput && (provider?.id === "postgres" || credentialMethod === "HttpsBasic") && !directInput.username)
+      next.authenticationMode = "Enter the username for this operation.";
+    if (direct && removeDirect && value.enabled)
+      next.authenticationMode = "Disable the check or change its credential source before removing the stored credentials.";
     if (external && (!credentials.valid || scope !== "Instance"))
       next.authenticationMode =
         "Select compatible approved references for this target.";
@@ -660,7 +680,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         }
         setDirectUser("");
         setDirectSecret("");
-        setRemoveDirect(false);
+        setInlineAction("keep");
       }
       if (external) {
         try {
@@ -846,7 +866,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
                 ? "Select an environment"
                 : "All accessible environments"
             }
-            choices={props.environments.map((env) => ({
+            choices={(props.environments ?? []).map((env) => ({
               value: env.id,
               label: env.name,
             }))}
@@ -1139,14 +1159,16 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               setChangedOptions(true);
               setDirectUser("");
               setDirectSecret("");
-              setRemoveDirect(false);
+              setInlineAction("keep");
               setCredentialEdit((n) => n + 1);
               setErrors({});
             }}
             binding={credentials}
             disabled={busy}
-            directAvailable={canConfigureDirect}
-            externalAvailable={canAuthenticate}
+            directAvailable={canConfigureDirect && scope === "Instance" && !assignedAgent}
+            externalAvailable={canAuthenticate && scope === "Instance" && !assignedAgent}
+            noAuthenticationAvailable={noAuthenticationAvailable}
+            environments={new Map((props.environments ?? []).map(({ id, name }) => [id, name]))}
           />
           {authenticated && usesHttp && (
             <FormField label="HTTP authentication">
@@ -1161,60 +1183,45 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               </Select>
             </FormField>
           )}
-          {direct && canConfigureDirect && (
+          {direct && directSaved.loading && <p className="health-form-description" role="status">Checking stored credentials\u2026</p>}
+          {direct && directSaved.error && <p role="alert">{directSaved.error}</p>}
+          {direct && canConfigureDirect && !directSaved.loading && (
             <div className="health-advanced-fields">
-              {(!usesHttp || credentialMethod === "HttpsBasic") && (
-                <FormField
-                  label={
-                    provider?.id === "redis"
-                      ? "Username (optional)"
-                      : "Username"
-                  }
-                >
-                  <Input
-                    autoComplete="off"
-                    disabled={busy || removeDirect}
-                    value={directUser}
-                    onChange={(e) => {
-                      setDirectUser(e.target.value);
-                      setCredentialEdit((n) => n + 1);
-                    }}
-                  />
+              {directSaved.data?.configured && recipientChanged && <p className="health-form-description">
+                Enter credentials for the updated connection settings.
+              </p>}
+              {directSaved.data?.configured && !targetChanged && !recipientChanged && (
+                <FormField label="Stored credentials" hint="Credentials are encrypted at rest.">
+                  <Select value={inlineAction} disabled={busy} onChange={(event) => {
+                    setInlineAction(event.target.value);
+                    setDirectUser("");
+                    setDirectSecret("");
+                    setCredentialEdit((n) => n + 1);
+                  }}>
+                    <option value="keep">Keep configured credentials</option>
+                    <option value="replace">Replace credentials</option>
+                    <option value="remove">Remove credentials</option>
+                  </Select>
                 </FormField>
               )}
-              <FormField
-                label={
-                  usesHttp && credentialMethod !== "HttpsBasic"
-                    ? "Token or API key"
-                    : "Password"
-                }
-              >
-                <Input
-                  type="password"
-                  autoComplete="new-password"
-                  disabled={busy || removeDirect}
-                  placeholder={directSaved.data?.configured ? "????????" : ""}
-                  value={directSecret}
-                  onChange={(e) => {
-                    setDirectSecret(e.target.value);
-                    setCredentialEdit((n) => n + 1);
-                  }}
-                />
-              </FormField>
-              {directSaved.data?.configured && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={removeDirect}
-                    disabled={busy}
-                    onChange={(e) => {
-                      setRemoveDirect(e.target.checked);
+              {(!directMayKeep || inlineAction === "replace") && <>
+                {(!usesHttp || credentialMethod === "HttpsBasic") && (
+                  <FormField label={provider?.id === "redis" ? "Username (optional)" : "Username"}>
+                    <Input autoComplete="off" disabled={busy} value={directUser} onChange={(event) => {
+                      setDirectUser(event.target.value);
                       setCredentialEdit((n) => n + 1);
-                    }}
-                  />
-                  Remove stored credentials
-                </label>
-              )}
+                    }} />
+                  </FormField>
+                )}
+                <FormField label={usesHttp && credentialMethod !== "HttpsBasic" ? "Token or API key" : "Password"}
+                  hint="Credentials are encrypted at rest.">
+                  <Input type="password" autoComplete="new-password" disabled={busy} value={directSecret}
+                    onChange={(event) => {
+                      setDirectSecret(event.target.value);
+                      setCredentialEdit((n) => n + 1);
+                    }} />
+                </FormField>
+              </>}
             </div>
           )}
           {errors.authenticationMode && (
@@ -1589,7 +1596,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       </ScrollArea>
       {credentials.error && !error && (
         <DialogFeedback
-          title="Secret groups could not be loaded"
+          title="Credential choices could not be loaded"
           message={credentials.error}
         />
       )}

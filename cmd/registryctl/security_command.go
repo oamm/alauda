@@ -99,7 +99,7 @@ func newSecurityCommand() *cobra.Command {
 	}}
 	evaluate.Flags().StringVar(&file, "file", "", "JSON connection context or healthCheckId; optional mode: policy-only (default) or validate-destination for Core services; drafts are policy-only")
 	policies.AddCommand(evaluate)
-	security.AddCommand(policies, newSecretCacheCommand())
+	security.AddCommand(policies, newSecretCacheCommand(), newSecretVerificationCommand(false), newSecretVerificationCommand(true))
 	return security
 }
 
