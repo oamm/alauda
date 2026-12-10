@@ -16,6 +16,9 @@ import (
 )
 
 type AgentView struct {
+	Destinations      []health.DeploymentDestination `json:"-"`
+	Autonomous        bool                           `json:"autonomous"`
+	Synchronization   *agentwire.ScheduleStatus      `json:"synchronization,omitempty"`
 	ID                string                         `json:"id"`
 	Name              string                         `json:"name"`
 	Environment       string                         `json:"environmentId"`
@@ -29,6 +32,9 @@ type AgentView struct {
 	InventoryStatus   string                         `json:"inventoryStatus"`
 	Readiness         string                         `json:"readiness"`
 	ReadinessReason   string                         `json:"readinessReason,omitempty"`
+	DNSSupported      bool                           `json:"dnsSupported"`
+	Definitions       []health.LocalDefinition       `json:"-"`
+	AssignedChecks    []string                       `json:"assignedChecks,omitempty"`
 	HTTPSupported     bool                           `json:"httpSupported"`
 	Host              string                         `json:"hostname"`
 	Arch              string                         `json:"architecture"`
@@ -47,13 +53,36 @@ type AgentView struct {
 
 const agentHeartbeatWindow = 60
 
-const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,http_supported,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE(assigned_check,''),identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome,COALESCE((SELECT string_agg(m.environment_id,',') FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id),'')"
+const agentColumns = "id,COALESCE(display_name,name),environment_id,status,enrollment_expires,registered,heartbeat,readiness,http_supported,hostname,architecture,version,policy_rev,config_rev,executor_id,local_check,COALESCE((SELECT string_agg(hc.id,',') FROM health_checks hc WHERE hc.execution_agent_id=monitoring_agents.id AND hc.deleted_at IS NULL),''),dns_supported,local_definitions,local_destinations,autonomous,sync_status,identity_mode,certificate_pem,certificate_expires,renewed_at,invitation_result,renewal_outcome,COALESCE((SELECT string_agg(m.environment_id,',') FROM monitoring_agent_environments m WHERE m.agent_id=monitoring_agents.id),'')"
 
 func scanAgent(s interface{ Scan(...any) error }) (AgentView, error) {
 	var a AgentView
-	var pem, invitationResult, grants string
+	var pem, invitationResult, grants, assigned, localDefinitions, destinations, syncStatus string
 	var expires int64
-	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.HTTPSupported, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &a.Check, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome, &grants)
+	err := s.Scan(&a.ID, &a.Name, &a.Environment, &a.Status, &a.Expires, &a.Registered, &a.Heartbeat, &a.Readiness, &a.HTTPSupported, &a.Host, &a.Arch, &a.Version, &a.Policy, &a.Revision, &a.Executor, &a.LocalCheck, &assigned, &a.DNSSupported, &localDefinitions, &destinations, &a.Autonomous, &syncStatus, &a.IdentityMode, &pem, &expires, &a.RenewedAt, &invitationResult, &a.RenewalOutcome, &grants)
+	if err != nil {
+		return a, err
+	}
+	if syncStatus != "" {
+		if err := json.Unmarshal([]byte(syncStatus), &a.Synchronization); err != nil {
+			return a, err
+		}
+	}
+	if assigned != "" {
+		a.AssignedChecks = strings.Split(assigned, ",")
+		slices.Sort(a.AssignedChecks)
+		a.Check = a.AssignedChecks[0]
+	}
+	if destinations != "" {
+		if err := json.Unmarshal([]byte(destinations), &a.Destinations); err != nil {
+			return a, err
+		}
+	}
+	if localDefinitions != "" {
+		if err := json.Unmarshal([]byte(localDefinitions), &a.Definitions); err != nil {
+			return a, err
+		}
+	}
 	if grants != "" {
 		a.Environments = strings.Split(grants, ",")
 		slices.Sort(a.Environments)
@@ -146,6 +175,18 @@ func (a *AgentView) classify(invitationResult string, expires, now int64) {
 	default:
 		a.InventoryStatus = "Restricted"
 	}
+	if s := a.Synchronization; s != nil {
+		switch {
+		case a.Connectivity != "Online" || s.At <= (now-agentHeartbeatWindow)*1000:
+			s.State = "Stale"
+		case s.Until <= now*1000:
+			s.State = "Expired"
+		case s.Applied != s.Desired:
+			s.State = "Pending"
+		default:
+			s.State = "Applied"
+		}
+	}
 }
 
 var ErrAgentPolicy = errors.New("The current network policy denies this agent destination.")
@@ -191,7 +232,7 @@ func (d *Database) AgentCounts(ctx context.Context, environment string) (AgentCo
 func (d *Database) Agents(ctx context.Context, check, search, env string, limit, offset int) ([]AgentView, error) {
 	q, args := appendAgentAccess(ctx, "SELECT "+agentColumns+" FROM monitoring_agents WHERE status<>'Deleted'", nil)
 	if check != "" {
-		q += " AND (local_check=? OR assigned_check=?)"
+		q += " AND (local_check=? OR EXISTS (SELECT 1 FROM health_checks hc WHERE hc.execution_agent_id=monitoring_agents.id AND hc.id=? AND hc.deleted_at IS NULL))"
 		args = append(args, check, check)
 	}
 	if search != "" {
@@ -202,7 +243,7 @@ func (d *Database) Agents(ctx context.Context, check, search, env string, limit,
 		q += agentEnvironmentFilter
 		args = append(args, env)
 	}
-	q += " ORDER BY CASE WHEN assigned_check IS NULL THEN 1 ELSE 0 END,COALESCE(display_name,name),id LIMIT ? OFFSET ?"
+	q += " ORDER BY COALESCE(display_name,name),id LIMIT ? OFFSET ?"
 	rows, e := d.Query(ctx, q, append(args, limit, offset)...)
 	if e != nil {
 		return nil, e
@@ -225,19 +266,19 @@ func (d *Database) Agent(ctx context.Context, id string) (AgentView, error) {
 
 func (d *Database) CheckRequiresAgentReassignment(ctx context.Context, check string) (bool, error) {
 	var required bool
-	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted'", []any{check})
+	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE status='Deleted' AND id=(SELECT execution_agent_id FROM health_checks WHERE id=? AND deleted_at IS NULL)", []any{check})
 	err := d.QueryRow(ctx, "SELECT EXISTS("+q+")", args...).Scan(&required)
 	return required, err
 }
 func (d *Database) HasAssignedAgent(ctx context.Context) (bool, error) {
-	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE assigned_check IS NOT NULL", nil)
+	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE EXISTS(SELECT 1 FROM health_checks hc WHERE hc.execution_agent_id=monitoring_agents.id AND hc.deleted_at IS NULL)", nil)
 	var found bool
 	err := d.QueryRow(ctx, "SELECT EXISTS("+q+")", args...).Scan(&found)
 	return found, err
 }
 func (d *Database) CheckAgent(ctx context.Context, check string) (string, error) {
 	var id string
-	e := d.QueryRow(ctx, "SELECT id FROM monitoring_agents WHERE assigned_check=?", check).Scan(&id)
+	e := d.QueryRow(ctx, "SELECT COALESCE(execution_agent_id,'') FROM health_checks WHERE id=? AND deleted_at IS NULL", check).Scan(&id)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -322,12 +363,21 @@ func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agen
 			err = checkAgentEnvironment(ctx, tx.QueryRowContext, id, b.Environment)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			b = agentwire.Beat{Readiness: agentwire.ExecutionPolicyScopeMismatch, HTTP: b.HTTP}
+			b = agentwire.Beat{Readiness: agentwire.ExecutionPolicyScopeMismatch, HTTP: b.HTTP, DNS: b.DNS}
 		} else if err != nil {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=?,local_host_pin=?,local_dns_name=?,local_environment=?,http_supported=? WHERE id=?", b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, b.HostPin, b.DNSName, b.Environment, b.HTTP, id); err != nil {
+	definitions, err := json.Marshal(b.Definitions)
+	if err != nil {
+		return err
+	}
+	destinations, err := json.Marshal(b.Destinations)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=?,local_host_pin=?,local_dns_name=?,local_environment=?,http_supported=?,dns_supported=?,local_definitions=?,local_destinations=? WHERE id=?",
+		b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, b.HostPin, b.DNSName, b.Environment, b.HTTP, b.DNS, string(definitions), string(destinations), id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -348,50 +398,72 @@ func (d *Database) SetAgentStatus(ctx context.Context, actor AdminActor, id, sta
 		return e
 	})
 }
-func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, check, rev, expected string) error {
-	return agentMutation(ctx, d, actor, "AgentAssignmentChanged", id, func(tx *Tx) error {
-		if check != "" {
-			if e := lockCheckSource(ctx, tx, check); e != nil {
-				return e
+
+// SetAssignment supports the Agents inventory's single-check action. The Health
+// Check API is the primary way to assign or change individual scheduled monitors.
+func (d *Database) SetAssignment(ctx context.Context, actor AdminActor, id, check, revision, expected string) error {
+	return agentChange(ctx, d, actor, "AgentAssignment", id, func(tx *Tx) error {
+		ids := []string{check, expected}
+		slices.Sort(ids)
+		for _, check := range slices.Compact(ids) {
+			if check != "" {
+				if err := lockCheckSource(ctx, tx, check); err != nil {
+					return err
+				}
 			}
-			// A deleted owner's reservation blocks Core until a replacement
-			// assignment commits. A cancelled lease may still run until expiry.
-			if _, err := tx.ExecContext(ctx, `UPDATE monitoring_agents SET assigned_check=NULL WHERE status='Deleted' AND assigned_check=?
- AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs j WHERE j.agent_id=monitoring_agents.id AND j.state='Cancelled' AND j.deadline>?)`, check, time.Now().UnixMilli()); err != nil {
+		}
+		if err := authorizeAgentMutation(ctx, tx, id); err != nil {
+			return err
+		}
+		if len(revision) == 0 && check != "" {
+			return ErrAdminInvalid
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if expected != "" {
+			if occupied, err := agentCheckBusy(ctx, tx, expected); err != nil {
 				return err
-			}
-			var reserved bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM monitoring_agents WHERE assigned_check=? AND status='Deleted')", check).Scan(&reserved); err != nil {
-				return err
-			}
-			if reserved {
+			} else if occupied {
 				return ErrAdminConflict
 			}
-		}
-		q := "UPDATE monitoring_agents SET assigned_check=?,next_due=0 WHERE id=? AND status<>'Deleted' AND COALESCE(assigned_check,'')=?"
-		args := []any{nullIfEmptyAudit(check), id, expected}
-		if check != "" {
-			q += " AND status='Enabled' AND readiness='Ready' AND heartbeat>? AND assigned_check IS NULL AND local_check=? AND config_rev=? AND NOT EXISTS(SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)"
-			args = append(args, time.Now().Unix()-agentHeartbeatWindow, check, rev, check, time.Now().UnixMicro())
-		}
-		if check == "" {
-			q += " AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state IN ('Leased','Cancelled') AND deadline>?)"
-			args = append(args, id, time.Now().UnixMilli())
-		}
-		if e := exactlyOne(tx.ExecContext(ctx, q, args...)); e != nil {
-			return e
-		}
-		if check != "" {
-			if e := checkAgentAssignmentEnvironment(ctx, tx, id, check); e != nil {
-				return e
+			if err := exactlyOne(tx.ExecContext(ctx, `UPDATE health_checks SET execution_agent_id=NULL,agent_next_due=0,
+				measurement_started_at=?,updated_at=? WHERE id=? AND execution_agent_id=?`, now, now, expected, id)); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM health_check_evaluations WHERE check_id=?", expected); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',finished=? WHERE check_id=? AND state='Pending'", time.Now().UnixMilli(), expected); err != nil {
+				return err
 			}
 		}
-		_, e := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id)
-		return e
+		if check == "" {
+			return nil
+		}
+		if err := checkAgentAssignmentEnvironment(ctx, tx, id, check); err != nil {
+			return err
+		}
+		if occupied, err := agentCheckBusy(ctx, tx, check); err != nil {
+			return err
+		} else if occupied {
+			return ErrAdminConflict
+		}
+		if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND readiness='Ready' AND heartbeat>?", id, time.Now().Unix()-agentHeartbeatWindow)); err != nil {
+			return err
+		}
+		if err := exactlyOne(tx.ExecContext(ctx, `
+			UPDATE health_checks SET execution_agent_id=?,agent_next_due=0,measurement_started_at=?,updated_at=? WHERE id=?
+			AND (execution_agent_id IS NULL OR EXISTS(SELECT 1 FROM monitoring_agents a WHERE a.id=health_checks.execution_agent_id AND a.status='Deleted'))
+		`, id, now, now, check)); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM health_check_evaluations WHERE check_id=?", check)
+		return err
 	})
 }
 
 type AgentCheck struct {
+	Managed           bool
+	CheckID           string
 	DraftID           string
 	Definition        health.LocalDefinition
 	Timeout, Interval int
@@ -399,41 +471,73 @@ type AgentCheck struct {
 	grantExpiresAt    time.Time
 }
 
-func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, agentID, check string) (out AgentCheck, err error) {
+func (c AgentCheck) savedID() string {
+	if c.CheckID != "" {
+		return c.CheckID
+	}
+	return c.Definition.ID
+}
+
+func (d *Database) AgentCheck(ctx context.Context, e *health.Executor, agentID, check string) (AgentCheck, error) {
 	t, err := readCheckTarget(ctx, d.QueryRow, check, true, true)
 	if err != nil {
-		return out, err
+		return AgentCheck{}, err
 	}
-	env := t.EnvironmentID
-	if err = checkAgentEnvironment(ctx, d.QueryRow, agentID, env); err != nil {
-		return out, err
-	}
-	var pin, dnsName string
-	if !health.AgentAddress(t.Address) {
-		if err = d.QueryRow(ctx, "SELECT local_host_pin,local_dns_name FROM monitoring_agents WHERE id=? AND local_check=?", agentID, check).Scan(&pin, &dnsName); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return out, ErrAdminInvalid
-			}
-			return out, err
-		}
-	}
-	out, err = definitionForAgent(t, env, check, pin, dnsName)
+	a, err := d.Agent(ctx, agentID)
 	if err != nil {
-		return out, err
+		return AgentCheck{}, err
 	}
-	if err = e.ValidateTransport(t.Check.GetType(), t.Check.GetMetadata()); err != nil {
-		return out, ErrAgentPolicy
+	c, err := d.installedAgentCheck(ctx, e, a, t, check)
+	if err != nil {
+		return AgentCheck{}, err
 	}
-	err = d.agentDestinationGrant(ctx, e, &out)
-	return out, err
+	c.CheckID = check
+	return c, nil
 }
+
+// DueAgentChecks resolves each monitor's own schedule. Pending manual jobs take
+// priority without moving an unrelated check's deadline.
+func (d *Database) DueAgentChecks(ctx context.Context, id string) ([]string, error) {
+	now := time.Now()
+	rows, err := d.Query(ctx, `
+		SELECT hc.id FROM health_checks hc JOIN health_check_scope scope ON scope.check_id=hc.id
+		WHERE hc.execution_agent_id=? AND hc.enabled=TRUE
+		  AND (hc.agent_owner_id=hc.execution_agent_id OR hc.agent_authorized_until<=?)
+		  AND ((hc.agent_next_due<=? AND NOT EXISTS(SELECT 1 FROM monitoring_agents a WHERE a.id=hc.execution_agent_id AND a.autonomous=TRUE))
+		       OR EXISTS(SELECT 1 FROM monitoring_agent_jobs j WHERE j.check_id=hc.id AND j.agent_id=hc.execution_agent_id AND j.state='Pending' AND j.deadline>?))
+		  AND EXISTS(SELECT 1 FROM monitoring_agent_environments m WHERE m.agent_id=hc.execution_agent_id AND m.environment_id=scope.environment_id)
+		ORDER BY CASE WHEN EXISTS(SELECT 1 FROM monitoring_agent_jobs j WHERE j.check_id=hc.id
+		  AND j.agent_id=hc.execution_agent_id AND j.state='Pending' AND j.deadline>?) THEN 0 ELSE 1 END,
+		  hc.agent_next_due,hc.id LIMIT 32
+	`, id, now.UnixMilli(), now.Unix(), now.UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var checks []string
+	for rows.Next() {
+		var check string
+		if err := rows.Scan(&check); err != nil {
+			return nil, err
+		}
+		checks = append(checks, check)
+	}
+	return checks, rows.Err()
+}
+
+func (d *Database) DeferAgentCheck(ctx context.Context, agent, check string) error {
+	now := time.Now().Unix()
+	_, err := d.Exec(ctx, "UPDATE health_checks SET agent_next_due=? WHERE id=? AND execution_agent_id=? AND agent_next_due<=?", now+15, check, agent, now)
+	return err
+}
+
 func definitionForAgent(t HealthCheckTarget, env, check, pin, dnsName string) (out AgentCheck, err error) {
 	if env != t.EnvironmentID || t.Check.TimeoutSeconds <= 0 {
 		return out, ErrAdminInvalid
 	}
 	d, err := health.AgentDefinition(health.Target{Check: t.Check, Address: t.Address, Port: t.Port, Path: t.Path,
 		EnvironmentID: t.EnvironmentID, ServiceID: t.ServiceID, Source: "Agent"}, check, pin, dnsName)
-	if err != nil || pin == "" && !health.AgentAddress(d.Host) || pin != "" && (!health.AgentHostname(d.Host) || !health.AgentAddress(pin)) {
+	if err != nil || pin == "" && d.Protocol != "dns" && !health.AgentAddress(d.Host) || pin != "" && (!health.AgentHostname(d.Host) || !health.AgentAddress(pin)) {
 		return out, ErrAdminInvalid
 	}
 	out.Definition = d
@@ -446,7 +550,7 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 	fresh := c
 	var e error
 	if c.DraftID == "" {
-		t, err := readCheckTarget(ctx, tx.QueryRowContext, c.Definition.ID, true, true)
+		t, err := readCheckTarget(ctx, tx.QueryRowContext, c.savedID(), true, true)
 		if err != nil {
 			return err
 		}
@@ -469,6 +573,7 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 	if !c.grantExpiresAt.IsZero() && !time.Now().Before(c.grantExpiresAt) {
 		return ErrAgentPolicy
 	}
+	fresh.CheckID, fresh.Managed = c.CheckID, c.Managed
 	fresh.Central = rev
 	fresh.grantExpiresAt = c.grantExpiresAt
 	if fresh != c {
@@ -477,16 +582,69 @@ func validateAgentGrant(ctx context.Context, tx *Tx, agentID string, c AgentChec
 	return nil
 }
 
+func (a AgentView) hasInstalledDefinition(def health.LocalDefinition) bool {
+	if slices.ContainsFunc(a.Destinations, func(d health.DeploymentDestination) bool { return d.Authorizes(def) }) {
+		return true
+	}
+	if len(a.Definitions) != 0 {
+		return slices.Contains(a.Definitions, def)
+	}
+	return def.ID == a.LocalCheck && def.Revision() == a.Revision
+}
+
+func lockAgentExecution(ctx context.Context, tx *Tx, a AgentView, c AgentCheck, access string, now time.Time, ready bool) (int, error) {
+	query := "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND policy_rev=?"
+	args := []any{a.ID, a.Policy}
+	if access != "" {
+		query += " AND access_hash=?"
+		args = append(args, access)
+	}
+	if ready {
+		query += " AND readiness='Ready' AND heartbeat>?"
+		args = append(args, now.Unix()-agentHeartbeatWindow)
+	}
+	if c.Managed {
+		data, err := json.Marshal(a.Destinations)
+		if err != nil {
+			return 0, err
+		}
+		query += " AND local_destinations=?"
+		args = append(args, string(data))
+	} else if len(a.Definitions) > 0 {
+		data, err := json.Marshal(a.Definitions)
+		if err != nil {
+			return 0, err
+		}
+		query += " AND local_definitions=?"
+		args = append(args, string(data))
+	} else {
+		query += " AND local_check=? AND config_rev=? AND local_host_pin=? AND local_dns_name=?"
+		def := c.Definition
+		args = append(args, def.ID, def.Revision(), def.HostPin, def.DNSName)
+	}
+	var timeout int
+	err := tx.QueryRowContext(ctx, query+activeAgentEnvironment+" RETURNING local_timeout", args...).Scan(&timeout)
+	return timeout, err
+}
+
 // A single agent slot is leased at poll time. The row update serializes competing Core instances.
 func (d *Database) QueueAgentTest(ctx context.Context, actor AdminActor, a AgentView, c AgentCheck) (string, error) {
 	id := uuid.NewString()
 	now := time.Now()
 	e := agentChange(ctx, d, actor, "AgentTestRequested", id, func(tx *Tx) error {
+		if err := lockCheckSource(ctx, tx, c.savedID()); err != nil {
+			return err
+		}
 		if err := authorizeAgentMutation(ctx, tx, a.ID); err != nil {
 			return err
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET next_due=0 WHERE id=? AND assigned_check=? AND config_rev=? AND policy_rev=? AND local_host_pin=? AND local_dns_name=? AND status='Enabled' AND readiness='Ready' AND heartbeat>?", a.ID, c.Definition.ID, c.Definition.Revision(), a.Policy, c.Definition.HostPin, c.Definition.DNSName, now.Unix()-agentHeartbeatWindow)); e != nil {
-			return e
+		if _, err := lockAgentExecution(ctx, tx, a, c, "", now, true); err != nil {
+			return err
+		}
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE health_checks SET agent_next_due=CASE WHEN EXISTS
+			(SELECT 1 FROM monitoring_agents WHERE id=health_checks.execution_agent_id AND autonomous=TRUE)
+			THEN agent_next_due ELSE 0 END WHERE id=? AND execution_agent_id=?`, c.savedID(), a.ID)); err != nil {
+			return err
 		}
 		if err := validateAgentGrant(ctx, tx, a.ID, c); err != nil {
 			return err
@@ -494,7 +652,7 @@ func (d *Database) QueueAgentTest(ctx context.Context, actor AdminActor, a Agent
 		if _, e := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Expired' WHERE agent_id=? AND state IN ('Pending','Leased') AND deadline<=?", a.ID, now.UnixMilli()); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agent_jobs(id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,state) VALUES(?,?,?,?,?,?,?,?,?,'Pending') ON CONFLICT DO NOTHING", id, a.ID, c.Definition.ID, c.Definition.Revision(), a.Policy, c.Central, c.Definition.Objective, now.UnixMilli(), now.Add(25*time.Second).UnixMilli()))
+		return exactlyOne(tx.ExecContext(ctx, "INSERT INTO monitoring_agent_jobs(id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,state) VALUES(?,?,?,?,?,?,?,?,?,'Pending') ON CONFLICT DO NOTHING", id, a.ID, c.savedID(), c.Definition.Revision(), a.Policy, c.Central, c.Definition.Objective, now.UnixMilli(), now.Add(25*time.Second).UnixMilli()))
 	})
 	return id, e
 }
@@ -507,25 +665,32 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 		return nil, e
 	}
 	defer tx.Rollback()
-	var timeout int
-	query := "UPDATE monitoring_agents SET next_due=?"
-	args := []any{now.Unix() + int64(c.Interval)}
-	if c.DraftID != "" {
-		query, args = "UPDATE monitoring_agents SET next_due=next_due", nil
-	}
-	query += " WHERE id=? AND status='Enabled' AND access_hash=? AND readiness='Ready' AND heartbeat>? AND local_check=? AND config_rev=? AND policy_rev=? AND local_host_pin=? AND local_dns_name=?"
-	args = append(args, a.ID, access, now.Unix()-agentHeartbeatWindow, def.ID, rev, a.Policy, def.HostPin, def.DNSName)
 	if c.DraftID == "" {
-		query += " AND assigned_check=? AND next_due<=?"
-		args = append(args, def.ID, now.Unix())
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE health_checks SET agent_next_due=CASE WHEN EXISTS
+			(SELECT 1 FROM monitoring_agents WHERE id=health_checks.execution_agent_id AND autonomous=TRUE) THEN agent_next_due ELSE ? END
+			WHERE id=? AND execution_agent_id=? AND enabled=TRUE AND deleted_at IS NULL AND (agent_owner_id=? OR agent_authorized_until<=?)
+			AND (agent_next_due<=? OR EXISTS(SELECT 1 FROM monitoring_agents WHERE id=health_checks.execution_agent_id AND autonomous=TRUE))`,
+			now.Unix()+int64(c.Interval), c.savedID(), a.ID, a.ID, now.UnixMilli(), now.Unix())); e != nil {
+			if errors.Is(e, ErrAdminConflict) || errors.Is(e, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, e
+		}
 	}
-	query += " AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state='Leased' AND deadline>?)" + activeAgentEnvironment + " RETURNING local_timeout"
-	args = append(args, a.ID, now.UnixMilli())
-	e = tx.QueryRowContext(ctx, query, args...).Scan(&timeout)
+	timeout, e := lockAgentExecution(ctx, tx, a, c, access, now, true)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {
+		return nil, e
+	}
+	var autonomous bool
+	if e = tx.QueryRowContext(ctx, "SELECT autonomous FROM monitoring_agents WHERE id=?", a.ID).Scan(&autonomous); e != nil {
+		return nil, e
+	}
+	var busy bool
+	e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state='Leased' AND deadline>?)", a.ID, now.UnixMilli()).Scan(&busy)
+	if e != nil || busy {
 		return nil, e
 	}
 	if e = validateAgentGrant(ctx, tx, a.ID, c); e != nil {
@@ -536,7 +701,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 		return nil, e
 	}
 	// Bound per-agent run history. Administrative audit follows its independent retention policy.
-	_, e = tx.ExecContext(ctx, "DELETE FROM monitoring_agent_jobs WHERE id IN (SELECT id FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NULL ORDER BY issued DESC LIMIT 100 OFFSET 99)", a.ID)
+	_, e = tx.ExecContext(ctx, "DELETE FROM monitoring_agent_jobs WHERE id IN (SELECT id FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NULL AND schedule_grant='' AND lease_execution_until<? ORDER BY issued DESC LIMIT 100 OFFSET 99)", a.ID, now.Add(-agentwire.ResultRetention).UnixMilli())
 	if e != nil {
 		return nil, e
 	}
@@ -545,20 +710,39 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 		deadline = c.grantExpiresAt
 	}
 	j := agentwire.Job{Agent: a.ID, Environment: def.Environment, Issued: now, Request: health.LocalRequest{ID: uuid.NewString(), ExecutorID: a.Executor, ConfigurationID: def.ID, LocalRevisions: health.LocalRevisions{Configuration: rev, Policy: a.Policy}, Deadline: deadline}}
+	if c.Managed {
+		j.Request.Managed = &def
+	}
 	var pending string
-	filter, target := "check_id=?", def.ID
+	filter, target := "check_id=?", c.savedID()
 	if c.DraftID != "" {
 		filter, target = "check_id IS NULL AND id=?", c.DraftID
 	}
 	e = tx.QueryRowContext(ctx, "UPDATE monitoring_agent_jobs SET state='Leased',issued=?,deadline=? WHERE agent_id=? AND state='Pending' AND deadline>? AND "+filter+" AND config_rev=? AND policy_rev=? AND central_rev=? RETURNING id", now.UnixMilli(), deadline.Add(5*time.Second).UnixMilli(), a.ID, now.UnixMilli(), target, rev, a.Policy, c.Central).Scan(&pending)
 	if e == nil {
 		j.Request.ID = pending
-	} else if errors.Is(e, sql.ErrNoRows) && c.DraftID == "" {
-		_, e = tx.ExecContext(ctx, "INSERT INTO monitoring_agent_jobs(id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,state) VALUES(?,?,?,?,?,?,?,?,?,'Leased')", j.Request.ID, a.ID, def.ID, rev, a.Policy, c.Central, def.Objective, now.UnixMilli(), deadline.Add(5*time.Second).UnixMilli())
+	} else if errors.Is(e, sql.ErrNoRows) && c.DraftID == "" && !autonomous {
+		var pendingOther bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE agent_id=? AND state='Pending' AND deadline>?)", a.ID, now.UnixMilli()).Scan(&pendingOther); err != nil || pendingOther {
+			return nil, err
+		}
+		_, e = tx.ExecContext(ctx, "INSERT INTO monitoring_agent_jobs(id,agent_id,check_id,config_rev,policy_rev,central_rev,objective,issued,deadline,state) VALUES(?,?,?,?,?,?,?,?,?,'Leased')", j.Request.ID, a.ID, c.savedID(), rev, a.Policy, c.Central, def.Objective, now.UnixMilli(), deadline.Add(5*time.Second).UnixMilli())
 	}
 
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if e != nil {
 		return nil, e
+	}
+	if autonomous {
+		definition, err := json.Marshal(def)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET leased_definition=?,lease_execution_until=? WHERE id=? AND agent_id=?", string(definition), deadline.UnixMilli(), j.Request.ID, a.ID); err != nil {
+			return nil, err
+		}
 	}
 	e = adminAudit(ctx, tx, AdminActor{Name: "agent", ID: a.ID}, "AgentJobLeased", "AgentJob", j.Request.ID, "Credentialless execution", "Success", nil, nil)
 	if e != nil {
@@ -567,11 +751,7 @@ func (d *Database) LeaseAgent(ctx context.Context, a AgentView, access string, c
 	return &j, tx.Commit()
 }
 func (d *Database) CompleteAgent(ctx context.Context, a AgentView, access string, c AgentCheck, r agentwire.Report) error {
-	if !r.Valid(c.Definition.Objective) || c.Definition.Protocol == "https" && r.Outcome == "Passed" && r.TLS != "Passed" {
-		return ErrAdminInvalid
-	}
-	if c.Definition.HostPin == "" && (r.DNS != "" || r.Addresses != "") ||
-		c.Definition.HostPin != "" && r.Outcome == "Passed" && (r.DNS != "Passed" || r.Addresses != "Passed") {
+	if !r.ValidFor(c.Definition) {
 		return ErrAdminInvalid
 	}
 	data, _ := json.Marshal(r)
@@ -581,19 +761,18 @@ func (d *Database) CompleteAgent(ctx context.Context, a AgentView, access string
 	}
 	defer tx.Rollback()
 	// Serialize with revocation and assignment changes before accepting evidence.
-	q := "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status='Enabled' AND access_hash=? AND local_check=? AND config_rev=? AND policy_rev=? AND local_host_pin=? AND local_dns_name=?"
-	args := []any{a.ID, access, c.Definition.ID, c.Definition.Revision(), a.Policy, c.Definition.HostPin, c.Definition.DNSName}
 	filter := "check_id IS NULL"
 	jobArgs := []any{r.ID, a.ID}
 	if c.DraftID == "" {
-		q += " AND assigned_check=?"
-		args = append(args, c.Definition.ID)
+		if err := exactlyOne(tx.ExecContext(ctx, "UPDATE health_checks SET agent_next_due=agent_next_due WHERE id=? AND execution_agent_id=?", c.savedID(), a.ID)); err != nil {
+			return err
+		}
 		filter = "check_id=?"
-		jobArgs = append(jobArgs, c.Definition.ID)
+		jobArgs = append(jobArgs, c.savedID())
 	} else if c.DraftID != r.ID {
 		return ErrAdminInvalid
 	}
-	if e = exactlyOne(tx.ExecContext(ctx, q+activeAgentEnvironment, args...)); e != nil {
+	if _, e = lockAgentExecution(ctx, tx, a, c, access, time.Now(), false); e != nil {
 		return e
 	}
 
@@ -628,22 +807,23 @@ func (d *Database) CompleteAgent(ctx context.Context, a AgentView, access string
 }
 
 type AgentObservation struct {
-	Source          string            `json:"evidenceSource"`
-	Agent           string            `json:"agentId"`
-	Freshness       string            `json:"freshness"`
-	Objective       string            `json:"objective"`
-	ID              string            `json:"id"`
-	Check           string            `json:"configurationId"`
-	State           string            `json:"state"`
-	CentralRevision string            `json:"centralPolicyRevision"`
-	LocalRevision   string            `json:"localPolicyRevision"`
-	Issued          int64             `json:"issued"`
-	Finished        int64             `json:"finished"`
-	Report          *agentwire.Report `json:"evidence,omitempty"`
+	Source                string            `json:"evidenceSource"`
+	Agent                 string            `json:"agentId"`
+	Freshness             string            `json:"freshness"`
+	Objective             string            `json:"objective"`
+	ID                    string            `json:"id"`
+	Check                 string            `json:"configurationId"`
+	State                 string            `json:"state"`
+	ConfigurationRevision string            `json:"configurationRevision"`
+	CentralRevision       string            `json:"centralPolicyRevision"`
+	LocalRevision         string            `json:"localPolicyRevision"`
+	Issued                int64             `json:"issued"`
+	Finished              int64             `json:"finished"`
+	Report                *agentwire.Report `json:"evidence,omitempty"`
 }
 
 func (d *Database) AgentResults(ctx context.Context, id string) ([]AgentObservation, error) {
-	query, args := appendEnvironmentAccess(ctx, "SELECT id,check_id,objective,CASE WHEN state IN ('Leased','Pending') AND deadline<=? THEN 'Expired' ELSE state END,central_rev,policy_rev,issued,COALESCE(finished,0),COALESCE(report,'') FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NULL", "("+checkEnvironmentSQL+" WHERE hc.check_id=monitoring_agent_jobs.check_id)", []any{time.Now().UnixMilli(), id})
+	query, args := appendEnvironmentAccess(ctx, "SELECT id,check_id,objective,CASE WHEN state IN ('Leased','Pending') AND deadline<=? THEN 'Expired' ELSE state END,config_rev,central_rev,policy_rev,issued,COALESCE(finished,0),COALESCE(report,'') FROM monitoring_agent_jobs WHERE agent_id=? AND draft IS NULL", "("+checkEnvironmentSQL+" WHERE hc.check_id=monitoring_agent_jobs.check_id)", []any{time.Now().UnixMilli(), id})
 	rows, e := d.Query(ctx, query+" ORDER BY issued DESC LIMIT 100", args...)
 	if e != nil {
 		return nil, e
@@ -653,7 +833,7 @@ func (d *Database) AgentResults(ctx context.Context, id string) ([]AgentObservat
 	for rows.Next() {
 		var o AgentObservation
 		var raw string
-		if e = rows.Scan(&o.ID, &o.Check, &o.Objective, &o.State, &o.CentralRevision, &o.LocalRevision, &o.Issued, &o.Finished, &raw); e != nil {
+		if e = rows.Scan(&o.ID, &o.Check, &o.Objective, &o.State, &o.ConfigurationRevision, &o.CentralRevision, &o.LocalRevision, &o.Issued, &o.Finished, &raw); e != nil {
 			return nil, e
 		}
 		if raw != "" {

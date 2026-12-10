@@ -236,6 +236,14 @@ export function AgentDetails({
 }) {
   const [downloadError, setDownloadError] = useState("");
   const [downloading, setDownloading] = useState(false);
+  const sync = agent?.synchronization;
+  const syncTime = (ms?: number) => ms ? new Date(ms).toLocaleString() : undefined;
+  const syncStatus = sync && ({
+    Stale: "Stale telemetry",
+    Expired: "Authorization expired",
+    Pending: "Awaiting acknowledgement",
+    Applied: "Applied",
+  })[sync.state];
 
   async function download() {
     if (!agent?.certificate || downloading) return;
@@ -344,6 +352,25 @@ export function AgentDetails({
                   ]}
                 />
               </section>
+              {sync && (
+                <section>
+                  <h3>Synchronization and delivery</h3>
+                  <DetailsList items={[
+                    ["Configuration", syncStatus],
+                    ["Desired revision", <code title={sync.desiredRevision}>{sync.desiredRevision.slice(0, 12)}</code>],
+                    ["Applied revision", sync.appliedRevision && <code title={sync.appliedRevision}>{sync.appliedRevision.slice(0, 12)}</code>],
+                    ["Last report", syncTime(sync.reportedAtMs)],
+                    ["Authorization expires", syncTime(sync.authorizedUntilMs)],
+                    ["Monitors in desired snapshot", sync.synchronizedChecks],
+                    ["Pending results", sync.pendingResults],
+                    ["Oldest pending result", syncTime(sync.oldestPending)],
+                    ["Last delivery", syncTime(sync.lastDelivery)],
+                    ["SQLite storage", sync.storageBytes ? `${(sync.storageBytes / 1024).toFixed(0)} KiB` : undefined],
+                    ["Result gaps", sync.dataGaps],
+                  ]} />
+                  {sync.storageError && <Alert tone="warning" title="Result storage is constrained">Check pending deliveries and the Agent’s persistent storage before resuming work.</Alert>}
+                </section>
+              )}
               <section>
                 <h3>Identity &amp; security</h3>
                 <DetailsList
@@ -442,13 +469,12 @@ export function AgentDetails({
                 <DetailsList
                   items={[
                     [
-                      "Assigned check",
-                      agent.assignedCheck ? (
-                        <code>{agent.assignedCheck}</code>
-                      ) : (
-                        "None"
-                      ),
+                      "Assigned checks",
+                      agent.assignedChecks?.length
+                        ? agent.assignedChecks.map((id) => <div key={id}><code>{id}</code></div>)
+                        : agent.assignedCheck ? <code>{agent.assignedCheck}</code> : "None",
                     ],
+                    ["Additional capabilities", [agent.dnsSupported && "DNS", agent.httpSupported && "HTTP and HTTPS"].filter(Boolean).join(", ") || "None reported"],
                     [
                       "Local check",
                       agent.localCheck ? (

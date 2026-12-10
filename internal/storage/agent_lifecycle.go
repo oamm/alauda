@@ -19,7 +19,7 @@ func (d *Database) RenameAgent(ctx context.Context, actor AdminActor, id, name s
 	})
 }
 
-var ErrAgentAssigned = errors.New("Reassign or detach the assigned health check before deleting this agent.")
+var ErrAgentAssigned = errors.New("Reassign or detach this Agent?s health checks before deleting it.")
 
 // DeleteAgent locks the scoped inventory row before checking its assignment.
 // Keep the identity row for historical jobs and certificate fingerprints.
@@ -32,13 +32,16 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
 	var name, environment, lifecycle, check string
 	var active, staged sql.NullString
 	var activeExpires, stagedExpires int64
-	query, args := appendAgentAccess(ctx, "UPDATE monitoring_agents SET next_due=next_due WHERE id=? AND status<>'Deleted'", []any{id})
-	err = tx.QueryRowContext(ctx, query+` RETURNING COALESCE(display_name,name),environment_id,status,COALESCE(assigned_check,''),certificate_fingerprint,certificate_expires,staged_fingerprint,staged_expires`, args...).
-		Scan(&name, &environment, &lifecycle, &check, &active, &activeExpires, &staged, &stagedExpires)
+	query, args := appendAgentAccess(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status<>'Deleted'", []any{id})
+	err = tx.QueryRowContext(ctx, query+` RETURNING COALESCE(display_name,name),environment_id,status,certificate_fingerprint,certificate_expires,staged_fingerprint,staged_expires`, args...).
+		Scan(&name, &environment, &lifecycle, &active, &activeExpires, &staged, &stagedExpires)
 	if err != nil {
 		return err
 	}
 	if err := authorizeAgentMutation(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MIN(id),'') FROM health_checks WHERE execution_agent_id=? AND deleted_at IS NULL", id).Scan(&check); err != nil {
 		return err
 	}
 	if check != "" {
@@ -61,7 +64,7 @@ func (d *Database) DeleteAgent(ctx context.Context, actor AdminActor, id, expect
  enrollment_receipt=NULL,enrollment_expires=0,invitation_result='',identity_hash=NULL,access_hash=NULL,access_expires=0,sequence_no=0,
 	certificate_pem='',certificate_expires=0,renewal_at=0,
 	staged_pem='',staged_expires=0,staged_renewal_at=0,staged_until=0,
- readiness='Restricted',next_due=0,local_check='',policy_rev='',config_rev='',executor_id='',local_host_pin='',local_dns_name='',local_environment='' WHERE id=?`, time.Now().Unix(), id); err != nil {
+ readiness='Restricted',local_check='',policy_rev='',config_rev='',executor_id='',local_host_pin='',local_dns_name='',local_environment='',local_definitions='' WHERE id=?`, time.Now().Unix(), id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled' WHERE agent_id=? AND state IN ('Pending','Leased')", id); err != nil {

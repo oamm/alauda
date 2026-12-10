@@ -449,7 +449,7 @@ func normalizeEvaluationScope(c ConnectionScope) (ConnectionScope, netip.Addr, e
 	if dnsQuestion && ip.IsValid() {
 		return c, ip, errors.New("DNS questions require an exact hostname.")
 	}
-	if c.Source == "Agent" && (!AgentAddress(host) && !AgentHostname(host) || !agentPolicyProtocol(c.Protocol)) {
+	if c.Source == "Agent" && (!AgentAddress(host) && !AgentHostname(host) || !agentPolicyProtocol(c.Protocol) && !dnsQuestion) {
 		return c, ip, ErrAgentDestinationUnsupported
 	}
 	return c, ip, nil
@@ -650,7 +650,7 @@ func (e *Executor) evaluateConnection(c ConnectionScope, ip netip.Addr, s Policy
 		}
 		trace.set(traceDeny, "Passed", "No active Deny rule applies to the question.", "")
 		trace.set(traceDNS, "Indeterminate", "Lookup is runtime-only. No DNS evidence is obtained by offline evaluation.", "")
-		return result("Allowed", "ResolverOnly", "System", "", "Only the Core resolver is used.")
+		return result("Allowed", "ResolverOnly", "System", "", "Only the selected system resolver is used.")
 	}
 	if e.networkDeployment != nil && e.networkDeployment.CeilingEnabled {
 		if len(e.ceilingPrefixes) == 0 || ip.IsValid() && !slices.ContainsFunc(e.ceilingPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) }) {

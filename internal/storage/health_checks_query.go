@@ -213,11 +213,11 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		` + source + ` AS execution_source, ` + monitorStatus + ` AS monitor_status, COALESCE(NULLIF(agent.display_name,''),agent.name,'') AS agent_name
 		FROM health_checks hc
 		JOIN health_check_scope scope ON scope.check_id=hc.id
-		LEFT JOIN monitoring_agents agent ON agent.id=(SELECT ma.id FROM monitoring_agents ma WHERE ma.assigned_check=hc.id ORDER BY ma.id LIMIT 1)
+		LEFT JOIN monitoring_agents agent ON agent.id=hc.execution_agent_id
 		LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
 			WHERE latest.health_check_id=hc.id AND COALESCE(latest.instance_id,'')=scope.instance_id
-			  AND (hc.measurement_started_at IS NULL OR julianday(latest.timestamp)>=julianday(hc.measurement_started_at))
+			  AND ` + evidenceMeasurementSQL("latest", "hc.measurement_started_at") + `
 			  AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),scope.environment_id)=scope.environment_id
 			ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
 		WHERE hc.deleted_at IS NULL`

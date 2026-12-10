@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ const (
 	LocalTCPVerification  = "NetworkReachability"
 	LocalTLSVerification  = "SecureConnectivity"
 	LocalHTTPVerification = "HTTPResponse"
+	LocalDNSVerification  = "DNSResolution"
 )
 
 // LocalDefinition is installed by the host owner. Jobs can only identify it by revision.
@@ -48,6 +50,8 @@ func (d LocalDefinition) AgentScope() ConnectionScope {
 
 func supportsAgentOperation(provider, operation string) bool {
 	switch provider {
+	case "dns":
+		return operation == OperationDNS
 	case "tcp":
 		return operation == OperationConnect
 	case "tls":
@@ -59,27 +63,46 @@ func supportsAgentOperation(provider, operation string) bool {
 	}
 }
 
+func agentOperationSettings(operation string) []Field {
+	switch operation {
+	case OperationHTTP:
+		return []Field{{Key: "httpMethod", Options: []string{"GET", "HEAD"}}, {Key: "expectedBody", Options: []string{""}}}
+	case OperationCertificate:
+		return []Field{{Key: "warningDays", Options: []string{"30"}}, {Key: "criticalDays", Options: []string{"7"}}}
+	case OperationDNS:
+		return []Field{{Key: "recordType", Options: []string{"A"}}, {Key: "expectedValue", Options: []string{""}}}
+	default:
+		return nil
+	}
+}
+
 // AgentDefinition binds only the installed credentialless operations. Core and
 // the local executor independently derive the same definition revision.
 func AgentDefinition(t Target, id, pin, dnsName string) (LocalDefinition, error) {
-	const unsupported = "Agent execution supports credentialless TCP connect, TLS certificate verification, and HTTP or HTTPS status checks with GET or HEAD."
+	const unsupported = "Agent execution supports exact DNS queries, TCP connect, TLS certificate verification and credentialless HTTP or HTTPS status checks with GET or HEAD."
 	scope, err := HealthConnectionScope(t)
 	if err != nil {
 		return LocalDefinition{}, err
 	}
 	m := t.Check.GetMetadata()
 	provider, _ := providerFor(t.Check.GetType())
-	if !supportsAgentOperation(provider.ID, CheckOperation(t.Check)) || usesCredentials(m) || m["credentialOperation"] != "" {
+	operation := CheckOperation(t.Check)
+	if !supportsAgentOperation(provider.ID, operation) || usesCredentials(m) || m["credentialOperation"] != "" ||
+		slices.ContainsFunc(agentOperationSettings(operation), func(field Field) bool {
+			return m[field.Key] != "" && !slices.Contains(field.Options, m[field.Key])
+		}) {
 		return LocalDefinition{}, errors.New(unsupported)
 	}
 	d := LocalDefinition{ID: id, Environment: scope.EnvironmentID, Service: scope.ServiceID, Host: scope.Host,
 		Port: int(scope.Port), Protocol: scope.Protocol, HostPin: pin, DNSName: dnsName}
 	switch op := CheckOperation(t.Check); {
+	case d.Protocol == "dns" && op == OperationDNS:
+		d.Objective = LocalDNSVerification
 	case d.Protocol == "tcp" && t.Check.GetType() == ParseProviderType("tcp") && op == OperationConnect:
 		d.Objective = LocalTCPVerification
-	case d.Protocol == "tls" && op == OperationCertificate && (m["warningDays"] == "" || m["warningDays"] == "30") && (m["criticalDays"] == "" || m["criticalDays"] == "7"):
+	case d.Protocol == "tls" && op == OperationCertificate:
 		d.Objective = LocalTLSVerification
-	case (d.Protocol == "http" || d.Protocol == "https") && op == OperationHTTP && m["expectedBody"] == "" &&
+	case (d.Protocol == "http" || d.Protocol == "https") && op == OperationHTTP &&
 		(m["tlsMode"] == "" || m["tlsMode"] == TLSVerifyFull || d.Protocol == "http" && m["tlsMode"] == TLSDisabled):
 		d.Objective = LocalHTTPVerification
 		d.Path, d.Method, d.Status = EffectiveHTTPPath(m, t.Path), httpMethod(m), httpExpectedStatus(m)
@@ -98,17 +121,77 @@ func AgentDefinition(t Target, id, pin, dnsName string) (LocalDefinition, error)
 	return d, validateLocalDefinition(d)
 }
 
-type LocalPolicy struct {
-	Identity       string          `json:"executorId"`
-	Networks       []string        `json:"networks"`
-	TimeoutSeconds int             `json:"timeoutSeconds"`
-	Definition     LocalDefinition `json:"definition"`
+// DeploymentDestination defines independent Agent egress, not a monitor or schedule.
+type DeploymentDestination struct {
+	Environment string `json:"environmentId"`
+	Service     string `json:"serviceId"`
+	Host        string `json:"host"`
+	Pin         string `json:"hostPin,omitempty"`
+	DNSName     string `json:"dnsName,omitempty"`
+	Ports       []int  `json:"ports"`
 }
+
+func (d DeploymentDestination) Authorizes(def LocalDefinition) bool {
+	return d.Environment == def.Environment && (d.Service == "*" || d.Service == def.Service) &&
+		d.Host == def.Host && slices.Contains(d.Ports, def.Port) &&
+		(def.Protocol == "dns" && def.HostPin == "" && def.DNSName == "" ||
+			def.Protocol != "dns" && d.Pin == def.HostPin && d.DNSName == def.DNSName)
+}
+
+func ValidDeploymentDestinations(destinations []DeploymentDestination) bool {
+	if len(destinations) > MaxLocalDefinitions {
+		return false
+	}
+	for _, d := range destinations {
+		host, err := normalizeHost(d.Host)
+		if err != nil || host != d.Host || protectedHost(host) ||
+			!agentUUID(d.Environment) || (d.Service != "" && d.Service != "*" && !agentUUID(d.Service)) ||
+			len(d.Ports) == 0 || len(d.Ports) > 16 {
+			return false
+		}
+		ip := AgentAddress(d.Host)
+		for _, port := range d.Ports {
+			if port < 0 || port > 65535 || port == 0 && ip || port > 0 &&
+				(!ip && (!AgentHostname(d.Host) || !AgentAddress(d.Pin)) || ip && d.Pin != "") {
+				return false
+			}
+		}
+		if d.DNSName != "" && (d.Pin == "" || !AgentHostname(d.DNSName) || !strings.HasPrefix(d.DNSName, d.Host+".")) {
+			return false
+		}
+	}
+	return true
+}
+
+func agentUUID(raw string) bool {
+	id, err := uuid.Parse(raw)
+	return err == nil && id != uuid.Nil && id.String() == raw
+}
+
+type LocalPolicy struct {
+	Destinations   []DeploymentDestination `json:"destinations,omitempty"`
+	Identity       string                  `json:"executorId"`
+	Networks       []string                `json:"networks"`
+	TimeoutSeconds int                     `json:"timeoutSeconds"`
+	Definition     LocalDefinition         `json:"definition"`
+	Definitions    []LocalDefinition       `json:"definitions,omitempty"`
+}
+
+const MaxLocalDefinitions = 8
+
+func (p LocalPolicy) InstalledDefinitions() []LocalDefinition {
+	if p.Definition == (LocalDefinition{}) {
+		return p.Definitions
+	}
+	return append([]LocalDefinition{p.Definition}, p.Definitions...)
+}
+
 type LocalRevisions struct {
 	Configuration string `json:"configurationRevision"`
 	Policy        string `json:"policyRevision"`
 }
 type LocalRequest struct {
+	Managed *LocalDefinition `json:"managedDefinition,omitempty"`
 	LocalRevisions
 	ID              string    `json:"executionId"`
 	ExecutorID      string    `json:"executorId"`
@@ -152,27 +235,49 @@ func LocalPolicyRevisions(policy LocalPolicy) (LocalRevisions, error) {
 			return LocalRevisions{}, invalid
 		}
 	}
-	if policy.Definition == (LocalDefinition{}) {
-		return LocalRevisions{Policy: revision(policy)}, nil
-	}
-	if len(policy.Networks) == 0 {
+	definitions := policy.InstalledDefinitions()
+	if !ValidAgentDefinitions(definitions) || !ValidDeploymentDestinations(policy.Destinations) {
 		return LocalRevisions{}, invalid
 	}
-	if def := policy.Definition; def.HostPin != "" {
-		pin, err := netip.ParseAddr(def.HostPin)
-		if err != nil || !AgentAddress(def.HostPin) || !AgentHostname(def.Host) {
-			return LocalRevisions{}, invalid
+	for _, def := range definitions {
+		if def.Protocol == "dns" || def.HostPin == "" {
+			if def.Protocol != "dns" && len(policy.Networks) == 0 {
+				return LocalRevisions{}, invalid
+			}
+			continue
 		}
-		covered := false
-		for _, raw := range policy.Networks {
-			covered = covered || netip.MustParsePrefix(raw).Contains(pin)
+		address := def.Host
+		if def.HostPin != "" {
+			address = def.HostPin
 		}
-		if !covered {
+		ip, err := netip.ParseAddr(address)
+		// The standalone executor's explicit loopback ceiling is still supported.
+		if err != nil || !slices.ContainsFunc(policy.Networks, func(raw string) bool {
+			return netip.MustParsePrefix(raw).Contains(ip)
+		}) {
 			return LocalRevisions{}, invalid
 		}
 	}
-	rev := LocalRevisions{Configuration: policy.Definition.Revision(), Policy: revision(policy)}
-	return rev, validateLocalDefinition(policy.Definition)
+	revs := LocalRevisions{Policy: revision(policy)}
+	if policy.Definition != (LocalDefinition{}) {
+		revs.Configuration = policy.Definition.Revision()
+	}
+	return revs, nil
+}
+
+// ValidAgentDefinitions validates the closed definitions accepted in a heartbeat.
+func ValidAgentDefinitions(definitions []LocalDefinition) bool {
+	if len(definitions) > MaxLocalDefinitions {
+		return false
+	}
+	ids := make(map[string]bool, len(definitions))
+	for _, def := range definitions {
+		if validateLocalDefinition(def) != nil || ids[def.ID] {
+			return false
+		}
+		ids[def.ID] = true
+	}
+	return true
 }
 
 func validateLocalDefinition(def LocalDefinition) error {
@@ -186,7 +291,7 @@ func validateLocalDefinition(def LocalDefinition) error {
 			return invalid
 		}
 	}
-	if def.Port < 1 || def.Port > 65535 {
+	if def.Protocol != "dns" && (def.Port < 1 || def.Port > 65535) {
 		return invalid
 	}
 	host, err := normalizeHost(def.Host)
@@ -196,7 +301,14 @@ func validateLocalDefinition(def LocalDefinition) error {
 	if def.DNSName != "" && (def.HostPin == "" || !AgentHostname(def.DNSName) || !strings.HasPrefix(def.DNSName, def.Host+".")) {
 		return invalid
 	}
+	if def.HostPin != "" && (!AgentAddress(def.HostPin) || !AgentHostname(def.Host)) {
+		return invalid
+	}
 	switch def.Objective {
+	case LocalDNSVerification:
+		if def.Protocol != "dns" || def.Port != 0 || !AgentHostname(def.Host) || def.HostPin != "" || def.Path != "" || def.Method != "" || def.Status != "" {
+			return invalid
+		}
 	case LocalTCPVerification, LocalTLSVerification:
 		if def.Path != "" || def.Method != "" || def.Status != "" ||
 			(def.Objective == LocalTCPVerification && def.Protocol != "tcp") || (def.Objective == LocalTLSVerification && def.Protocol != "tls") {
@@ -233,14 +345,56 @@ func (d LocalDefinition) httpSettings() map[string]string {
 }
 
 func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
+	definitions := policy.InstalledDefinitions()
+	if len(definitions) == 0 {
+		return nil, errors.New("no local execution definition installed")
+	}
+	return NewLocalExecutionFor(policy, definitions[0].ID)
+}
+
+// NewLocalExecutionFor selects one operator-owned definition by ID.
+func NewLocalExecutionFor(policy LocalPolicy, id string) (*LocalExecution, error) {
 	rev, err := LocalPolicyRevisions(policy)
 	if err != nil {
 		return nil, err
 	}
-	if rev.Configuration == "" {
-		return nil, errors.New("no local execution definition installed")
+	definitions := policy.InstalledDefinitions()
+	index := slices.IndexFunc(definitions, func(def LocalDefinition) bool { return def.ID == id })
+	if index < 0 {
+		return nil, errors.New("requested execution definition is unavailable")
 	}
-	def := policy.Definition
+	return newLocalExecution(policy, definitions[index], rev)
+}
+
+// ManagedExecution applies the operator's independent destination ceiling to a
+// credentialless definition supplied by the authenticated Core.
+func ManagedExecution(policy LocalPolicy, def LocalDefinition) (*LocalExecution, error) {
+	rev, err := LocalPolicyRevisions(policy)
+	if err != nil {
+		return nil, err
+	}
+	if validateLocalDefinition(def) != nil || !slices.ContainsFunc(policy.Destinations, func(scope DeploymentDestination) bool {
+		return scope.Authorizes(def)
+	}) {
+		return nil, errors.New("managed operation is outside the installed deployment ceiling")
+	}
+	if def.Protocol != "dns" {
+		value := def.Host
+		if def.HostPin != "" {
+			value = def.HostPin
+		}
+		ip, err := netip.ParseAddr(value)
+		if err != nil || !AgentAddress(value) || !slices.ContainsFunc(policy.Networks, func(prefix string) bool {
+			return netip.MustParsePrefix(prefix).Contains(ip)
+		}) {
+			return nil, errors.New("managed address is outside the installed network ceiling")
+		}
+	}
+	return newLocalExecution(policy, def, rev)
+}
+
+func newLocalExecution(policy LocalPolicy, def LocalDefinition, rev LocalRevisions) (*LocalExecution, error) {
+	rev.Configuration = def.Revision()
 	host := def.Host
 	kind := "Hostname"
 	if _, err := netip.ParseAddr(host); err == nil {
@@ -255,7 +409,13 @@ func NewLocalExecution(policy LocalPolicy) (*LocalExecution, error) {
 		pin := netip.MustParseAddr(def.HostPin)
 		networks = []string{netip.PrefixFrom(pin, pin.BitLen()).String()}
 	}
-	engine := NewPolicyExecutor(TargetPolicy{Networks: networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1})
+	settings := TargetPolicy{Networks: networks, Ports: []int{def.Port}, BoundaryOnly: true, Provider: snapshot, Concurrency: 1, PerDestination: 1}
+	if def.Objective == LocalDNSVerification {
+		settings.Ports = nil
+		settings.DNSNames = []string{def.Host}
+		settings.Provider = localSnapshot{PolicySnapshot{Version: rev.Policy}}
+	}
+	engine := NewPolicyExecutor(settings)
 	engine.source, engine.observer, engine.localDNSName = localSource, policy.Identity, def.DNSName
 	target := Target{Check: &v1.HealthCheck{Id: def.ID, Type: ParseProviderType(def.Protocol), TimeoutSeconds: int32(policy.TimeoutSeconds), Metadata: def.httpSettings()}, Address: host, Port: int32(def.Port), ServiceID: def.Service, EnvironmentID: def.Environment, Source: localSource}
 	return &LocalExecution{engine: engine, target: target, identity: policy.Identity, revisions: rev, timeout: time.Duration(policy.TimeoutSeconds) * time.Second}, nil

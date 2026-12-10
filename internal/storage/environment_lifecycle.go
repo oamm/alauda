@@ -242,7 +242,7 @@ func reviewEnvironmentDeletion(ctx context.Context, tx *Tx, id, destination stri
 	}); err != nil {
 		return out, err
 	}
-	if err = scan(`SELECT a.id,a.name,a.assigned_check FROM monitoring_agents a WHERE a.assigned_check IS NOT NULL ORDER BY a.id`, nil, func(v []string) {
+	if err = scan(`SELECT a.id,a.name,hc.id FROM monitoring_agents a JOIN health_checks hc ON hc.execution_agent_id=a.id WHERE hc.deleted_at IS NULL ORDER BY a.id,hc.id`, nil, func(v []string) {
 		if checks[v[2]] {
 			evidence = append(evidence, v)
 			add("agentAssignment", v[0], v[1], "resolution", "Unassign this check from the Agent before transfer. Reassign only after independently authorizing the destination.", 1)

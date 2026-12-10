@@ -25,6 +25,8 @@ const (
 )
 
 type OperationDefinition struct {
+	AgentSettings          []Field  `json:"agentSettings,omitempty"`
+	AgentCapability        string   `json:"agentCapability,omitempty"`
 	AgentSupported         bool     `json:"agentSupported,omitempty"`
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`

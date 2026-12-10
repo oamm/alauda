@@ -1,5 +1,5 @@
 import { environmentIdsForInstance } from "../lib/instance-environments";
-import { agentsURL, type Agent } from "./Agents";
+import { agentsURL, agentOperationIssue, type Agent } from "./Agents";
 import { Choice, useAdminData } from "./AdministrationUI";
 import { notify } from "./ui/sonner";
 import { useCheckCredentials, CredentialFields } from "./HealthCredentials";
@@ -209,7 +209,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     0,
   );
   const assignedAgent = sources.data?.agents?.find(
-    (a) => a.assignedCheck === props.check?.id,
+    (a) => a.assignedCheck === props.check?.id || Boolean(props.check && a.assignedChecks?.includes(props.check.id)),
   );
   const needsReplacement = Boolean(sources.data?.requiresReassignment);
   const unavailableAssignment = !assignedAgent && (needsReplacement || sources.data?.assigned);
@@ -283,16 +283,17 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
   );
   const selectedAgentID = sourceChoice ?? assignedAgent?.id ?? (unavailableAssignment ? "unavailable" : "");
   const supportsAgent = Boolean(operationDetails?.agentSupported) && !authenticated &&
-    !options.expectedBody && !directUser && !directSecret &&
-    (!usesHttp || [undefined, "", "GET", "HEAD"].includes(options.httpMethod)) &&
-    (provider?.id !== "tls" || (!options.warningDays || options.warningDays === "30") &&
-      (!options.criticalDays || options.criticalDays === "7"));
+    (operationDetails?.agentSettings ?? []).every(({key, options: allowed}) =>
+      !options[key] || allowed.includes(options[key]));
   const agentChoices = [...(assignedAgent ? [assignedAgent] : []),
     ...(eligible.data?.agents ?? []).filter(({id}) => id !== assignedAgent?.id)];
   const selectedAgent = agentChoices.find(({id}) => id === selectedAgentID);
   const canAssign = eligible.data?.canAssign ?? sources.data?.canAssign ?? false;
-  const requiredHTTP = usesHttp && operation === "http-request";
   const inEnvironment = (a: Agent) => (a.environmentIds ?? [a.environmentId]).includes(sourceEnvironment);
+  const agentIncompatibility = (a: Agent) =>
+    agentOperationIssue(a, operationDetails?.agentCapability, sourceEnvironment) ||
+      (!supportsAgent || scope !== "Instance" ? "Operation or credentials require Core" : "");
+
   const encryptedHTTP = value.type === "HEALTH_CHECK_TYPE_HTTPS" || options.scheme === "https";
   const operationPort = encryptedHTTP ? operationDetails?.httpsPort : operationDetails?.httpPort;
   const defaultPort = operationPort ?? (provider?.id === "http"
@@ -559,8 +560,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       next.executionSource = "Retry after the saved execution source can be loaded.";
     else if (selectedAgentID && (!selectedAgent || !inEnvironment(selectedAgent)))
       next.executionSource = "Choose an execution source authorized for this environment.";
-    else if (selectedAgent && (!supportsAgent || scope !== "Instance" || (requiredHTTP && !selectedAgent.httpSupported)))
-      next.executionSource = "Choose a compatible executor or update the operation and authentication settings.";
+    else if (selectedAgent && agentIncompatibility(selectedAgent))
+      next.executionSource = agentIncompatibility(selectedAgent);
     return next;
   }
   function applyFieldErrors(failure: APIError) {
@@ -999,8 +1000,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             {selectedAgentID && selectedAgentID !== "unavailable" && !selectedAgent &&
               <option value={selectedAgentID} disabled>Previously selected Agent</option>}
             {agentChoices.map((a) => (
-              <option key={a.id} value={a.id} disabled={!inEnvironment(a) || !supportsAgent || (requiredHTTP && !a.httpSupported) || scope !== "Instance"}>
-                {a.name} / {a.connectivity} / {a.readiness}
+              <option key={a.id} value={a.id} disabled={Boolean(agentIncompatibility(a))}>
+                {a.name} / {a.connectivity} / {a.readiness}{agentIncompatibility(a) && ` / ${agentIncompatibility(a)}`}
               </option>
             ))}
           </Select>
@@ -1008,7 +1009,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             {sources.error || eligible.error ? "Agent choices could not be loaded." :
               scope !== "Instance" ? "Shared monitor policies use Alauda Core. Choose an individual instance to use an Agent." :
               needsReplacement && sourceChoice === undefined ? "Choose Core or an eligible replacement Agent." :
-              !supportsAgent ? "Agents support credentialless TCP, TLS certificates, and HTTP(S) status checks with GET or HEAD." :
+              !supportsAgent ? "Choose a supported credentialless operation to use an Agent." :
               !sourceEnvironment ? "Select an environment to find eligible Agents." :
               !canAssign && agentAdministration ? "Changing the executor requires Agent assignment permission over HTTPS." :
               selectedAgent ? `DNS and connections will run from ${selectedAgent.name}.` :
@@ -1119,8 +1120,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
             }}
             binding={credentials}
             disabled={busy}
-            directAvailable={canConfigureDirect && scope === "Instance" && !selectedAgentID}
-            externalAvailable={canAuthenticate && scope === "Instance" && !selectedAgentID}
+            directAvailable={canConfigureDirect && scope === "Instance"}
+            externalAvailable={canAuthenticate && scope === "Instance"}
             noAuthenticationAvailable={noAuthenticationAvailable}
             environments={new Map((props.environments ?? []).map(({ id, name }) => [id, name]))}
           />

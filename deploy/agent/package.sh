@@ -35,7 +35,12 @@ done
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 for command in alauda-agent alauda-executor; do
-    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildvcs=false -trimpath -ldflags "${metadata[*]}" -o "$work/$command" "./cmd/$command"
+    if [[ $command == alauda-agent ]]; then
+        CGO_ENABLED=1 GOOS=linux GOARCH=$arch go build -buildvcs=false -trimpath \
+            -tags netgo,osusergo -ldflags "${metadata[*]} -linkmode external -extldflags -static" -o "$work/$command" "./cmd/$command"
+    else
+        CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildvcs=false -trimpath -ldflags "${metadata[*]}" -o "$work/$command" "./cmd/$command"
+    fi
 done
 cp deploy/agent/alauda-agent.service LICENSE "$work/"
 cp deploy/agent/INSTALL.md "$work/INSTALL.md"

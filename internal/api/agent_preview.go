@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -25,9 +26,9 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 		publicError(w, 400, "validation_failed", "Review the draft destination and protocol.", nil)
 		return
 	}
-	finish := func(report *agentwire.Report, code, message string) {
+	finish := func(revision string, report *agentwire.Report, code, message string) {
 		diagnostic := health.Diagnostic{
-			ExecutionStatus: "Could not start", ExecutionSource: health.DiagnosticSource{Type: "None", Name: "Not executed"},
+			ConfigurationRevision: revision, ExecutionStatus: "Could not start", ExecutionSource: health.DiagnosticSource{Type: "None", Name: "Not executed"},
 			RequestedExecutionSource: &requested, ReasonCode: code, Message: message,
 			CheckedAt: time.Now().UTC(), HealthStatus: "Unknown", NetworkReachability: "Unknown", VerificationLevel: "None",
 			Target: scope.DiagnosticTarget, EnvironmentID: scope.EnvironmentID, ServiceID: scope.ServiceID,
@@ -64,7 +65,7 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 			"checkedAt": diagnostic.CheckedAt, "durationMs": diagnostic.DurationMS, "diagnostics": diagnostic, "evidence": diagnostic.Evidence})
 	}
 	if !slices.Contains(a.Environments, target.EnvironmentID) {
-		finish(nil, "AgentEnvironmentUnauthorized", storage.ErrAgentEnvironment.Error())
+		finish("", nil, "AgentEnvironmentUnauthorized", storage.ErrAgentEnvironment.Error())
 		return
 	}
 	if a.Connectivity != "Online" || a.Readiness != "Ready" {
@@ -72,7 +73,7 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 		if code == "" {
 			code = "AgentUnavailable"
 		}
-		finish(nil, code, "The selected Agent is unavailable. Check its connectivity and its installed policy.")
+		finish("", nil, code, "The selected Agent is unavailable. Check its connectivity and its installed policy.")
 		return
 	}
 	// The synchronous preview has a bounded queue window, execution, and report
@@ -83,13 +84,13 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 	if err != nil {
 		switch {
 		case errors.Is(err, storage.ErrAgentDraftConfiguration):
-			finish(nil, "AgentCheckConfigurationUnavailable", err.Error())
+			finish("", nil, "AgentCheckConfigurationUnavailable", err.Error())
 		case errors.Is(err, storage.ErrAgentPolicy):
-			finish(nil, "AgentNetworkPolicyDenied", "The current outbound policy denies the selected Agent and destination.")
-		case errors.Is(err, storage.ErrAdminConflict):
-			finish(nil, "AgentExecutionBusy", "The Agent is busy or its policy changed. Retry after its current execution finishes.")
+			finish("", nil, "AgentNetworkPolicyDenied", "The current outbound policy denies the selected Agent and destination.")
+		case errors.Is(err, storage.ErrAdminConflict), errors.Is(err, sql.ErrNoRows):
+			finish("", nil, "AgentExecutionBusy", "The Agent is busy or its policy changed. Retry after its current execution finishes.")
 		case agentConfigurationCode(err) != "":
-			finish(nil, agentConfigurationCode(err), err.Error())
+			finish("", nil, agentConfigurationCode(err), err.Error())
 		default:
 			adminError(w, err)
 		}
@@ -97,7 +98,7 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 	}
 	wait, cancel := context.WithTimeout(ctx, previewTimeout)
 	defer cancel()
-	report, err := db.WaitAgentDraft(wait, a.ID, job)
+	report, revision, err := db.WaitAgentDraft(wait, a.ID, job)
 	if err != nil {
 		if ctx.Err() != nil {
 			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -105,8 +106,8 @@ func runAgentDraftPreview(w http.ResponseWriter, r *http.Request, db *storage.Da
 			_ = db.CancelPendingAgentDraft(cleanup, a.ID, job)
 			return
 		}
-		finish(nil, "AgentEvidenceUnavailable", "The Agent did not return evidence before the deadline. Check its connection and effective policy.")
+		finish("", nil, "AgentEvidenceUnavailable", "The Agent did not return evidence before the deadline. Check its connection and effective policy.")
 		return
 	}
-	finish(report, "", "")
+	finish(revision, report, "", "")
 }

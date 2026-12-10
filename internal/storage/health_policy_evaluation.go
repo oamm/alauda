@@ -53,8 +53,8 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	query := `INSERT INTO health_check_leases(check_id,holder,expires_at_us)
-		SELECT id,?,? FROM health_checks hc WHERE id=? AND hc.enabled=TRUE AND hc.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id)`
-	args := []any{token, now.Add(time.Duration(max(5, check.TimeoutSeconds))*time.Second + 30*time.Second).UnixMicro(), check.Id}
+		SELECT id,?,? FROM health_checks hc WHERE id=? AND hc.enabled=TRUE AND hc.deleted_at IS NULL AND hc.execution_agent_id IS NULL AND hc.agent_authorized_until<=?`
+	args := []any{token, now.Add(time.Duration(max(5, check.TimeoutSeconds))*time.Second + 30*time.Second).UnixMicro(), check.Id, now.UnixMilli()}
 	if revision := check.Metadata["_registryRevision"]; revision != "" {
 		query += " AND hc.updated_at=?"
 		args = append(args, revision)

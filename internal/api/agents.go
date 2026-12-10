@@ -321,31 +321,28 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if adminError(w, err) {
 				return
 			}
-			rows, err := db.Agents(ctx, id, "", "", 100, 0)
-			if adminError(w, err) {
-				return
-			}
 			owner, err := db.CheckAgent(ctx, id)
 			if adminError(w, err) {
 				return
 			}
 			assigned = owner != ""
-			for _, a := range rows {
-				if a.Check == id {
+			if assigned && !reassign {
+				a, err := db.Agent(ctx, owner)
+				if err == nil {
 					choices = append(choices, a)
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					adminError(w, err)
+					return
 				}
 			}
-		} else if canAssign && environment != "" {
+		} else if environment != "" {
 			rows, err := db.Agents(ctx, "", "", environment, 100, 0)
 			if adminError(w, err) {
 				return
 			}
-			for _, a := range rows {
-				if a.Status == "Enabled" && a.Registered > 0 && a.Check == "" {
-					choices = append(choices, a)
-				}
-			}
+			choices = rows
 		}
+
 		writeJSON(w, 200, map[string]any{"agents": choices, "canAssign": canAssign, "requiresReassignment": reassign, "assigned": assigned})
 	}
 	manage("GET "+agentsAPI+"/options/checks", checkOptions)
@@ -390,6 +387,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		rev := ""
 		if in.CheckID != "" {
 			c, e := db.AgentCheck(r.Context(), executor, a.ID, in.CheckID)
+			if errors.Is(e, storage.ErrAgentDraftConfiguration) {
+				adminError(w, storage.ErrAdminInvalid)
+				return
+			}
 			if adminError(w, e) {
 				return
 			}
@@ -411,7 +412,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		if adminError(w, e) {
 			return
 		}
-		if a.Check == "" || input.Check != "" && input.Check != a.Check {
+		if input.Check == "" && len(a.AssignedChecks) == 1 {
+			input.Check = a.AssignedChecks[0]
+		}
+		if !slices.Contains(a.AssignedChecks, input.Check) {
 			publicError(w, 409, "AgentAssignedCheckRequired", "The saved check is no longer assigned to this Agent.", nil)
 			return
 		}
@@ -423,20 +427,16 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			publicError(w, 409, reason, "The selected Agent is unavailable. Check its connectivity and local execution policy.", nil)
 			return
 		}
-		c, e := db.AgentCheck(ctx, executor, a.ID, a.Check)
+		c, e := db.AgentCheck(ctx, executor, a.ID, input.Check)
 		if errors.Is(e, storage.ErrAgentPolicy) {
 			publicError(w, 409, "AgentNetworkPolicyDenied", "The current network policy denies the assigned destination.", nil)
 			return
 		}
-		if errors.Is(e, storage.ErrAdminInvalid) {
+		if errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAgentDraftConfiguration) {
 			publicError(w, 409, "AgentCheckConfigurationUnavailable", "Install the local policy that matches the assigned check, including an address pin for a hostname.", nil)
 			return
 		}
 		if adminError(w, e) {
-			return
-		}
-		if a.LocalCheck != a.Check || a.Revision != c.Definition.Revision() {
-			publicError(w, 409, "AgentCheckConfigurationUnavailable", "Install the local policy that matches the assigned check.", nil)
 			return
 		}
 		// Reserve this exact test ID so a previous/scheduled result cannot satisfy the preview.
@@ -613,7 +613,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		switch path {
 		case "heartbeat":
 			var b agentwire.Beat
-			if !agentBody(w, r, &b) {
+			if !boundedAgentBody(w, r, &b, 32768) {
 				return
 			}
 			if !agentwire.Label.MatchString(b.Version) || b.Hostname != "" && !agentwire.Label.MatchString(b.Hostname) {
@@ -626,7 +626,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 					return
 				}
 			} else if agentwire.LocalReadinessReason(b.Readiness) != "" {
-				b = agentwire.Beat{Version: b.Version, Hostname: b.Hostname, Readiness: b.Readiness, HTTP: b.HTTP}
+				b = agentwire.Beat{Version: b.Version, Hostname: b.Hostname, Readiness: b.Readiness, HTTP: b.HTTP, DNS: b.DNS}
 			} else {
 				adminError(w, storage.ErrAdminInvalid)
 				return
@@ -634,35 +634,74 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			if !reject(db.AgentHeartbeat(ctx, a.ID, hash, b)) {
 				w.WriteHeader(204)
 			}
+		case "schedule/sync":
+			var request agentwire.ScheduleRequest
+			if !agentBody(w, r, &request) {
+				return
+			}
+			grant, err := db.SynchronizeAgentSchedule(ctx, executor, a, hash, request,
+				time.Duration(cfg.Agents.OfflineAuthorizationSeconds)*time.Second)
+			if !adminError(w, err) {
+				writeJSON(w, 200, grant)
+			}
+		case "schedule/result":
+			var result agentwire.ScheduledResult
+			if !agentBody(w, r, &result) {
+				return
+			}
+			ack, err := db.IngestScheduledResult(ctx, a, hash, result)
+			if !reject(err) {
+				writeJSON(w, 200, ack)
+			}
 		case "jobs/poll":
 			if a.Readiness != "Ready" {
 				w.WriteHeader(204)
 				return
 			}
 			c, e := db.AgentDraft(ctx, executor, a, "")
-			if errors.Is(e, sql.ErrNoRows) {
-				if a.Check == "" {
+			if e == nil {
+				j, err := db.LeaseAgent(ctx, a, hash, c)
+				if !reject(err) && j != nil {
+					writeJSON(w, 200, j)
+				} else if err == nil {
 					w.WriteHeader(204)
+				}
+				return
+			}
+			if !errors.Is(e, sql.ErrNoRows) {
+				if agentExecutionBlocked(e) {
+					w.WriteHeader(204)
+				} else {
+					reject(e)
+				}
+				return
+			}
+			checks, e := db.DueAgentChecks(ctx, a.ID)
+			if reject(e) {
+				return
+			}
+			for _, check := range checks {
+				c, err := db.AgentCheck(ctx, executor, a.ID, check)
+				if agentExecutionBlocked(err) {
+					if reject(db.DeferAgentCheck(ctx, a.ID, check)) {
+						return
+					}
+					continue
+				}
+				if reject(err) {
 					return
 				}
-				c, e = db.AgentCheck(ctx, executor, a.ID, a.Check)
+				j, err := db.LeaseAgent(ctx, a, hash, c)
+				if reject(err) {
+					return
+				}
+				if j != nil {
+					writeJSON(w, 200, j)
+					return
+				}
 			}
-			if errors.Is(e, storage.ErrAgentPolicy) || errors.Is(e, storage.ErrAdminInvalid) || errors.Is(e, storage.ErrAdminPermission) || errors.Is(e, storage.ErrAgentDraftConfiguration) || errors.Is(e, sql.ErrNoRows) {
-				w.WriteHeader(204)
-				return
-			}
-			if reject(e) {
-				return
-			}
-			j, e := db.LeaseAgent(ctx, a, hash, c)
-			if reject(e) {
-				return
-			}
-			if j == nil {
-				w.WriteHeader(204)
-				return
-			}
-			writeJSON(w, 200, j)
+			w.WriteHeader(204)
+
 		case "jobs/complete":
 			var report agentwire.Report
 			if !agentBody(w, r, &report) {
@@ -670,7 +709,11 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 			}
 			c, e := db.AgentDraft(ctx, executor, a, report.ID)
 			if errors.Is(e, sql.ErrNoRows) {
-				c, e = db.AgentCheck(ctx, executor, a.ID, a.Check)
+				var check string
+				e = db.QueryRow(ctx, "SELECT check_id FROM monitoring_agent_jobs WHERE id=? AND agent_id=? AND check_id IS NOT NULL", report.ID, a.ID).Scan(&check)
+				if e == nil {
+					c, e = db.AgentCheck(ctx, executor, a.ID, check)
+				}
 			}
 			if reject(e) {
 				return
@@ -691,4 +734,10 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	if endpoint.Path != "" {
 		root.Handle(endpoint.Path+agentwire.Prefix, http.StripPrefix(endpoint.Path, machine))
 	}
+}
+
+func agentExecutionBlocked(err error) bool {
+	return errors.Is(err, storage.ErrAgentPolicy) || errors.Is(err, storage.ErrAdminInvalid) ||
+		errors.Is(err, storage.ErrAgentDraftConfiguration) || errors.Is(err, storage.ErrAgentCapability) ||
+		errors.Is(err, storage.ErrAgentEnvironment) || errors.Is(err, sql.ErrNoRows)
 }

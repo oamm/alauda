@@ -44,7 +44,7 @@ func authorizeAgentMutation(ctx context.Context, tx *Tx, id string) error {
 		return nil
 	}
 	// Serialize membership edits before evaluating the current grants in a fresh statement.
-	if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET next_due=next_due WHERE id=? AND status<>'Deleted'", id)); err != nil {
+	if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET sequence_no=sequence_no WHERE id=? AND status<>'Deleted'", id)); err != nil {
 		return err
 	}
 	q, args := appendAgentAccess(ctx, "SELECT 1 FROM monitoring_agents WHERE id=?", []any{id})
@@ -101,8 +101,8 @@ func (d *Database) EditAgent(ctx context.Context, actor AdminActor, id, name str
 	if err = writeAgentEnvironments(ctx, tx, id, envs); err != nil {
 		return err
 	}
-	if view.Check != "" {
-		if err = checkAgentAssignmentEnvironment(ctx, tx, id, view.Check); err == sql.ErrNoRows {
+	for _, check := range view.AssignedChecks {
+		if err = checkAgentAssignmentEnvironment(ctx, tx, id, check); err == sql.ErrNoRows {
 			return ErrAgentAssigned
 		}
 		if err != nil {
@@ -112,7 +112,7 @@ func (d *Database) EditAgent(ctx context.Context, actor AdminActor, id, name str
 	if view.LocalCheck != "" {
 		err = checkAgentAssignmentEnvironment(ctx, tx, id, view.LocalCheck)
 		if err == sql.ErrNoRows {
-			_, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET local_check='',readiness='Restricted',policy_rev='',config_rev='',executor_id='',local_timeout=0,local_host_pin='',local_dns_name='',local_environment='' WHERE id=?", id)
+			_, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET local_check='',readiness='Restricted',policy_rev='',config_rev='',executor_id='',local_timeout=0,local_host_pin='',local_dns_name='',local_environment='',local_definitions='' WHERE id=?", id)
 		}
 		if err != nil {
 			return err

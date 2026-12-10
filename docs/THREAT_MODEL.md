@@ -37,7 +37,13 @@ A shared Agent retains one machine identity. Migration 042 preserves each origin
 
 Agent deletion is a transaction that invalidates invitations, machine credentials, sessions and jobs and records the deleting actor and assignment impact. Core locks the agent row within the caller's environment scope and rejects deletion while an assignment exists. The tombstone preserves historical job links. Reservations written by older versions remain in force. Deletion cannot recall an operation already in flight. TestAgentInvitationReplacementAndDeletion and the SQLite and PostgreSQL lease contracts check deletion races, scope and retained evidence. Copy-ready inline enrollment may expose the token to local history, process inspection or host command auditing until consumption or expiry. Use the hidden prompt or protected standard input to avoid that local exposure.
 
-A rejected or revoked identity stays in private local storage for explicit recovery. Core remains the authority on its validity. The daemon stops requesting jobs after confirmed revocation and records a sanitized reason. A ready idle Agent reports no installed configuration revision, check or timeout, so the readiness heartbeat grants no execution. Manual Agent diagnostics use the existing scoped assignment and revision-bound lease. For a hostname, Core authorizes its exact operator-installed address pin without resolving the name. The pin is bound to the configuration digest and checked during lease and completion. The local executor uses the shared network engine to reject the entire DNS answer set if any address is outside that single-address limit. The dial remains pinned and verifies the peer, and TLS verifies the registered hostname. A DNS outage or address change stops execution until the operator and current Core policy can authorize it. A lease already issued remains valid only through its short deadline, and Core rechecks the policy revision before accepting evidence. This still trusts the installed binaries, policy file permissions and independently enforced egress controls.
+An offline Agent can run only the credentialless operations in its last scoped grant, until the earliest policy, certificate or grant expiry. The default window is 60 seconds and the maximum is 300 seconds. Core serializes authorization against changes to the Agent, monitor and policy and fences a new scheduler owner until the old grant expires. A connected Agent suspends execution on confirmed credential rejection. A disconnected Agent learns of revocation at reconnection or stops at expiry. Network operators can enforce immediate containment with independent egress restrictions.
+
+Schedule authenticity relies on the enrolled Core TLS identity and the Agent's protected storage. The Agent checks identity, policy digest, increasing issue time and expiry when applying an update. The workload owner or a compromised Agent account can falsify observations or roll back private state within the remaining grant window. A compromised Core can issue bounded credentialless operations against destinations explicitly approved in the deployment ceiling. Use exact definitions for paths that require operator review and independent egress to contain the workload. No stored Core credentials are included in a grant. Epoch timestamps require synchronized Core and Agent clocks.
+
+Buffered results retain their execution IDs and original measurement context. Core verifies the original lease and its scope before durable acknowledgement. Replayed receipts cannot create duplicate history. Results belonging to a prior measurement period remain historical. Imported observations have no incident or alert side effects. Tests exercise changed and unchanged snapshots, real local HTTP evidence, expired authorization, outbox restart, duplicate delivery and deployment ceiling rejection. The native Linux package and live workload recovery need their own distribution checks.
+
+A rejected or revoked identity stays in private local storage for explicit recovery. Core remains the authority on its validity. The daemon stops requesting jobs after confirmed revocation and records a sanitized reason. A ready idle Agent reports no installed configuration revision, check or timeout, so the readiness heartbeat grants no execution. Saved Agent diagnostics use the monitor assignment and revision-bound lease. Draft diagnostics select a matching installed definition independently of scheduled assignments. For a hostname, Core authorizes its exact operator-installed address pin without resolving the name. The pin is bound to the configuration digest and checked during lease and completion. The local executor uses the shared network engine to reject the entire DNS answer set if any address is outside that single-address limit. The dial remains pinned and verifies the peer, and TLS verifies the registered hostname. A DNS outage or address change stops execution until the operator and current Core policy can authorize it. A lease already issued remains valid only through its short deadline, and Core rechecks the policy revision before accepting evidence. This still trusts the installed binaries, policy file permissions and independently enforced egress controls.
 
 Managed ingress TLS adds a distinct server signing key to Core's deployment trust boundary. Core issues only its configured server SANs, protects local state with private permissions and a single-writer lock, and validates replacement material before activation. Missing or corrupt state with an initialization marker fails closed. A compromised Core account or readable backup can expose the server signing key. Deleting all state and its marker erases evidence of initialization. Clients must receive the public CA through an authenticated deployment channel and independently verify server identity. [Server TLS lifecycle and recovery](SERVER_TLS.md)
 
@@ -173,6 +179,26 @@ destination conflicts, stale review/execution, concurrent deletion, transaction/
 rollback and history isolation. SQLite and an isolated PostgreSQL cluster exercise
 reassignment. Operators still own deployment configuration and external executor
 limits; removing an environment never provisions or moves infrastructure.
+
+
+### Independent Agent definitions and scheduled monitors
+
+The authenticated heartbeat may advertise up to eight operator-installed definitions.
+Core treats enrollment, supported operations, current readiness, monitor assignment,
+and installed policy as separate inputs. Core rechecks the environment, scoped grant
+and advertised definition when leasing and accepting evidence. The isolated process
+selects the exact definition from its own file and verifies the requested revision and
+deadline. A Core compromise cannot insert a definition into that file. A compromised
+Agent can still falsify its observations. The global one-job lease remains enforced
+even when the Agent is assigned multiple monitors. A detached draft never advances
+any monitor's schedule or enters its history.
+
+A DNS-only definition requires an explicit exact-name deployment grant and opens no
+destination socket. The DNS resolver may still communicate upstream according to
+deployment configuration. Hostname socket checks keep the address pin, protected
+destinations, connected-peer checks, and verified TLS identity. Operator-approved
+relative-name expansions are evaluated alongside the requested name and pinned
+address. A fixed HTTP path is still expected to have safe GET or HEAD semantics.
 
 ### Policy freshness at dial and dispatch
 

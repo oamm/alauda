@@ -41,7 +41,13 @@ const maxEvidenceCadence = 24 * time.Hour
 const evidencePublishedAtSQL = `CASE WHEN hc.status_visibility='public' AND hc.status_published_revision=hc.updated_at THEN hc.status_published_at END`
 
 func statusMeasurementSQL(bound string) string {
-	return "(" + bound + " IS NULL OR " + evidenceTimeSQL("hr.timestamp") + " >= " + evidenceTimeSQL(bound) + ")"
+	return evidenceMeasurementSQL("hr", bound)
+}
+
+func evidenceMeasurementSQL(row, bound string) string {
+	revision := "json_extract(" + row + ".metadata,'$.registryMeasurementStart')"
+	return "(" + bound + " IS NULL OR " + evidenceTimeSQL(row+".timestamp") + " >= " + evidenceTimeSQL(bound) + ") AND (" +
+		revision + " IS NULL OR " + revision + "=COALESCE(" + bound + ",''))"
 }
 
 func statusPublicationSQL(bound string) string {

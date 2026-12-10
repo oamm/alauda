@@ -104,6 +104,8 @@ JSON passed to `alauda health checks test`. Use authorized HTTPS access
 and an installed Agent definition matching the draft. Review the
 [Agent deployment and preview requirements](AGENT.md).
 
+Run `alauda health agents inspect AGENT_ID` over verified HTTPS with a human credential that has `agents.read` for the Agent's environments. The output includes readiness, desired and applied revisions, offline authorization expiry, queue depth and the latest delivery. `alauda-agent status --output json` reads the local Agent status on its host.
+
 For references, select `authenticationMode=ExternalSecretProvider` and use
 `health checks references list CHECK_ID` to obtain approved choices and
 revisions. Use `references bind CHECK_ID --credential-id ID --credential-revision REV`
@@ -241,6 +243,8 @@ For a v0.18.6 candidate, pass `--previous-image oamm/alauda:0.18.4` to exercise 
 For v0.18.7, use `--database postgres --transport https --previous-image oamm/alauda:0.18.6` to exercise migration 053. The fixture enrolls an Agent in two environments before the upgrade, verifies the updated migration journal and preserved Agent metadata, and authenticates with the original credential afterward.
 
 For v0.18.9, use `--database postgres --transport https --previous-image oamm/alauda:0.18.8` to exercise migrations 054 and 055. The fixture verifies the updated migration journal and preservation of Agent identities, environment grants, Health Check targets, and credential bindings before authenticating again with the original Agent credential.
+
+For v0.18.10, use `--database postgres --transport https --previous-image oamm/alauda:0.18.9` to exercise migrations 056 and 057. The fixture checks that Agent assignments and due times transfer to their Health Checks, preserves Agent identities and evidence, and authenticates with the original credential.
 
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 

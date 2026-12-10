@@ -324,10 +324,13 @@ func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 		t.Fatal("deletion lost the existing execution audit", err)
 	}
 	// Upgrades must also preserve reservations written by older versions.
-	if _, err := d.Exec(ctx, "UPDATE monitoring_agents SET status='Deleted',assigned_check=? WHERE id=?", check.Id, a.ID); err != nil {
+	if _, err := d.Exec(ctx, "UPDATE monitoring_agents SET status='Deleted' WHERE id=?", a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',deadline=? WHERE agent_id=?", time.Now().Add(time.Minute).UnixMilli(), a.ID); err != nil {
+	if _, err := d.Exec(ctx, "UPDATE health_checks SET execution_agent_id=? WHERE id=?", a.ID, check.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',finished=NULL,deadline=? WHERE agent_id=?", time.Now().Add(time.Minute).UnixMilli(), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if missing, e := d.CheckRequiresAgentReassignment(ctx, check.Id); e != nil || !missing {
@@ -347,5 +350,77 @@ func agentLeaseContract(t *testing.T, d *Database, direct bool) {
 	}
 	if missing, e := d.CheckRequiresAgentReassignment(ctx, check.Id); e != nil || missing {
 		t.Fatal("replacement did not clear reassignment requirement", e)
+	}
+	if _, err := d.SaveNetworkRule(ctx, owner, "", health.NetworkRule{Name: "Scheduled fixture", Enabled: true,
+		Action: "Allow", Source: "Agent", Protocol: "tls", Ports: "443", DestinationType: "IP", Destination: "10.19.0.19",
+		EnvironmentID: tgt.EnvironmentID, ServiceID: "*"}, false); err != nil {
+		t.Fatal(err)
+	}
+	executor := health.NewPolicyExecutor(health.TargetPolicy{Provider: d, Networks: []string{"10.19.0.19/32"}, Ports: []int{443}})
+	grant, err := d.SynchronizeAgentSchedule(ctx, executor, other, otherKey, agentwire.ScheduleRequest{}, time.Minute)
+	if err != nil || len(grant.Checks) != 1 || grant.Checks[0].ID != check.Id {
+		t.Fatalf("assigned check was unavailable to the autonomous scheduler: %+v %v", grant, err)
+	}
+	report.ID = uuid.NewString()
+	evidence := agentwire.ScheduledResult{Grant: grant.Grant, Check: check.Id, Revision: grant.Checks[0].Revision,
+		Started: grant.Issued, Finished: grant.Issued + 1, Report: report}
+	foreign, foreignKey := newAgent()
+	if ack, err := d.IngestScheduledResult(ctx, foreign, foreignKey, evidence); err != nil || ack.Disposition != "Rejected" {
+		t.Fatalf("different identity used the schedule grant: %+v %v", ack, err)
+	}
+	for range 2 {
+		if ack, err := d.IngestScheduledResult(ctx, other, otherKey, evidence); err != nil || ack.Disposition != "Stored" {
+			t.Fatalf("scheduled evidence was not durably acknowledged: %+v %v", ack, err)
+		}
+	}
+	var imported int
+	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM health_results WHERE health_check_id=? AND id=?", check.Id, report.ID).Scan(&imported); err != nil || imported != 1 {
+		t.Fatalf("scheduled result was not written exactly once: %d %v", imported, err)
+	}
+}
+
+func TestAgentMonitorDispatchMigration(t *testing.T) {
+	for _, provider := range []string{"sqlite", "postgres"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := t.Context()
+			var d *Database
+			if provider == "postgres" {
+				d = openPostgresContractDB(t, ctx)
+			} else {
+				var err error
+				d, err = NewDatabase(ctx, filepath.Join(t.TempDir(), "dispatch.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { d.Close() })
+			}
+			if err := runMigrationsBefore(ctx, d, "056_agent_monitor_dispatch.sql"); err != nil {
+				t.Fatal(err)
+			}
+			env, err := NewEnvironmentRepository(d).Create(ctx, &v1.CreateEnvironmentRequest{Key: "agent-fixture", Name: "Agent Fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			monitor := uuid.NewString()
+			now := time.Now().Format(time.RFC3339Nano)
+			if _, err := d.Exec(ctx, `INSERT INTO health_checks(id,name,type,enabled,interval_seconds,timeout_seconds,
+				failures_before_unhealthy,successes_before_healthy,created_at,updated_at,direct_environment_id,direct_address,direct_port,direct_path)
+				VALUES(?,?,'HEALTH_CHECK_TYPE_TCP',TRUE,60,5,1,1,?,?,?,?,443,'')`, monitor, "fixture", now, now, env.Id, "10.21.22.23"); err != nil {
+				t.Fatal(err)
+			}
+			id := uuid.NewString()
+			if _, err := d.Exec(ctx, `INSERT INTO monitoring_agents(id,name,environment_id,registered,identity_hash,enrollment_expires,assigned_check,next_due)
+				VALUES(?,?,?,100,?,0,?,456)`, id, "retained", env.Id, uuid.NewString(), monitor); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.RunMigrations(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var agent string
+			var due int64
+			if err := d.QueryRow(ctx, "SELECT execution_agent_id,agent_next_due FROM health_checks WHERE id=?", monitor).Scan(&agent, &due); err != nil || agent != id || due != 456 {
+				t.Fatalf("migration lost the assignment or schedule: %v, %d, %v", agent, due, err)
+			}
+		})
 	}
 }

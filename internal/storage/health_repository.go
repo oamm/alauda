@@ -313,7 +313,7 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 	}
 	changedTarget := instance != current.InstanceId || endpoint != current.EndpointId || !proto.Equal(direct, current.DirectTarget) || executionEnvironment != current.ExecutionEnvironmentId
 	var previousAgent string
-	if err = tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT id FROM monitoring_agents WHERE assigned_check=?),'')", req.Id).Scan(&previousAgent); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(execution_agent_id,'') FROM health_checks WHERE id=?", req.Id).Scan(&previousAgent); err != nil {
 		return nil, err
 	}
 	selectedAgent := previousAgent
@@ -334,10 +334,8 @@ func (r *HealthRepository) UpdateHealthCheck(ctx context.Context, req *registryv
 		}
 	}
 	if changedConfiguration || changedSource || previousAgent != "" && current.TimeoutSeconds != req.TimeoutSeconds {
-		var busy bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM monitoring_agent_jobs WHERE check_id=? AND (state='Leased' OR state='Cancelled' AND finished IS NULL) AND deadline>?
-			UNION ALL SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)`,
-			req.Id, time.Now().UnixMilli(), req.Id, time.Now().UnixMicro()).Scan(&busy); err != nil {
+		busy, err := agentCheckBusy(ctx, tx, req.Id)
+		if err != nil {
 			return nil, err
 		}
 		if busy {
@@ -455,7 +453,10 @@ func (r *HealthRepository) DeleteHealthCheck(ctx context.Context, id string) err
 	if direct != "" && !secrets.ExecutionAuthority(ctx).Execute {
 		return ErrAdminPermission
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE health_checks SET direct_credential_envelope='',deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE health_checks SET direct_credential_envelope='',execution_agent_id=NULL,agent_next_due=0,deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", now, now, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agent_jobs SET state='Cancelled',finished=? WHERE check_id=? AND state='Pending'", time.Now().UnixMilli(), id); err != nil {
 		return err
 	}
 	removed, err := tx.ExecContext(ctx, "DELETE FROM health_secret_bindings WHERE check_id=?", id)
@@ -642,14 +643,14 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		)
 		WHERE scope.target_enabled AND scope.scheduling_enabled
 		  AND hc.enabled = 1
-          AND NOT EXISTS (SELECT 1 FROM monitoring_agents ma WHERE ma.assigned_check=hc.id)
+          AND hc.execution_agent_id IS NULL AND hc.agent_authorized_until<=?
 		  AND (
 			latest.timestamp IS NULL
 			OR julianday(latest.timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)
 		  )
 		ORDER BY julianday(COALESCE(latest.timestamp, hc.created_at)) ASC
 		LIMIT ?
-	`, limit)
+	`, time.Now().UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}

@@ -1280,6 +1280,8 @@ export type HealthOperation = {
   path?: string; httpPort?: number; httpsPort?: number; parameter?: HealthProviderField; authentication?: string[];
   authenticationRequired?: boolean;
   agentSupported?: boolean;
+  agentCapability?: "dns" | "http";
+  agentSettings?: {key: string; options: string[]}[];
 };
 
 export type ServiceTechnology = {

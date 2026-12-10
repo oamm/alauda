@@ -23,8 +23,8 @@ module=$(go list -m -f '{{.Path}}')
 make_bundle() {
     local version=$1 destination=$2
     mkdir -p -- "$destination"
-    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -buildvcs=false -trimpath \
-        -ldflags "-X $module/internal/buildinfo.Version=$version -X $module/internal/buildinfo.Type=release -X $module/internal/buildinfo.Modified=false" -o "$package/alauda-agent" ./cmd/alauda-agent
+    CGO_ENABLED=1 GOOS=linux GOARCH=$arch go build -buildvcs=false -trimpath -tags netgo,osusergo \
+        -ldflags "-linkmode external -extldflags -static -X $module/internal/buildinfo.Version=$version -X $module/internal/buildinfo.Type=release -X $module/internal/buildinfo.Modified=false" -o "$package/alauda-agent" ./cmd/alauda-agent
     tar -czf "$destination/$archive" -C "$package" \
         alauda-agent alauda-executor alauda-agent.service LICENSE INSTALL.md security-policy.json
     (cd "$destination" && sha256sum "$archive" > checksums.txt)
