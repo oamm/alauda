@@ -64,6 +64,11 @@ type HealthCheckRecord struct {
 	MonitorStatus           string           `json:"monitorStatus"`
 	LatestNetworkLatencyMs  *int64           `json:"latestNetworkLatencyMs,omitempty"`
 	AgentName               string           `json:"agentName,omitempty"`
+	Synchronization         string           `json:"synchronization"`
+	DesiredRevision         string           `json:"desiredRevision,omitempty"`
+	AppliedRevision         string           `json:"appliedRevision,omitempty"`
+	AppliedAt               int64            `json:"appliedAtMs,omitempty"`
+	SynchronizationReason   string           `json:"synchronizationReason,omitempty"`
 }
 
 type HealthChecksQueryResult struct {
@@ -137,7 +142,8 @@ func (r *HealthRepository) QueryHealthChecks(ctx context.Context, q HealthChecks
 			&item.FailuresBeforeUnhealthy, &item.SuccessesBeforeHealthy, &item.Description, &item.Path, &item.ExpectedStatus,
 			&item.ServiceID, &item.Service, &item.EnvironmentID, &item.Environment, &item.InstanceID, &item.Instance, &item.Address,
 			&item.EndpointID, &item.Endpoint, &item.Kind, &item.Port, &latestStatus, &latestAt, &latestDuration, &latestCode, &latestError, &item.LatestReasonCode, &rawMetadata,
-			&item.TargetSource, &item.ExecutionSource, &item.MonitorStatus, &item.AgentName); err != nil {
+			&item.TargetSource, &item.ExecutionSource, &item.MonitorStatus, &item.AgentName,
+			&item.Synchronization, &item.DesiredRevision, &item.AppliedRevision, &item.AppliedAt, &item.SynchronizationReason); err != nil {
 			return HealthChecksQueryResult{}, err
 		}
 		var metadata map[string]string
@@ -210,10 +216,11 @@ func healthChecksQuerySQL(q HealthChecksQuery) (string, []any, error) {
 		` + status + ` AS latest_status, hr.timestamp, hr.latency_ms, hr.status_code,
 		COALESCE(NULLIF(hr.error_message, ''), hr.error_type) AS latest_error, COALESCE(json_extract(hr.metadata, '$.reasonCode'), '') AS reason_code,hr.metadata,
 		CASE WHEN scope.direct THEN 'direct' ELSE 'registered' END AS target_source,
-		` + source + ` AS execution_source, ` + monitorStatus + ` AS monitor_status, COALESCE(NULLIF(agent.display_name,''),agent.name,'') AS agent_name
+		` + source + ` AS execution_source, ` + monitorStatus + ` AS monitor_status, COALESCE(NULLIF(agent.display_name,''),agent.name,'') AS agent_name,
+		` + agentMonitorSynchronizationSQL + `, hc.updated_at, COALESCE(applied.revision,''), COALESCE(applied.applied_at,0), COALESCE(issue.reason,'')
 		FROM health_checks hc
 		JOIN health_check_scope scope ON scope.check_id=hc.id
-		LEFT JOIN monitoring_agents agent ON agent.id=hc.execution_agent_id
+		LEFT JOIN monitoring_agents agent ON agent.id=hc.execution_agent_id` + agentMonitorSyncJoins + `
 		LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
 		LEFT JOIN health_results hr ON hr.id = (SELECT latest.id FROM health_results latest
 			WHERE latest.health_check_id=hc.id AND COALESCE(latest.instance_id,'')=scope.instance_id

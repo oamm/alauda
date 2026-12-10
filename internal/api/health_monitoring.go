@@ -176,7 +176,7 @@ func registerHealthMonitoring(mux *http.ServeMux, db *storage.Database, executor
 				publicError(w, 400, "AgentOperationUnsupported", "Agent tests support credentialless operations only.", nil)
 				return
 			}
-			runAgentDraftPreview(w, r, db, executor, input.AgentID, target)
+			publicError(w, 409, "AgentMonitorSynchronizationRequired", "Save this health check and wait for the Agent to apply its revision before requesting execution.", nil)
 			return
 		}
 		if input.CheckID != "" {

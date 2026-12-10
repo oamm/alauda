@@ -19,6 +19,7 @@ import (
 func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *health.Executor, a AgentView, access string, request agentwire.ScheduleRequest, validity time.Duration) (agentwire.Schedule, error) {
 	var response agentwire.Schedule
 	if a.Readiness != "Ready" || !agentwire.Digest.MatchString(a.Policy) ||
+		request.Schema != 0 && request.Schema != agentwire.ScheduleSchema ||
 		request.Applied != "" && !agentwire.Digest.MatchString(request.Applied) ||
 		request.Pending < 0 || request.Pending > 256 || request.DataGaps < 0 ||
 		request.StorageBytes < 0 || request.StorageBytes > 20<<20 {
@@ -55,14 +56,15 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 		return response, ErrAdminInvalid
 	}
 	authorized := candidates[:0]
+	type issue struct{ id, revision, reason string }
+	var issues []issue
 	for _, c := range candidates {
 		c.check, err = d.AgentCheck(ctx, executor, a.ID, c.id)
-		switch {
-		case err == nil:
+		if err == nil {
 			authorized = append(authorized, c)
-		case errors.Is(err, ErrAgentDraftConfiguration), errors.Is(err, ErrAgentPolicy), errors.Is(err, ErrAgentEnvironment), errors.Is(err, ErrAgentCapability), errors.Is(err, sql.ErrNoRows):
-			// Revoked or unsupported operations are absent from the next snapshot.
-		default:
+		} else if reason := AgentCheckRejection(err); reason != "" {
+			issues = append(issues, issue{c.id, c.revision, reason})
+		} else {
 			return response, err
 		}
 	}
@@ -79,18 +81,38 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 	if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET autonomous=TRUE WHERE id=? AND status='Enabled' AND access_hash=? AND policy_rev=? AND readiness='Ready' AND heartbeat>?", a.ID, access, a.Policy, now.Unix()-agentHeartbeatWindow)); err != nil {
 		return response, err
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM monitoring_agent_check_issues WHERE agent_id=?", a.ID); err != nil {
+		return response, err
+	}
+	for _, item := range issues {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_agent_check_issues(agent_id,check_id,revision,reason)
+			SELECT ?,?,?,? FROM health_checks WHERE id=? AND execution_agent_id=? AND updated_at=? AND enabled=TRUE AND deleted_at IS NULL`,
+			a.ID, item.id, item.revision, item.reason, item.id, a.ID, item.revision); err != nil {
+			return response, err
+		}
+	}
 	issued := time.Now()
 	deadline := issued.Add(validity)
 	if a.Certificate != nil && a.Certificate.ExpiresAt > 0 && time.Unix(a.Certificate.ExpiresAt, 0).Before(deadline) {
 		deadline = time.Unix(a.Certificate.ExpiresAt, 0)
 	}
 	response = agentwire.Schedule{Agent: a.ID, Grant: uuid.NewString(), LocalPolicy: a.Policy, Issued: issued.UnixMilli(), Checks: []agentwire.ScheduledCheck{}}
+	poll := 0
+	if request.Schema == agentwire.ScheduleSchema {
+		if err := tx.QueryRowContext(ctx, "SELECT request_poll_seconds FROM monitoring_agents WHERE id=?", a.ID).Scan(&poll); err != nil {
+			return response, err
+		}
+		if poll == 0 {
+			poll = agentwire.DefaultRequestPoll
+		}
+		response.Schema, response.Runtime = request.Schema, &agentwire.RuntimeSettings{RequestPollSeconds: poll}
+	}
 	for _, c := range authorized {
 		var active bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM health_checks WHERE id=? AND updated_at=? AND execution_agent_id=?
 			AND enabled=TRUE AND deleted_at IS NULL AND (agent_owner_id=? OR (agent_authorized_until<=?
 			AND NOT EXISTS(SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)
-			AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE check_id=? AND state='Leased' AND deadline>?))))`,
+			AND NOT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE check_id=? AND state IN ('Leased','Running') AND deadline>?))))`,
 			c.id, c.revision, a.ID, a.ID, issued.UnixMilli(), c.id, issued.UnixMicro(), c.id, issued.UnixMilli()).Scan(&active); err != nil {
 			return agentwire.Schedule{}, err
 		}
@@ -138,8 +160,11 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_agent_jobs WHERE agent_id=? AND deadline<? AND schedule_grant<>''`, a.ID, cutoff); err != nil {
 		return agentwire.Schedule{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_agent_schedule_snapshots(agent_id,revision,local_policy,checks_json) VALUES(?,?,?,?)
-		ON CONFLICT(agent_id,revision) DO NOTHING`, a.ID, response.Revision, a.Policy, string(data)); err != nil {
+	if err := pruneExecutionRequests(ctx, tx, a.ID, issued); err != nil {
+		return agentwire.Schedule{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_agent_schedule_snapshots(agent_id,revision,local_policy,checks_json,request_poll_seconds) VALUES(?,?,?,?,?)
+		ON CONFLICT(agent_id,revision) DO NOTHING`, a.ID, response.Revision, a.Policy, string(data), poll); err != nil {
 		return agentwire.Schedule{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO monitoring_agent_schedule_grants(id,agent_id,revision,issued,expires) VALUES(?,?,?,?,?)",
@@ -299,11 +324,11 @@ func recordAgentHistory(ctx context.Context, tx *Tx, a AgentView, grant agentwir
 }
 
 func ingestLeasedResult(ctx context.Context, tx *Tx, agent string, result agentwire.ScheduledResult, ack agentwire.ResultAcknowledgement) (agentwire.ResultAcknowledgement, error) {
-	var definition, old, state string
-	var issued, expires, finished int64
-	err := tx.QueryRowContext(ctx, `SELECT leased_definition,issued,lease_execution_until,state,COALESCE(report,''),COALESCE(finished,0)
+	var definition, old, state, kind string
+	var issued, expires, finished, started int64
+	err := tx.QueryRowContext(ctx, `SELECT leased_definition,issued,lease_execution_until,state,COALESCE(report,''),COALESCE(finished,0),request_kind,started
 		FROM monitoring_agent_jobs WHERE id=? AND agent_id=? AND leased_definition<>'' AND lease_execution_until>=?`,
-		result.Report.ID, agent, time.Now().Add(-agentwire.ResultRetention).UnixMilli()).Scan(&definition, &issued, &expires, &state, &old, &finished)
+		result.Report.ID, agent, time.Now().Add(-agentwire.ResultRetention).UnixMilli()).Scan(&definition, &issued, &expires, &state, &old, &finished, &kind, &started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ack, nil
 	}
@@ -327,11 +352,14 @@ func ingestLeasedResult(ctx context.Context, tx *Tx, agent string, result agentw
 			return ack, nil
 		}
 	} else {
-		if state != "Leased" && state != "Expired" {
+		if kind != "" && started == 0 || state != "Running" && state != "Leased" && state != "Expired" {
 			return ack, nil
 		}
 		state = "Failed"
-		if result.Report.Outcome == "Passed" {
+		if kind != "" && result.Report.Code != "AgentLocalPolicyDenied" && result.Report.Code != "ConfigurationRevisionMismatch" &&
+			(result.Report.Outcome != "Unknown" || result.Report.Duration != nil) {
+			state = "Completed"
+		} else if result.Report.Outcome == "Passed" {
 			state = "Completed"
 		} else if result.Report.Outcome == "Blocked" {
 			state = "Rejected"

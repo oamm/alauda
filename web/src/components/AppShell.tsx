@@ -68,6 +68,7 @@ const groups: Array<{
       { icon: Activity, label: "Health", view: "health" },
       { icon: Activity, label: "Service Status", view: "service-status" },
       { icon: Monitor, label: "Agents", view: "agents", admin: true },
+      { icon: Clock3, label: "Execution Queue", view: "execution-queue", admin: true },
       { icon: AlertTriangle, label: "Incidents", view: "incidents" },
       { icon: Bell, label: "Alerts", view: "alerts", admin: true },
       { icon: Clock3, label: "Events", view: "events" },

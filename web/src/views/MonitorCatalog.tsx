@@ -303,6 +303,7 @@ export function MonitorCatalog({
                   Environment
                 </TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead className="monitor-table-metadata">Synchronization</TableHead>
                 <TableHead className="monitor-table-metadata" numeric>
                   Latency
                 </TableHead>
@@ -342,6 +343,7 @@ export function MonitorCatalog({
                           {[
                             monitorType(item.type),
                             item.executionSource,
+                            item.executionSource === "Agent" ? item.synchronization : undefined,
                             item.environment,
                             timeSince(item.latestResultAt),
                           ]
@@ -365,6 +367,7 @@ export function MonitorCatalog({
                   <TableCell>
                     <HealthStatus status={currentState(item)} />
                   </TableCell>
+                  <TableCell className="monitor-table-metadata">{item.executionSource === "Agent" ? item.synchronization ?? "Pending" : "—"}</TableCell>
                   <TableCell className="monitor-table-metadata" numeric>
                     {item.latestNetworkLatencyMs == null
                       ? "—"

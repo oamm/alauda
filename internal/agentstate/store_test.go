@@ -29,6 +29,41 @@ func verified(id string) agentwire.Report {
 		Capabilities: []string{"TCP"}, Protocol: "NotApplicable", Operational: "NotApplicable", TLS: "NotApplicable"}
 }
 
+func TestRequestedExecutionReceiptSurvivesRestartAndAcknowledgment(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	job := agentwire.Job{Agent: uuid.NewString(), Monitor: uuid.NewString(), Issued: now,
+		Request: health.LocalRequest{ID: uuid.NewString(), Deadline: now.Add(time.Minute)}}
+	path := filepath.Join(t.TempDir(), "agent.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReserveLease(ctx, job, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishLease(ctx, job, now, now, verified(job.Request.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Acknowledge(ctx, job.Agent, agentwire.ResultAcknowledgement{ID: job.Request.ID, Disposition: "Stored"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.ReserveLease(ctx, job, now); err == nil {
+		t.Fatal("a delivered request could be executed again after restart")
+	}
+	if pending, err := store.Pending(ctx, job.Agent, 8); err != nil || len(pending) != 0 {
+		t.Fatalf("replay left a reservation: %+v %v", pending, err)
+	}
+}
+
 func TestOfflineSchedulerAndOutboxRecovery(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1000, 0)

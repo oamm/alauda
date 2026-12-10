@@ -1,6 +1,7 @@
 import { environmentIdsForInstance } from "../lib/instance-environments";
 import { agentsURL, agentOperationIssue, type Agent } from "./Agents";
 import { Choice, useAdminData } from "./AdministrationUI";
+import { executionReason, requestMonitorExecution, type MonitorSynchronization } from "./ExecutionQueue";
 import { notify } from "./ui/sonner";
 import { useCheckCredentials, CredentialFields } from "./HealthCredentials";
 import { useEffect, useRef, useState } from "react";
@@ -123,6 +124,8 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     timeout: number;
   }>();
   const [testError, setTestError] = useState("");
+  const [requestID, setRequestID] = useState("");
+  const [requesting, setRequesting] = useState(false);
   const testRequest = useRef<AbortController>();
   const savePending = useRef(false);
   const [providers, setProviders] = useState<HealthProvider[]>([]);
@@ -383,13 +386,18 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     external && Boolean(targetInput.instanceId || targetInput.directTarget?.environmentId && targetInput.directTarget.address),
     props.check?.metadata?.authenticationMode === "ExternalSecretProvider" && !targetChanged,
   );
+  const configurationEdited = currentForm !== initialForm.current ||
+    credentials.dirty || credentialEdit > 0 || sourceChoice !== undefined;
+  const sync = useAdminData<MonitorSynchronization[]>(
+    props.check && selectedAgent && !configurationEdited
+      ? agentsURL + "/" + encodeURIComponent(selectedAgent.id) + "/monitors" : "",
+  );
+  const synchronizedMonitor = sync.data?.find(({ id }) => id === props.check?.id);
+  const agentRequestDisabled = configurationEdited || !props.check || !canAssign ||
+    synchronizedMonitor?.status !== "Synchronized" || selectedAgent?.connectivity !== "Online" ||
+    selectedAgent?.readiness !== "Ready";
   useDialogFormState({
-    dirty:
-      !saved &&
-      (currentForm !== initialForm.current ||
-        credentials.dirty ||
-        credentialEdit > 0 ||
-        sourceChoice !== undefined),
+    dirty: !saved && configurationEdited,
     saving,
   });
   const pendingCheck = useRef<HealthCheck>();
@@ -473,7 +481,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     return data;
   }
   async function test() {
-    if (testRequest.current || savePending.current) return;
+    if (testRequest.current || savePending.current || selectedAgentID) return;
     const invalid = executionErrors();
     if (Object.keys(invalid).length) {
       setErrors(invalid);
@@ -489,8 +497,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     try {
       const result = await testHealthCheck({
         ...testInput,
-        ...(selectedAgent ? { executionSource: "Agent" as const, agentId: selectedAgent.id } : {}),
-        ...(props.check && !targetChanged && sourceChoice === undefined && !selectedAgent
+        ...(props.check && !targetChanged && sourceChoice === undefined
           ? { checkId: props.check.id } : {}),
         ...(external ? { credentialMapping: credentials.selection } : {}),
         ...(directInput ? { directCredentials: directInput } : {}),
@@ -510,6 +517,20 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         testRequest.current = undefined;
         setTesting(false);
       }
+    }
+  }
+  async function requestExecution() {
+    if (agentRequestDisabled || requesting || !selectedAgent || !synchronizedMonitor) return;
+    setRequesting(true);
+    setTestError("");
+    setRequestID("");
+    try {
+      const request = await requestMonitorExecution(selectedAgent.id, synchronizedMonitor);
+      setRequestID(request.id);
+    } catch (failure) {
+      setTestError(failure instanceof Error ? failure.message : "Unable to request execution.");
+    } finally {
+      setRequesting(false);
     }
   }
   function cancelTest() {
@@ -708,7 +729,13 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
       <DialogCancel variant="ghost" disabled={saving} onClick={props.onCancel}>
         Cancel
       </DialogCancel>
-      <Button
+      {selectedAgentID ? <Button
+        disabled={busy || requesting || agentRequestDisabled}
+        loading={requesting}
+        onClick={() => void requestExecution()}
+      >
+        Request execution
+      </Button> : <Button
         disabled={
           busy ||
           (!targetInput.instanceId && !targetInput.directTarget?.address) ||
@@ -720,7 +747,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
         onClick={() => void test()}
       >
         {testing ? "Testing…" : "Test check"}
-      </Button>
+      </Button>}
       <Button
         type="submit"
         variant="primary"
@@ -1016,6 +1043,18 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               "DNS and connections will run from Alauda Core."}
           </small>
         </FormField>
+        {selectedAgentID && <p className="health-form-description" role="status">
+          {!props.check || configurationEdited
+            ? "Save this health check before it can be synchronized and executed by the selected agent."
+            : sync.error || (sync.loading ? "Checking synchronization status…"
+              : synchronizedMonitor?.status === "Synchronized"
+                ? (agentRequestDisabled ? "The monitor is synchronized. Request execution when the Agent is available and you have assignment permission." : "The monitor is synchronized and ready for an execution request.")
+                : synchronizedMonitor?.status === "Failed" ? executionReason(synchronizedMonitor.reasonCode) ?? "The Agent could not apply this configuration. Inspect its synchronization diagnostics."
+                  : "Waiting for the agent to retrieve and apply this configuration.")}
+        </p>}
+        {requestID && !configurationEdited && <p className="health-form-description" role="status">
+          Execution requested. <a href={`/execution-queue?requestId=${encodeURIComponent(requestID)}`}>View request status</a>
+        </p>}
         {(httpOperation || fixedHTTP) && (
           <FormField label="HTTP path" error={errors.path}>
             <Input

@@ -27,6 +27,7 @@ import "./components/ui/status-indicator.css";
 import { AppShell } from "./components/AppShell";
 import { SecurityAdministration, PolicyAccess } from "./components/NetworkSecurity";
 import { Agents } from "./components/Agents";
+import { ExecutionQueue } from "./components/ExecutionQueue";
 import { PublicServiceStatus, publicStatusPagePath } from "./components/ServiceStatus";
 import { ServiceStatusWorkspace } from "./components/ServiceStatusWorkspace";
 import { ServerTLSActivationProvider } from "./components/ServerTLSActivation";
@@ -211,7 +212,7 @@ function AuthenticatedApp({
   const initialPath = parseApplicationPath(window.location.pathname);
   const [activeView, setActiveView] = useState<ActiveView>(
     !canAdmin &&
-      (initialPath.view === "alerts" || initialPath.view === "security" || initialPath.view === "network" || initialPath.view === "settings" || initialPath.view === "agents")
+      (initialPath.view === "alerts" || initialPath.view === "security" || initialPath.view === "network" || initialPath.view === "settings" || initialPath.view === "agents" || initialPath.view === "execution-queue")
       ? "dashboard"
       : initialPath.view,
   );
@@ -878,7 +879,7 @@ function AuthenticatedApp({
     const handlePopState = () => {
       const path = parseApplicationPath(window.location.pathname);
       setActiveView(
-        !canAdmin && (path.view === "alerts" || path.view === "security" || path.view === "network" || path.view === "settings" || path.view === "agents")
+        !canAdmin && (path.view === "alerts" || path.view === "security" || path.view === "network" || path.view === "settings" || path.view === "agents" || path.view === "execution-queue")
           ? "dashboard"
           : path.view,
       );
@@ -973,7 +974,7 @@ function AuthenticatedApp({
   }
 
   function navigateTo(view: ActiveView) {
-    if (!canAdmin && (view === "alerts" || view === "security" || view === "network" || view === "settings" || view === "agents")) return;
+    if (!canAdmin && (view === "alerts" || view === "security" || view === "network" || view === "settings" || view === "agents" || view === "execution-queue")) return;
     if (view==="categories" && !categoryPermissions.read) return;
     if (view === "health") { navigateHealth("monitors"); return; }
     setHealthRoute("monitors");
@@ -2309,7 +2310,9 @@ function AuthenticatedApp({
           <OperationalWorkspace {...operationalProps} view="alerts" />
         ) : activeView === "security" || activeView === "network" ? (
           <SecurityAdministration area={activeView} catalog={{environments,services}} />
-        ) : activeView === "agents" ? (<Agents environments={environments} environmentScope={selectedEnvironmentId} refreshRevision={agentRefreshRevision} />) : activeView === "service-status" ? (
+        ) : activeView === "agents" ? (<Agents environments={environments} environmentScope={selectedEnvironmentId} refreshRevision={agentRefreshRevision} />) : activeView === "execution-queue" ? (
+          <ExecutionQueue environments={environments} />
+        ) : activeView === "service-status" ? (
           <ServiceStatusWorkspace admin={canAdmin} environment={selectedEnvironmentId} categories={categoryCatalogue?.categories ?? []}
             theme={{dark:darkMode,toggle:() => {localStorage.setItem("alauda.theme",darkMode ? "light" : "dark"); setDarkMode(!darkMode);}}}
             onService={(service,environment) => void navigateServiceHealth(service,environment)}
@@ -2480,6 +2483,7 @@ function parseApplicationPath(pathname: string): {
         "network",
         "settings",
         "agents",
+        "execution-queue",
         "categories",
         "events",
       ].includes(view)

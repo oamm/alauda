@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   PolicyEvaluator,
@@ -50,22 +50,14 @@ beforeEach(() => {
   });
 });
 
-it("runs an assigned Agent hostname check and reports its DNS evidence", async () => {
+it("queues a synchronized Agent monitor revision and links to its evidence", async () => {
   vi.mocked(queryHealthChecks).mockResolvedValue({
     items: [{ id: "check", name: "Saved TCP check" } as never],
     total: 1, page: 1, pageSize: 100,
   });
   vi.mocked(restRequest).mockImplementation(async (path) => {
     if (path.endsWith("/test")) return { id: "job" };
-    if (path.endsWith("/history")) return [{
-      id: "job", configurationId: "check", agentId: "runner", evidenceSource: "Agent",
-      state: "Completed", finished: Date.now(), objective: "NetworkReachability",
-      centralPolicyRevision: "42",
-      evidence: {
-        checkOutcome: "Passed", diagnosticCode: "Verified", durationMs: 1,
-        dnsStatus: "Passed", addressValidation: "Passed",
-      },
-    }];
+    if (path.endsWith("/monitors")) return [{id: "check", desiredRevision: "rev-42", status: "Synchronized"}];
     return {
       ...baseResult,
       destination: { ...input, host: "redis.cluster.test", protocol: "tcp", executionSource: "Agent" },
@@ -80,12 +72,12 @@ it("runs an assigned Agent hostname check and reports its DNS evidence", async (
   fireEvent.change(select, { target: { value: "check" } });
   expect(await screen.findByLabelText("Assigned Agent")).toHaveValue("Lynx");
   expect(screen.getByRole("radio", { name: "Validate destination" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "Run on assigned Agent" }));
-  expect(await screen.findByText(/Agent Lynx \(runner\)/, {}, { timeout: 4000 })).toBeVisible();
-  expect(screen.getByText("DNS from Agent (system resolver) · Passed")).toBeVisible();
-  expect(screen.getByText("Resolved address policy · Passed")).toBeVisible();
+  const submit = screen.getByRole("button", { name: "Request execution" });
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  expect(await screen.findByRole("link", { name: "View request status" })).toHaveAttribute("href", "/execution-queue?requestId=job");
   expect(restRequest).toHaveBeenCalledWith(expect.stringContaining("/runner/test"),
-    expect.objectContaining({ body: JSON.stringify({ healthCheckId: "check" }) }));
+    expect.objectContaining({ body: expect.stringContaining('"requiredRevision":"rev-42"') }));
   expect(runHealthCheck).not.toHaveBeenCalled();
 });
 
@@ -424,29 +416,11 @@ it("distinguishes a DNS failure from policy denial", async () => {
   ).toBeVisible();
 });
 
-it("dispatches an environment-scoped HTTP diagnostic through its selected Agent without a saved check", async () => {
-  vi.mocked(restRequest).mockImplementation(async (url) => {
-    if (url.includes("/options/checks?")) return {canAssign: true, agents: [{
-      id: "lynx", name: "Lynx", environmentIds: ["staging"], administrativeStatus: "Enabled", enrollment: "Consumed", connectivity: "Online",
-      readiness: "Ready", httpSupported: true, assignedChecks: ["existing-tcp"],
-    }]};
-    return {providers: [{id: "http", type: "HEALTH_CHECK_TYPE_HTTP", defaultOperation: "http-request",
-      operationDetails: [{id: "http-request", agentSupported: true, agentCapability: "http"}]}]};
-  });
-  vi.mocked(testHealthCheck).mockResolvedValue({
-    status: "Unknown", reasonCode: "Verified", message: "", executionSource: "Agent", verificationLevel: "Protocol", durationMs: 4,
-  });
+it("keeps Agent destination drafts limited to static policy evaluation", () => {
   render(<PolicyEvaluator catalog={catalog} initial={{...input, host: "sentinel.fixture", port: 80,
     protocol: "http", serviceId: "*", executionSource: "Agent"}} />);
-  await screen.findByRole("option", {name: "Lynx / Online / Ready"});
-  fireEvent.change(screen.getByLabelText("Agent"), {target: {value: "lynx"}});
-  fireEvent.change(screen.getByLabelText("HTTP path"), {target: {value: "/ready"}});
-  fireEvent.click(screen.getByRole("button", {name: "Test through Agent"}));
-  expect(testHealthCheck).toHaveBeenCalledWith({
-    executionSource: "Agent", agentId: "lynx", instanceId: "", endpointId: "",
-    directTarget: {address: "sentinel.fixture", environmentId: "staging", path: "/ready", port: 80},
-    type: "HEALTH_CHECK_TYPE_HTTP", timeoutSeconds: 5, metadata: {operation: "http-request"},
-  }, expect.any(AbortSignal));
-  expect(await screen.findByRole("region", {name: "Test diagnostics"})).toBeInTheDocument();
+  expect(screen.getByText(/Use a synchronized health check to request Agent execution/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Test through Agent" })).not.toBeInTheDocument();
+  expect(testHealthCheck).not.toHaveBeenCalled();
   expect(runHealthCheck).not.toHaveBeenCalled();
 });

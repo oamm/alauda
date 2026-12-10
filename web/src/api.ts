@@ -239,6 +239,11 @@ export type HealthCheckRecord = HealthCheck & {
   monitorStatus?: "healthy" | "degraded" | "unhealthy" | "unknown" | "pending" | "disabled";
   latestNetworkLatencyMs?: number;
   agentName?: string;
+  synchronization?: string;
+  synchronizationReason?: string;
+  desiredRevision?: string;
+  appliedRevision?: string;
+  appliedAtMs?: number;
   type: string;
   serviceId: string;
   service: string;

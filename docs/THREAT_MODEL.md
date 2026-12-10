@@ -13,7 +13,7 @@ The relevant crossings are browser or SDK → API → database, worker → DNS �
 | ZT-05 Disclosure / tampering | Ordinary webhook transport accepted channel URLs and redirects. SMTP accepted persisted configuration. An alert administrator could influence delivery. | Unapproved egress and disclosure of incident metadata. High, conditional on creating or editing a channel. | Exact HTTPS pin, bounded response headers, verified socket and TLS, no proxy or redirects. SMTP delivery disabled. TestDeploymentTransportBindsExactURLAndRejectsRedirects, TestRejectedSocketIsClosedBeforeProtocolUse. | Approved receivers see the incident payload. Legacy DB copies can retain old channel credentials. |
 | ZT-06 Elevation | Managed Allow could grant target access without a ceiling when deployment networks were empty. Standalone DNS used the resolver without a name grant. | Expansion beyond deployment intent. High, plausible for policy or check administrators. | Every engine constructor now enforces the network ceiling and DNS name grant. Broad CIDRs cannot implicitly include loopback. Negative policy matrix, revocation and no-dial tests. | Deployment must choose narrow prefixes. An allowed DNS name can still query adversary-operated authoritative DNS. |
 | ZT-07 Disclosure | A registered profile was sufficient to activate the Infisical client in Core. Core shares the management process identity. | Exposure of monitoring credentials after Core compromise. Critical when production bootstrap material is mounted. | Legacy production adapters remain unavailable merely because a profile exists. Reusable group execution additionally requires native TLS, custody and a human administrator-approved exact binding. TestProductionRegistersNoSecretAdapters and TestAuthenticatedRedisWithExternalProvider. | Withhold identities outside the approved provider scope. Core necessarily handles authorized credentials transiently in memory. |
-| ZT-08 Spoofing | An authenticated issuer can request observations from a separately deployed credentialless agent. A compromised workload can falsify its own results or disclose its bearer. | Remote execution or credential misuse from compromised Core. Critical if enabled with broad local identity. | Agent enrollment and access use separate verifier domains, scoped assignments and bounded leases. TestAgentLifecycleTLS and the lease contracts check revocation, replay, ownership and stale grants. The local definition remains operator-owned, including HTTP(S) method, path, status and optional DNS expansion. Draft dispatch matches that exact definition and revision and takes the existing one-job lease. An approved DNS expansion is checked against explicit Deny for both names and the pinned address. TestAgentSystemdLifecycle covers the actual process on a disposable runner. | Bearer theft enables impersonation within the grant until revocation. A running socket has a bounded cancellation window. Credentialless GET and HEAD still depend on the configured endpoint having safe semantics. Require independent firewall, protected local state, verified artifacts and systemd acceptance before rollout. |
+| ZT-08 Spoofing | An authenticated issuer can request observations from a separately deployed credentialless agent. A compromised workload can falsify its own results or disclose its bearer. | Remote execution or credential misuse from compromised Core. Critical if enabled with broad local identity. | Agent enrollment and access use separate verifier domains, scoped assignments and bounded leases. TestAgentLifecycleTLS and the lease contracts check revocation, replay, ownership and stale grants. The local definition remains operator-owned, including HTTP(S) method, path, status and optional DNS expansion. Manual dispatch requires an acknowledged saved monitor revision and uses a one-job lease bound to the intended Agent and policy revision. An approved DNS expansion is checked against explicit Deny for both names and the pinned address. TestAgentSystemdLifecycle covers the actual process on a disposable runner. | Bearer theft enables impersonation within the grant until revocation. A running socket has a bounded cancellation window. Credentialless GET and HEAD still depend on the configured endpoint having safe semantics. Require independent firewall, protected local state, verified artifacts and systemd acceptance before rollout. |
 | ZT-09 Denial of service | SDK content reads and server-directed delays lacked an operation-wide bound. Alert retry metadata could select unbounded attempt counts. | Memory pressure and stalled workers or consumers. High, plausible with a failing upstream. | SDK deadline, body ceiling, short retry window and origin check. Alerts cap backoff and attempts. SDK oversized-response, Retry-After and origin tests. | An injected SDK handler or an application callback can ignore cancellation internally. Apply independent process budgets. |
 | ZT-10 Tampering / repudiation | Concurrent edits can use the same previous endpoint or category revision, including on coarse clocks. | Stale overwrite. Medium, plausible with two administrators. | SQL compare-and-update for endpoints, ETag/If-Match, monotonic update timestamps, registry audit. TestEndpointRevisionProtectsConcurrentUpdate and category lifecycle regression. | Some routes allow unconditional edits for compatibility. Audited digests are insufficient for point-in-time reconstruction. |
 | ZT-11 Spoofing / disclosure | Development auth bypass, TLS-optional DB settings and bearer transport could be selected outside a protected boundary. | Identity or inventory exposure. High, conditional on deployment configuration. | Configured API always authenticates. Secure cookies in production, origin checks, role ceiling, metrics capability. PostgreSQL requires an explicit non-opportunistic mode and defaults to a production minimum of verify-full. TestServerDeploymentBounds, TestStorageTLSRequiresExplicitModeAndDeploymentConsent and the SDK origin test. | Trusted TLS ingress is required. Bearers remain replayable until expiration or revocation. An operator who authorizes a weaker DB mode accepts its exposure and must isolate the traffic. |
@@ -176,7 +176,7 @@ which claiming and result recording revalidate; active leases block transfer.
 Disabled source credential/policy definitions remain retained without transfer or destination authority.
 Pending, leased and cancelled Agent jobs fence transfer until their existing deadline; cancellation is not proof that delivered work stopped.
 Internal revision data is excluded from credential definition fingerprints to preserve
-existing approvals. Already admitted bounded draft previews can finish without
+existing approvals. Already admitted bounded executions can finish without
 persisting a result. Remote SDK discovery caches keep their existing expiry window;
 Core cannot invalidate caches held by independently running consumers.
 
@@ -196,7 +196,7 @@ and advertised definition when leasing and accepting evidence. The isolated proc
 selects the exact definition from its own file and verifies the requested revision and
 deadline. A Core compromise cannot insert a definition into that file. A compromised
 Agent can still falsify its observations. The global one-job lease remains enforced
-even when the Agent is assigned multiple monitors. A detached draft never advances
+even when the Agent is assigned multiple monitors. An asynchronous request never advances
 any monitor's schedule or enters its history.
 
 A DNS-only definition requires an explicit exact-name deployment grant and opens no
@@ -394,3 +394,20 @@ Dependency checks block scope changes that would invalidate existing authority.
 A bounded admitted operation can still complete during a concurrent revocation.
 Provider credential rotation and denial behavior require verification against
 each deployment's actual provider and Network policies.
+
+
+#### Acknowledged Agent configuration and queued execution
+
+A downloaded revision is not evidence of durable application. Core accepts a
+schema 1 acknowledgment for an issued, unexpired grant from the grant's Agent.
+Core records the individual monitor revisions atomically. Before claim and
+start, Core rechecks the saved assignment, environment, revision and applicable
+network authorization. Agent validates the job against its persisted snapshot
+and still enforces the operator deployment ceiling in the shared executor.
+
+A stolen Agent credential can impersonate that Agent until revocation.
+Disconnected Agents may use their last valid grant until it expires. An already
+started operation is bounded by its local deadline. A lost start response or
+interrupted local run can leave a request expired without a result. Recovery
+does not replay an uncertain run. Central and local retention preserve result
+retransmission deduplication within the supported delivery window.

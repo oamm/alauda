@@ -755,7 +755,7 @@ describe("Canonical health-check editor", () => {
       ).violations,
     ).toEqual([]);
   });
-  it.each(["http", "https"])("tests a current %s draft on an Agent with an existing assignment", async (scheme) => {
+  it.each(["http", "https"])("requires synchronization before an Agent can execute a new %s monitor", async (scheme) => {
     const onSaved = vi.fn();
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = String(input);
@@ -763,16 +763,6 @@ describe("Canonical health-check editor", () => {
         id: "runner", name: "Lynx", environmentIds: ["env1"], connectivity: "Offline", readiness: "Disconnected",
         httpSupported: true, assignedCheck: "existing-tcp", assignedChecks: ["existing-tcp"],
       }]});
-      if (url.endsWith("/health/test/run")) return response({
-        ...diagnosticPreview("AgentUnavailable", "Could not start"),
-        executionSource: "None",
-        diagnostics: {
-          ...diagnosticPreview("AgentUnavailable", "Could not start").diagnostics,
-          requestedExecutionSource: {type: "Agent", name: "Lynx", agentId: "runner"},
-          executionSource: {type: "None", name: "Not executed"},
-          message: "The selected Agent is unavailable.",
-        },
-      });
       if (url.endsWith("/CreateHealthCheck"))
         return response({healthCheck: {...JSON.parse(String(init?.body)), id: "new-check"}});
       return response({agentAdministration: true, providers: [{
@@ -786,17 +776,13 @@ describe("Canonical health-check editor", () => {
     fireEvent.change(screen.getByLabelText("Execution source"), {target: {value: "runner"}});
     fireEvent.change(screen.getByLabelText("Hostname, IP address or URL"), {target: {value: `${scheme}://lynx-aml-sentinel.lynx/ready`}});
     fireEvent.blur(screen.getByLabelText("Hostname, IP address or URL"));
-    fireEvent.click(screen.getByRole("button", {name: "Test check"}));
-    const panel = await screen.findByRole("region", {name: "Test diagnostics"});
-    expect(await within(panel).findAllByText("Not executed")).not.toHaveLength(0);
-    expect(within(panel).getByText("Actual executor")).toBeVisible();
-    expect(within(panel).getByText("The selected Agent is unavailable.", {selector: "p"})).toBeVisible();
-    expect(onSaved).not.toHaveBeenCalled();
-    const request = JSON.parse(String(mutations()[0][1]?.body));
-    expect(request).toMatchObject({executionSource: "Agent", agentId: "runner", directTarget: {address: "lynx-aml-sentinel.lynx", path: "/ready"}, metadata: {scheme}});
+    expect(screen.getByRole("button", {name: "Request execution"})).toBeDisabled();
+    expect(screen.queryByRole("button", {name: "Test check"})).not.toBeInTheDocument();
+    expect(screen.getByText(/Save this health check before it can be synchronized/)).toBeVisible();
+    expect(mutations()).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", {name: "Create health check"}));
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
-    expect(JSON.parse(String(mutations()[1][1]?.body))).toMatchObject({agentId: "runner"});
+    expect(JSON.parse(String(mutations()[0][1]?.body))).toMatchObject({agentId: "runner"});
   });
   it("uses the selected environment and the same direct target for testing and creating", async () => {
     const onSaved = vi.fn();

@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/company/service-registry/internal/agentstate"
@@ -23,7 +24,13 @@ func renewSchedule(ctx context.Context, c *channel, store *agentstate.Store, id,
 		return errors.New("AgentStorageUnavailable")
 	}
 	var next agentwire.Schedule
+	current.Schema = agentwire.ScheduleSchema
 	status, err := c.send(ctx, "schedule/sync", c.token, current, &next)
+	if status == http.StatusBadRequest && current.Applied == "" {
+		// Older Core builds accept the original wire schema while upgrading Core first.
+		current.Schema = 0
+		status, err = c.send(ctx, "schedule/sync", c.token, current, &next)
+	}
 	if status == http.StatusNotFound && current.Applied == "" {
 		// A Core from before schedule synchronization still leases the old jobs.
 		return nil
@@ -37,16 +44,27 @@ func renewSchedule(ctx context.Context, c *channel, store *agentstate.Store, id,
 	for _, check := range next.Checks {
 		if check.Managed {
 			if _, err := health.ManagedExecution(policy, check.Definition); err != nil {
-				return errors.New("AgentConfigurationOutsideDeploymentPolicy")
+				return reportSyncFailure(ctx, c, next, "AgentConfigurationOutsideDeploymentPolicy")
 			}
 		} else if !slices.Contains(policy.InstalledDefinitions(), check.Definition) {
-			return errors.New("AgentConfigurationOutsideDeploymentPolicy")
+			return reportSyncFailure(ctx, c, next, "AgentConfigurationOutsideDeploymentPolicy")
 		}
 	}
 	if err := store.Apply(ctx, id, revision, next, time.Now()); err != nil {
-		return errors.New("AgentConfigurationRejected")
+		return reportSyncFailure(ctx, c, next, "AgentConfigurationRejected")
+	}
+	if next.Schema == agentwire.ScheduleSchema {
+		_, err = c.send(ctx, "schedule/ack", c.token, agentwire.ScheduleAcknowledgement{Grant: next.Grant, Revision: next.Revision}, nil)
+		return err
 	}
 	return nil
+}
+
+func reportSyncFailure(ctx context.Context, c *channel, s agentwire.Schedule, reason string) error {
+	if s.Schema == agentwire.ScheduleSchema {
+		_, _ = c.send(ctx, "schedule/ack", c.token, agentwire.ScheduleAcknowledgement{Grant: s.Grant, Revision: s.Revision, Error: reason}, nil)
+	}
+	return errors.New(reason)
 }
 
 func deliverScheduledResults(ctx context.Context, c *channel, store *agentstate.Store, id string) error {
@@ -69,10 +87,28 @@ func deliverScheduledResults(ctx context.Context, c *channel, store *agentstate.
 	return nil
 }
 
-func runSchedule(ctx context.Context, store *agentstate.Store, execution *sync.Mutex) {
+func validateRequestedCheck(job agentwire.Job, snapshot agentwire.Schedule, suspended bool, agent string, now time.Time) error {
+	rejected := errors.New("AgentConfigurationRejected")
+	if suspended || snapshot.Schema != agentwire.ScheduleSchema || !snapshot.Valid(agent, now) ||
+		job.Agent != agent || job.Request.Policy != snapshot.LocalPolicy || job.Request.Deadline.UnixMilli() > snapshot.Until ||
+		!job.Request.Deadline.After(now) {
+		return rejected
+	}
+	for _, check := range snapshot.Checks {
+		if check.ID == job.Monitor && check.Revision == job.MonitorRevision && check.Policy == job.PolicyRevision &&
+			check.Definition.Environment == job.Environment && check.Definition.ID == job.Request.ConfigurationID &&
+			check.Definition.Revision() == job.Request.Configuration && check.Managed == (job.Request.Managed != nil) &&
+			(!check.Managed || *job.Request.Managed == check.Definition) {
+			return nil
+		}
+	}
+	return rejected
+}
+
+func runSchedule(ctx context.Context, store *agentstate.Store, execution *sync.Mutex, requestWaiting *atomic.Bool) {
 	var reported string
 	for sleep(ctx, time.Second) {
-		if !execution.TryLock() {
+		if requestWaiting.Load() || !execution.TryLock() {
 			continue
 		}
 		err := runScheduledCheck(ctx, store)

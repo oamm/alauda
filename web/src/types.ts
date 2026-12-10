@@ -11,4 +11,5 @@ export type ActiveView =
   | "categories"
   | "settings"
   | "agents"
+  | "execution-queue"
   | "events";

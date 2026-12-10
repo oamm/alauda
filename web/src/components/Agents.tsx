@@ -8,10 +8,7 @@ import {
 } from "lucide-react";
 import {
   APIError,
-  restRequest,
   type Environment,
-  type HealthPreview,
-  type HealthEvidence,
 } from "../api";
 import { send, useAdminData, errorText } from "./AdministrationUI";
 import {
@@ -55,6 +52,7 @@ import {
   AgentLastSeen,
   agentActions,
   type AgentAudit,
+  type HistoricalRun,
   type AgentLifecycleAction,
 } from "./AgentDetails";
 import {
@@ -101,8 +99,13 @@ export type Agent = {
   readiness: string;
   readinessReason?: string;
   autonomous?: boolean;
+  desiredRequestPollSeconds?: number;
+  appliedRequestPollSeconds?: number;
+  requestPollOverride?: boolean;
   synchronization?: {
-    state: "Stale" | "Expired" | "Pending" | "Applied";
+    state: "Stale" | "Expired" | "Pending" | "Applied" | "Synchronized" | "Outdated" | "Failed";
+    acknowledgedAtMs?: number;
+    error?: string;
     appliedRevision?: string;
     desiredRevision: string;
     reportedAtMs: number;
@@ -142,97 +145,6 @@ export function agentOperationIssue(a: Agent, capability?: "dns" | "http", envir
   return "";
 }
 
-type Run = {
-  id: string;
-  configurationId: string;
-  state: string;
-  issued: number;
-  finished: number;
-  freshness: string;
-  objective: string;
-  agentId: string;
-  evidenceSource: string;
-  centralPolicyRevision?: string;
-  localPolicyRevision?: string;
-  evidence?: HealthEvidence & {
-    durationMs: number;
-    networkLatencyMs: number | null;
-    dnsStatus?: string;
-    addressValidation?: string;
-  };
-};
-export async function testAgent(
-  agent: Pick<Agent, "id" | "name" | "assignedCheck">,
-  target: { host: string; port: number; protocol: string },
-  signal: AbortSignal,
-  progress?: (state: "Pending" | "Running") => void,
-): Promise<HealthPreview> {
-  const job = await send<{ id: string }>(
-    agentsURL + "/" + agent.id + "/test",
-    "POST",
-    { healthCheckId: agent.assignedCheck },
-    signal,
-  );
-  for (let i = 0; i < 40; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    signal.throwIfAborted();
-    const runs = await restRequest<Run[]>(
-      agentsURL + "/" + agent.id + "/history",
-      { signal },
-    );
-    const run = runs.find((r) => r.id === job.id);
-    if (run && (run.agentId !== agent.id || run.configurationId !== agent.assignedCheck || run.evidenceSource !== "Agent"))
-      throw Error("Agent evidence did not match the requested execution context.");
-    if (run?.state === "Leased") progress?.("Running");
-    const ev = run?.evidence;
-    if (run && ev) {
-      const evidence = {
-        ...ev,
-        operation: run.objective === "SecureConnectivity" ? "check-certificate" : "connect",
-        authenticationRequired: false,
-        verifiedCapabilities: ev.verifiedCapabilities ?? [],
-      };
-      const checkedAt = new Date(run.finished).toISOString();
-      const diagnostic = {
-        healthStatus: ev.operationalHealth,
-        executionStatus: ev.checkOutcome,
-        reasonCode: ev.diagnosticCode,
-        message: "",
-        networkReachability: ev.reachability,
-        verificationLevel: ev.verificationLevel,
-        durationMs: ev.durationMs,
-        networkLatencyMs: ev.networkLatencyMs,
-        target,
-        executionSource: { type: "Agent", name: agent.name, agentId: agent.id },
-        stages: [
-          ...(ev.dnsStatus ? [{ name: "DnsResolution", status: ev.dnsStatus }] : []),
-          ...(ev.addressValidation ? [{ name: "ResolvedAddressPolicy", status: ev.addressValidation }] : []),
-        ],
-        executionId: run.id,
-        configurationId: run.configurationId,
-        centralPolicyRevision: run.centralPolicyRevision,
-        localPolicyRevision: run.localPolicyRevision,
-        dnsStatus: ev.dnsStatus,
-        addressValidation: ev.addressValidation,
-        checkedAt,
-        evidence,
-      };
-      return {
-        status: ev.checkOutcome,
-        reasonCode: ev.diagnosticCode,
-        message: "",
-        executionSource: "Agent",
-        verificationLevel: ev.verificationLevel,
-        durationMs: ev.durationMs,
-        checkedAt,
-        diagnostics: diagnostic,
-        evidence,
-      };
-    }
-    if (run && ["Cancelled", "Expired"].includes(run.state)) break;
-  }
-  throw Error("Execution source unavailable.");
-}
 const cards: Array<{ filter: AgentFilter; definition: StatusDefinition }> = [
   {
     filter: "all",
@@ -293,7 +205,7 @@ export function Agents({
   refreshRevision?: number;
 }) {
   const [revision, refresh] = useState(0);
-  const [selected, select] = useState("");
+  const [selected, select] = useState(() => new URLSearchParams(window.location.search).get("agentId") ?? "");
   const [search, find] = useState("");
   const [querySearch, setQuerySearch] = useState("");
   const [status, setStatus] = useState<AgentFilter>("all");
@@ -342,7 +254,7 @@ export function Agents({
     revision + refreshRevision,
     true,
   );
-  const history = useAdminData<Run[]>(
+  const history = useAdminData<HistoricalRun[]>(
     mayInspect ? agentsURL + "/" + selected + "/history" : "",
     revision + refreshRevision,
     true,

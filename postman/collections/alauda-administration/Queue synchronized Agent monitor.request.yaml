@@ -1,0 +1,22 @@
+$kind: http-request
+name: Queue a synchronized Agent monitor revision
+order: 2715
+method: POST
+url: '{{baseUrl}}/api/v1/settings/agents/{{agentId}}/test'
+headers:
+  - key: Content-Type
+    value: application/json
+body:
+  type: json
+  content: |
+    {"healthCheckId":"{{healthCheckId}}","requiredRevision":"{{monitorRevision}}"}
+scripts:
+  - type: http:afterResponse
+    language: text/javascript
+    code: |
+      pm.test("The synchronized revision receives an asynchronous request ID", () => {
+        pm.response.to.have.status(202);
+        const request = pm.response.json();
+        pm.expect(request.state).to.equal("Pending");
+        pm.expect(request.id).to.match(/^[0-9a-f-]{36}$/);
+      });

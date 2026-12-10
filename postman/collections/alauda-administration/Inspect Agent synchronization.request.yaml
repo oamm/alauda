@@ -15,7 +15,7 @@ scripts:
         if (agent.autonomous) {
           const sync = agent.synchronization;
           pm.expect(sync.desiredRevision).to.match(/^[0-9a-f]{64}$/);
-          pm.expect(sync.state).to.be.oneOf(["Pending", "Applied", "Stale", "Expired"]);
+          pm.expect(sync.state).to.be.oneOf(["Pending", "Applied", "Stale", "Expired", "Synchronized", "Outdated", "Failed"]);
           pm.expect(sync.pendingResults).to.be.within(0, 256);
           pm.expect(sync.synchronizedChecks).to.be.within(0, 32);
         }

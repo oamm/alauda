@@ -69,7 +69,7 @@ func configureCheckAgent(ctx context.Context, tx *Tx, check, prior, next string,
 func agentCheckBusy(ctx context.Context, tx *Tx, check string) (bool, error) {
 	var busy bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM monitoring_agent_jobs WHERE check_id=?
-		AND (state='Leased' OR state='Cancelled' AND finished IS NULL) AND deadline>?
+		AND (state IN ('Leased','Running') OR state='Cancelled' AND finished IS NULL) AND deadline>?
 		UNION ALL SELECT 1 FROM health_check_leases WHERE check_id=? AND expires_at_us>?)`,
 		check, time.Now().UnixMilli(), check, time.Now().UnixMicro()).Scan(&busy)
 	return busy, err

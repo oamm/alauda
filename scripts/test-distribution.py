@@ -111,7 +111,8 @@ def migration_probe(query, source_version, target_tag, migration):
             if name in ("secret group mappings", "credential bindings", "Agent identities and assignments",
                         "Agent identities, assignments and hostname pins", "Agent identities and hostname pins",
                         "Agent environment grants", "Health Check targets", "Agent jobs and evidence",
-                        "Agent monitor assignments and due times", "HTTP source policy"):
+                        "Agent monitor assignments and due times", "Agent snapshots", "Agent authorization grants",
+                        "HTTP source policy"):
                 reject(destination, "did not preserve " + name)
         print(f"PASS {label} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
@@ -153,6 +154,9 @@ def exercise(image, database, transport, previous_image):
                     migration = "057"
                 elif source_version.startswith("registry version 0.18.10 ") and target_tag == "v0.18.11":
                     http_policy_upgrade = True
+                elif source_version.startswith("registry version 0.18.11 ") and target_tag == "v0.18.12":
+                    migration = "058"
+                    http_policy_upgrade = True
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -169,7 +173,7 @@ health:
 {legacy_boundary}  checkInterval: 1h
   workerCount: 2
 agents:
-  enabled: {'true' if migration in ('053', '055', '057') else 'false'}
+  enabled: {'true' if migration in ('053', '055', '057', '058') else 'false'}
   coreUrl: https://localhost:9700
 """, encoding="utf-8")
             child_env = os.environ.copy()
@@ -309,7 +313,7 @@ agents:
                 }, expected=201)
                 if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
-                elif migration in ("053", "055", "057"):
+                elif migration in ("053", "055", "057", "058"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
                         "name": "Migration fixture Agent", "environmentIds": [agent_home["id"], dest["id"]],
@@ -317,7 +321,7 @@ agents:
                     prior_identity = api("/agent/v1/enroll", {"hostname": "smoke", "architecture": "amd64", "version": "0.18.6"},
                                          expected=201, machine_token=invitation["enrollmentToken"])
 
-                if migration in ("055", "057"):
+                if migration in ("055", "057", "058"):
                     local_check = api("/registry.v1.HealthService/CreateHealthCheck", {
                         "name": "Agent upgrade fixture", "type": "HEALTH_CHECK_TYPE_TCP", "enabled": True,
                         "intervalSeconds": 3600, "timeoutSeconds": 3,
@@ -335,9 +339,10 @@ agents:
                                   "verificationObjective": "NetworkReachability"}
                     revision = hashlib.sha256(json.dumps(definition, separators=(",", ":")).encode()).hexdigest()
                     session = api("/agent/v1/auth/token", method="POST", machine_token=prior_identity["credential"])
-                    api("/agent/v1/heartbeat", {"readiness": "Ready", "version": source_version.split()[2], "configurationId": local_check,
+                    beat = {"readiness": "Ready", "version": source_version.split()[2], "configurationId": local_check,
                         "configurationRevision": revision, "policyRevision": "b" * 64, "executorId": str(uuid.uuid4()),
-                        "timeoutSeconds": 5}, expected=204, machine_token=session["token"], sequence=1)
+                        "timeoutSeconds": 5}
+                    api("/agent/v1/heartbeat", beat, expected=204, machine_token=session["token"], sequence=1)
                     api("/api/v1/settings/agents/" + prior_identity["agentId"] + "/assignment", {"checkId": local_check},
                         method="PUT")
                 if http_policy_upgrade:
@@ -358,11 +363,29 @@ agents:
                 create(image)
                 if migration or http_policy_upgrade:
                     verify_migration()
-                if migration in ("053", "055", "057"):
+                if migration in ("053", "055", "057", "058"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
-                if migration in ("055", "057"):
+                if migration in ("055", "057", "058"):
                     retained_agent = api("/api/v1/settings/agents/" + prior_identity["agentId"])
                     assert retained_agent["assignedCheck"] == local_check
+                if migration == "058":
+                    agent_path = "/api/v1/settings/agents/" + prior_identity["agentId"]
+                    session = api("/agent/v1/auth/token", method="POST", machine_token=prior_identity["credential"])
+                    api("/agent/v1/heartbeat", beat, expected=204, machine_token=session["token"], sequence=1)
+                    schedule = api("/agent/v1/schedule/sync", {"schemaVersion": 1, "pendingResults": 0, "dataGaps": 0},
+                                   machine_token=session["token"], sequence=2)
+                    synchronized = next(check for check in schedule["checks"] if check["id"] == local_check)
+                    request_body = {"healthCheckId": local_check, "requiredRevision": synchronized["revision"]}
+                    rejection = api(agent_path + "/test", request_body, expected=409)
+                    assert rejection["code"] == "AgentMonitorNotSynchronized"
+                    api("/agent/v1/schedule/ack", {"grantId": schedule["grantId"], "revision": schedule["revision"]},
+                        expected=204, machine_token=session["token"], sequence=3)
+                    assert cli("health", "agents", "monitors", prior_identity["agentId"])[0]["status"] == "Synchronized"
+                    queued = cli("health", "checks", "run", "--check-id", local_check, "--agent-id", prior_identity["agentId"])
+                    assert queued["state"] == "Pending"
+                    cli("health", "requests", "cancel", queued["id"], value=True)
+                    assert cli("health", "requests", "get", queued["id"])["status"] == "Cancelled"
+                    print("PASS migration 058: original Agent identity, per-monitor acknowledgment and shipped queue CLI.", flush=True)
                 restored = cli("security", "network-policies", "show", retained["id"])
                 assert restored["id"] == retained["id"] and restored["version"] == retained["version"]
                 assert restored["action"] == "Deny" and not restored["enabled"]
