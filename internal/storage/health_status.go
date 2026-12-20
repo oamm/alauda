@@ -122,6 +122,11 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 		EnabledChecks:     map[string]int{},
 		ServiceMonitoring: map[string]ServiceMonitoringState{},
 	}
+	resultMatches := `latest.instance_id=si.id AND ` + evidenceMeasurementSQL("latest", "hc.measurement_started_at") + `
+	       AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id`
+	// Read the newest entry through the ordered index before filtering its
+	// evidence. If it belongs to another measurement or environment, use the
+	// original eligibility filter to find the newest qualifying entry.
 	query := `SELECT d.service_id, si.id, si.enabled, d.health_enabled, env.enabled,
 	 hc.id, hc.enabled, hc.interval_seconds, hc.type, hc.endpoint_id,
 	 ep.enabled, ep.deleted_at, ep.port, si.port,
@@ -134,10 +139,16 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	 LEFT JOIN health_checks hc ON hc.instance_id=si.id AND hc.execution_environment_id=d.environment_id AND hc.deleted_at IS NULL
 	 LEFT JOIN endpoints ep ON ep.id=hc.endpoint_id
 	 LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
-	 LEFT JOIN health_results hr ON hc.enabled=1 AND hr.id=(SELECT latest.id FROM health_results latest
-	     WHERE latest.health_check_id=hc.id AND latest.instance_id=si.id
-	       AND ` + evidenceMeasurementSQL("latest", "hc.measurement_started_at") + `
-	       AND COALESCE(NULLIF(json_extract(latest.metadata,'$.registryEnvironmentId'),''),d.environment_id)=d.environment_id ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
+	 LEFT JOIN health_results hr ON hr.id=CASE WHEN hc.enabled=1 THEN COALESCE(
+	     (SELECT latest.id FROM (
+	         SELECT latest.id, latest.instance_id, latest.timestamp, latest.metadata
+	         FROM health_results latest WHERE latest.health_check_id=hc.id
+	         ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1
+	     ) latest WHERE ` + resultMatches + `),
+	     (SELECT latest.id FROM health_results latest
+	      WHERE latest.health_check_id=hc.id AND ` + resultMatches + `
+	      ORDER BY julianday(latest.timestamp) DESC, latest.id DESC LIMIT 1)
+	 ) END
 	 WHERE si.deleted_at IS NULL`
 	args := []any{}
 	if environmentID != "" {

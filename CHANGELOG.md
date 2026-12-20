@@ -1,5 +1,10 @@
 # Alauda changelog
 
+## [0.18.18](docs/releases/v0.18.18.md) (2026-12-20)
+
+- Limit discovery health lookups to the requested service and environment.
+- Use the existing ordered health-result index to read recent monitoring evidence efficiently while preserving environment, measurement, and freshness checks.
+
 ## [0.18.17](docs/releases/v0.18.17.md) (2026-12-20)
 
 - Place Environments and membership information in the left column of the shared Add and Edit instance form.
