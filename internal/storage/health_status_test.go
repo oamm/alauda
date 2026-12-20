@@ -109,3 +109,59 @@ func TestCurrentHealthLatestResultAndPartialCoverage(t *testing.T) {
 	}
 	assert("Unknown", "Unknown")
 }
+
+func TestCurrentHealthSelectsLatestEligibleEvidence(t *testing.T) {
+	for _, provider := range []string{"sqlite", "postgres"} {
+		t.Run(provider, func(t *testing.T) {
+			ctx := t.Context()
+			var db *Database
+			if provider == "postgres" {
+				db = postgresContractDB(t, ctx)
+			} else {
+				db = newTestDatabase(t)
+				defer db.Close()
+			}
+			check := createTestHealthCheck(t, ctx, db)
+			repo := NewHealthRepository(db)
+			target, err := repo.GetHealthCheckTarget(ctx, check.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+			revision := at.Format(time.RFC3339Nano)
+			if _, err := db.Exec(ctx, "UPDATE health_checks SET measurement_started_at=? WHERE id=?", revision, check.Id); err != nil {
+				t.Fatal(err)
+			}
+			insert := func(id string, offset time.Duration, success bool, metadata string) {
+				t.Helper()
+				if _, err := db.Exec(ctx, `INSERT INTO health_results(id,health_check_id,instance_id,timestamp,success,metadata)
+					VALUES(?,?,?,?,?,?)`, id, check.Id, check.InstanceId, at.Add(offset).Format(time.RFC3339Nano), success, metadata); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(want string) {
+				t.Helper()
+				snapshot, err := repo.CurrentHealthForServices(ctx, target.EnvironmentID, []string{target.ServiceID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := snapshot.Instances[check.InstanceId]; got != want {
+					t.Fatalf("instance health = %q, want %q", got, want)
+				}
+			}
+			rejected := `{"registryMeasurementStart":"2000-01-01T00:00:00Z"}`
+			insert("before-measurement", -time.Second, false, "{}")
+			expect("Unknown")
+			insert("eligible", time.Second, true, "{}")
+			insert("other-measurement", 2*time.Second, false, rejected)
+			insert("other-environment", 3*time.Second, false, `{"registryEnvironmentId":"different"}`)
+			expect("Healthy")
+			insert("newest-eligible", 3*time.Second, false, "{}")
+			// At an equal timestamp the higher ID wins, but evidence from the
+			// other environment must still be ignored.
+			expect("Unhealthy")
+			insert("latest", 4*time.Second, true, "{}")
+			expect("Healthy")
+		})
+	}
+}

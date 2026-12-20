@@ -599,7 +599,7 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		WHERE d.environment_id=? AND d.service_id=? AND d.deleted_at IS NULL
 		AND (si.deleted_at IS NULL OR (? AND m.primary_deployment_id=d.id))
 		AND (?='' OR si.name=?) ORDER BY si.name,e.name`
-	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
+	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealthForServices(r.Context(), env.Id, []string{service.Id})
 	if err != nil {
 		publicStorageError(w, err)
 		return
