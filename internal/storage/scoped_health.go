@@ -117,7 +117,7 @@ func reconcileHealthPolicies(ctx context.Context, tx transaction, retargetedPoli
 			AND existing.deleted_at IS NULL AND p.id<>?
 		LEFT JOIN endpoints e ON e.instance_id=i.id AND (
 			e.id=existing.endpoint_id OR
-			(existing.endpoint_id IS NULL AND e.name=p.endpoint_name AND e.deleted_at IS NULL))
+			(existing.endpoint_id IS NULL AND e.name=p.endpoint_name AND e.deleted_at IS NULL AND e.enabled=TRUE))
 		WHERE NOT EXISTS (SELECT 1 FROM health_checks moved
 			WHERE moved.id=p.id||'-'||i.id AND COALESCE(moved.instance_id,'')<>i.id)
 	)

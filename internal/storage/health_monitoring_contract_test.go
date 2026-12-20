@@ -139,4 +139,12 @@ func runMonitoringStorageContract(t *testing.T, ctx context.Context, db *Databas
 	if item := checkTarget(other, true); item.Id != original.Id {
 		t.Fatal("explicit retarget replaced the materialized check")
 	}
+	if _, err := endpoints.Update(ctx, &v1.UpdateEndpointRequest{Id: id, Enabled: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	policy.Name, policy.EndpointName = "new-proxy", "renamed"
+	if _, err := repo.SaveHealthPolicy(ctx, target.ServiceID, policy); err != nil {
+		t.Fatal(err)
+	}
+	checkTarget("", false)
 }
