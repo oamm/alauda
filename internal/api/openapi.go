@@ -143,11 +143,12 @@ func buildPublicOpenAPI() schemaMap {
 	ep["path"] = schemaMap{"type": "string", "nullable": true, "description": "Optional HTTP/HTTPS path without query, fragment or authority. Non-HTTP kinds require empty or omitted path; incompatible values are validation errors."}
 	ip := rp["instance"].(schemaMap)["properties"].(schemaMap)
 	ip["name"] = key
+	ip["primary"] = schemaMap{"type": "boolean", "nullable": true, "description": "Administrator-only assignment in the registration environment. Omit to preserve the existing assignment."}
 	ip["address"] = schemaMap{"type": "string", "description": "Bare DNS hostname, IPv4 or IPv6. URI schemes, embedded ports, credentials, query, fragment and paths are rejected.", "nullable": true}
 	registration["example"] = schemaMap{"environment": "stg", "instance": schemaMap{"name": "lynx-authentication.lynx", "address": "lynx-authentication.lynx"}, "endpoints": []any{schemaMap{"name": "default", "kind": "HTTP", "port": 81, "path": "/"}}}
 	schemas["RegistrationEndpoint"] = rp["endpoints"].(schemaMap)["items"]
 	schemas["DiscoveryEndpoint"] = objectSchema(schemaMap{"name": key, "kind": schemaRef("EndpointKind"), "port": schemaMap{"type": "integer", "minimum": 1, "maximum": 65535}, "path": schemaMap{"type": "string", "description": "Optional resource path. Supported only by endpoint kinds whose capability model includes path semantics, such as HTTP and HTTPS."}, "primary": schemaMap{"type": "boolean"}, "enabled": schemaMap{"type": "boolean"}}, "name", "kind", "port", "primary", "enabled")
-	schemas["DiscoveryInstance"] = objectSchema(schemaMap{"name": key, "address": schemaMap{"type": "string", "description": "Hostname or IP address. URI schemes are not accepted."}, "healthState": schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}}, "name", "address")
+	schemas["DiscoveryInstance"] = objectSchema(schemaMap{"name": key, "address": schemaMap{"type": "string", "description": "Hostname or IP address. URI schemes are not accepted."}, "healthState": schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}, "primary": schemaMap{"type": "boolean", "description": "Primary instance in the requested environment."}}, "name", "address")
 	schemas["Resolve"] = objectSchema(schemaMap{"service": stringSchema(), "environment": stringSchema(), "instance": schemaRef("DiscoveryInstance"), "endpoint": schemaRef("DiscoveryEndpoint"), "resolvedValue": schemaMap{"type": "string", "description": "Convenience value: HTTP/HTTPS URI, otherwise host:port. Structured instance and endpoint fields are authoritative."}}, "service", "environment", "instance", "endpoint")
 	healthStatus := schemaMap{"type": "string", "enum": []string{"Healthy", "Degraded", "Unhealthy", "Unknown", "Disabled"}}
 	discoveryStatuses := []string{"RECENT", "IDLE", "INACTIVE", "NEVER_DISCOVERED"}
@@ -600,14 +601,14 @@ func buildPublicOpenAPI() schemaMap {
 		}
 		add(path, "get", "Discover usable endpoints without ID lookup", "discovery.read", model, "200", "", true, false)
 		op := paths[path].(schemaMap)["get"].(schemaMap)
-		op["parameters"] = append(op["parameters"].([]any), queryParameter("endpoint", false, key), queryParameter("health", false, schemaMap{"type": "string", "enum": []string{"usable", "healthy", "all"}, "default": "usable"}))
+		op["parameters"] = append(op["parameters"].([]any), queryParameter("instance", false, key), queryParameter("endpoint", false, key), queryParameter("health", false, schemaMap{"type": "string", "enum": []string{"usable", "healthy", "all"}, "default": "usable"}))
 		for _, name := range []string{discovery.ConsumerHeader, discovery.ConsumerNamespaceHeader} {
 			op["parameters"] = append(op["parameters"].([]any), schemaMap{
 				"in": "header", "name": name, "required": false, "schema": key,
 				"description": "Optional self-reported consumer metadata. Invalid values are ignored for attribution. This header does not change discovery selection or permissions.",
 			})
 		}
-		op["description"] = "Enabled Environment/Instances/Endpoints only. usable excludes known Unhealthy/Disabled and allows Unknown/Degraded; healthy requires fresh Healthy; all includes health states but not disabled lifecycle resources. Missing checks, disabled monitoring and stale health become Unknown. Healthy candidates rank first, then name order. Resolve selects named Endpoint, otherwise Primary, then lexicographic Endpoint name. No load balancing. Cache-Control: no-store."
+		op["description"] = "Select an exact named instance or the service's primary instance in the requested environment. An ineligible primary does not fail over. Without an assignment an eligible instance named default is preferred, followed by healthy candidates and name order. Within the selected instance, resolve the named endpoint, or the primary eligible endpoint followed by endpoint-name order. The list route returns all eligible candidates and Core's selection by ID. Cache-Control: no-store."
 	}
 
 	schemas["Resolve"].(schemaMap)["example"] = schemaMap{"service": "Authentication.Grpc", "environment": "stg", "instance": schemaMap{"name": "lynx-authentication.lynx", "address": "lynx-authentication.lynx", "healthState": "Healthy"}, "endpoint": schemaMap{"name": "default", "kind": "HTTP", "port": 81, "path": "/", "primary": true, "enabled": true}, "resolvedValue": "http://lynx-authentication.lynx:81/"}

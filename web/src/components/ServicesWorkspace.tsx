@@ -71,6 +71,7 @@ import {
   FormSection,
   IconButton,
   Input,
+  Select,
   Section,
   Workspace,
   LoadingState,
@@ -114,6 +115,7 @@ type RegistrationFormState = {
   address: string;
   description: string;
   endpoints: EndpointFormValue[];
+  primary: boolean;
 };
 type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined; technologyId: string };
 type InstanceEditForm = {
@@ -121,6 +123,7 @@ type InstanceEditForm = {
   address: string;
   description: string;
   enabled: boolean;
+  primaryEnvironmentId: string;
 };
 type EndpointEditForm = EndpointFormValue;
 
@@ -204,6 +207,7 @@ type ServicesWorkspaceProps = {
     endpoints: Endpoint[];
   };
   editingInstanceId: string;
+  canAssignInstancePrimary: boolean;
   setEditingInstanceId: (value: string) => void;
   instanceEditForm: InstanceEditForm;
   setInstanceEditForm: React.Dispatch<React.SetStateAction<InstanceEditForm>>;
@@ -782,6 +786,12 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
                                   {instance.name}
                                 </span>
                               </Button>
+                              {instance.primaryEnvironmentIds?.some((id) => !props.selectedEnvironmentId || id === props.selectedEnvironmentId) && (
+                                <div className="text-xs text-[var(--text-muted)]">
+                                  Primary instance
+                                  {!props.selectedEnvironmentId && <> · {instance.primaryEnvironmentIds.map((id) => props.environments.find((environment) => environment.id === id)?.name ?? id).join(", ")}</>}
+                                </div>
+                              )}
                             </TableCell>
                             <TableCell>
                               <div className="service-address">
@@ -888,6 +898,7 @@ function InstanceDetails(
       address: instance.address,
       description: instance.description ?? "",
       enabled: instance.enabled,
+      primaryEnvironmentId: "",
     });
     setTab("details");
   }
@@ -1080,7 +1091,30 @@ function InstanceDetails(
                         onSubmit={props.handleUpdateInstance}
                       >
                         <InstanceEnvironmentPicker environments={props.environments} value={props.instanceEditForm.environmentIds}
-                          disabled={props.savingRuntimeEdit} onChange={(environmentIds) => props.setInstanceEditForm((current) => ({ ...current, environmentIds }))} />
+                          disabled={props.savingRuntimeEdit} onChange={(environmentIds) => props.setInstanceEditForm((current) => ({
+                            ...current,
+                            environmentIds,
+                            primaryEnvironmentId: environmentIds.includes(current.primaryEnvironmentId) ? current.primaryEnvironmentId : "",
+                          }))} />
+                        {props.canAssignInstancePrimary && (
+                          <FormField label="Primary instance" hint="Making this instance primary replaces the assignment only in the selected environment.">
+                            <Select
+                              disabled={props.savingRuntimeEdit}
+                              value={props.instanceEditForm.primaryEnvironmentId}
+                              onChange={(event) => props.setInstanceEditForm((current) => ({
+                                ...current,
+                                primaryEnvironmentId: event.target.value,
+                              }))}
+                            >
+                              <option value="">Keep current assignments</option>
+                              {props.environments.filter(({ id }) => props.instanceEditForm.environmentIds.includes(id)).map(({ id, name }) => (
+                                <option value={id} key={id}>
+                                  {instance.primaryEnvironmentIds?.includes(id) ? "Clear primary in" : "Make primary in"} {name}
+                                </option>
+                              ))}
+                            </Select>
+                          </FormField>
+                        )}
                         <FormField label="Address">
                           <Input
                             required
@@ -1371,7 +1405,23 @@ function AddInstanceDialog(
             {props.error ? <DialogFeedback title="Unable to register instance" message={props.error} /> : null}
             <div className="form-stack-new">
               <InstanceEnvironmentPicker environments={props.environments} value={props.registrationForm.environmentIds}
-                disabled={props.savingRegistration} onChange={(environmentIds) => props.setRegistrationForm((current) => ({ ...current, environmentIds }))} />
+                disabled={props.savingRegistration} onChange={(environmentIds) => props.setRegistrationForm((current) => ({
+                  ...current,
+                  environmentIds,
+                  primary: environmentIds[0] === current.environmentIds[0] && current.primary,
+                }))} />
+              {props.canAssignInstancePrimary && props.registrationForm.environmentIds[0] && (
+                <FormField
+                  label={`Primary instance in ${props.environments.find(({ id }) => id === props.registrationForm.environmentIds[0])?.name ?? "the registration environment"}`}
+                  hint="This replaces the current primary assignment in that environment."
+                >
+                  <Switch
+                    disabled={props.savingRegistration}
+                    checked={props.registrationForm.primary}
+                    onCheckedChange={(primary) => props.setRegistrationForm((current) => ({ ...current, primary }))}
+                  />
+                </FormField>
+              )}
               <div className="service-form-grid">
                 <FormField label="Instance name">
                   <Input

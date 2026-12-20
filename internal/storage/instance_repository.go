@@ -89,6 +89,11 @@ func (r *InstanceRepository) Create(ctx context.Context, req *registryv1.CreateI
 	if err := setInstanceEnvironments(ctx, tx, &registryv1.ServiceInstance{Id: id, DeploymentId: deployment, Name: req.Name}, deployments); err != nil {
 		return nil, err
 	}
+	if primary := req.GetPrimary(); primary != nil {
+		if err := setInstancePrimary(ctx, tx, id, primary.EnvironmentId, primary.Enabled); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -198,6 +203,19 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 		}
 		if err := setInstanceEnvironments(ctx, tx, item, deployments); err != nil {
 			return nil, err
+		}
+	}
+	if primary := req.GetPrimary(); primary != nil {
+		if err := setInstancePrimary(ctx, tx, req.Id, primary.EnvironmentId, primary.Enabled); err != nil {
+			return nil, err
+		}
+		// A designation-only request leaves the registered address and settings alone.
+		if req.Environments == nil && req.Address == "" && req.Port == 0 && req.Description == "" &&
+			!req.Enabled && req.Tags == nil && req.Metadata == nil {
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return r.Get(ctx, req.Id)
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)

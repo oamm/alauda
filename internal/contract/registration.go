@@ -17,6 +17,7 @@ type InstancePatch struct {
 	Address     *string           `json:"address,omitempty" yaml:"address,omitempty"`
 	Description *string           `json:"description,omitempty" yaml:"description,omitempty"`
 	Enabled     *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Primary     *bool             `json:"primary,omitempty" yaml:"primary,omitempty"`
 	Tags        map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }

@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.15](docs/releases/v0.18.15.md) (2026-12-20)
+
+- Assign a primary instance per service and environment through the existing instance editor or registration API.
+- Resolve an exact named instance or use the assigned primary, then select its preferred eligible endpoint.
+- Reject unavailable primary instances without silently switching to another instance. Keep eligible alternatives visible in discovery lists.
+- Preserve registrations, endpoints, and environment memberships through migration 060. Existing instances start without a primary assignment.
+
 ## [0.18.14](docs/releases/v0.18.14.md) (2026-12-20)
 
 - Show registered endpoint names in instance details, monitor configuration, and endpoint selectors.

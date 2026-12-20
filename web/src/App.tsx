@@ -187,6 +187,7 @@ function applyHealthSnapshot(service: Service, snapshot: Awaited<ReturnType<type
 
 function AuthenticatedApp({
   canDeleteEnvironment,
+  canAssignInstancePrimary,
   onLogout,
   canAdmin,
   canWriteCatalog,
@@ -198,6 +199,7 @@ function AuthenticatedApp({
   categoryPermissions,
 }: {
   canDeleteEnvironment:boolean;
+  canAssignInstancePrimary: boolean;
   onLogout: () => Promise<void>;
   canAdmin: boolean;
   canWriteCatalog: boolean;
@@ -393,12 +395,14 @@ function AuthenticatedApp({
     address: "",
     description: "",
     endpoints: [newRegistrationEndpoint()],
+    primary: false,
   });
   const [instanceEditForm, setInstanceEditForm] = useState({
     environmentIds: [] as string[],
     address: "",
     description: "",
     enabled: true,
+    primaryEnvironmentId: "",
   });
   const [endpointEditForm, setEndpointEditForm] = useState({
     name: "",
@@ -1039,11 +1043,12 @@ function AuthenticatedApp({
   }
 
   useEffect(() => {
-    setRegistrationForm((current) => ({
-      ...current,
-      environmentIds: selectedEnvironmentId ? [selectedEnvironmentId] :
-        current.environmentIds.length ? current.environmentIds : environments.find(({ enabled }) => enabled) ? [environments.find(({ enabled }) => enabled)!.id] : [],
-    }));
+    setRegistrationForm((current) => {
+      const firstEnabled = environments.find(({ enabled }) => enabled);
+      const environmentIds = selectedEnvironmentId ? [selectedEnvironmentId] :
+        current.environmentIds.length ? current.environmentIds : firstEnabled ? [firstEnabled.id] : [];
+      return { ...current, environmentIds, primary: current.primary && environmentIds[0] === current.environmentIds[0] };
+    });
   }, [environments, selectedEnvironmentId, selectedServiceId]);
 
   const showsServiceAvailability = !serviceDetailOpen || serviceTab === "overview" || serviceTab === "health";
@@ -1271,6 +1276,7 @@ function AuthenticatedApp({
       address: instance.address,
       description: instance.description ?? "",
       enabled: instance.enabled,
+      primaryEnvironmentId: "",
     });
   }
 
@@ -1313,11 +1319,17 @@ function AuthenticatedApp({
     const current = instances.find(
       (instance) => instance.id === editingInstanceId,
     );
+    const primaryEnvironment = instanceEditForm.primaryEnvironmentId;
+    const primary = primaryEnvironment ? {
+      environmentId: primaryEnvironment,
+      enabled: !current?.primaryEnvironmentIds?.includes(primaryEnvironment),
+    } : undefined;
     setSavingRuntimeEdit(true);
     setError("");
     try {
       await updateInstance({
         id: editingInstanceId,
+        primary,
         ...(current && JSON.stringify(environmentIdsForInstance(current, deployments)) !== JSON.stringify(instanceEditForm.environmentIds) ? { environments: { environmentIds: instanceEditForm.environmentIds } } : {}),
         address: instanceEditForm.address,
         port: current?.port ?? 0,
@@ -1327,7 +1339,7 @@ function AuthenticatedApp({
         metadata: current?.metadata ?? {},
       });
       setEditingInstanceId("");
-      notify.success("Instance updated");
+      notify.success(primary ? (primary.enabled ? "Primary instance assigned" : "Primary instance cleared") : "Instance updated");
       await refreshCatalog();
     } catch (err) {
       setError(
@@ -1496,6 +1508,7 @@ function AuthenticatedApp({
           address: registrationForm.address,
           description: registrationForm.description,
           enabled: true,
+          ...(registrationForm.primary ? { primary: true } : {}),
         },
         endpoints: registrationForm.endpoints.map((endpoint) => ({
           name: endpoint.name.trim(),
@@ -1513,6 +1526,7 @@ function AuthenticatedApp({
         address: "",
         description: "",
         endpoints: [newRegistrationEndpoint()],
+        primary: false,
       }));
       setRegistrationStep(0);
 
@@ -1551,6 +1565,7 @@ function AuthenticatedApp({
       address: "",
       description: "",
       endpoints: [newRegistrationEndpoint()],
+      primary: false,
     }));
   }
 
@@ -2210,6 +2225,7 @@ function AuthenticatedApp({
             closeRuntimeDialog={closeRuntimeDialog}
             registeredRuntime={registeredRuntime ?? undefined}
             editingInstanceId={editingInstanceId}
+            canAssignInstancePrimary={canAssignInstancePrimary}
             setEditingInstanceId={setEditingInstanceId}
             instanceEditForm={instanceEditForm}
             setInstanceEditForm={setInstanceEditForm}
@@ -2650,6 +2666,7 @@ function App() {
 
 function SessionApp() {
   const [canDeleteEnvironment,setCanDeleteEnvironment]=useState(false);
+  const [canAssignInstancePrimary, setCanAssignInstancePrimary] = useState(false);
   const [canAdmin, setCanAdmin] = useState(false);
   const [canWriteCatalog, setCanWriteCatalog] = useState(false);
   const [canWriteHealth, setCanWriteHealth] = useState(false);
@@ -2671,6 +2688,7 @@ function SessionApp() {
         if (!response.user) throw new Error("Session returned no user");
         setCanAdmin(Boolean(response.scopes?.includes("admin")));
         setCanDeleteEnvironment(response.user.role==="Administrator" && !!response.scopes?.includes("admin") && !response.environmentIds?.length);
+        setCanAssignInstancePrimary(response.user.role === "Administrator" && !!response.scopes?.includes("admin"));
         setCanResolveIncidents(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "incident.resolve")));
         setCanReadCredentialBindings(!response.environmentIds?.length && Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "secrets.use")));
         setCanExecuteHealth(Boolean(response.scopes?.some((scope) => scope === "admin" || scope === "write" || scope === "health.execute")));
@@ -2753,6 +2771,7 @@ function SessionApp() {
       <StatusAdministration.Provider value={canAdmin}>
       <AuthenticatedApp
         canDeleteEnvironment={canDeleteEnvironment}
+        canAssignInstancePrimary={canAssignInstancePrimary}
         onLogout={handleLogout}
         canAdmin={canAdmin}
         canWriteCatalog={canWriteCatalog}

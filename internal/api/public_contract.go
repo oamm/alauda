@@ -14,6 +14,8 @@ import (
 	"github.com/company/service-registry/internal/problem"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +57,7 @@ type publicInstance struct {
 	Address        string            `json:"address"`
 	Description    string            `json:"description,omitempty"`
 	Enabled        bool              `json:"enabled"`
+	Primary        bool              `json:"primary"`
 	Healthy        bool              `json:"healthy"`
 	HealthState    string            `json:"healthState"`
 	Endpoints      []publicEndpoint  `json:"endpoints,omitempty"`
@@ -76,15 +79,23 @@ type publicEndpoint struct {
 }
 
 type publicDiscoveryResponse struct {
-	Service     string           `json:"service"`
-	Environment string           `json:"environment"`
-	Instances   []publicInstance `json:"instances"`
+	Service     string              `json:"service"`
+	Environment string              `json:"environment"`
+	Instances   []publicInstance    `json:"instances"`
+	Selection   *discoverySelection `json:"selection,omitempty"`
+}
+
+type discoverySelection struct {
+	InstanceID string `json:"instanceId,omitempty"`
+	EndpointID string `json:"endpointId,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
 }
 
 type publicResolveInstance struct {
 	Name        string `json:"name"`
 	Address     string `json:"address"`
 	HealthState string `json:"healthState,omitempty"`
+	Primary     bool   `json:"primary"`
 }
 
 type publicResolveEndpoint struct {
@@ -327,6 +338,14 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		return
 	}
 	ctx := r.Context()
+	if input.Instance.Primary != nil {
+		actor, allowed := instancePrimaryActor(ctx)
+		if !allowed {
+			publicStorageError(w, storage.ErrAdminPermission)
+			return
+		}
+		ctx = storage.WithRegistryActor(ctx, actor)
+	}
 	principal, _ := auth.PrincipalFromContext(ctx)
 	machine := principal != nil && (principal.ApplicationKeyID != "" || principal.Role == auth.RoleAutomation)
 	if machine {
@@ -365,6 +384,7 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 	}
 	response := publicRegistrationResponse{Service: serviceKey, Environment: input.Environment, Instance: publicInstance{ID: result.Instance.Id, Name: result.Instance.Name, Address: result.Instance.Address, Description: result.Instance.Description, Enabled: result.Instance.Enabled, Tags: result.Instance.Tags, Metadata: result.Instance.Metadata}}
 	response.Instance.EnvironmentIDs = visibleEnvironmentIDs(r, result.Instance.EnvironmentIds)
+	response.Instance.Primary = slices.Contains(result.Instance.PrimaryEnvironmentIds, env.Id)
 	response.Instance.HealthState, err = a.effectiveHealth(r, result.Instance.Id, env.Id, result.Instance.Enabled)
 	if err != nil {
 		publicStorageError(w, err)
@@ -520,12 +540,17 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serviceKey := parts[0]
-	environment := r.URL.Query().Get("environment")
+	queryValues, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		publicError(w, 400, "validation_failed", "Invalid discovery query parameters.", nil)
+		return
+	}
+	environment := queryValues.Get("environment")
 	if environment == "" {
 		publicError(w, 400, "validation_failed", "Environment key is required.", map[string][]string{"environment": {"Environment key is required."}})
 		return
 	}
-	policy := r.URL.Query().Get("health")
+	policy := queryValues.Get("health")
 	if policy == "" {
 		policy = "usable"
 	}
@@ -533,7 +558,13 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		publicError(w, 400, "validation_failed", "Unsupported health policy.", map[string][]string{"health": {"Use usable, healthy or all."}})
 		return
 	}
-	endpointName := r.URL.Query().Get("endpoint")
+	resolve := len(parts) == 2
+	instanceName := queryValues.Get("instance")
+	if queryValues.Has("instance") && (len(queryValues["instance"]) != 1 || !validPublicKey(instanceName)) {
+		publicError(w, 400, "validation_failed", "Instance must be a single valid instance key.", nil)
+		return
+	}
+	endpointName := queryValues.Get("endpoint")
 	env, err := a.environments.GetByKey(r.Context(), environment)
 	if err != nil {
 		publicLookupError(w, err, "environment_not_found", "Environment does not exist.")
@@ -552,34 +583,58 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		publicLookupError(w, err, "service_not_found", "Service does not exist.")
 		return
 	}
-	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),e.id,e.name,e.kind,e.port,COALESCE(e.path,''),e.primary_endpoint FROM services s JOIN instance_environment_scope d ON d.service_id=s.id AND d.environment_id=? JOIN service_instances si ON si.id=d.instance_id AND si.deleted_at IS NULL AND si.enabled=1 JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=1 WHERE s.id=? AND s.deleted_at IS NULL ORDER BY si.name,e.name"
+	// Read the designation and eligible endpoint rows together so a reassignment
+	// cannot race selection. Keep a retired primary visible only to the resolver.
+	query := `SELECT si.id,si.name,si.address,COALESCE(si.description,''),si.enabled,si.deleted_at IS NULL,
+		COALESCE(m.primary_deployment_id=d.id,FALSE),COALESCE(e.id,''),COALESCE(e.name,''),
+		COALESCE(e.kind,0),COALESCE(e.port,0),COALESCE(e.path,''),COALESCE(e.primary_endpoint,FALSE)
+		FROM service_deployments d
+		JOIN instance_environments m ON m.environment_id=d.environment_id
+		JOIN service_instances si ON si.id=m.instance_id
+		JOIN service_deployments owner ON owner.id=si.deployment_id AND owner.service_id=d.service_id
+		LEFT JOIN endpoints e ON e.instance_id=si.id AND e.deleted_at IS NULL AND e.enabled=TRUE AND si.enabled=TRUE
+		WHERE d.environment_id=? AND d.service_id=? AND d.deleted_at IS NULL
+		AND (si.deleted_at IS NULL OR (? AND m.primary_deployment_id=d.id))
+		AND (?='' OR si.name=?) ORDER BY si.name,e.name`
 	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
 	if err != nil {
 		publicStorageError(w, err)
 		return
 	}
-	rows, err := a.db.Query(r.Context(), query, env.Id, service.Id)
+	rows, err := a.db.Query(r.Context(), query, env.Id, service.Id, instanceName == "", instanceName, instanceName)
 	if err != nil {
 		publicStorageError(w, err)
 		return
 	}
 	defer rows.Close()
+
 	response := publicDiscoveryResponse{Service: serviceKey, Environment: environment, Instances: []publicInstance{}}
 	indices := map[string]int{}
+	requested := map[string]struct{}{}
 	namedExists := false
+	primaryID := ""
 	for rows.Next() {
 		var id, name, host, description, eid, ename, kind, path string
 		var port int32
-		var primary bool
-		if err := rows.Scan(&id, &name, &host, &description, &eid, &ename, &kind, &port, &path, &primary); err != nil {
+		var enabled, live, primaryInstance, primaryEndpoint bool
+		if err := rows.Scan(&id, &name, &host, &description, &enabled, &live, &primaryInstance, &eid, &ename, &kind, &port, &path, &primaryEndpoint); err != nil {
 			publicStorageError(w, err)
 			return
 		}
-		if ename == endpointName {
-			namedExists = true
+		if primaryInstance {
+			primaryID = id
 		}
-		if endpointName != "" && ename != endpointName {
+		if instanceName != "" && live {
+			requested[id] = struct{}{}
+		}
+		if !live || !enabled || eid == "" {
 			continue
+		}
+		if endpointName != "" {
+			if ename != endpointName {
+				continue
+			}
+			namedExists = true
 		}
 		state := healthOrUnknown(snapshot.Instances[id])
 		if policy == "healthy" && state != "Healthy" || policy == "usable" && (state == "Unhealthy" || state == "Disabled") {
@@ -593,12 +648,51 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			idx = len(response.Instances)
 			indices[id] = idx
-			response.Instances = append(response.Instances, publicInstance{ID: id, EnvironmentIDs: []string{env.Id}, Name: name, Address: host, Description: description, Enabled: true, Healthy: state == "Healthy", HealthState: state, Endpoints: []publicEndpoint{}})
+			response.Instances = append(response.Instances, publicInstance{
+				ID: id, EnvironmentIDs: []string{env.Id}, Name: name, Address: host, Description: description,
+				Enabled: true, Primary: primaryInstance, Healthy: state == "Healthy", HealthState: state,
+			})
 		}
-		response.Instances[idx].Endpoints = append(response.Instances[idx].Endpoints, publicEndpoint{ID: eid, Name: ename, Kind: strings.ToUpper(p), Port: port, Path: address.PublicPath(p, path), Primary: primary, Enabled: true, Address: host})
+		response.Instances[idx].Endpoints = append(response.Instances[idx].Endpoints, publicEndpoint{
+			ID: eid, Name: ename, Kind: strings.ToUpper(p), Port: port, Path: address.PublicPath(p, path),
+			Primary: primaryEndpoint, Enabled: true, Address: host,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		publicStorageError(w, err)
+		return
+	}
+
+	if instanceName != "" {
+		switch len(requested) {
+		case 0:
+			publicError(w, 404, "instance_not_found", "Named instance does not exist in this environment.", nil)
+			return
+		case 1:
+		default:
+			publicError(w, 409, "ambiguous_instance", "Multiple instances have the requested name in this environment.", nil)
+			return
+		}
+	}
+	key := discovery.Key{ServiceID: service.Id, EnvironmentID: env.Id}
+	if instanceName == "" && primaryID != "" {
+		if _, eligible := indices[primaryID]; !eligible {
+			if !resolve && len(response.Instances) > 0 {
+				response.Selection = &discoverySelection{ErrorCode: "primary_instance_unavailable"}
+			} else {
+				publicError(w, 404, "primary_instance_unavailable", "The primary instance has no eligible endpoint under the requested filters.", nil)
+				return
+			}
+		}
+	}
+	if len(response.Instances) == 0 {
+		if endpointName != "" && !namedExists {
+			publicError(w, 404, "endpoint_not_found", "Named endpoint does not exist or is disabled.", nil)
+		} else if instanceName != "" {
+			publicError(w, 404, "instance_unavailable", "The named instance has no eligible endpoint under the requested filters.", nil)
+		} else {
+			publicError(w, 404, "no_healthy_instance", "No eligible discovery candidate was found.", nil)
+		}
 		return
 	}
 	sort.SliceStable(response.Instances, func(i, j int) bool {
@@ -608,18 +702,28 @@ func (a *publicContractAPI) discovery(w http.ResponseWriter, r *http.Request) {
 		}
 		return a.Name < b.Name
 	})
-	if len(response.Instances) == 0 {
-		if endpointName != "" && !namedExists {
-			publicError(w, 404, "endpoint_not_found", "Named endpoint does not exist or is disabled.", nil)
-		} else {
-			publicError(w, 404, "no_healthy_instance", "No eligible discovery candidate was found.", nil)
+	if response.Selection == nil {
+		instance := response.Instances[0]
+		for _, candidate := range response.Instances {
+			if instanceName == "" && (primaryID != "" && candidate.ID == primaryID || primaryID == "" && candidate.Name == "default") {
+				instance = candidate
+				break
+			}
 		}
-		return
-	}
-	key := discovery.Key{ServiceID: service.Id, EnvironmentID: env.Id}
-	if len(parts) == 2 {
-		a.resolveDiscovery(w, r, response, endpointName, key)
-		return
+		endpoint := instance.Endpoints[0]
+		if endpointName == "" {
+			for _, candidate := range instance.Endpoints {
+				if candidate.Primary {
+					endpoint = candidate
+					break
+				}
+			}
+		}
+		if resolve {
+			a.resolveDiscovery(w, r, response, instance, endpoint, key)
+			return
+		}
+		response.Selection = &discoverySelection{InstanceID: instance.ID, EndpointID: endpoint.ID}
 	}
 	a.writeDiscovery(w, r, response, key)
 }
@@ -630,29 +734,7 @@ func (a *publicContractAPI) writeDiscovery(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Request, response publicDiscoveryResponse, endpointName string, key discovery.Key) {
-	if len(response.Instances) == 0 {
-		publicError(w, http.StatusNotFound, "no_healthy_instance", "No usable instance was found.", nil)
-		return
-	}
-	instance := response.Instances[0]
-	var selected *publicEndpoint
-	for i := range instance.Endpoints {
-		if endpointName != "" && instance.Endpoints[i].Name == endpointName {
-			selected = &instance.Endpoints[i]
-			break
-		}
-		if endpointName == "" && instance.Endpoints[i].Primary {
-			selected = &instance.Endpoints[i]
-		}
-	}
-	if selected == nil && endpointName == "" && len(instance.Endpoints) > 0 {
-		selected = &instance.Endpoints[0]
-	}
-	if selected == nil {
-		publicError(w, http.StatusNotFound, "no_primary_endpoint", "No matching endpoint was found.", nil)
-		return
-	}
+func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Request, response publicDiscoveryResponse, instance publicInstance, selected publicEndpoint, key discovery.Key) {
 	resolvedValue, err := address.FormatValue(selected.Kind, instance.Address, selected.Port, selected.Path)
 	if err != nil {
 		publicError(w, http.StatusInternalServerError, "server_error", "Resolved endpoint could not be formatted.", nil)
@@ -665,6 +747,7 @@ func (a *publicContractAPI) resolveDiscovery(w http.ResponseWriter, r *http.Requ
 			Name:        instance.Name,
 			Address:     instance.Address,
 			HealthState: instance.HealthState,
+			Primary:     instance.Primary,
 		},
 		Endpoint: publicResolveEndpoint{
 			Name:    selected.Name,

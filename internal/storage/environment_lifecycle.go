@@ -430,6 +430,9 @@ func (r *EnvironmentRepository) DeleteReviewed(ctx context.Context, actor AdminA
             AND EXISTS(SELECT 1 FROM instance_environment_scope m WHERE m.deployment_id=service_deployments.id)`, in.DestinationID, now, id); err != nil {
 			return review, err
 		}
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_environments SET primary_deployment_id=NULL WHERE environment_id=? AND primary_deployment_id IS NOT NULL`, id); err != nil {
+			return review, err
+		}
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_environments SET environment_id=? WHERE environment_id=? AND instance_id IN
             (SELECT i.id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE d.environment_id=? AND i.deleted_at IS NULL)`, in.DestinationID, id, in.DestinationID); err != nil {
 			return review, err

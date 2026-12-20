@@ -19,7 +19,26 @@ Example resolve payloads:
 
 Alauda does not manufacture technology-specific connection strings such as PostgreSQL DSNs, Redis URIs, Kafka bootstrap security settings or gRPC TLS URLs. Consumers own credentials, database names, Redis DB numbers, Kafka auth/TLS material and gRPC cleartext/TLS transport policy.
 
-The list returns all eligible candidates. Resolve chooses Healthy first, then other policy-eligible states, ordered by Instance name within each class. Named Endpoint filters before selection; otherwise use Enabled Primary, then deterministic Endpoint-name fallback. This is deterministic selection, not load balancing.
+The list returns all eligible candidates, ordered by health and instance name.
+Its `selection` carries the same instance and endpoint IDs that Core resolves,
+or an error code when the assigned primary is unavailable.
+
+Resolve by service key and environment. Add `instance=api-02` to select that
+exact instance, independent of which instance is primary. An omitted instance
+selects the explicitly assigned primary for that service and environment.
+An assigned instance that is disabled, deregistered, excluded by the selected
+health policy, or has no matching eligible endpoint returns
+`primary_instance_unavailable`. Request another instance or list eligible
+replicas when the caller is prepared to use an alternative.
+
+Without a primary assignment, an eligible instance named `default` is preferred.
+Other candidates rank Healthy first, then by instance name within each health
+class. Within the selected instance, use the requested endpoint, the enabled
+primary endpoint, or the first endpoint by name. An endpoint called `default`
+has no effect on instance selection. With an explicit instance or assigned
+primary, an endpoint filter is evaluated within that instance. With no
+assignment or explicit instance, the existing endpoint filter limits replica
+candidates before ranking. Core resolves deterministically.
 
 Policies: `health=usable` (default) allows Healthy/Unknown/Degraded and excludes known Unhealthy/Disabled; `health=healthy` requires actual Healthy; `health=all` includes health states but still excludes disabled Instance/Endpoint and disabled Environment. Invalid policies fail validation. `healthy` means actual Healthy, not usable; `healthState` is explicit. No active check, monitoring disabled, or state older than the greater of five minutes and three active-check intervals means Unknown. Unknown is usable until a fresh check reports otherwise. Registration reports this same effective state, never invented health. Discovery replies use `Cache-Control: no-store`; clients may add deliberate short-lived local caching.
 

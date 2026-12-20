@@ -53,6 +53,14 @@ func (r *RuntimeRepository) RegisterRuntime(ctx context.Context, req *registryv1
 	if err != nil {
 		return nil, err
 	}
+	if primary := req.GetInstance().Primary; primary != nil {
+		if err := setInstancePrimary(ctx, tx, instance.Id, req.EnvironmentId, *primary); err != nil {
+			return nil, err
+		}
+		if *primary {
+			instance.PrimaryEnvironmentIds = []string{req.EnvironmentId}
+		}
+	}
 
 	endpoints := make([]*registryv1.Endpoint, 0, len(req.GetEndpoints()))
 	autoPrimary := len(req.GetEndpoints()) == 1 && !req.GetEndpoints()[0].GetPrimary()
@@ -81,7 +89,7 @@ func (r *RuntimeRepository) RegisterRuntime(ctx context.Context, req *registryv1
 // endpoints unless replaceEndpoints is explicitly requested.
 // RegisterRuntimeUpsert preserves compatibility for internal callers supplying full fields.
 func (r *RuntimeRepository) RegisterRuntimeUpsert(ctx context.Context, req *registryv1.RegisterRuntimeRequest, replace bool) (*registryv1.RegisterRuntimeResponse, error) {
-	p := contract.Registration{Replace: replace, Instance: contract.InstancePatch{Name: req.GetInstance().GetName(), Address: contract.Pointer(req.GetInstance().GetAddress()), Description: contract.Pointer(req.GetInstance().GetDescription()), Enabled: contract.Pointer(req.GetInstance().GetEnabled()), Tags: req.GetInstance().GetTags(), Metadata: req.GetInstance().GetMetadata()}}
+	p := contract.Registration{Replace: replace, Instance: contract.InstancePatch{Name: req.GetInstance().GetName(), Address: contract.Pointer(req.GetInstance().GetAddress()), Description: contract.Pointer(req.GetInstance().GetDescription()), Enabled: contract.Pointer(req.GetInstance().GetEnabled()), Primary: req.GetInstance().Primary, Tags: req.GetInstance().GetTags(), Metadata: req.GetInstance().GetMetadata()}}
 	for _, e := range req.GetEndpoints() {
 		p.Endpoints = append(p.Endpoints, contract.EndpointPatch{Name: e.Name, Kind: contract.Pointer(strings.ToLower(strings.TrimPrefix(e.Kind.String(), "ENDPOINT_KIND_"))), Port: contract.Pointer(e.Port), Path: contract.Pointer(e.Path), Primary: contract.Pointer(e.Primary), Enabled: contract.Pointer(e.Enabled), Tags: e.Tags, Metadata: e.Metadata})
 	}
@@ -274,6 +282,11 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 			return nil, err
 		}
 	}
+	if primary := patch.Instance.Primary; primary != nil {
+		if err := setInstancePrimary(ctx, tx, existing.Id, environmentID, *primary); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Replace {
 		_, err = tx.ExecContext(ctx, `UPDATE endpoints SET deleted_at=?,updated_at=? WHERE instance_id=? AND deleted_at IS NULL`, now, now, existing.Id)
 		if err != nil {
@@ -320,6 +333,10 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 	}
 	existing.ServiceId = serviceID
 	existing.EnvironmentIds, err = instanceEnvironmentIDs(ctx, tx.QueryContext, existing.Id)
+	if err != nil {
+		return nil, err
+	}
+	existing.PrimaryEnvironmentIds, err = primaryEnvironmentIDs(ctx, tx.QueryContext, existing.Id)
 	if err != nil {
 		return nil, err
 	}

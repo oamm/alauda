@@ -1305,6 +1305,39 @@ describe("App", () => {
     });
   });
 
+  it("assigns the primary instance in the chosen environment and shows it in the instance list", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    let primary: { environmentId: string; enabled: boolean } | undefined;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (input.toString().includes("UpdateInstance")) {
+        primary = JSON.parse(String(init?.body)).primary;
+        return Response.json({ instance: { id: "inst-1" } });
+      }
+      const response = await original(input, init);
+      if (!primary?.enabled || !input.toString().includes("ListInstances")) return response;
+      const body = await response.json();
+      for (const instance of body.instances ?? []) {
+        if (instance.id === "inst-1") instance.primaryEnvironmentIds = [primary.environmentId];
+      }
+      return Response.json(body);
+    });
+    render(<App />);
+    await screen.findByText("Checkout service created");
+    fireEvent.click(screen.getByRole("button", { name: "Services" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
+    fireEvent.click(screen.getByRole("button", { name: "View details for checkout-a" }));
+    const detail = screen.getByRole("dialog", { name: "checkout-a" });
+    fireEvent.click(within(detail).getByRole("button", { name: "Edit instance" }));
+    const select = within(detail).getByRole("combobox", { name: "Primary instance" });
+    const choice = within(select).getByRole<HTMLOptionElement>("option", { name: /Make primary in/ });
+    fireEvent.change(select, { target: { value: choice.value } });
+    fireEvent.click(within(detail).getByRole("button", { name: "Save instance" }));
+    await waitFor(() => expect(primary).toMatchObject({ enabled: true }));
+    fireEvent.click(within(detail).getByRole("button", { name: "Done" }));
+    expect(await within(screen.getByRole("table", { name: "Instances" })).findByText(/Primary instance/)).toBeVisible();
+  });
+
   it("suggests an unused endpoint name and rejects duplicates within the instance", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) =>

@@ -54,9 +54,14 @@ admission use the check's resolved context. Shared address and endpoint writes
 require authority over the full membership. Scoped registry reads project
 visible environment IDs. Historical evidence carries its observed environment.
 
+The primary instance is an assignment on a membership to its existing
+service/environment deployment. Administrators change the assignment under the
+same transaction lock as membership edits. A unique database index protects
+the deployment slot, including when the assigned instance is disabled.
+
 The backend records check outcome, reachability, protocol and operational state independently. A valid authentication challenge can satisfy a protocol objective. Policy denial, provider failure and TCP success do not establish operational failure or success. Records from consumer applications retain issuer, environment, observed time and expiration. Legacy records keep the evidence available when created. See [health monitoring](HEALTH_MONITORING.md).
 
-The .NET client bounds reads to 4 MiB and shares the configured timeout across token retrieval, all attempts, delays and content reads. Long Retry-After values surface the upstream failure. The Lynx discovery adapter caches a selected endpoint for 30 seconds per service in an adapter instance. Consumers must scope that instance to one environment. Revocations have a cache propagation window. End-to-end identity of a discovered service still depends on the caller's transport and certificate policy.
+The .NET client bounds reads to 4 MiB and shares the configured timeout across token retrieval, all attempts, delays and content reads. Long Retry-After values surface the upstream failure. The client reads Core's selection on each lookup. The Lynx discovery adapter caches successful lookups for 30 seconds by service and optional instance name, within an adapter's fixed SDK environment, endpoint filter, and health policy. Assignment changes and revocations have that cache propagation window. End-to-end identity of a discovered service still depends on the caller's transport and certificate policy.
 
 See the [threat model](THREAT_MODEL.md), [decisions](SECURITY_DECISIONS.md), [operations](SECURITY_OPERATIONS.md) and [verification results](SECURITY_VERIFICATION.md).
 

@@ -330,6 +330,15 @@ tests cover visibility, approval revocation, malformed query parameters and
 projection parity.
 ## Shared instance membership
 
+Primary instance designation is an administrator-only write to an existing
+membership. Core verifies the instance and requested environment. Replacing a
+primary only changes that service's slot in that environment. The existing
+membership lock and a database unique index serialize competing updates. An
+assigned runtime writer can still make its own primary instance unavailable
+through its existing registration authority. Discovery respects the caller's
+health policy and returns an error for an unavailable assigned primary while
+alternate instances remain available through explicit lookup and listing.
+
 A caller with access to one member environment could try to redirect a shared
 endpoint or execute a monitor approved in a different environment. Registry
 mutations verify every affected association in the transaction. The execution
