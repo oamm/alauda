@@ -331,20 +331,22 @@ agents:
                         cli("services", "register", "--name", "PrimaryFixture", "--environment", "primary-fixture",
                             "--instance", name, "--address", "fixture.example", "--kind", "http", "--port", port)
                 elif migration == "061":
+                    cli("environments", "create", "--key", "backfill-stage", "--display-name", "Backfill stage")
+                    cli("environments", "create", "--key", "backfill-prod", "--display-name", "Backfill production")
                     cli("services", "create", "--name", "PrimaryBackfill")
                     api("/api/v1/services/PrimaryBackfill/instances", {
-                        "environment": "source",
-                        "environments": ["source", "destination"],
+                        "environment": "backfill-stage",
+                        "environments": ["backfill-stage", "backfill-prod"],
                         "instance": {"name": "shared", "address": "fixture.example"},
                         "endpoints": [{"name": "default", "kind": "http", "port": 8081}],
                     })
                     api("/api/v1/services/PrimaryBackfill/instances", {
-                        "environment": "source",
+                        "environment": "backfill-stage",
                         "instance": {"name": "disabled", "address": "fixture.example", "enabled": False},
                         "endpoints": [{"name": "default", "kind": "http", "port": 8082}],
                     })
                     before_backfill = "/api/v1/discovery/PrimaryBackfill/resolve?instance=shared&environment="
-                    assert not api(before_backfill + "destination")["instance"]["primary"]
+                    assert not api(before_backfill + "backfill-prod")["instance"]["primary"]
                 elif migration in ("053", "055", "057", "058", "059"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
@@ -415,8 +417,8 @@ agents:
                     assert named["instance"]["name"] == "default" and named["endpoint"]["port"] == 8081
                     print("PASS migration 060 discovery: legacy fallback, primary assignment and explicit instance selection.", flush=True)
                 if migration == "061":
-                    assert not api(before_backfill + "source")["instance"]["primary"]
-                    assert api(before_backfill + "destination")["instance"]["primary"]
+                    assert not api(before_backfill + "backfill-stage")["instance"]["primary"]
+                    assert api(before_backfill + "backfill-prod")["instance"]["primary"]
                     print("PASS migration 061: shared singleton assigned only in its unambiguous environment.", flush=True)
                 if migration in ("053", "055", "057", "058", "059"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
@@ -562,7 +564,11 @@ agents:
 
             # Administrative restrictions affect discovery independently of monitoring.
             cli("services", "register", "--name", "SmokeRedis", "--environment", "source", "--instance", "redis", "--enabled=false")
-            cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=7)
+            if migration == "061":
+                cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=5)
+                assert api("/api/v1/discovery/SmokeRedis/resolve?environment=source", expected=404)["code"] == "primary_instance_unavailable"
+            else:
+                cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=7)
             cli("services", "register", "--name", "SmokeRedis", "--environment", "source", "--instance", "redis", "--enabled=true")
 
             empty = cli("environments", "create", "--key", "empty", "--display-name", "Smoke empty")
