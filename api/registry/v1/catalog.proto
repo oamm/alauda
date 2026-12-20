@@ -226,6 +226,15 @@ message UpdateInstanceRequest {
   InstanceEnvironments environments = 8;
   InstancePrimary primary = 9;
   optional string name = 10;
+  // Applied in order in the instance transaction. All endpoints must belong to this instance.
+  repeated InstanceEndpointChange endpoint_changes = 11;
+}
+message InstanceEndpointChange {
+  oneof change {
+    CreateEndpointRequest create = 1;
+    UpdateEndpointRequest update = 2;
+    DeleteEndpointRequest remove = 3;
+  }
 }
 message InstancePrimary {
   string environment_id = 1;

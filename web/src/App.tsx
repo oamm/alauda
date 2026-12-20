@@ -14,8 +14,6 @@ import "./App.css";
 import { ApplicationBuildProvider, webBuild } from "./components/ApplicationBuild";
 import {
   newEndpoint,
-  endpointPath,
-  validateEndpoint,
   validateEndpointCollection,
   type EndpointFormValue,
 } from "./lib/endpoint-form";
@@ -70,6 +68,7 @@ import {
   deleteService,
   DiscoveryActivity,
   Endpoint,
+  type InstanceEndpointChange,
   Environment,
   EventRecord,
   HealthCheck,
@@ -323,8 +322,6 @@ function AuthenticatedApp({
   const [editingPolicyId, setEditingPolicyId] = useState("");
   const [editingServiceId, setEditingServiceId] = useState("");
   const [editingInstanceId, setEditingInstanceId] = useState("");
-  const [editingEndpointId, setEditingEndpointId] = useState("");
-  const [addingEndpointInstanceId, setAddingEndpointInstanceId] = useState("");
   const [editingHealthCheckId, setEditingHealthCheckId] = useState("");
   const [alertsSection, setAlertsSection] = useState<"policies" | "channels">(
     "policies",
@@ -404,14 +401,6 @@ function AuthenticatedApp({
     enabled: true,
     name: "",
     primary: null as boolean | null,
-  });
-  const [endpointEditForm, setEndpointEditForm] = useState({
-    name: "",
-    kind: "HTTP",
-    port: 8080,
-    path: "/",
-    enabled: true,
-    primary: false,
   });
   const [healthTargetInstanceId, setHealthTargetInstanceId] = useState("");
   const [channelForm, setChannelForm] = useState({
@@ -1211,34 +1200,7 @@ function AuthenticatedApp({
     );
   }
 
-  function startEditEndpoint(endpoint: Endpoint) {
-    setError("");
-    setAddingEndpointInstanceId("");
-    setEditingEndpointId(endpoint.id);
-    setEndpointEditForm({
-      name: endpoint.name,
-      kind: endpoint.kind,
-      port: endpoint.port,
-      path: endpointPath(endpoint.kind, endpoint.path),
-      enabled: endpoint.enabled,
-      primary: endpoint.primary,
-    });
-  }
-
-  function startAddEndpoint(instance: ServiceInstance) {
-    const names = endpoints
-      .filter((endpoint) => endpoint.instanceId === instance.id)
-      .map((endpoint) => endpoint.name);
-    setEditingEndpointId("");
-    setAddingEndpointInstanceId(instance.id);
-    setEndpointEditForm(
-      newEndpoint(names, {
-        port: primaryEndpointForInstance(endpoints, instance.id)?.port || 8080,
-      }),
-    );
-  }
-
-  async function handleUpdateInstance(event: FormEvent<HTMLFormElement>) {
+  async function handleUpdateInstance(event: FormEvent<HTMLFormElement>, endpointChanges?: InstanceEndpointChange[]) {
     event.preventDefault();
     if (!editingInstanceId) {
       return;
@@ -1260,6 +1222,7 @@ function AuthenticatedApp({
       await updateInstance({
         id: editingInstanceId,
         primary,
+        endpointChanges,
         name: instanceEditForm.name !== current?.name ? instanceEditForm.name.trim() : undefined,
         ...(current && JSON.stringify(environmentIdsForInstance(current, deployments)) !== JSON.stringify(instanceEditForm.environmentIds) ? { environments: { environmentIds: instanceEditForm.environmentIds } } : {}),
         address: instanceEditForm.address,
@@ -1269,9 +1232,9 @@ function AuthenticatedApp({
         tags: current?.tags ?? {},
         metadata: current?.metadata ?? {},
       });
+      await refreshCatalog();
       setEditingInstanceId("");
       notify.success(primary ? (primary.enabled ? "Primary instance assigned" : "Primary instance cleared") : "Instance updated");
-      await refreshCatalog();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to update instance",
@@ -1303,63 +1266,14 @@ function AuthenticatedApp({
     );
   }
 
-  async function handleUpdateEndpoint(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!editingEndpointId && !addingEndpointInstanceId) {
-      return;
-    }
-    const current = endpoints.find(
-      (endpoint) => endpoint.id === editingEndpointId,
-    );
-    const name = endpointEditForm.name.trim();
-    const instanceId = addingEndpointInstanceId || current?.instanceId;
-    const validation = validateEndpoint(
-      endpointEditForm,
-      endpoints
-        .filter(
-          (endpoint) =>
-            endpoint.instanceId === instanceId &&
-            endpoint.id !== editingEndpointId,
-        )
-        .map((endpoint) => endpoint.name),
-    );
-    if (Object.keys(validation).length) {
-      setError(Object.values(validation)[0] || "Check endpoint details.");
-      return;
-    }
-    setSavingRuntimeEdit(true);
-    setError("");
+  async function saveRegisteredEndpoint(instanceId: string, value: EndpointFormValue, id?: string) {
+    const name = value.name.trim();
     try {
-      if (addingEndpointInstanceId) {
-        await createEndpoint({
-          instanceId: addingEndpointInstanceId,
-          name,
-          kind: endpointEditForm.kind,
-          port: endpointEditForm.port,
-          path: endpointEditForm.path,
-          enabled: endpointEditForm.enabled,
-          primary: endpointEditForm.primary,
-        });
-      } else {
-        await updateEndpoint({
-          id: editingEndpointId,
-          name,
-          kind: endpointEditForm.kind,
-          port: endpointEditForm.port,
-          path: endpointEditForm.path,
-          enabled: endpointEditForm.enabled,
-          primary: endpointEditForm.primary,
-          tags: current?.tags ?? {},
-          metadata: current?.metadata ?? {},
-        });
-      }
-      setEditingEndpointId("");
-      setAddingEndpointInstanceId("");
+      if (id) await updateEndpoint({ ...value, name, id });
+      else await createEndpoint({ ...value, name, instanceId });
       await loadCatalog(selectedEnvironmentId);
-    } catch (err) {
-      setError(endpointMutationError(err, name));
-    } finally {
-      setSavingRuntimeEdit(false);
+    } catch (error) {
+      throw new Error(endpointMutationError(error, name));
     }
   }
 
@@ -1815,7 +1729,6 @@ function AuthenticatedApp({
   void RuntimeTopology;
   void handleUpdateInstance;
   void handleDeleteInstance;
-  void handleUpdateEndpoint;
   void handleDeleteEndpoint;
 
   const operationalProps = {
@@ -2149,16 +2062,9 @@ function AuthenticatedApp({
             handleUpdateInstance={handleUpdateInstance}
             handleDeleteInstance={handleDeleteInstance}
             savingRuntimeEdit={savingRuntimeEdit}
-            editingEndpointId={editingEndpointId}
-            addingEndpointInstanceId={addingEndpointInstanceId}
-            startAddEndpoint={startAddEndpoint}
-            startEditEndpoint={startEditEndpoint}
-            setEditingEndpointId={setEditingEndpointId}
-            setAddingEndpointInstanceId={setAddingEndpointInstanceId}
-            endpointEditForm={endpointEditForm}
-            setEndpointEditForm={setEndpointEditForm}
-            handleUpdateEndpoint={handleUpdateEndpoint}
+            saveRegisteredEndpoint={saveRegisteredEndpoint}
             handleDeleteEndpoint={handleDeleteEndpoint}
+            onViewInstanceMonitor={(id) => navigateHealth("monitors", new URLSearchParams(), id)}
             editingHealthCheckId={editingHealthCheckId}
             setEditingHealthCheckId={setEditingHealthCheckId}
             healthTargetInstanceId={healthTargetInstanceId}
@@ -2284,16 +2190,6 @@ function AuthenticatedApp({
       </div>
     </AppShell>
     </PolicyAccess.Provider>
-  );
-}
-
-function primaryEndpointForInstance(endpoints: Endpoint[], instanceId: string) {
-  const instanceEndpoints = endpoints.filter(
-    (endpoint) => endpoint.instanceId === instanceId,
-  );
-  return (
-    instanceEndpoints.find((endpoint) => endpoint.primary) ??
-    instanceEndpoints[0]
   );
 }
 

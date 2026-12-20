@@ -435,19 +435,19 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button",{name:"Add instance"}));
     const registration = screen.getByRole("dialog",{name:"Add instance"});
     fireEvent.click(within(registration).getByRole("button", { name: "Edit endpoint default" }));
-    let dialog = within(registration).getByRole("form", { name: "Edit endpoint" });
+    let dialog = screen.getByRole("dialog", { name: "Edit endpoint" });
     fireEvent.change(within(dialog).getByRole("combobox",{name:/endpoint type/i}),{target:{value:"TCP"}});
     expect(within(dialog).queryByRole("textbox",{name:/path/i})).not.toBeInTheDocument();
-    fireEvent.click(within(registration).getByRole("button",{name:"Cancel"}));
-    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(registration).getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button",{name:"View details for checkout-a"}));
     fireEvent.click(screen.getByRole("button",{name:"Add endpoint"}));
-    dialog = screen.getByRole("form",{name:"Add endpoint"});
+    dialog = screen.getByRole("dialog", { name: "Add endpoint" });
     fireEvent.change(within(dialog).getByLabelText("Endpoint type"),{target:{value:"GRPC"}});
     expect(within(dialog).queryByLabelText("Path")).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button",{name:"Cancel endpoint"}));
+    fireEvent.click(within(dialog).getByRole("button",{name:"Cancel"}));
     fireEvent.click(screen.getByRole("button",{name:"Edit endpoint healthz"}));
-    dialog = screen.getByRole("form",{name:"Edit endpoint"});
+    dialog = screen.getByRole("dialog", { name: "Edit endpoint" });
     fireEvent.change(within(dialog).getByLabelText("Endpoint type"),{target:{value:"UDP"}});
     expect(within(dialog).queryByLabelText("Path")).not.toBeInTheDocument();
   });
@@ -802,7 +802,8 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Path"), {
       target: { value: "/" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByRole("dialog", { name: "Add instance" });
     const addInstanceButtons = screen.getAllByRole("button", {
       name: "Add instance",
     });
@@ -847,28 +848,31 @@ describe("App", () => {
     fireEvent.change(modal.getByLabelText("Instance name"), { target: { value: "new-instance" } });
     fireEvent.change(modal.getByLabelText("Address / hostname"), { target: { value: "host.example" } });
     fireEvent.click(modal.getByRole("button", { name: "Add endpoint" }));
-    const editor = within(modal.getByRole("form", { name: "Add endpoint" }));
+    const editor = within(screen.getByRole("dialog", { name: "Add endpoint" }));
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(editor.getByLabelText("Name")).toHaveValue("default-2");
-    fireEvent.change(editor.getByLabelText("Name"), { target: { value: "default" } });
-    expect(editor.getByLabelText("Name")).toHaveAttribute("aria-invalid", "true");
-    expect(editor.getByRole("button", { name: "Save endpoint" })).toBeDisabled();
-    expect(modal.getByRole("button", { name: "Add instance" })).toBeDisabled();
+    expect(editor.getByLabelText("Endpoint name")).toHaveValue("default-2");
+    fireEvent.change(editor.getByLabelText("Endpoint name"), { target: { value: "default" } });
+    expect(editor.getByLabelText("Endpoint name")).toHaveAttribute("aria-invalid", "true");
+    expect(editor.getByRole("button", { name: "Add endpoint" })).toBeDisabled();
+    expect(dialog).toHaveAttribute("aria-hidden", "true");
     expect(vi.mocked(fetch).mock.calls.filter(([url, init]) =>
       url.toString().endsWith("/checkout/instances") && init?.method === "POST",
     )).toHaveLength(0);
-    fireEvent.change(editor.getByLabelText("Name"), { target: { value: "metrics" } });
-    fireEvent.click(editor.getByRole("switch", { name: "Primary" }));
-    fireEvent.click(editor.getByRole("switch", { name: "Enabled" }));
-    fireEvent.click(editor.getByRole("button", { name: "Save endpoint" }));
+    fireEvent.change(editor.getByLabelText("Endpoint name"), { target: { value: "metrics" } });
+    fireEvent.click(editor.getByRole("switch", { name: "Primary endpoint" }));
+    fireEvent.click(editor.getByRole("switch", { name: "Endpoint enabled" }));
+    fireEvent.click(editor.getByRole("button", { name: "Add endpoint" }));
+    await screen.findByRole("dialog", { name: "Add instance" });
     expect(table.getByRole("row", { name: /metrics.*primary endpoint/i })).toBeVisible();
     fireEvent.click(modal.getByRole("button", { name: "Add endpoint" }));
-    fireEvent.click(modal.getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add endpoint" })).getByRole("button", { name: "Add endpoint" }));
+    await screen.findByRole("dialog", { name: "Add instance" });
     fireEvent.click(table.getByRole("button", { name: "Remove endpoint default-2" }));
     expect(table.getAllByRole("row")).toHaveLength(3);
     fireEvent.click(table.getByRole("button", { name: "Edit endpoint default" }));
-    fireEvent.change(modal.getByLabelText("Name"), { target: { value: "discard-me" } });
-    fireEvent.click(modal.getByRole("button", { name: "Cancel endpoint" }));
+    const endpointEdit = within(screen.getByRole("dialog", { name: "Edit endpoint" }));
+    fireEvent.change(endpointEdit.getByLabelText("Endpoint name"), { target: { value: "discard-me" } });
+    fireEvent.click(endpointEdit.getByRole("button", { name: "Cancel" }));
     expect(modal.queryByText("discard-me")).not.toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => /CreateEndpoint|UpdateEndpoint/.test(url.toString()))).toHaveLength(0);
     expect((await axe.run(dialog, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations).toEqual([]);
@@ -910,15 +914,14 @@ describe("App", () => {
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Remove endpoint default" }),
     );
-    expect(within(dialog).queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Endpoint name")).not.toBeInTheDocument();
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Add endpoint" }),
     );
-    expect(within(dialog).getByLabelText("Name")).toHaveValue("default");
-    expect(
-      within(dialog).getByRole("switch", { name: "Primary" }),
-    ).toBeChecked();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel endpoint" }));
+    const endpointEditor = within(screen.getByRole("dialog", { name: "Add endpoint" }));
+    expect(endpointEditor.getByLabelText("Endpoint name")).toHaveValue("default");
+    expect(endpointEditor.getByRole("switch", { name: "Primary endpoint" })).toBeChecked();
+    fireEvent.click(endpointEditor.getByRole("button", { name: "Cancel" }));
     fireEvent.change(within(dialog).getByLabelText("Instance name"), {
       target: { value: "no-endpoints" },
     });
@@ -1006,7 +1009,7 @@ describe("App", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Add instance" }));
     const dialog = within(screen.getByRole("dialog", { name: "Add instance" }));
-    await dialog.findByRole("cell", { name: ":5432" });
+    await dialog.findByRole("cell", { name: "5432" });
     fireEvent.click(dialog.getByRole("button", { name: "Environments" }));
     fireEvent.click(await screen.findByRole("option", { name: "Staging" }));
     expect(dialog.getByText("Shared across 2 environments.")).toBeInTheDocument();
@@ -1016,8 +1019,10 @@ describe("App", () => {
     fireEvent.click(dialog.getByRole("switch", { name: "Primary instance" }));
     expect(dialog.getByRole("status")).toHaveTextContent(/Production.*Staging/);
     fireEvent.click(dialog.getByRole("button", { name: "Edit endpoint default" }));
-    fireEvent.change(dialog.getByLabelText("Port"), { target: { value: "5433" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Save endpoint" }));
+    const endpointEditor = within(screen.getByRole("dialog", { name: "Edit endpoint" }));
+    fireEvent.change(endpointEditor.getByLabelText("Port"), { target: { value: "5433" } });
+    fireEvent.click(endpointEditor.getByRole("button", { name: "Save changes" }));
+    await screen.findByRole("dialog", { name: "Add instance" });
     fireEvent.click(dialog.getByRole("button", { name: "Add instance" }));
     await waitFor(() => {
       const request = vi.mocked(fetch).mock.calls.find(([url, init]) => url.toString().endsWith("/checkout/instances") && init?.method === "POST");
@@ -1054,7 +1059,8 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Path"), {
       target: { value: "/public" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByRole("dialog", { name: "Add instance" });
 
     expect(screen.queryByText("Health monitoring")).not.toBeInTheDocument();
     const addInstanceButtons = screen.getAllByRole("button", {
@@ -1138,7 +1144,7 @@ describe("App", () => {
     ).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monitoring" }));
     expect(
-      within(dialog).getByText(/1 health check configured/),
+      within(dialog).getByRole("table", { name: "Instance monitors" }),
     ).toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", { name: "View service health" }),
@@ -1160,19 +1166,19 @@ describe("App", () => {
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
-    const editor = screen.getByRole("form", { name: "Add endpoint" });
-    expect(within(editor).getByLabelText("Name")).toHaveValue("default");
+    const editor = screen.getByRole("dialog", { name: "Add endpoint" });
+    expect(within(editor).getByLabelText("Endpoint name")).toHaveValue("default");
     expect(
-      within(editor).getByRole("switch", { name: "Primary" }),
+      within(editor).getByRole("switch", { name: "Primary endpoint" }),
     ).not.toBeChecked();
-    fireEvent.change(within(editor).getByLabelText("Name"), {
+    fireEvent.change(within(editor).getByLabelText("Endpoint name"), {
       target: { value: "admin" },
     });
-    fireEvent.click(within(editor).getByRole("switch", { name: "Enabled" }));
+    fireEvent.click(within(editor).getByRole("switch", { name: "Endpoint enabled" }));
     fireEvent.change(within(editor).getByLabelText("Port"), {
       target: { value: "9090" },
     });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Add endpoint" }));
     await screen.findByRole("dialog", { name: "checkout-a" });
     const call = vi
       .mocked(fetch)
@@ -1224,6 +1230,53 @@ describe("App", () => {
     });
   });
 
+  it("submits registered endpoint drafts with the instance update and keeps prior identity", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const response = await original(input, init);
+      if (!input.toString().includes("ListEndpoints")) return response;
+      const { endpoints } = await response.json();
+      endpoints.push({ id: "end-extra", instanceId: "inst-1", name: "unused", kind: "TCP", port: 9090, enabled: true });
+      return Response.json({ endpoints });
+    });
+    window.history.replaceState({}, "", "/services/svc-1/instances");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "View details for checkout-a" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit instance" }));
+    const parent = within(screen.getByRole("dialog", { name: "Edit instance" }));
+    fireEvent.change(parent.getByLabelText("Address / hostname"), { target: { value: "checkout.example" } });
+    fireEvent.click(parent.getByRole("button", { name: "Edit endpoint healthz" }));
+    const rename = within(screen.getByRole("dialog", { name: "Edit endpoint" }));
+    expect(rename.getByText("Checkout / checkout-a")).toBeVisible();
+    fireEvent.change(rename.getByLabelText("Endpoint name"), { target: { value: "renamed" } });
+    fireEvent.click(rename.getByRole("button", { name: "Save changes" }));
+    await parent.findByRole("button", { name: "Edit endpoint renamed" });
+    fireEvent.click(parent.getByRole("button", { name: "Add endpoint" }));
+    const create = within(screen.getByRole("dialog", { name: "Add endpoint" }));
+    fireEvent.change(create.getByLabelText("Endpoint name"), { target: { value: "metrics" } });
+    fireEvent.click(create.getByRole("switch", { name: "Primary endpoint" }));
+    fireEvent.click(create.getByRole("button", { name: "Add endpoint" }));
+    await parent.findByRole("button", { name: "Edit endpoint metrics" });
+    fireEvent.click(parent.getByRole("button", { name: "Remove endpoint unused" }));
+    const mutations = () => vi.mocked(fetch).mock.calls.filter(([url]) =>
+      /(?:UpdateInstance|CreateEndpoint|UpdateEndpoint|DeleteEndpoint)$/.test(url.toString()));
+    expect(mutations()).toHaveLength(0);
+    expect(parent.getByLabelText("Address / hostname")).toHaveValue("checkout.example");
+    expect(parent.getByRole("row", { name: /metrics.*primary endpoint/i })).toBeVisible();
+    fireEvent.click(parent.getByRole("button", { name: "Save changes" }));
+    await screen.findByRole("dialog", { name: "checkout-a" });
+    expect(mutations()).toHaveLength(1);
+    expect(JSON.parse(String(mutations()[0][1]?.body))).toMatchObject({
+      id: "inst-1",
+      address: "checkout.example",
+      endpointChanges: [
+        { update: { id: "end-1", name: "renamed", kind: "ENDPOINT_KIND_HTTP" } },
+        { remove: { id: "end-extra" } },
+        { create: { name: "metrics", primary: true, kind: "ENDPOINT_KIND_HTTP" } },
+      ],
+    });
+  });
+
   it("returns from the endpoint editor with Escape and restores instance-list focus", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -1236,7 +1289,7 @@ describe("App", () => {
     });
     await user.click(trigger);
     await user.click(screen.getByRole("button", { name: "Add endpoint" }));
-    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Endpoint name" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(
       screen.getByRole("dialog", { name: "checkout-a" }),
@@ -1258,16 +1311,16 @@ describe("App", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Edit endpoint healthz" }),
     );
-    const editor = screen.getByRole("form", { name: "Edit endpoint" });
-    expect(within(editor).getByLabelText("Name")).toHaveValue("healthz");
-    fireEvent.change(within(editor).getByLabelText("Name"), {
+    const editor = screen.getByRole("dialog", { name: "Edit endpoint" });
+    expect(within(editor).getByLabelText("Endpoint name")).toHaveValue("healthz");
+    fireEvent.change(within(editor).getByLabelText("Endpoint name"), {
       target: { value: "readiness" },
     });
     expect(
-      within(editor).getByRole("switch", { name: "Primary" }),
+      within(editor).getByRole("switch", { name: "Primary endpoint" }),
     ).toBeChecked();
-    fireEvent.click(within(editor).getByRole("switch", { name: "Enabled" }));
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("switch", { name: "Endpoint enabled" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Save changes" }));
     await screen.findByRole("dialog", { name: "checkout-a" });
     const call = vi
       .mocked(fetch)
@@ -1331,7 +1384,7 @@ describe("App", () => {
     const primarySwitch = screen.getByRole("switch", { name: "Primary instance" });
     expect(primarySwitch).not.toBeChecked();
     fireEvent.click(primarySwitch);
-    expect(screen.getByText(/Saving replaces any current primary in Production, Staging/))
+    expect(screen.getByText(/Replaces the current primary in Staging/))
       .toHaveTextContent("Staging (staging-current)");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(updates[1]?.primary).toEqual({ allEnvironments: true, enabled: true }));
@@ -1374,11 +1427,11 @@ describe("App", () => {
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
-    const editor = screen.getByRole("form", { name: "Add endpoint" });
-    const name = within(editor).getByRole("textbox", { name: "Name" });
+    const editor = screen.getByRole("dialog", { name: "Add endpoint" });
+    const name = within(editor).getByRole("textbox", { name: "Endpoint name" });
     expect(name).toHaveValue("default-2");
     fireEvent.change(name, { target: { value: "default" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Add endpoint" }));
     expect(name).toHaveAttribute("aria-invalid", "true");
     expect(
       vi
@@ -1388,7 +1441,7 @@ describe("App", () => {
         ),
     ).toHaveLength(0);
     fireEvent.change(name, { target: { value: "default-2" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Add endpoint" }));
     await screen.findByRole("dialog", { name: "checkout-a" });
     const call = vi
       .mocked(fetch)
@@ -1440,13 +1493,13 @@ describe("App", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Edit endpoint default" }),
     );
-    const editor = screen.getByRole("form", { name: "Edit endpoint" });
-    const name = within(editor).getByLabelText("Name");
+    const editor = screen.getByRole("dialog", { name: "Edit endpoint" });
+    const name = within(editor).getByLabelText("Endpoint name");
     expect(name).toHaveValue("default");
     expect(name).not.toHaveAttribute("aria-invalid", "true");
-    expect(within(editor).getByRole("switch", { name: "Enabled" })).not.toBeChecked();
+    expect(within(editor).getByRole("switch", { name: "Endpoint enabled" })).not.toBeChecked();
     fireEvent.change(name, { target: { value: "metrics" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Save changes" }));
     expect(name).toHaveAttribute("aria-invalid", "true");
     expect(
       vi
@@ -1456,7 +1509,7 @@ describe("App", () => {
         ),
     ).toHaveLength(0);
     fireEvent.change(name, { target: { value: "admin" } });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Save changes" }));
     const details = await screen.findByRole("dialog", { name: "checkout-a" });
     expect(await within(details).findByRole("cell", { name: /admin.*primary/i })).toBeVisible();
     const call = vi
@@ -1493,13 +1546,13 @@ describe("App", () => {
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
-    const editor = screen.getByRole("form", { name: "Add endpoint" });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    const editor = screen.getByRole("dialog", { name: "Add endpoint" });
+    fireEvent.click(within(editor).getByRole("button", { name: "Add endpoint" }));
     expect(await within(editor).findByText(/Choose a different name/)).toBeVisible();
-    expect(within(editor).getByRole("textbox", { name: "Name" })).toHaveValue(
+    expect(within(editor).getByRole("textbox", { name: "Endpoint name" })).toHaveValue(
       "default",
     );
-    expect(within(editor).getByRole("textbox", { name: "Name" })).toHaveFocus();
+    expect(within(editor).getByRole("textbox", { name: "Endpoint name" })).toHaveFocus();
     expect(editor).not.toHaveTextContent("UNIQUE constraint");
   });
 
@@ -1519,11 +1572,11 @@ describe("App", () => {
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Add endpoint" }));
-    const editor = screen.getByRole("form", { name: "Add endpoint" });
+    const editor = screen.getByRole("dialog", { name: "Add endpoint" });
     fireEvent.change(within(editor).getByLabelText("Port"), {
       target: { value: "9090" },
     });
-    fireEvent.click(within(editor).getByRole("button", { name: "Save endpoint" }));
+    fireEvent.click(within(editor).getByRole("button", { name: "Add endpoint" }));
     await waitFor(() =>
       expect(within(editor).getByRole("alert")).toHaveTextContent(
         "Endpoint unavailable",
@@ -1531,7 +1584,7 @@ describe("App", () => {
     );
     expect(within(editor).getByLabelText("Port")).toHaveValue(9090);
     expect(
-      within(editor).getByRole("button", { name: "Save endpoint" }),
+      within(editor).getByRole("button", { name: "Add endpoint" }),
     ).not.toBeDisabled();
   });
 
@@ -1559,18 +1612,18 @@ describe("App", () => {
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Add endpoint" }),
     );
-    const endpointEditor = screen.getByRole("form", { name: "Add endpoint" });
-    expect(within(endpointEditor).getByLabelText("Name")).toHaveValue(
+    const endpointEditor = screen.getByRole("dialog", { name: "Add endpoint" });
+    expect(within(endpointEditor).getByLabelText("Endpoint name")).toHaveValue(
       "default",
     );
     expect(
-      within(endpointEditor).getByRole("switch", { name: "Primary" }),
+      within(endpointEditor).getByRole("switch", { name: "Primary endpoint" }),
     ).toBeChecked();
     expect(
-      within(endpointEditor).getByRole("switch", { name: "Enabled" }),
+      within(endpointEditor).getByRole("switch", { name: "Endpoint enabled" }),
     ).toBeChecked();
     fireEvent.click(
-      within(endpointEditor).getByRole("button", { name: "Cancel endpoint" }),
+      within(endpointEditor).getByRole("button", { name: "Cancel" }),
     );
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monitoring" }));
     expect(

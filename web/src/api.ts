@@ -1088,10 +1088,18 @@ export async function createInstance(input: {
   return response.instance;
 }
 
+type EndpointFields = Pick<Endpoint, "name" | "kind" | "port" | "path" | "enabled">;
+
+export type InstanceEndpointChange =
+  | { create: EndpointFields & { primary: boolean } }
+  | { update: Partial<EndpointFields> & { id: string; primary?: boolean } }
+  | { remove: { id: string } };
+
 export async function updateInstance(input: {
   environments?: { environmentIds: string[] };
   primary?: { allEnvironments: true; enabled: boolean };
   name?: string;
+  endpointChanges?: InstanceEndpointChange[];
   id: string;
   address: string;
   port: number;
@@ -1100,12 +1108,19 @@ export async function updateInstance(input: {
   tags?: Record<string, string>;
   metadata?: Record<string, string>;
 }): Promise<ServiceInstance> {
+  const { endpointChanges, ...instance } = input;
+  const changes = endpointChanges?.map((change) => {
+    if ("create" in change) return { create: { ...change.create, kind: connectEndpointKind(change.create.kind) } };
+    if ("update" in change && change.update.kind) return { update: { ...change.update, kind: connectEndpointKind(change.update.kind) } };
+    return change;
+  });
   const response = await connectRequest<UpdateInstanceResponse>(
     "/registry.v1.InstanceService/UpdateInstance",
     {
-      ...input,
-      tags: input.tags ?? {},
-      metadata: input.metadata ?? {},
+      ...instance,
+      ...(changes?.length ? { endpointChanges: changes } : {}),
+      tags: instance.tags ?? {},
+      metadata: instance.metadata ?? {},
     },
   );
   if (!response.instance) {

@@ -46,7 +46,7 @@ export function ServiceCategoryIcon({
   size = 16,
 }: {
   category?: Pick<ServiceCategoryIdentity, "iconKey" | "colorKey">;
-  size?: 14 | 16 | 20 | 22;
+  size?: 14 | 16 | 20 | 22 | 32;
 }) {
   const key = category?.iconKey ?? "";
   const Icon = Object.prototype.hasOwnProperty.call(icons, key)

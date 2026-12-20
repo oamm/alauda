@@ -44,7 +44,7 @@ func TestPrimaryInstanceMigrationPreservesRegistrations(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := db.RunMigrations(ctx); err != nil {
+			if err := runMigrationsBefore(ctx, db, primaryInstanceBackfillMigration); err != nil {
 				t.Fatal(err)
 			}
 			instance, err := NewInstanceRepository(db).Get(ctx, "fixture-instance")
@@ -220,5 +220,40 @@ func runAllEnvironmentPrimaryContract(t *testing.T, ctx context.Context, db *Dat
 	update(&v1.UpdateInstanceRequest{Id: shared, Primary: &v1.InstancePrimary{AllEnvironments: true}})
 	if len(read(shared).PrimaryEnvironmentIds) != 0 || !slices.Equal(read(peer.Id).PrimaryEnvironmentIds, []string{prod}) {
 		t.Fatal("clear altered another instance's primary assignment")
+	}
+	runInstanceEndpointTransactionContract(t, ctx, db, shared, peer.Id)
+
+}
+
+func runInstanceEndpointTransactionContract(t *testing.T, ctx context.Context, db *Database, instanceID, otherID string) {
+	t.Helper()
+	instances, endpoints := NewInstanceRepository(db), NewEndpointRepository(db)
+	create := func(name string) *v1.InstanceEndpointChange {
+		return &v1.InstanceEndpointChange{Change: &v1.InstanceEndpointChange_Create{
+			Create: &v1.CreateEndpointRequest{Name: name, Kind: v1.EndpointKind_ENDPOINT_KIND_TCP, Port: 443, Enabled: true},
+		}}
+	}
+	other, err := endpoints.Create(ctx, &v1.CreateEndpointRequest{
+		InstanceId: otherID, Name: "outside", Kind: v1.EndpointKind_ENDPOINT_KIND_TCP, Port: 443,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := &v1.InstanceEndpointChange{Change: &v1.InstanceEndpointChange_Remove{Remove: &v1.DeleteEndpointRequest{Id: other.Id}}}
+	_, err = instances.Update(ctx, &v1.UpdateInstanceRequest{Id: instanceID, EndpointChanges: []*v1.InstanceEndpointChange{create("rolled-back"), foreign}})
+	if !errors.Is(err, ErrAdminInvalid) {
+		t.Fatalf("cross-instance endpoint change = %v", err)
+	}
+	if current, _, err := endpoints.List(ctx, instanceID, 50, ""); err != nil || len(current) != 0 {
+		t.Fatalf("failed save persisted an endpoint: %v (%v)", current, err)
+	}
+	if _, err := endpoints.Get(ctx, other.Id); err != nil {
+		t.Fatalf("rejected save affected outside endpoint: %v", err)
+	}
+	if _, err := instances.Update(ctx, &v1.UpdateInstanceRequest{Id: instanceID, EndpointChanges: []*v1.InstanceEndpointChange{create("committed")}}); err != nil {
+		t.Fatal(err)
+	}
+	if current, _, err := endpoints.List(ctx, instanceID, 50, ""); err != nil || len(current) != 1 || current[0].GetName() != "committed" {
+		t.Fatalf("valid endpoint change did not commit: %v (%v)", current, err)
 	}
 }

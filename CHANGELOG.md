@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.17](docs/releases/v0.18.17.md) (2026-12-20)
+
+- Place Environments and membership information in the left column of the shared Add and Edit instance form.
+- Open endpoint editing in a separate dialog and apply pending endpoint changes with the instance save.
+- Compact the registered instance details header, environment and monitoring summary, and endpoint table.
+- Initialize existing primary assignments through migration 061 only for enabled singleton registrations in each service and environment. Preserve all existing assignments.
+
 ## [0.18.16](docs/releases/v0.18.16.md) (2026-12-20)
 
 - Use a wider responsive dialog and a full-width table with inline endpoint editing for instance creation and administration.
