@@ -145,3 +145,46 @@ func TestInstancePrimaryRequiresAdministrator(t *testing.T) {
 		}
 	}
 }
+
+func TestPrimaryInstanceRegistrationAcrossEnvironments(t *testing.T) {
+	f := newPublicFixture(t)
+	prod, err := storage.NewEnvironmentRepository(f.db).Create(t.Context(), &v1.CreateEnvironmentRequest{Key: "prod", Name: "Production"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRegistration(t, f.request("POST", registerRoute,
+		`{"environment":"prod","instance":{"name":"incumbent","address":"older.example","primary":true}}`))
+	registered := requireRegistration(t, f.request("POST", registerRoute,
+		`{"environment":"stg","environments":["stg","prod"],"instance":{"name":"shared","address":"host.example","primary":true,"primaryAllEnvironments":true},"endpoints":[{"name":"ready","kind":"http","port":8080}]}`))
+	if len(registered.Endpoints) != 1 || !registered.Instance.Primary {
+		t.Fatalf("registration response = %v", registered)
+	}
+	repo := storage.NewInstanceRepository(f.db)
+	got, err := repo.Get(t.Context(), registered.Instance.ID)
+	if err != nil || len(got.GetPrimaryEnvironmentIds()) != 2 {
+		t.Fatalf("registration did not claim both environments: %v (%v)", got, err)
+	}
+	w := f.request("POST", "/registry.v1.InstanceService/UpdateInstance", fmt.Sprintf(
+		`{"id":%q,"name":"renamed","primary":{"allEnvironments":true,"enabled":false}}`, registered.Instance.ID))
+	if w.Code != 200 {
+		t.Fatalf("rename and clear: %d %s", w.Code, w.Body.String())
+	}
+	got, err = repo.Get(t.Context(), registered.Instance.ID)
+	if err != nil || got.GetName() != "renamed" || got.GetAddress() != "host.example" || len(got.GetPrimaryEnvironmentIds()) != 0 {
+		t.Fatalf("rename and clear lost registration state: %v (%v)", got, err)
+	}
+	list, _, err := repo.ListScoped(t.Context(), "", prod.Id, 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, instance := range list {
+		if len(instance.GetPrimaryEnvironmentIds()) > 0 {
+			t.Fatalf("an old assignment was restored: %v", instance)
+		}
+	}
+	w = f.request("POST", registerRoute,
+		`{"environment":"stg","instance":{"name":"invalid","address":"host.example","primaryAllEnvironments":true}}`)
+	if w.Code != 400 {
+		t.Fatalf("missing primary state: %d %s", w.Code, w.Body.String())
+	}
+}

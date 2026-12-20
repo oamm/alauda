@@ -2573,6 +2573,7 @@ type UpdateInstanceRequest struct {
 	Metadata      map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Environments  *InstanceEnvironments  `protobuf:"bytes,8,opt,name=environments,proto3" json:"environments,omitempty"`
 	Primary       *InstancePrimary       `protobuf:"bytes,9,opt,name=primary,proto3" json:"primary,omitempty"`
+	Name          *string                `protobuf:"bytes,10,opt,name=name,proto3,oneof" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2670,12 +2671,21 @@ func (x *UpdateInstanceRequest) GetPrimary() *InstancePrimary {
 	return nil
 }
 
+func (x *UpdateInstanceRequest) GetName() string {
+	if x != nil && x.Name != nil {
+		return *x.Name
+	}
+	return ""
+}
+
 type InstancePrimary struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EnvironmentId string                 `protobuf:"bytes,1,opt,name=environment_id,json=environmentId,proto3" json:"environment_id,omitempty"`
 	Enabled       bool                   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Apply to every membership after this update. Mutually exclusive with environment_id.
+	AllEnvironments bool `protobuf:"varint,3,opt,name=all_environments,json=allEnvironments,proto3" json:"all_environments,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *InstancePrimary) Reset() {
@@ -2718,6 +2728,13 @@ func (x *InstancePrimary) GetEnvironmentId() string {
 func (x *InstancePrimary) GetEnabled() bool {
 	if x != nil {
 		return x.Enabled
+	}
+	return false
+}
+
+func (x *InstancePrimary) GetAllEnvironments() bool {
+	if x != nil {
+		return x.AllEnvironments
 	}
 	return false
 }
@@ -3770,7 +3787,7 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\tinstances\x18\x01 \x03(\v2\x1c.registry.v1.ServiceInstanceR\tinstances\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\x96\x04\n" +
+	"pagination\"\xb8\x04\n" +
 	"\x15UpdateInstanceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
@@ -3780,16 +3797,20 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\x04tags\x18\x06 \x03(\v2,.registry.v1.UpdateInstanceRequest.TagsEntryR\x04tags\x12L\n" +
 	"\bmetadata\x18\a \x03(\v20.registry.v1.UpdateInstanceRequest.MetadataEntryR\bmetadata\x12E\n" +
 	"\fenvironments\x18\b \x01(\v2!.registry.v1.InstanceEnvironmentsR\fenvironments\x126\n" +
-	"\aprimary\x18\t \x01(\v2\x1c.registry.v1.InstancePrimaryR\aprimary\x1a7\n" +
+	"\aprimary\x18\t \x01(\v2\x1c.registry.v1.InstancePrimaryR\aprimary\x12\x17\n" +
+	"\x04name\x18\n" +
+	" \x01(\tH\x00R\x04name\x88\x01\x01\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"R\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\a\n" +
+	"\x05_name\"}\n" +
 	"\x0fInstancePrimary\x12%\n" +
 	"\x0eenvironment_id\x18\x01 \x01(\tR\renvironmentId\x12\x18\n" +
-	"\aenabled\x18\x02 \x01(\bR\aenabled\"?\n" +
+	"\aenabled\x18\x02 \x01(\bR\aenabled\x12)\n" +
+	"\x10all_environments\x18\x03 \x01(\bR\x0fallEnvironments\"?\n" +
 	"\x14InstanceEnvironments\x12'\n" +
 	"\x0fenvironment_ids\x18\x01 \x03(\tR\x0eenvironmentIds\"R\n" +
 	"\x16UpdateInstanceResponse\x128\n" +
@@ -4119,6 +4140,7 @@ func file_api_registry_v1_catalog_proto_init() {
 	file_api_registry_v1_catalog_proto_msgTypes[7].OneofWrappers = []any{}
 	file_api_registry_v1_catalog_proto_msgTypes[13].OneofWrappers = []any{}
 	file_api_registry_v1_catalog_proto_msgTypes[29].OneofWrappers = []any{}
+	file_api_registry_v1_catalog_proto_msgTypes[37].OneofWrappers = []any{}
 	file_api_registry_v1_catalog_proto_msgTypes[49].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

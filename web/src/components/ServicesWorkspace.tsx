@@ -17,7 +17,8 @@ import { SelectList } from "./ui/select-list";
 import { ServiceCategoryPicker } from "./ServiceCategoryPicker";
 import {
   endpointKinds,
-  validateEndpointCollection,
+  newEndpoint,
+  validateEndpoint,
   endpointPath,
   formatEndpointLabel,
   formatEndpointType,
@@ -52,7 +53,6 @@ import {
 } from "../utils/format";
 import {
   DialogFeedback,
-  ActionGroup,
   ActionMenu,
   notify,
   Button,
@@ -68,10 +68,8 @@ import {
   EmptyState,
   EntityDetailHeader,
   FormField,
-  FormSection,
   IconButton,
   Input,
-  Select,
   Section,
   Workspace,
   LoadingState,
@@ -109,22 +107,16 @@ export const serviceSections = {
 };
 export type ServiceSection = keyof typeof serviceSections;
 
-type RegistrationFormState = {
-  environmentIds: string[];
-  instanceName: string;
-  address: string;
-  description: string;
-  endpoints: EndpointFormValue[];
-  primary: boolean;
-};
-type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined; technologyId: string };
 type InstanceEditForm = {
   environmentIds: string[];
+  name: string;
   address: string;
   description: string;
   enabled: boolean;
-  primaryEnvironmentId: string;
+  primary: boolean | null;
 };
+type RegistrationFormState = InstanceEditForm & { endpoints: EndpointFormValue[] };
+type ServiceForm = { name: string; displayName: string; description: string; categoryId: string | undefined; technologyId: string };
 type EndpointEditForm = EndpointFormValue;
 
 type ServicesWorkspaceProps = {
@@ -189,21 +181,14 @@ type ServicesWorkspaceProps = {
   setRegistrationForm: React.Dispatch<
     React.SetStateAction<RegistrationFormState>
   >;
-  registrationSuccess: string;
   savingRegistration: boolean;
-  addRegistrationEndpoint: () => void;
-  removeRegistrationEndpoint: (index: number) => void;
-  setPrimaryRegistrationEndpoint: (index: number) => void;
-  updateRegistrationEndpoint: (
-    index: number,
-    updates: Partial<RegistrationFormState["endpoints"][number]>,
-  ) => void;
   handleRegisterInstance: (event: FormEvent<HTMLFormElement>) => void;
   closeRuntimeDialog: () => void;
   registeredRuntime?: {
     instanceId: string;
     name: string;
     address: string;
+    enabled: boolean;
     endpoints: Endpoint[];
   };
   editingInstanceId: string;
@@ -867,24 +852,97 @@ function ServiceInstances(props: InstanceWorkspaceProps) {
   );
 }
 
-function InstanceDetails(
-  props: InstanceWorkspaceProps & {
-    instance: ServiceInstance;
-    onClose: () => void;
-  },
-) {
+function InstanceConfiguration({ value, onChange, environments, instances, instance, disabled, canAssignPrimary }: {
+  value: InstanceEditForm;
+  onChange: (changes: Partial<InstanceEditForm>) => void;
+  environments: Environment[];
+  instances: ServiceInstance[];
+  instance?: ServiceInstance;
+  disabled: boolean;
+  canAssignPrimary: boolean;
+}) {
+  const selected = environments.filter(({ id }) => value.environmentIds.includes(id));
+  const existing = value.environmentIds.filter((id) => instance?.primaryEnvironmentIds?.includes(id));
+  const partial = value.primary === null && existing.length > 0 && existing.length < value.environmentIds.length;
+  const checked = value.primary ?? (existing.length > 0 && existing.length === value.environmentIds.length);
+  const selectedNames = selected.map(({ name }) => name).join(", ");
+  const replacements = selected.flatMap(({ id, name }) => {
+    const incumbent = instances.find((item) => item.id !== instance?.id && item.primaryEnvironmentIds?.includes(id));
+    return incumbent ? [name + " (" + incumbent.name + ")"] : [];
+  });
+  return (
+    <div className="instance-config-columns">
+      <div className="instance-config-fields">
+        <h3 className="font-medium">General information</h3>
+        <FormField label="Instance name">
+          <Input required autoFocus disabled={disabled} value={value.name}
+            pattern={value.name === instance?.name ? undefined : "[A-Za-z0-9._\\-]{1,128}"}
+            title="Use 1 to 128 letters, digits, dots, underscores or hyphens."
+            onChange={(event) => onChange({ name: event.target.value })} />
+        </FormField>
+        <FormField label="Address / hostname">
+          <Input required disabled={disabled} value={value.address}
+            onChange={(event) => onChange({ address: event.target.value })} />
+        </FormField>
+      </div>
+      <div className="instance-config-fields">
+        <h3 className="font-medium">Instance settings</h3>
+        <FormField label="Description" hint="Optional">
+          <Textarea rows={2} disabled={disabled} value={value.description}
+            onChange={(event) => onChange({ description: event.target.value })} />
+        </FormField>
+        <InstanceEnvironmentPicker environments={environments} value={value.environmentIds}
+          disabled={disabled} onChange={(environmentIds) => onChange({ environmentIds })} />
+        <div className="instance-config-switches">
+          {canAssignPrimary && (
+            <FormField label="Primary instance" hint={partial
+              ? "Partially primary in " + selected.filter(({ id }) => existing.includes(id)).map(({ name }) => name).join(", ") + ". Changing the switch applies to all selected environments."
+              : "Applies to all selected environments on save."}>
+              <Switch checked={checked} disabled={disabled || !value.environmentIds.length}
+                onCheckedChange={(primary) => onChange({ primary })} />
+            </FormField>
+          )}
+          <FormField label="Instance enabled">
+            <Switch checked={value.enabled} disabled={disabled}
+              onCheckedChange={(enabled) => onChange({ enabled })} />
+          </FormField>
+        </div>
+        {value.primary !== null && selected.length > 0 && (
+          <p className="text-sm text-[var(--text-muted)]" role="status">
+            {value.primary
+              ? "Saving replaces any current primary in " + selectedNames + "." +
+                (replacements.length > 0 ? " Current assignments: " + replacements.join(", ") + "." : "")
+              : "Saving clears this instance's primary assignments in " + selectedNames + "."}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function InstanceDetails(props: InstanceWorkspaceProps & { instance: ServiceInstance; onClose: () => void }) {
   const [tab, setTab] = useState("endpoints");
+  const initialInstance = useRef("");
+  const endpointTrigger = useRef<HTMLElement | null>(null);
+  const [initialEndpoint, setInitialEndpoint] = useState({ key: "", value: "" });
   const instance = props.instance;
-  const endpoints = props.endpoints.filter(
-    (endpoint) => endpoint.instanceId === instance.id,
-  );
-  const checks = props.healthChecks.filter(
-    (check) => check.instanceId === instance.id,
-  );
+  const endpoints = props.endpoints.filter((endpoint) => endpoint.instanceId === instance.id);
+  const checks = props.healthChecks.filter((check) => check.instanceId === instance.id);
   const environmentIds = environmentIdsForInstance(instance, props.deployments);
-  const editorOpen =
-    props.addingEndpointInstanceId === instance.id ||
-    endpoints.some((endpoint) => endpoint.id === props.editingEndpointId);
+  const editing = props.editingInstanceId === instance.id;
+  const addingEndpoint = props.addingEndpointInstanceId === instance.id;
+  const endpointKey = addingEndpoint ? "new" : endpoints.find(({ id }) => id === props.editingEndpointId)?.id ?? "";
+  const endpointValue = JSON.stringify(props.endpointEditForm);
+  useEffect(() => {
+    if (initialEndpoint.key !== endpointKey) setInitialEndpoint({ key: endpointKey, value: endpointValue });
+    if (!endpointKey && endpointTrigger.current) {
+      endpointTrigger.current.focus();
+      endpointTrigger.current = null;
+    }
+  }, [endpointKey, endpointValue, initialEndpoint.key]);
+  const instanceDirty = editing && JSON.stringify(props.instanceEditForm) !== initialInstance.current;
+  const endpointDirty = !!endpointKey && initialEndpoint.key === endpointKey && initialEndpoint.value !== endpointValue;
+
   function closeEditor() {
     props.setEditingEndpointId("");
     props.setAddingEndpointInstanceId("");
@@ -892,15 +950,18 @@ function InstanceDetails(
   }
   function editInstance() {
     props.setError("");
-    props.setEditingInstanceId(instance.id);
-    props.setInstanceEditForm({
+    const initial: InstanceEditForm = {
       environmentIds,
+      name: instance.name,
       address: instance.address,
       description: instance.description ?? "",
       enabled: instance.enabled,
-      primaryEnvironmentId: "",
-    });
-    setTab("details");
+      primary: null,
+    };
+    initialInstance.current = JSON.stringify(initial);
+    props.setInstanceEditForm(initial);
+    props.setEditingInstanceId(instance.id);
+    setTab("endpoints");
   }
   function configureHealth() {
     props.onClose();
@@ -910,338 +971,223 @@ function InstanceDetails(
     props.setEditingHealthCheckId("new");
   }
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) {
-          if (editorOpen) closeEditor();
-          else props.onClose();
-        }
-      }}
-    >
-      <DialogContent
-        size={editorOpen ? "md" : "lg"}
-        formKey={editorOpen ? props.editingEndpointId || "new-endpoint" : props.editingInstanceId || "instance-details"}
-        dismissLocked={props.savingRuntimeEdit}
-        density={
-          editorOpen || props.editingInstanceId === instance.id
-            ? undefined
-            : "compact"
-        }
-      >
+    <Dialog open onOpenChange={(open) => { if (!open) props.onClose(); }}>
+      <DialogContent className="instance-config-dialog" dismissDirty={instanceDirty || endpointDirty}
+        dismissLocked={props.savingRuntimeEdit} onEscapeKeyDown={(event) => {
+          if (endpointKey) {
+            event.preventDefault();
+            closeEditor();
+          }
+        }}>
         <DialogHeader>
-          <DialogTitle>
-            {editorOpen
-              ? props.addingEndpointInstanceId
-                ? "Add endpoint"
-                : "Edit endpoint"
-              : instance.name}
-          </DialogTitle>
-          <DialogDescription>
-            {editorOpen ? instance.name : instance.address}
-          </DialogDescription>
+          <DialogTitle>{editing ? "Edit instance" : instance.name}</DialogTitle>
+          <DialogDescription>{editing ? instance.name : instance.address}</DialogDescription>
+          {!editing && props.explorer.canWrite && (
+            <div className="instance-config-actions">
+              <Button size="sm" variant="ghost" onClick={editInstance} disabled={!!endpointKey}>Edit instance</Button>
+              <ActionMenu label="Instance actions" items={[{
+                label: "Remove instance", icon: Trash2, destructive: true,
+                disabled: props.savingRuntimeEdit || !!endpointKey, onSelect: () => props.handleDeleteInstance(instance),
+              }]} />
+            </div>
+          )}
         </DialogHeader>
-        {editorOpen ? (
-          <EndpointForm {...props} onClose={closeEditor} />
-        ) : (
-          <DialogBody>
-            {props.error ? <DialogFeedback title="Instance operation failed" message={props.error} /> : null}
-            <>
-              <Inline>
-                <StatusIndicator domain="configuration" variant="badge"
-                  status={instance.enabled ? "enabled" : "disabled"}
-                />
-                <Button size="sm" variant="ghost" onClick={editInstance}>
-                  Edit instance
-                </Button>
-              </Inline>
-              <Tabs value={tab} onValueChange={setTab}>
-                <TabsList aria-label="Instance sections">
-                  <TabsTrigger value="endpoints">Endpoints</TabsTrigger>
-                  <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
-                  <TabsTrigger value="details">Details</TabsTrigger>
-                </TabsList>
-                <TabsContent value="endpoints">
-                  <Section
-                    title="Endpoints"
-                    divider={false}
+        <DialogBody className="instance-config-body">
+          {props.error && !endpointKey && <DialogFeedback title="Instance operation failed" message={props.error} />}
+          {editing ? (
+            <form id="edit-service-instance" onSubmit={(event) => {
+              if (endpointKey) event.preventDefault();
+              else props.handleUpdateInstance(event);
+            }}>
+              <InstanceConfiguration value={props.instanceEditForm}
+                onChange={(changes) => props.setInstanceEditForm((current) => ({ ...current, ...changes }))}
+                environments={props.environments} instances={props.instances} instance={instance}
+                disabled={props.savingRuntimeEdit} canAssignPrimary={props.canAssignInstancePrimary} />
+            </form>
+          ) : (
+            <div className="instance-config-columns">
+              <div>{instance.description}</div>
+              <DefinitionList>
+                <dt>Environments</dt>
+                <dd><InstanceEnvironmentTags ids={environmentIds} environments={props.environments} expanded /></dd>
+                <dt>Status</dt>
+                <dd><StatusIndicator domain="configuration" status={instance.enabled ? "enabled" : "disabled"} /></dd>
+              </DefinitionList>
+            </div>
+          )}
+          <Tabs value={tab} onValueChange={(value) => { if (!endpointKey) setTab(value); }}>
+            <TabsList aria-label="Instance sections">
+              <TabsTrigger value="endpoints">Endpoints</TabsTrigger>
+              <TabsTrigger value="monitoring" aria-disabled={!!endpointKey}>Monitoring</TabsTrigger>
+            </TabsList>
+            <TabsContent value="endpoints">
+              <InstanceEndpoints rows={endpoints.map((endpoint) => ({ key: endpoint.id, endpoint }))}
+                canWrite={props.explorer.canWrite} busy={!!endpointKey || props.savingRuntimeEdit}
+                onAdd={(trigger) => {
+                  endpointTrigger.current = trigger;
+                  props.setError("");
+                  props.startAddEndpoint(instance);
+                }}
+                onEdit={(index, trigger) => {
+                  endpointTrigger.current = trigger;
+                  props.startEditEndpoint(endpoints[index]);
+                }}
+                onRemove={(index) => props.handleDeleteEndpoint(endpoints[index])}>
+                {endpointKey && (
+                  <EndpointInlineEditor title={addingEndpoint ? "Add endpoint" : "Edit endpoint"}
+                    value={props.endpointEditForm} onChange={(value) => {
+                      props.setEndpointEditForm(value);
+                      if (props.error) props.setError("");
+                    }}
+                    existingNames={endpoints.filter(({ id }) => id !== endpointKey).map(({ name }) => name)}
+                    error={props.error} saving={props.savingRuntimeEdit} persistsImmediately={editing}
+                    onSubmit={props.handleUpdateEndpoint} onCancel={closeEditor} />
+                )}
+              </InstanceEndpoints>
+            </TabsContent>
+            <TabsContent value="monitoring">
+              <Section title="Monitoring" divider={false}>
+                {checks.length ? (
+                  <>
+                    <p className="text-sm">
+                      {pluralize(checks.length, "health check")} configured
+                      · {checks.filter((check) => check.enabled).length}{" "}
+                      enabled
+                    </p>
+                    <DialogCancel
+                      size="sm"
+                      variant="link"
+                      onClick={() => {
+                        props.onClose();
+                        props.setServiceTab("health");
+                      }}
+                    >
+                      View service health
+                    </DialogCancel>
+                  </>
+                ) : (
+                  <EmptyState
+                    variant="section"
+                    title="No monitoring configured"
+                    description="Create a health check to monitor this instance."
                     action={
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          props.setError("");
-                          props.startAddEndpoint(instance);
-                        }}
-                      >
+                      <DialogCancel size="sm" onClick={configureHealth}>
                         <Plus size={16} aria-hidden="true" />
-                        Add endpoint
-                      </Button>
+                        Create health check
+                      </DialogCancel>
                     }
-                  >
-                    {endpoints.length ? (
-                      <Table aria-label="Instance endpoints">
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Name</TableHead>
-                            <TableHead>Type</TableHead>
-                            <TableHead>Port</TableHead>
-                            <TableHead>Path</TableHead>
-                            <TableHead>Status</TableHead>
-                            <TableHead>Actions</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {endpoints.map((endpoint) => (
-                            <TableRow key={endpoint.id}>
-                              <TableCell>
-                                <div className="font-medium">{endpoint.name}</div>
-                                {endpoint.primary && (
-                                  <div className="text-xs text-[var(--text-muted)]">Primary</div>
-                                )}
-                              </TableCell>
-                              <TableCell>{formatEndpointType(endpoint.kind)}</TableCell>
-                              <TableCell>:{endpoint.port}</TableCell>
-                              <TableCell>
-                                {endpointPath(endpoint.kind, endpoint.path) ||
-                                  "-"}
-                              </TableCell>
-                              <TableCell>
-                                <StatusIndicator domain="configuration"
-                                  status={
-                                    endpoint.enabled ? "enabled" : "disabled"
-                                  }
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Inline>
-                                  <IconButton
-                                    label={`Edit endpoint ${endpoint.name}`}
-                                    variant="ghost"
-                                    onClick={() => props.startEditEndpoint(endpoint)}
-                                  >
-                                    <Pencil size={14} />
-                                  </IconButton>
-                                  <IconButton
-                                    label={`Remove endpoint ${endpoint.name}`}
-                                    disabled={props.savingRuntimeEdit}
-                                    variant="ghost"
-                                    onClick={() =>
-                                      props.handleDeleteEndpoint(endpoint)
-                                    }
-                                  >
-                                    <Trash2 size={14} />
-                                  </IconButton>
-                                </Inline>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    ) : (
-                      <EmptyState
-                        variant="section"
-                        title="No endpoints yet"
-                        description="Add an endpoint for this instance."
-                      />
-                    )}
-                  </Section>
-                </TabsContent>
-                <TabsContent value="monitoring">
-                  <Section title="Monitoring" divider={false}>
-                    {checks.length ? (
-                      <>
-                        <p className="text-sm">
-                          {pluralize(checks.length, "health check")} configured
-                          · {checks.filter((check) => check.enabled).length}{" "}
-                          enabled
-                        </p>
-                        <Button
-                          size="sm"
-                          variant="link"
-                          onClick={() => {
-                            props.onClose();
-                            props.setServiceTab("health");
-                          }}
-                        >
-                          View service health
-                        </Button>
-                      </>
-                    ) : (
-                      <EmptyState
-                        variant="section"
-                        title="No monitoring configured"
-                        description="Create a health check to monitor this instance."
-                        action={
-                          <Button size="sm" onClick={configureHealth}>
-                            <Plus size={16} aria-hidden="true" />
-                            Create health check
-                          </Button>
-                        }
-                      />
-                    )}
-                  </Section>
-                </TabsContent>
-                <TabsContent value="details">
-                  <Section title="Details" divider={false}>
-                    {props.editingInstanceId === instance.id ? (
-                      <form
-                        className="grid gap-3"
-                        id="edit-service-instance"
-                        onSubmit={props.handleUpdateInstance}
-                      >
-                        <InstanceEnvironmentPicker environments={props.environments} value={props.instanceEditForm.environmentIds}
-                          disabled={props.savingRuntimeEdit} onChange={(environmentIds) => props.setInstanceEditForm((current) => ({
-                            ...current,
-                            environmentIds,
-                            primaryEnvironmentId: environmentIds.includes(current.primaryEnvironmentId) ? current.primaryEnvironmentId : "",
-                          }))} />
-                        {props.canAssignInstancePrimary && (
-                          <FormField label="Primary instance" hint="Making this instance primary replaces the assignment only in the selected environment.">
-                            <Select
-                              disabled={props.savingRuntimeEdit}
-                              value={props.instanceEditForm.primaryEnvironmentId}
-                              onChange={(event) => props.setInstanceEditForm((current) => ({
-                                ...current,
-                                primaryEnvironmentId: event.target.value,
-                              }))}
-                            >
-                              <option value="">Keep current assignments</option>
-                              {props.environments.filter(({ id }) => props.instanceEditForm.environmentIds.includes(id)).map(({ id, name }) => (
-                                <option value={id} key={id}>
-                                  {instance.primaryEnvironmentIds?.includes(id) ? "Clear primary in" : "Make primary in"} {name}
-                                </option>
-                              ))}
-                            </Select>
-                          </FormField>
-                        )}
-                        <FormField label="Address">
-                          <Input
-                            required
-                            value={props.instanceEditForm.address}
-                            autoFocus
-                            onChange={(event) =>
-                              props.setInstanceEditForm((current) => ({
-                                ...current,
-                                address: event.target.value,
-                              }))
-                            }
-                          />
-                        </FormField>
-                        <FormField label="Description">
-                          <Textarea
-                            value={props.instanceEditForm.description}
-                            onChange={(event) =>
-                              props.setInstanceEditForm((current) => ({
-                                ...current,
-                                description: event.target.value,
-                              }))
-                            }
-                          />
-                        </FormField>
-                        <FormField label="Enabled">
-                          <Switch
-                            checked={props.instanceEditForm.enabled}
-                            onCheckedChange={(enabled) =>
-                              props.setInstanceEditForm((current) => ({
-                                ...current,
-                                enabled,
-                              }))
-                            }
-                          />
-                        </FormField>
-                      </form>
-                    ) : (
-                      <DefinitionList>
-                        <dt>Address</dt>
-                        <dd className="break-all">{instance.address}</dd>
-                        <dt>Description</dt>
-                        <dd>{instance.description || "No description"}</dd>
-                        <dt>Environments</dt>
-                        <dd><InstanceEnvironmentTags ids={environmentIds} environments={props.environments} expanded /></dd>
-                      </DefinitionList>
-                    )}
-                    <div className="mt-4 border-t border-[var(--border)] pt-3">
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={props.savingRuntimeEdit}
-                        onClick={() => props.handleDeleteInstance(instance)}
-                      >
-                        Remove instance
-                      </Button>
-                    </div>
-                  </Section>
-                </TabsContent>
-              </Tabs>
+                  />
+                )}
+              </Section>
+            </TabsContent>
+          </Tabs>
+        </DialogBody>
+        <DialogFooter>
+          {editing ? (
+            <>
+              <DialogCancel type="button" variant="ghost" disabled={props.savingRuntimeEdit} onClick={() => {
+                closeEditor();
+                props.setEditingInstanceId("");
+              }}>Cancel</DialogCancel>
+              <Button type="submit" form="edit-service-instance" variant="primary" loading={props.savingRuntimeEdit}
+                disabled={!!endpointKey || !props.instanceEditForm.environmentIds.length}>Save changes</Button>
             </>
-          </DialogBody>
-        )}
-        {!editorOpen ? (
-          <DialogFooter>
-            {props.editingInstanceId === instance.id && tab === "details" && (
-              <>
-                <Button variant="ghost" onClick={() => props.setEditingInstanceId("")}>Cancel</Button>
-                <Button type="submit" form="edit-service-instance" variant="primary" loading={props.savingRuntimeEdit}>
-                  Save instance
-                </Button>
-              </>
-            )}
-            <Button onClick={props.onClose}>Done</Button>
-          </DialogFooter>
-        ) : null}
+          ) : (
+            <DialogCancel type="button" disabled={props.savingRuntimeEdit} onClick={props.onClose}>Done</DialogCancel>
+          )}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function EndpointForm(
-  props: ServicesWorkspaceProps & {
-    onClose: () => void;
-    endpoints: Endpoint[];
-  },
-) {
-  const instanceId =
-    props.addingEndpointInstanceId ||
-    props.endpoints.find((endpoint) => endpoint.id === props.editingEndpointId)
-      ?.instanceId;
-  const existingNames = props.endpoints
-    .filter(
-      (endpoint) =>
-        endpoint.instanceId === instanceId &&
-        endpoint.id !== props.editingEndpointId,
-    )
-    .map((endpoint) => endpoint.name);
-  const nameError =
-    props.error.startsWith("An endpoint named") &&
-    props.error.includes(`"${props.endpointEditForm.name.trim()}"`)
-      ? props.error
-      : undefined;
+function InstanceEndpoints({ rows, canWrite, busy, onAdd, onEdit, onRemove, children }: {
+  rows: { key: string | number; endpoint: Pick<EndpointFormValue, "name" | "kind" | "port" | "path" | "primary" | "enabled"> }[];
+  canWrite: boolean;
+  busy: boolean;
+  onAdd: (trigger: HTMLElement) => void;
+  onEdit: (index: number, trigger: HTMLElement) => void;
+  onRemove: (index: number) => void;
+  children?: React.ReactNode;
+}) {
   return (
-    <form onSubmit={props.handleUpdateEndpoint}>
-      <DialogBody className="grid gap-3">
-        {props.error ? <DialogFeedback title="Unable to save endpoint" message={nameError ? "Review the highlighted endpoint name." : props.error} focusInvalid={!!nameError} /> : null}
-        <EndpointEditor
-        value={props.endpointEditForm}
-        onChange={props.setEndpointEditForm}
-        existingNames={existingNames}
-        errors={nameError ? { name: nameError } : {}}
-        autoFocus
-        disabled={props.savingRuntimeEdit}
-        />
-      </DialogBody>
-      <DialogFooter>
-        <DialogCancel onClick={props.onClose} type="button" variant="ghost">
-          Cancel
-        </DialogCancel>
-        <Button
-          disabled={props.savingRuntimeEdit}
-          type="submit"
-          variant="primary"
-        >
-          Save
-        </Button>
-      </DialogFooter>
+    <Section title="Endpoints" divider={false} action={canWrite && (
+      <Button type="button" size="sm" disabled={busy} onClick={(event) => onAdd(event.currentTarget)}>
+        <Plus size={16} aria-hidden="true" /> Add endpoint
+      </Button>
+    )}>
+      {rows.length > 0 ? (
+        <Table aria-label="Instance endpoints">
+          <TableHeader><TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Type</TableHead>
+            <TableHead>Port</TableHead>
+            <TableHead>Path</TableHead>
+            <TableHead>Status</TableHead>
+            {canWrite && <TableHead>Actions</TableHead>}
+          </TableRow></TableHeader>
+          <TableBody>
+            {rows.map(({ key, endpoint }, index) => (
+              <TableRow key={key}>
+                <TableCell>
+                  <div className="font-medium">{endpoint.name}</div>
+                  {endpoint.primary && <div className="text-xs text-[var(--text-muted)]">Primary endpoint</div>}
+                </TableCell>
+                <TableCell>{formatEndpointType(endpoint.kind)}</TableCell>
+                <TableCell>:{endpoint.port}</TableCell>
+                <TableCell>{endpointPath(endpoint.kind, endpoint.path) || "-"}</TableCell>
+                <TableCell><StatusIndicator domain="configuration" status={endpoint.enabled ? "enabled" : "disabled"} /></TableCell>
+                {canWrite && <TableCell><Inline>
+                  <IconButton type="button" label={"Edit endpoint " + endpoint.name} variant="ghost" disabled={busy}
+                    onClick={(event) => onEdit(index, event.currentTarget)}><Pencil size={14} /></IconButton>
+                  <IconButton type="button" label={"Remove endpoint " + endpoint.name} variant="ghost" disabled={busy}
+                    onClick={() => onRemove(index)}><Trash2 size={14} /></IconButton>
+                </Inline></TableCell>}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : (
+        <EmptyState variant="section" title="No endpoints yet" description={canWrite ? "Add an endpoint for this instance." : "This instance has no registered endpoints."} />
+      )}
+      {children}
+    </Section>
+  );
+}
+
+function EndpointInlineEditor({ title, value, onChange, existingNames, error, saving, primaryLocked, persistsImmediately, onSubmit, onCancel }: {
+  title: string;
+  value: EndpointFormValue;
+  onChange: (value: EndpointFormValue) => void;
+  existingNames: string[];
+  error?: string;
+  saving: boolean;
+  primaryLocked?: boolean;
+  persistsImmediately?: boolean;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onCancel: () => void;
+}) {
+  const heading = useId();
+  const form = useRef<HTMLFormElement>(null);
+  const nameError = error?.startsWith("An endpoint named") && error.includes('"' + value.name.trim() + '"') ? error : undefined;
+  const invalid = Object.keys(validateEndpoint(value, existingNames)).length > 0;
+  useEffect(() => {
+    if (nameError) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [nameError]);
+  return (
+    <form ref={form} aria-labelledby={heading} className="instance-endpoint-editor" onSubmit={(event) => {
+      if (invalid || saving) event.preventDefault();
+      else onSubmit(event);
+    }}>
+      <h4 id={heading} className="font-medium">{title}</h4>
+      {error && !nameError && <Alert title="Unable to save endpoint" tone="danger">{error}</Alert>}
+      <EndpointEditor value={value} onChange={onChange} existingNames={existingNames}
+        errors={nameError ? { name: nameError } : undefined} primaryLocked={primaryLocked} autoFocus disabled={saving} />
+      <div className="instance-endpoint-actions">
+        {persistsImmediately && <p className="mr-auto self-center text-sm text-[var(--text-muted)]">Endpoint changes save separately.</p>}
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onCancel}>Cancel endpoint</Button>
+        <Button type="submit" size="sm" variant="primary" disabled={invalid} loading={saving}>Save endpoint</Button>
+      </div>
     </form>
   );
 }
@@ -1362,12 +1308,20 @@ function ServiceFormDialog({
   );
 }
 
-function AddInstanceDialog(
-  props: ServicesWorkspaceProps & { service: Service },
-) {
+function AddInstanceDialog(props: ServicesWorkspaceProps & { service: Service }) {
+  const [pending, setPending] = useState<{ index: number | null; value: EndpointFormValue; initial: EndpointFormValue }>();
+  const trigger = useRef<HTMLElement | null>(null);
+  const endpoints = props.registrationForm.endpoints;
+  const editorOpen = !!pending;
+  useEffect(() => {
+    if (!editorOpen && trigger.current) {
+      trigger.current.focus();
+      trigger.current = null;
+    }
+  }, [editorOpen, endpoints]);
   const initial = useRef(JSON.stringify(props.registrationForm));
   const technologyId = props.service.metadata?.[serviceTechnologyMetadataKey];
-  const initialEndpoints = useRef(JSON.stringify(props.registrationForm.endpoints));
+  const endpointTouched = useRef(false);
   const setDraft = props.setRegistrationForm;
   useEffect(() => {
     if (!technologyId) return;
@@ -1379,7 +1333,7 @@ function AddInstanceDialog(
       const provider = technology.providers?.find((id) => endpointKinds.some(([kind]) => kind === id.toUpperCase()));
       const kind = provider?.toUpperCase() ?? "TCP";
       setDraft((current) => {
-        if (current.endpoints.length !== 1 || JSON.stringify(current.endpoints) !== initialEndpoints.current) return current;
+        if (endpointTouched.current || current.endpoints.length !== 1) return current;
         const next = { ...current, endpoints: [{ ...current.endpoints[0], kind, port, path: endpointPath(kind, current.endpoints[0].path) }] };
         if (JSON.stringify(current) === initial.current) initial.current = JSON.stringify(next);
         return next;
@@ -1387,158 +1341,78 @@ function AddInstanceDialog(
     }).catch(() => {});
     return () => controller.abort();
   }, [technologyId, setDraft]);
+  function openEndpoint(index: number | null, element: HTMLElement) {
+    endpointTouched.current = true;
+    trigger.current = element;
+    const value = index === null ? newEndpoint(endpoints.map(({ name }) => name)) : endpoints[index];
+    setPending({ index, value, initial: value });
+  }
+  function saveEndpoint(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pending) return;
+    const value = { ...pending.value, name: pending.value.name.trim() };
+    setDraft((current) => {
+      const next = current.endpoints.map((endpoint, index) =>
+        index === pending.index ? value : value.primary ? { ...endpoint, primary: false } : endpoint,
+      );
+      if (pending.index === null) next.push(value);
+      return { ...current, endpoints: next };
+    });
+    setPending(undefined);
+  }
+  function removeEndpoint(index: number) {
+    endpointTouched.current = true;
+    setDraft((current) => {
+      const next = current.endpoints.filter((_, other) => other !== index);
+      return { ...current, endpoints: next.length === 1 ? [{ ...next[0], primary: true }] : next };
+    });
+  }
   return (
-    <Dialog
-      open={props.showAddRuntime}
-      onOpenChange={(value) => !value && props.closeRuntimeDialog()}
-    >
-      <DialogContent size="lg" dismissDirty={JSON.stringify(props.registrationForm) !== initial.current} dismissLocked={props.savingRegistration}>
+    <Dialog open={props.showAddRuntime} onOpenChange={(open) => { if (!open) props.closeRuntimeDialog(); }}>
+      <DialogContent className="instance-config-dialog"
+        dismissDirty={JSON.stringify(props.registrationForm) !== initial.current || !!pending && JSON.stringify(pending.value) !== JSON.stringify(pending.initial)}
+        dismissLocked={props.savingRegistration} onEscapeKeyDown={(event) => {
+          if (pending) {
+            event.preventDefault();
+            setPending(undefined);
+          }
+        }}>
         <DialogHeader>
           <DialogTitle>Add instance</DialogTitle>
-          <DialogDescription>
-            {props.service.displayName || props.service.name} · add an
-            environment instance and its endpoints.
-          </DialogDescription>
+          <DialogDescription>{props.service.displayName || props.service.name}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={props.handleRegisterInstance}>
-          <DialogBody>
-            {props.error ? <DialogFeedback title="Unable to register instance" message={props.error} /> : null}
-            <div className="form-stack-new">
-              <InstanceEnvironmentPicker environments={props.environments} value={props.registrationForm.environmentIds}
-                disabled={props.savingRegistration} onChange={(environmentIds) => props.setRegistrationForm((current) => ({
-                  ...current,
-                  environmentIds,
-                  primary: environmentIds[0] === current.environmentIds[0] && current.primary,
-                }))} />
-              {props.canAssignInstancePrimary && props.registrationForm.environmentIds[0] && (
-                <FormField
-                  label={`Primary instance in ${props.environments.find(({ id }) => id === props.registrationForm.environmentIds[0])?.name ?? "the registration environment"}`}
-                  hint="This replaces the current primary assignment in that environment."
-                >
-                  <Switch
-                    disabled={props.savingRegistration}
-                    checked={props.registrationForm.primary}
-                    onCheckedChange={(primary) => props.setRegistrationForm((current) => ({ ...current, primary }))}
-                  />
-                </FormField>
-              )}
-              <div className="service-form-grid">
-                <FormField label="Instance name">
-                  <Input
-                    required
-                    value={props.registrationForm.instanceName}
-                    onChange={(event) =>
-                      props.setRegistrationForm((current) => ({
-                        ...current,
-                        instanceName: event.target.value,
-                      }))
-                    }
-                  />
-                </FormField>
-                <FormField label="Address / hostname">
-                  <Input
-                    required
-                    value={props.registrationForm.address}
-                    onChange={(event) =>
-                      props.setRegistrationForm((current) => ({
-                        ...current,
-                        address: event.target.value,
-                      }))
-                    }
-                  />
-                </FormField>
-              </div>
-              <FormField label="Description">
-                <Textarea
-                  value={props.registrationForm.description}
-                  onChange={(event) =>
-                    props.setRegistrationForm((current) => ({
-                      ...current,
-                      description: event.target.value,
-                    }))
-                  }
-                />
-              </FormField>
-              <FormSection
-                title="Endpoints"
-                description="Names are unique within this instance. At most one endpoint can be primary."
-              >
-                <div className="endpoint-editor-section-new">
-                  <ActionGroup>
-                    <Button
-                      onClick={props.addRegistrationEndpoint}
-                      size="sm"
-                      type="button"
-                    >
-                      <Plus size={14} />
-                      Add endpoint
-                    </Button>
-                  </ActionGroup>
-                  {props.registrationForm.endpoints.map((endpoint, index) => (
-                    <fieldset
-                      className="min-w-0 border-t border-[var(--border)] pt-3"
-                      key={index}
-                      aria-label={`Endpoint ${index + 1}`}
-                    >
-                      <EndpointEditor
-                        value={endpoint}
-                        labelPrefix={
-                          props.registrationForm.endpoints.length > 1
-                            ? `Endpoint ${index + 1}`
-                            : ""
-                        }
-                        existingNames={props.registrationForm.endpoints
-                          .filter((_, other) => other !== index)
-                          .map((value) => value.name.trim())}
-                        errors={
-                          validateEndpointCollection(
-                            props.registrationForm.endpoints,
-                          )[index]
-                        }
-                        disabled={props.savingRegistration}
-                        primaryLocked={
-                          props.registrationForm.endpoints.length === 1
-                        }
-                        onChange={(value) =>
-                          props.updateRegistrationEndpoint(index, value)
-                        }
-                        onRemove={() => props.removeRegistrationEndpoint(index)}
-                      />
-                    </fieldset>
-                  ))}
-                </div>
-              </FormSection>
-              {props.registrationSuccess ? (
-                <p className="form-success-new" role="status">
-                  {props.registrationSuccess}
-                </p>
-              ) : null}
-              {props.registeredRuntime ? (
-                <p className="form-success-new" role="status">
-                  Instance added. Health monitoring can be configured from
-                  Health.
-                </p>
-              ) : null}
-            </div>
-          </DialogBody>
-          <DialogFooter>
-            <DialogCancel
-              onClick={props.closeRuntimeDialog}
-              type="button"
-              variant="ghost"
-            >
-              Cancel
-            </DialogCancel>
-            <Button
-              disabled={props.savingRegistration || !props.registrationForm.environmentIds.length}
-              loading={props.savingRegistration}
-              type="submit"
-              variant="primary"
-            >
-              Add instance
-            </Button>
-          </DialogFooter>
-        </form>
+        <DialogBody className="instance-config-body">
+          {props.error && <DialogFeedback title="Unable to register instance" message={props.error} />}
+          <form id="create-service-instance" onSubmit={(event) => {
+            if (pending) event.preventDefault();
+            else props.handleRegisterInstance(event);
+          }}>
+            <InstanceConfiguration value={props.registrationForm}
+              onChange={(changes) => setDraft((current) => ({ ...current, ...changes }))}
+              environments={props.environments}
+              instances={props.instances.filter((instance) => instance.serviceId === props.service.id ||
+                props.deployments.some(({ id, serviceId }) => serviceId === props.service.id && id === instance.deploymentId))}
+              disabled={props.savingRegistration} canAssignPrimary={props.canAssignInstancePrimary} />
+          </form>
+          <InstanceEndpoints rows={endpoints.map((endpoint, index) => ({ key: index, endpoint }))}
+            canWrite busy={editorOpen || props.savingRegistration}
+            onAdd={(element) => openEndpoint(null, element)} onEdit={openEndpoint} onRemove={removeEndpoint}>
+            {pending && (
+              <EndpointInlineEditor title={pending.index === null ? "Add endpoint" : "Edit endpoint"}
+                value={pending.value} onChange={(value) => setPending({ ...pending, value })}
+                existingNames={endpoints.filter((_, index) => index !== pending.index).map(({ name }) => name)}
+                saving={props.savingRegistration} primaryLocked={pending.index !== null && endpoints.length === 1}
+                onSubmit={saveEndpoint} onCancel={() => setPending(undefined)} />
+            )}
+          </InstanceEndpoints>
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel onClick={props.closeRuntimeDialog} type="button" variant="ghost" disabled={props.savingRegistration}>Cancel</DialogCancel>
+          <Button disabled={editorOpen || props.savingRegistration || !props.registrationForm.environmentIds.length}
+            loading={props.savingRegistration} form="create-service-instance" type="submit" variant="primary">
+            Add instance
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -1557,7 +1431,7 @@ function RegisteredInstanceSuccess(
     address: runtime.address,
     deploymentId: "",
     port: runtime.endpoints[0]?.port || 0,
-    enabled: true,
+    enabled: runtime.enabled,
   };
   if (configuring) {
     return (

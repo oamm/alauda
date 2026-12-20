@@ -181,6 +181,12 @@ for the supported ranges, evidence metrics and publication rules.
 
 Files use the REST registration DTO plus a top-level `service` routing key. JSON or a single YAML document is supported; unknown fields are rejected. Files preserve tags, metadata, enabled, primary and replaceEndpoints. Explicit flags override corresponding file fields; a file Environment overrides ALAUDA_ENVIRONMENT, which overrides nonsecret config and defaults. File endpoint arrays are replaced only when repeated --endpoint values are explicitly supplied. Endpoint field overrides require exactly one submitted endpoint; ambiguous multi-endpoint overrides fail validation. Repeated --endpoint accepts name,kind,port[,path]; a single name requires --port. Legacy --endpoints is deprecated.
 
+Administrators can set `instance.primaryAllEnvironments: true` together with
+`instance.primary` in a registration file. Core applies that state to every
+final membership in the same transaction. Setting `primary` to `false` clears
+only assignments held by the registered instance. Without `primaryAllEnvironments`,
+the state applies to the registration environment.
+
 Example:
 
 ```yaml

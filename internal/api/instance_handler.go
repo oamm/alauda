@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -100,6 +101,9 @@ func (h *instanceHandler) ListInstances(ctx context.Context, req *connect.Reques
 func (h *instanceHandler) UpdateInstance(ctx context.Context, req *connect.Request[registryv1.UpdateInstanceRequest]) (*connect.Response[registryv1.UpdateInstanceResponse], error) {
 	if req.Msg.GetId() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
+	}
+	if req.Msg.Name != nil && !validPublicKey(strings.TrimSpace(req.Msg.GetName())) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("instance name must use 1..128 letters, digits, dot, underscore or hyphen"))
 	}
 	ctx, err := authorizeInstancePrimary(ctx, req.Msg.Primary != nil)
 	if err != nil {

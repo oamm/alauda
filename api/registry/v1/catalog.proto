@@ -225,10 +225,13 @@ message UpdateInstanceRequest {
   map<string, string> metadata = 7;
   InstanceEnvironments environments = 8;
   InstancePrimary primary = 9;
+  optional string name = 10;
 }
 message InstancePrimary {
   string environment_id = 1;
   bool enabled = 2;
+  // Apply to every membership after this update. Mutually exclusive with environment_id.
+  bool all_environments = 3;
 }
 message InstanceEnvironments { repeated string environment_ids = 1; }
 message UpdateInstanceResponse { ServiceInstance instance = 1; }

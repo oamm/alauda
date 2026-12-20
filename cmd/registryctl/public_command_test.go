@@ -40,13 +40,32 @@ func TestRegistrationContractAndPrecedence(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "registration.yaml")
 	// Test fixtures are written at runtime; production file registration uses the shared DTO.
-	if err := os.WriteFile(path, []byte("service: Authentication.Grpc\ninstance:\n  name: auth-01\n  address: auth-host\n  enabled: false\n  tags: {}\nendpoints:\n  - name: metrics\n    kind: http\n    port: 9090\n    primary: false\n    enabled: false\nreplaceEndpoints: true\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`service: Authentication.Grpc
+environments: [stg, qa]
+instance:
+  name: auth-01
+  address: auth-host
+  enabled: false
+  primary: false
+  primaryAllEnvironments: true
+  tags: {}
+endpoints:
+  - name: metrics
+    kind: http
+    port: 9090
+    primary: false
+    enabled: false
+replaceEndpoints: true
+`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("services", "register", "--file", path, "--environment", "prod", "--address", "override-host"); err != nil {
+	if err := run("services", "register", "--file", path, "--environment", "prod", "--environment", "stg", "--address", "override-host"); err != nil {
 		t.Fatal(err)
 	}
-	if received.Environment != "prod" || *received.Instance.Address != "override-host" || *received.Instance.Enabled || received.Instance.Tags == nil || *received.Endpoints[0].Primary || !received.Replace {
+	if received.Environment != "prod" || strings.Join(received.Environments, ",") != "prod,stg" ||
+		*received.Instance.Address != "override-host" || *received.Instance.Enabled || received.Instance.Tags == nil ||
+		received.Instance.Primary == nil || *received.Instance.Primary || !received.Instance.PrimaryAllEnvironments ||
+		*received.Endpoints[0].Primary || !received.Replace {
 		t.Fatalf("lost file fields: %+v", received)
 	}
 	for _, port := range []string{"0", "65536", "4294967377", "9223372036854775808"} {

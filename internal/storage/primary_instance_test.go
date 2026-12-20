@@ -129,4 +129,96 @@ func runPrimaryInstanceContract(t *testing.T, ctx context.Context, db *Database)
 	if err != nil || !slices.Equal(got.GetPrimaryEnvironmentIds(), []string{prod}) {
 		t.Fatalf("other assignment changed or scope leaked: %v %v", got, err)
 	}
+	runAllEnvironmentPrimaryContract(t, ctx, db, service.Id, stage, prod, shared, other)
+}
+
+func runAllEnvironmentPrimaryContract(t *testing.T, ctx context.Context, db *Database, service, stage, prod, shared, stagePeer string) {
+	t.Helper()
+	repo := NewInstanceRepository(db)
+	qa, err := NewEnvironmentRepository(db).Create(ctx, &v1.CreateEnvironmentRequest{Key: "primary-qa", Name: "QA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := repo.Create(ctx, &v1.CreateInstanceRequest{
+		ServiceId: service, EnvironmentIds: []string{stage, prod, qa.Id}, Name: "peer", Address: "peer.example", Enabled: true,
+		Primary: &v1.InstancePrimary{AllEnvironments: true, Enabled: true},
+	})
+	if err != nil || len(peer.GetPrimaryEnvironmentIds()) != 3 {
+		t.Fatalf("multi-environment create: %v (%v)", peer, err)
+	}
+	update := func(req *v1.UpdateInstanceRequest) {
+		t.Helper()
+		if _, err := repo.Update(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(id string) *v1.ServiceInstance {
+		t.Helper()
+		got, err := repo.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	update(&v1.UpdateInstanceRequest{Id: shared, Primary: &v1.InstancePrimary{EnvironmentId: prod, Enabled: true}})
+	newName := "renamed-shared"
+	update(&v1.UpdateInstanceRequest{Id: shared, Name: &newName})
+	if got := read(shared); !slices.Equal(got.PrimaryEnvironmentIds, []string{prod}) ||
+		got.Name != newName || got.Id != shared || got.Address != "example.test" || !got.Enabled {
+		t.Fatalf("rename changed identity, mixed assignments, or settings: %v", got)
+	}
+	collision := read(stagePeer).Name
+	if _, err := repo.Update(ctx, &v1.UpdateInstanceRequest{
+		Id: shared, Name: &collision, Primary: &v1.InstancePrimary{AllEnvironments: true, Enabled: true},
+	}); !errors.Is(err, ErrAdminConflict) {
+		t.Fatalf("rename collision in a membership = %v", err)
+	}
+	if _, err := repo.Update(ctx, &v1.UpdateInstanceRequest{
+		Id: shared, Environments: &v1.InstanceEnvironments{EnvironmentIds: []string{prod, qa.Id}},
+		Primary: &v1.InstancePrimary{AllEnvironments: true, EnvironmentId: prod, Enabled: true},
+	}); !errors.Is(err, ErrAdminInvalid) {
+		t.Fatalf("invalid primary after membership changes = %v", err)
+	}
+	if got := read(shared); got.Name != newName || len(got.EnvironmentIds) != 2 ||
+		!slices.Contains(got.EnvironmentIds, stage) || !slices.Equal(got.PrimaryEnvironmentIds, []string{prod}) {
+		t.Fatalf("rejected update changed name, membership, or primary: %v", got)
+	}
+	if _, err := repo.Update(WithEnvironmentAccess(ctx, []string{prod}), &v1.UpdateInstanceRequest{
+		Id: shared, Primary: &v1.InstancePrimary{AllEnvironments: true, Enabled: true},
+	}); !errors.Is(err, ErrAdminPermission) {
+		t.Fatalf("partial-scope primary mutation = %v", err)
+	}
+	writes := make(chan error, 8)
+	for i := range cap(writes) {
+		go func() {
+			_, err := repo.Update(ctx, &v1.UpdateInstanceRequest{
+				Id: []string{shared, peer.Id}[i%2], Primary: &v1.InstancePrimary{AllEnvironments: true, Enabled: true},
+			})
+			writes <- err
+		}()
+	}
+	for range cap(writes) {
+		if err := <-writes; err != nil {
+			t.Fatal(err)
+		}
+	}
+	gotShared, gotPeer := read(shared), read(peer.Id)
+	if !slices.Contains(gotPeer.PrimaryEnvironmentIds, qa.Id) ||
+		!(len(gotShared.PrimaryEnvironmentIds) == 2 && len(gotPeer.PrimaryEnvironmentIds) == 1 ||
+			len(gotShared.PrimaryEnvironmentIds) == 0 && len(gotPeer.PrimaryEnvironmentIds) == 3) {
+		t.Fatalf("concurrent assignments split the shared scope: shared=%v peer=%v", gotShared.PrimaryEnvironmentIds, gotPeer.PrimaryEnvironmentIds)
+	}
+	update(&v1.UpdateInstanceRequest{Id: peer.Id, Primary: &v1.InstancePrimary{EnvironmentId: prod, Enabled: true}})
+	update(&v1.UpdateInstanceRequest{
+		Id: shared, Environments: &v1.InstanceEnvironments{EnvironmentIds: []string{stage, qa.Id}},
+		Primary: &v1.InstancePrimary{AllEnvironments: true, Enabled: true}, Name: &newName,
+	})
+	if got := read(shared); len(got.PrimaryEnvironmentIds) != 2 ||
+		!slices.Contains(got.PrimaryEnvironmentIds, stage) || !slices.Contains(got.PrimaryEnvironmentIds, qa.Id) {
+		t.Fatalf("assignment did not apply to final memberships: %v", got)
+	}
+	update(&v1.UpdateInstanceRequest{Id: shared, Primary: &v1.InstancePrimary{AllEnvironments: true}})
+	if len(read(shared).PrimaryEnvironmentIds) != 0 || !slices.Equal(read(peer.Id).PrimaryEnvironmentIds, []string{prod}) {
+		t.Fatal("clear altered another instance's primary assignment")
+	}
 }

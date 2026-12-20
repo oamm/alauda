@@ -345,3 +345,44 @@ tr:hover .service-address > button.alauda-icon-button,
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.alauda-dialog.instance-config-dialog {
+  max-width: 65rem;
+}
+.instance-config-body,
+.instance-config-fields {
+  display: grid;
+  gap: var(--space-4);
+}
+.instance-config-columns,
+.instance-config-switches {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+.instance-config-actions,
+.instance-endpoint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.instance-config-actions {
+  margin-top: var(--space-2);
+}
+.instance-endpoint-actions {
+  justify-content: flex-end;
+}
+.instance-endpoint-editor {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+@media (width < 640px) {
+  .instance-config-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+}

@@ -13,13 +13,14 @@ type Registration struct {
 	Replace        bool            `json:"replaceEndpoints,omitempty" yaml:"replaceEndpoints,omitempty"`
 }
 type InstancePatch struct {
-	Name        string            `json:"name" yaml:"name"`
-	Address     *string           `json:"address,omitempty" yaml:"address,omitempty"`
-	Description *string           `json:"description,omitempty" yaml:"description,omitempty"`
-	Enabled     *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
-	Primary     *bool             `json:"primary,omitempty" yaml:"primary,omitempty"`
-	Tags        map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+	Name                   string            `json:"name" yaml:"name"`
+	Address                *string           `json:"address,omitempty" yaml:"address,omitempty"`
+	Description            *string           `json:"description,omitempty" yaml:"description,omitempty"`
+	Enabled                *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Primary                *bool             `json:"primary,omitempty" yaml:"primary,omitempty"`
+	PrimaryAllEnvironments bool              `json:"primaryAllEnvironments,omitempty" yaml:"primaryAllEnvironments,omitempty"`
+	Tags                   map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Metadata               map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
 }
 type EndpointPatch struct {
 	Name     string            `json:"name" yaml:"name"`

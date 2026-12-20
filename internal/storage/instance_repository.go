@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -90,7 +92,7 @@ func (r *InstanceRepository) Create(ctx context.Context, req *registryv1.CreateI
 		return nil, err
 	}
 	if primary := req.GetPrimary(); primary != nil {
-		if err := setInstancePrimary(ctx, tx, id, primary.EnvironmentId, primary.Enabled); err != nil {
+		if err := applyInstancePrimary(ctx, tx, id, primary); err != nil {
 			return nil, err
 		}
 	}
@@ -192,10 +194,21 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 	if err := instanceMutationAllowed(ctx, tx, req.Id); err != nil {
 		return nil, err
 	}
+	var name *string
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(req.GetName())
+		if trimmed == "" {
+			return nil, ErrAdminInvalid
+		}
+		name = &trimmed
+	}
 	if req.Environments != nil {
 		item := &registryv1.ServiceInstance{Id: req.Id}
 		if err := tx.QueryRowContext(ctx, `SELECT i.deployment_id,i.name,d.service_id FROM service_instances i JOIN service_deployments d ON d.id=i.deployment_id WHERE i.id=? AND i.deleted_at IS NULL`, req.Id).Scan(&item.DeploymentId, &item.Name, &item.ServiceId); err != nil {
 			return nil, err
+		}
+		if name != nil {
+			item.Name = *name
 		}
 		deployments, err := NewRuntimeRepository(r.db).environmentDeployments(ctx, tx, item.ServiceId, req.Environments.EnvironmentIds)
 		if err != nil {
@@ -204,21 +217,39 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 		if err := setInstanceEnvironments(ctx, tx, item, deployments); err != nil {
 			return nil, err
 		}
-	}
-	if primary := req.GetPrimary(); primary != nil {
-		if err := setInstancePrimary(ctx, tx, req.Id, primary.EnvironmentId, primary.Enabled); err != nil {
+	} else if name != nil {
+		var collision bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM instance_environment_scope target
+			JOIN instance_environment_scope peer ON peer.deployment_id=target.deployment_id AND peer.instance_id<>target.instance_id
+			JOIN service_instances i ON i.id=peer.instance_id
+			WHERE target.instance_id=? AND i.name=?)`, req.Id, *name).Scan(&collision)
+		if err != nil {
 			return nil, err
 		}
-		// A designation-only request leaves the registered address and settings alone.
-		if req.Environments == nil && req.Address == "" && req.Port == 0 && req.Description == "" &&
-			!req.Enabled && req.Tags == nil && req.Metadata == nil {
-			if err := tx.Commit(); err != nil {
-				return nil, err
-			}
-			return r.Get(ctx, req.Id)
+		if collision {
+			return nil, fmt.Errorf("%w: an instance with that name already belongs to the environment", ErrAdminConflict)
+		}
+	}
+	if primary := req.GetPrimary(); primary != nil {
+		if err := applyInstancePrimary(ctx, tx, req.Id, primary); err != nil {
+			return nil, err
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// Name and designation edits can leave the other registered settings alone.
+	if (name != nil || req.Primary != nil && req.Environments == nil) && req.Address == "" &&
+		req.Port == 0 && req.Description == "" && !req.Enabled && req.Tags == nil && req.Metadata == nil {
+		if name != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE service_instances SET name=?,updated_at=? WHERE id=?", *name, now, req.Id); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return r.Get(ctx, req.Id)
+	}
 	tagsJSON, err := json.Marshal(req.GetTags())
 	if err != nil {
 		return nil, err
@@ -230,9 +261,9 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE service_instances
-		SET address = ?, port = ?, description = ?, enabled = ?, tags = ?, metadata = ?, updated_at = ?
+		SET name = COALESCE(?,name), address = ?, port = ?, description = ?, enabled = ?, tags = ?, metadata = ?, updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL
-	`, req.GetAddress(), req.GetPort(), req.GetDescription(), req.GetEnabled(), string(tagsJSON), string(metadataJSON), now, req.GetId())
+	`, name, req.GetAddress(), req.GetPort(), req.GetDescription(), req.GetEnabled(), string(tagsJSON), string(metadataJSON), now, req.GetId())
 	if err != nil {
 		return nil, err
 	}

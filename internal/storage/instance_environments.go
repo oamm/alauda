@@ -91,6 +91,35 @@ func setInstancePrimary(ctx context.Context, tx *Tx, instanceID, environmentID s
 	return nil
 }
 
+func setPrimaryAcrossEnvironments(ctx context.Context, tx *Tx, instanceID string, enabled bool) error {
+	ids, err := instanceEnvironmentIDs(ctx, tx.QueryContext, instanceID)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return ErrAdminInvalid
+	}
+	if !allowsInstanceEnvironments(ctx, ids) {
+		return ErrAdminPermission
+	}
+	for _, id := range ids {
+		if err := setInstancePrimary(ctx, tx, instanceID, id, enabled); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyInstancePrimary(ctx context.Context, tx *Tx, id string, primary *v1.InstancePrimary) error {
+	if primary.AllEnvironments {
+		if primary.EnvironmentId != "" {
+			return ErrAdminInvalid
+		}
+		return setPrimaryAcrossEnvironments(ctx, tx, id, primary.Enabled)
+	}
+	return setInstancePrimary(ctx, tx, id, primary.EnvironmentId, primary.Enabled)
+}
+
 func (d *Database) InstanceEnvironmentIDs(ctx context.Context, id string) ([]string, error) {
 	return instanceEnvironmentIDs(ctx, d.Query, id)
 }
@@ -223,7 +252,7 @@ func setInstanceEnvironments(ctx context.Context, tx *Tx, item *v1.ServiceInstan
 			return err
 		}
 		item.DeploymentId = deployments[ids[0]]
-		if _, err := tx.ExecContext(ctx, `UPDATE service_instances SET deployment_id=? WHERE id=?`, item.DeploymentId, item.Id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE service_instances SET deployment_id=?,name=? WHERE id=?`, item.DeploymentId, item.Name, item.Id); err != nil {
 			return err
 		}
 	}
