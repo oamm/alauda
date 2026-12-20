@@ -8,7 +8,7 @@ import {
 } from "../api";
 import { formatTimestamp } from "../utils/format";
 import { Button, EmptyState, StatusIndicator } from "./ui";
-import { getEndpointKindCapabilities } from "../lib/endpoint-form";
+import { formatEndpointLabel } from "../lib/endpoint-form";
 
 type RuntimeTopologyProps = {
   deployments: ServiceDeployment[];
@@ -111,9 +111,7 @@ export function RuntimeTopology({
                           <div className="topology-leaf" key={endpoint.id}>
                             <span>Endpoint</span>
                             <strong>
-                              {endpoint.name} · {formatKind(endpoint.kind)}{" "}
-                              :{endpoint.port}
-                              {endpoint.path || ""}
+                              {formatEndpointLabel(endpoint)}
                             </strong>
                             <StatusIndicator domain="configuration"
                               status={endpoint.enabled ? "enabled" : "disabled"}
@@ -162,9 +160,6 @@ function environmentName(environments: Environment[], id: string) {
   );
 }
 
-function formatKind(value: string) {
-  return getEndpointKindCapabilities(value)?.displayName ?? value;
-}
 
 function formatCheckType(value: string) {
   return value.replace("HEALTH_CHECK_TYPE_", "").toLowerCase();

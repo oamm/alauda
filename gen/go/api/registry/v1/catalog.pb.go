@@ -3153,11 +3153,11 @@ func (x *ListEndpointsResponse) GetPagination() *PaginationResponse {
 type UpdateEndpointRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Name          *string                `protobuf:"bytes,2,opt,name=name,proto3,oneof" json:"name,omitempty"`
 	Kind          EndpointKind           `protobuf:"varint,3,opt,name=kind,proto3,enum=registry.v1.EndpointKind" json:"kind,omitempty"`
 	Port          int32                  `protobuf:"varint,4,opt,name=port,proto3" json:"port,omitempty"`
 	Path          string                 `protobuf:"bytes,5,opt,name=path,proto3" json:"path,omitempty"`
-	Enabled       bool                   `protobuf:"varint,6,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Enabled       *bool                  `protobuf:"varint,6,opt,name=enabled,proto3,oneof" json:"enabled,omitempty"`
 	Tags          map[string]string      `protobuf:"bytes,7,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Metadata      map[string]string      `protobuf:"bytes,8,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Primary       *bool                  `protobuf:"varint,9,opt,name=primary,proto3,oneof" json:"primary,omitempty"`
@@ -3203,8 +3203,8 @@ func (x *UpdateEndpointRequest) GetId() string {
 }
 
 func (x *UpdateEndpointRequest) GetName() string {
-	if x != nil {
-		return x.Name
+	if x != nil && x.Name != nil {
+		return *x.Name
 	}
 	return ""
 }
@@ -3231,8 +3231,8 @@ func (x *UpdateEndpointRequest) GetPath() string {
 }
 
 func (x *UpdateEndpointRequest) GetEnabled() bool {
-	if x != nil {
-		return x.Enabled
+	if x != nil && x.Enabled != nil {
+		return *x.Enabled
 	}
 	return false
 }
@@ -3737,23 +3737,26 @@ const file_api_registry_v1_catalog_proto_rawDesc = "" +
 	"\tendpoints\x18\x01 \x03(\v2\x15.registry.v1.EndpointR\tendpoints\x12?\n" +
 	"\n" +
 	"pagination\x18\x02 \x01(\v2\x1f.registry.v1.PaginationResponseR\n" +
-	"pagination\"\xdd\x03\n" +
+	"pagination\"\xfc\x03\n" +
 	"\x15UpdateEndpointRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12-\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
+	"\x04name\x18\x02 \x01(\tH\x00R\x04name\x88\x01\x01\x12-\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x19.registry.v1.EndpointKindR\x04kind\x12\x12\n" +
 	"\x04port\x18\x04 \x01(\x05R\x04port\x12\x12\n" +
-	"\x04path\x18\x05 \x01(\tR\x04path\x12\x18\n" +
-	"\aenabled\x18\x06 \x01(\bR\aenabled\x12@\n" +
+	"\x04path\x18\x05 \x01(\tR\x04path\x12\x1d\n" +
+	"\aenabled\x18\x06 \x01(\bH\x01R\aenabled\x88\x01\x01\x12@\n" +
 	"\x04tags\x18\a \x03(\v2,.registry.v1.UpdateEndpointRequest.TagsEntryR\x04tags\x12L\n" +
 	"\bmetadata\x18\b \x03(\v20.registry.v1.UpdateEndpointRequest.MetadataEntryR\bmetadata\x12\x1d\n" +
-	"\aprimary\x18\t \x01(\bH\x00R\aprimary\x88\x01\x01\x1a7\n" +
+	"\aprimary\x18\t \x01(\bH\x02R\aprimary\x88\x01\x01\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\a\n" +
+	"\x05_nameB\n" +
+	"\n" +
+	"\b_enabledB\n" +
 	"\n" +
 	"\b_primary\"K\n" +
 	"\x16UpdateEndpointResponse\x121\n" +

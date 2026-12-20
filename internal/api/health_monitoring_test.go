@@ -16,6 +16,8 @@ import (
 	"github.com/company/service-registry/internal/config"
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/storage"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestMonitoringPreviewAndInheritance(t *testing.T) {
@@ -86,6 +88,46 @@ func TestMonitoringPreviewAndInheritance(t *testing.T) {
 		if id == first.Instance.ID && check.Id != original.Id {
 			t.Fatal("policy override changed execution history identity")
 		}
+	}
+
+	check, err := repo.MaterializedHealthCheck(ctx, first.Instance.ID, "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.RecordHealthResult(ctx, check, &v1.HealthResult{Timestamp: timestamppb.Now(), Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	const endpoints = "/registry.v1.EndpointService/"
+	renamed := assertStatus(200, "POST", endpoints+"UpdateEndpoint",
+		fmt.Sprintf(`{"id":%q,"name":"canary"}`, first.Endpoints[0].ID))
+	var updated v1.UpdateEndpointResponse
+	if err := protojson.Unmarshal(renamed.Body.Bytes(), &updated); err != nil ||
+		updated.Endpoint.GetId() != first.Endpoints[0].ID || updated.Endpoint.GetName() != "canary" ||
+		!updated.Endpoint.GetEnabled() || !updated.Endpoint.GetPrimary() || updated.Endpoint.GetPath() != "/ready" {
+		t.Fatalf("name-only update lost endpoint fields: %s (%v)", renamed.Body.String(), err)
+	}
+	assertStatus(400, "POST", endpoints+"UpdateEndpoint", fmt.Sprintf(`{"id":%q,"name":""}`, updated.Endpoint.Id))
+	create := func(instanceID, name string, status int) {
+		t.Helper()
+		assertStatus(status, "POST", endpoints+"CreateEndpoint",
+			fmt.Sprintf(`{"instanceId":%q,"name":%q,"kind":"ENDPOINT_KIND_HTTP","port":8081,"enabled":true}`, instanceID, name))
+	}
+	create(first.Instance.ID, "canary", 409)
+	create(second.Instance.ID, "canary", 200)
+	create(first.Instance.ID, "ready", 200)
+	assertStatus(409, "POST", endpoints+"UpdateEndpoint", fmt.Sprintf(`{"id":%q,"name":"ready"}`, updated.Endpoint.Id))
+	if err := repo.ReconcileHealthPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A policy update that keeps the selector must also retain the materialized binding.
+	apply(f.environmentID, "critical")
+	current, err := repo.MaterializedHealthCheck(ctx, first.Instance.ID, "network")
+	if err != nil || current.GetId() != check.Id || current.GetEndpointId() != updated.Endpoint.Id || !current.GetEnabled() {
+		t.Fatalf("rename changed the materialized check: %v (%v)", current, err)
+	}
+	history, _, err := repo.QueryHealthResults(ctx, storage.HealthResultsQuery{CheckID: check.Id, EndpointID: updated.Endpoint.Id})
+	if err != nil || len(history) != 1 || history[0].Endpoint != "canary" || !history[0].Success {
+		t.Fatalf("history lost the endpoint association: %+v (%v)", history, err)
 	}
 }
 

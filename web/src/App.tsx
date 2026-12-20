@@ -15,7 +15,6 @@ import { ApplicationBuildProvider, webBuild } from "./components/ApplicationBuil
 import {
   newEndpoint,
   endpointPath,
-  getEndpointKindCapabilities,
   validateEndpoint,
   validateEndpointCollection,
   type EndpointFormValue,
@@ -1276,6 +1275,7 @@ function AuthenticatedApp({
   }
 
   function startEditEndpoint(endpoint: Endpoint) {
+    setError("");
     setAddingEndpointInstanceId("");
     setEditingEndpointId(endpoint.id);
     setEndpointEditForm({
@@ -1876,13 +1876,10 @@ function AuthenticatedApp({
   void focusRegistrationForm;
   void RuntimeTopology;
   void startEditInstance;
-  void startEditEndpoint;
   void handleUpdateInstance;
   void handleDeleteInstance;
   void handleUpdateEndpoint;
   void handleDeleteEndpoint;
-  void formatEndpointSummary;
-  void formatEndpointResolvedValue;
 
   const operationalProps = {
     loading,
@@ -2222,6 +2219,7 @@ function AuthenticatedApp({
             editingEndpointId={editingEndpointId}
             addingEndpointInstanceId={addingEndpointInstanceId}
             startAddEndpoint={startAddEndpoint}
+            startEditEndpoint={startEditEndpoint}
             setEditingEndpointId={setEditingEndpointId}
             setAddingEndpointInstanceId={setAddingEndpointInstanceId}
             endpointEditForm={endpointEditForm}
@@ -2356,10 +2354,6 @@ function AuthenticatedApp({
   );
 }
 
-function formatKind(value: string) {
-  return getEndpointKindCapabilities(value)?.displayName ?? value;
-}
-
 function primaryEndpointForInstance(endpoints: Endpoint[], instanceId: string) {
   const instanceEndpoints = endpoints.filter(
     (endpoint) => endpoint.instanceId === instanceId,
@@ -2368,36 +2362,6 @@ function primaryEndpointForInstance(endpoints: Endpoint[], instanceId: string) {
     instanceEndpoints.find((endpoint) => endpoint.primary) ??
     instanceEndpoints[0]
   );
-}
-
-function formatEndpointSummary(endpoint?: Endpoint) {
-  if (!endpoint) {
-    return "No endpoints";
-  }
-  const kind = formatKind(endpoint.kind);
-  const path =
-    endpoint.path && getEndpointKindCapabilities(endpoint.kind)?.supportsPath
-      ? ` ${endpoint.path}`
-      : "";
-  return `${endpoint.primary ? "Primary " : ""}${kind} :${endpoint.port}${path}`;
-}
-
-function formatEndpointResolvedValue(
-  endpoint: Endpoint,
-  instance?: ServiceInstance,
-) {
-  if (endpoint.address) return endpoint.address;
-  const host = instance?.address || endpoint.instanceId;
-  const port = endpoint.port || instance?.port || 0;
-  const path = endpoint.path || "";
-  switch (endpoint.kind) {
-    case "HTTP":
-      return `http://${host}:${port}${path}`;
-    case "HTTPS":
-      return `https://${host}:${port}${path}`;
-    default:
-      return `${host}:${port}`;
-  }
 }
 
 

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"connectrpc.com/connect"
 	"github.com/company/service-registry/internal/api"
 	"github.com/company/service-registry/internal/auth"
 	appconfig "github.com/company/service-registry/internal/config"
@@ -100,6 +101,42 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 	value := require("services", "resolve", "Authentication.Grpc", "--output", "value", "--quiet")
 	if value != "http://lynx-authentication.lynx:81\n" {
 		t.Fatalf("value=%q", value)
+	}
+	instanceID, endpointID := a.Instance.ID, a.Endpoints[0].ID
+	createdEndpoint := require("endpoint", "create", "--instance-id", instanceID, "--name", "pool", "--kind", "1", "--port", "82", "--enabled=false", "--output", "json")
+	var endpoint struct {
+		Endpoint struct {
+			ID      string
+			Name    string
+			Enabled bool
+		}
+	}
+	if err := json.Unmarshal([]byte(createdEndpoint), &endpoint); err != nil || endpoint.Endpoint.Name != "pool" || endpoint.Endpoint.ID == "" {
+		t.Fatalf("create named endpoint: %s (%v)", createdEndpoint, err)
+	}
+	if _, err := run("endpoint", "update", endpointID, "--name", "pool"); connect.CodeOf(err) != connect.CodeAlreadyExists {
+		t.Fatalf("duplicate endpoint rename: %v", err)
+	}
+	require("endpoint", "update", endpoint.Endpoint.ID, "--name", "pool-v2")
+	listed := require("services", "endpoints", "Authentication.Grpc", "--instance", "lynx-authentication.lynx", "--output", "json")
+	var inventory struct {
+		Endpoints []struct {
+			ID      string
+			Name    string
+			Enabled bool
+		}
+	}
+	if err := json.Unmarshal([]byte(listed), &inventory); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range inventory.Endpoints {
+		if item.ID == endpoint.Endpoint.ID {
+			found = item.Name == "pool-v2" && !item.Enabled
+		}
+	}
+	if !found || len(inventory.Endpoints) != 2 {
+		t.Fatalf("rename lost endpoint identity or state: %s", listed)
 	}
 	for _, format := range []string{"json", "yaml", "table"} {
 		out := require("services", "endpoints", "Authentication.Grpc", "--instance", "lynx-authentication.lynx", "--output", format)

@@ -158,11 +158,11 @@ func TestCatalogLifecycleOverConnect(t *testing.T) {
 
 	if _, err := endpointClient.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{
 		Id:       endpointID,
-		Name:     "internal-http",
+		Name:     new("internal-http"),
 		Kind:     registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
 		Port:     9091,
 		Path:     "/readyz",
-		Enabled:  true,
+		Enabled:  new(true),
 		Tags:     map[string]string{"visibility": "internal"},
 		Metadata: map[string]string{"probe": "secondary"},
 	})); err != nil {

@@ -160,11 +160,11 @@ func TestCatalogRepositoriesLifecycleAndEnvironmentIsolation(t *testing.T) {
 	}
 	if _, err := endpointRepo.Update(ctx, &registryv1.UpdateEndpointRequest{
 		Id:       endpoint.GetId(),
-		Name:     "ready",
+		Name:     new("ready"),
 		Kind: registryv1.EndpointKind_ENDPOINT_KIND_HTTP,
 		Port:     9091,
 		Path:     "/readyz",
-		Enabled:  true,
+		Enabled:  new(true),
 	}); err != nil {
 		t.Fatalf("update endpoint: %v", err)
 	}

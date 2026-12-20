@@ -2,11 +2,12 @@ package main
 
 import (
 	"fmt"
-	"github.com/company/service-registry/internal/address"
+	"strings"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
 	registryv1connect "github.com/company/service-registry/gen/go/api/registry/v1/registryv1connect"
+	"github.com/company/service-registry/internal/address"
 	"github.com/spf13/cobra"
 )
 
@@ -74,6 +75,7 @@ func newEndpointCreateCommand() *cobra.Command {
 		Use:   "create",
 		Short: "Create endpoint",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name = strings.TrimSpace(name)
 			if instanceID == "" || name == "" {
 				return fmt.Errorf("--instance-id and --name are required")
 			}
@@ -117,6 +119,7 @@ func newEndpointUpdateCommand() *cobra.Command {
 		Short: "Update endpoint",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			name = strings.TrimSpace(name)
 			if name == "" {
 				return fmt.Errorf("--name is required")
 			}
@@ -128,14 +131,18 @@ func newEndpointUpdateCommand() *cobra.Command {
 			ctx, cancel := newContext()
 			defer cancel()
 
+			var enabledUpdate *bool
+			if cmd.Flags().Changed("enabled") {
+				enabledUpdate = &enabled
+			}
 			client := registryv1connect.NewEndpointServiceClient(newHTTPClient(), cliConfig.ServerURL)
 			resp, err := client.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{
 				Id:      args[0],
-				Name:    name,
+				Name:    &name,
 				Kind:    registryv1.EndpointKind(kind),
 				Port:    port,
 				Path:    path,
-				Enabled: enabled,
+				Enabled: enabledUpdate,
 			}))
 			if err != nil {
 				return err
@@ -148,7 +155,7 @@ func newEndpointUpdateCommand() *cobra.Command {
 	c.Flags().Int32Var(&kind, "kind", 0, "kind (0=unchanged, 1=HTTP, 2=HTTPS, 3=GRPC, 4=TCP, 5=UDP, 6=POSTGRES, 7=REDIS, 8=CUSTOM)")
 	c.Flags().Int32Var(&port, "port", 0, "Port number")
 	c.Flags().StringVar(&path, "path", "", "Path (for HTTP/HTTPS)")
-	c.Flags().BoolVar(&enabled, "enabled", true, "Enable endpoint")
+	c.Flags().BoolVar(&enabled, "enabled", true, "Set enabled state (omit to keep current state)")
 	return c
 }
 

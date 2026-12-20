@@ -57,6 +57,19 @@ export function getEndpointKindCapabilities(kind: string) {
   return endpointCapabilities[normalizeEndpointKind(kind)];
 }
 
+export function formatEndpointType(kind: string) {
+  return getEndpointKindCapabilities(kind)?.displayName ?? kind;
+}
+
+export function formatEndpointLabel(endpoint: {
+  name: string;
+  kind: string;
+  port: number;
+  path?: string;
+}) {
+  return `${endpoint.name} — ${formatEndpointType(endpoint.kind)} :${endpoint.port}${endpointPath(endpoint.kind, endpoint.path)}`;
+}
+
 export function supportsEndpointPath(kind: string) {
   return getEndpointKindCapabilities(kind)?.supportsPath === true;
 }

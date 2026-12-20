@@ -89,4 +89,62 @@ func runMonitoringStorageContract(t *testing.T, ctx context.Context, db *Databas
 		day.GetMonitoringCoveragePercent() <= 0 || day.GetMonitoringCoveragePercent() >= 1 {
 		t.Fatalf("unknown interval inflated coverage or availability: %v", day)
 	}
+
+	endpoints := NewEndpointRepository(db)
+	create := func(name string) string {
+		t.Helper()
+		item, err := endpoints.Create(ctx, &v1.CreateEndpointRequest{
+			InstanceId: legacy.InstanceId, Name: name, Kind: v1.EndpointKind_ENDPOINT_KIND_REDIS, Port: 6380, Enabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.Id
+	}
+	id := create("public")
+	other := create("private")
+	policy := HealthPolicy{Name: "proxy", EndpointName: "public", Type: "HEALTH_CHECK_TYPE_REDIS", Enabled: true,
+		IntervalSeconds: 30, TimeoutSeconds: 5, FailuresBeforeUnhealthy: 2, SuccessesBeforeHealthy: 2}
+	if _, err := repo.SaveHealthPolicy(ctx, target.ServiceID, policy); err != nil {
+		t.Fatal(err)
+	}
+	checkTarget := func(want string, enabled bool) *v1.HealthCheck {
+		t.Helper()
+		item, err := repo.MaterializedHealthCheck(ctx, legacy.InstanceId, policy.Name)
+		if err != nil || item.GetEndpointId() != want || item.GetEnabled() != enabled {
+			t.Fatalf("materialized target: %v (%v), want %s enabled=%v", item, err, want, enabled)
+		}
+		return item
+	}
+	original := checkTarget(id, true)
+	if _, err := endpoints.Update(ctx, &v1.UpdateEndpointRequest{Id: id, Name: new("renamed"), Enabled: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	create("public")
+	if err := repo.ReconcileHealthPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkTarget(id, false)
+	if _, err := endpoints.Update(ctx, &v1.UpdateEndpointRequest{Id: id, Enabled: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReconcileHealthPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkTarget(id, true)
+	policy.EndpointName = "private"
+	if _, err := repo.SaveHealthPolicy(ctx, target.ServiceID, policy); err != nil {
+		t.Fatal(err)
+	}
+	if item := checkTarget(other, true); item.Id != original.Id {
+		t.Fatal("explicit retarget replaced the materialized check")
+	}
+	if _, err := endpoints.Update(ctx, &v1.UpdateEndpointRequest{Id: id, Enabled: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	policy.Name, policy.EndpointName = "new-proxy", "renamed"
+	if _, err := repo.SaveHealthPolicy(ctx, target.ServiceID, policy); err != nil {
+		t.Fatal(err)
+	}
+	checkTarget("", false)
 }

@@ -82,7 +82,7 @@ func TestEndpointRevisionProtectsConcurrentUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change := &v1.UpdateEndpointRequest{Id: item.Id, Name: item.Name, Port: 8555, Enabled: true}
+	change := &v1.UpdateEndpointRequest{Id: item.Id, Name: new(item.Name), Port: 8555, Enabled: new(true)}
 	tag := "\"" + revision + "\""
 	if _, err = repo.UpdateIfMatch(context.Background(), change, tag); err != nil {
 		t.Fatal(err)

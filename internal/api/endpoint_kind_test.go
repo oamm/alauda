@@ -31,7 +31,7 @@ func TestEndpointKindPathWritesAndStructuredDiscovery(t *testing.T) {
 			if connect.CodeOf(err) != connect.CodeInvalidArgument {
 				t.Fatalf("create: %v", err)
 			}
-			_, err = handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: ep.ID, Kind: enum, Path: "/bad", Enabled: true}))
+			_, err = handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: ep.ID, Kind: enum, Path: "/bad", Enabled: new(true)}))
 			if connect.CodeOf(err) != connect.CodeInvalidArgument {
 				t.Fatalf("update: %v", err)
 			}
@@ -44,7 +44,7 @@ func TestEndpointKindPathWritesAndStructuredDiscovery(t *testing.T) {
 					t.Fatalf("legacy output: %d %s", w.Code, w.Body.String())
 				}
 			}
-			updated, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: ep.ID, Enabled: true}))
+			updated, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: ep.ID, Enabled: new(true)}))
 			if err != nil || updated.Msg.Endpoint.Path != "" {
 				t.Fatalf("legacy edit: %v %v", updated, err)
 			}
@@ -56,16 +56,16 @@ func TestEndpointKindTransitionClearsPath(t *testing.T) {
 	f := newPublicFixture(t)
 	out := requireRegistration(t, f.request("POST", registerRoute, initialRegistration))
 	handler := &endpointHandler{repo: storage.NewEndpointRepository(f.db)}
-	preserved, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Kind: v1.EndpointKind_ENDPOINT_KIND_HTTPS, Enabled: true}))
+	preserved, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Kind: v1.EndpointKind_ENDPOINT_KIND_HTTPS, Enabled: new(true)}))
 	if err != nil || preserved.Msg.Endpoint.Path != "/original" {
 		t.Fatalf("omitted HTTP path changed: %v %v", preserved, err)
 	}
-	updated, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Kind: v1.EndpointKind_ENDPOINT_KIND_TCP, Port: 5432, Enabled: true}))
+	updated, err := handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Kind: v1.EndpointKind_ENDPOINT_KIND_TCP, Port: 5432, Enabled: new(true)}))
 	if err != nil || updated.Msg.Endpoint.Path != "" {
 		t.Fatalf("transition: %v %v", updated, err)
 	}
 	// A partial update without kind resolves the stored kind before validating Path.
-	_, err = handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Path: "/invalid", Enabled: true}))
+	_, err = handler.UpdateEndpoint(context.Background(), connect.NewRequest(&v1.UpdateEndpointRequest{Id: out.Endpoints[0].ID, Path: "/invalid", Enabled: new(true)}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("partial update: %v", err)
 	}

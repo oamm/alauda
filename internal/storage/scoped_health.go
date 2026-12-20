@@ -48,6 +48,13 @@ func (r *HealthRepository) SaveHealthPolicy(ctx context.Context, serviceID strin
 	if err = lockHealthAssociations(ctx, tx); err != nil {
 		return policy, err
 	}
+	var previousSelector string
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT endpoint_name FROM scoped_health_policies
+		WHERE service_id=? AND environment_id=? AND name=?), ?)`,
+		serviceID, policy.EnvironmentID, policy.Name, policy.EndpointName).Scan(&previousSelector)
+	if err != nil {
+		return policy, err
+	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO scoped_health_policies
 		(id,service_id,environment_id,name,endpoint_name,type,enabled,interval_seconds,timeout_seconds,failures_before_unhealthy,
 		successes_before_healthy,description,metadata,updated_at)
@@ -61,7 +68,11 @@ func (r *HealthRepository) SaveHealthPolicy(ctx context.Context, serviceID strin
 	if err != nil {
 		return policy, err
 	}
-	if err = reconcileHealthPolicies(ctx, tx); err != nil {
+	retargetedPolicyID := ""
+	if previousSelector != policy.EndpointName {
+		retargetedPolicyID = policy.ID
+	}
+	if err = reconcileHealthPolicies(ctx, tx, retargetedPolicyID); err != nil {
 		return policy, err
 	}
 	return policy, tx.Commit()
@@ -84,22 +95,29 @@ func (r *HealthRepository) ReconcileHealthPolicies(ctx context.Context) error {
 	if err = lockHealthAssociations(ctx, tx); err != nil {
 		return err
 	}
-	if err := reconcileHealthPolicies(ctx, tx); err != nil {
+	if err := reconcileHealthPolicies(ctx, tx, ""); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func reconcileHealthPolicies(ctx context.Context, tx transaction) error {
+func reconcileHealthPolicies(ctx context.Context, tx transaction, retargetedPolicyID string) error {
+	// Names select targets for new instances. Existing checks keep their endpoint ID
+	// across renames, including when the selected endpoint is temporarily disabled.
 	_, err := tx.ExecContext(ctx, `WITH ranked AS (
 		SELECT i.id AS instance_id, e.id AS endpoint_id,d.environment_id AS execution_env,p.*,
-			CASE WHEN p.endpoint_name='' OR e.id IS NOT NULL THEN p.enabled ELSE FALSE END AS active,
+			CASE WHEN p.endpoint_name='' OR (e.enabled=TRUE AND e.deleted_at IS NULL) THEN p.enabled ELSE FALSE END AS active,
 			ROW_NUMBER() OVER (PARTITION BY i.id,p.name ORDER BY CASE WHEN p.environment_id='' THEN 1 ELSE 0 END,p.id) AS precedence
 		FROM scoped_health_policies p
 		JOIN services s ON s.id=p.service_id AND s.deleted_at IS NULL
 		JOIN service_deployments d ON d.service_id=p.service_id AND d.deleted_at IS NULL AND (p.environment_id='' OR p.environment_id=d.environment_id)
 		JOIN service_instances i ON i.deployment_id=d.id AND i.deleted_at IS NULL
-		LEFT JOIN endpoints e ON e.instance_id=i.id AND e.name=p.endpoint_name AND e.deleted_at IS NULL AND e.enabled=TRUE
+		LEFT JOIN health_checks existing ON existing.instance_id=i.id AND existing.name=p.name
+			AND existing.inherited_policy_id=p.id AND existing.execution_environment_id=d.environment_id
+			AND existing.deleted_at IS NULL AND p.id<>?
+		LEFT JOIN endpoints e ON e.instance_id=i.id AND (
+			e.id=existing.endpoint_id OR
+			(existing.endpoint_id IS NULL AND e.name=p.endpoint_name AND e.deleted_at IS NULL AND e.enabled=TRUE))
 		WHERE NOT EXISTS (SELECT 1 FROM health_checks moved
 			WHERE moved.id=p.id||'-'||i.id AND COALESCE(moved.instance_id,'')<>i.id)
 	)
@@ -115,6 +133,6 @@ func reconcileHealthPolicies(ctx context.Context, tx transaction) error {
 	WHERE health_checks.inherited_policy_id IS NOT NULL AND health_checks.deleted_at IS NULL AND health_checks.execution_environment_id=excluded.execution_environment_id
 	AND (health_checks.inherited_policy_id<>excluded.inherited_policy_id OR
 		health_checks.updated_at<>excluded.updated_at OR health_checks.enabled<>excluded.enabled OR
-		COALESCE(health_checks.endpoint_id,'')<>COALESCE(excluded.endpoint_id,''))`)
+		COALESCE(health_checks.endpoint_id,'')<>COALESCE(excluded.endpoint_id,''))`, retargetedPolicyID)
 	return err
 }

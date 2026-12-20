@@ -23,7 +23,7 @@ import {
 } from "./ui";
 
 function kindName(kind: number) {
-  return ["", "HTTP", "HTTPS", "gRPC", "TCP", "UDP"][kind] || "";
+  return ["", "HTTP", "HTTPS", "gRPC", "TCP", "UDP", "PostgreSQL", "Redis", "Custom"][kind] || "";
 }
 export function typeName(type: string) {
   return type.replace("HEALTH_CHECK_TYPE_", "");
@@ -46,9 +46,9 @@ export function TargetSummary({ result }: { result: HealthResultRecord }) {
       <div className="health-target-instance">{result.instance}</div>
       <div className="health-target-detail">
         {endpointTarget
-          ? [result.endpoint, kind, port ? ":" + port : ""]
+          ? [result.endpoint, [kind, port ? `:${port}` : ""].filter(Boolean).join(" ")]
               .filter(Boolean)
-              .join(" · ")
+              .join(" — ")
           : diagnosticTarget(result.address, port ?? undefined) ||
             (standalone ? "Destination unavailable" : "Instance target")}
       </div>

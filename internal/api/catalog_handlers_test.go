@@ -81,7 +81,7 @@ func TestCatalogHandlersLifecycle(t *testing.T) {
 		t.Fatalf("create second endpoint: %v", err)
 	}
 	_, err = endpointHandler.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{
-		Id: secondEndpoint.Msg.GetEndpoint().GetId(), Name: "http", Enabled: true,
+		Id: secondEndpoint.Msg.GetEndpoint().GetId(), Name: new("http"), Enabled: new(true),
 	}))
 	if connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatalf("duplicate endpoint rename code = %s, want already_exists: %v", connect.CodeOf(err), err)
@@ -118,7 +118,7 @@ func TestCatalogHandlersLifecycle(t *testing.T) {
 	if _, err := instanceHandler.UpdateInstance(ctx, connect.NewRequest(&registryv1.UpdateInstanceRequest{Id: instanceID, Address: "127.0.0.2", Port: 9090, Enabled: true})); err != nil {
 		t.Fatalf("update instance: %v", err)
 	}
-	if _, err := endpointHandler.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{Id: endpointID, Name: "ready", Port: 9090, Enabled: true})); err != nil {
+	if _, err := endpointHandler.UpdateEndpoint(ctx, connect.NewRequest(&registryv1.UpdateEndpointRequest{Id: endpointID, Name: new("ready"), Port: 9090, Enabled: new(true)})); err != nil {
 		t.Fatalf("update endpoint: %v", err)
 	}
 
