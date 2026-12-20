@@ -143,7 +143,8 @@ func buildPublicOpenAPI() schemaMap {
 	ep["path"] = schemaMap{"type": "string", "nullable": true, "description": "Optional HTTP/HTTPS path without query, fragment or authority. Non-HTTP kinds require empty or omitted path; incompatible values are validation errors."}
 	ip := rp["instance"].(schemaMap)["properties"].(schemaMap)
 	ip["name"] = key
-	ip["primary"] = schemaMap{"type": "boolean", "nullable": true, "description": "Administrator-only assignment in the registration environment. Omit to preserve the existing assignment."}
+	ip["primary"] = schemaMap{"type": "boolean", "nullable": true, "description": "Administrator-only assignment. Applies to the registration environment unless primaryAllEnvironments is true. Omit to preserve existing assignments."}
+	ip["primaryAllEnvironments"] = schemaMap{"type": "boolean", "default": false, "description": "Apply the supplied primary state to every final membership in the same transaction. Requires primary."}
 	ip["address"] = schemaMap{"type": "string", "description": "Bare DNS hostname, IPv4 or IPv6. URI schemes, embedded ports, credentials, query, fragment and paths are rejected.", "nullable": true}
 	registration["example"] = schemaMap{"environment": "stg", "instance": schemaMap{"name": "lynx-authentication.lynx", "address": "lynx-authentication.lynx"}, "endpoints": []any{schemaMap{"name": "default", "kind": "HTTP", "port": 81, "path": "/"}}}
 	schemas["RegistrationEndpoint"] = rp["endpoints"].(schemaMap)["items"]

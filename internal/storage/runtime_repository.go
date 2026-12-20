@@ -117,6 +117,9 @@ func (r *RuntimeRepository) RegisterPublicRuntime(ctx context.Context, serviceID
 }
 
 func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, serviceID, environmentID string, patch contract.Registration) (*registryv1.RegisterRuntimeResponse, error) {
+	if patch.Instance.PrimaryAllEnvironments && patch.Instance.Primary == nil {
+		return nil, ErrAdminInvalid
+	}
 	tx, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return nil, err
@@ -283,7 +286,12 @@ func (r *RuntimeRepository) registerPublicRuntimeOnce(ctx context.Context, servi
 		}
 	}
 	if primary := patch.Instance.Primary; primary != nil {
-		if err := setInstancePrimary(ctx, tx, existing.Id, environmentID, *primary); err != nil {
+		assignment := &registryv1.InstancePrimary{EnvironmentId: environmentID, Enabled: *primary}
+		if patch.Instance.PrimaryAllEnvironments {
+			assignment.EnvironmentId = ""
+			assignment.AllEnvironments = true
+		}
+		if err := applyInstancePrimary(ctx, tx, existing.Id, assignment); err != nil {
 			return nil, err
 		}
 	}

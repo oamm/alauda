@@ -331,9 +331,12 @@ projection parity.
 ## Shared instance membership
 
 Primary instance designation is an administrator-only write to an existing
-membership. Core verifies the instance and requested environment. Replacing a
-primary only changes that service's slot in that environment. The existing
-membership lock and a database unique index serialize competing updates. An
+membership. Core verifies the instance and every affected environment. A save
+that applies a primary change across all memberships uses the final membership
+set and changes only that service's slot in each of those environments.
+Clearing affects slots assigned to that instance. The membership lock and
+unique index serialize competing writes, and a rejected save rolls back its
+membership and designation changes together. An
 assigned runtime writer can still make its own primary instance unavailable
 through its existing registration authority. Discovery respects the caller's
 health policy and returns an error for an unavailable assigned primary while

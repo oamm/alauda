@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.18.16](docs/releases/v0.18.16.md) (2026-12-20)
+
+- Use a wider responsive dialog and a full-width table with inline endpoint editing for instance creation and administration.
+- Save primary instance settings across all selected environments in one transaction. Preserve mixed assignments on unrelated edits.
+- Rename instances in place while preserving endpoint and monitor associations.
+
 ## [0.18.15](docs/releases/v0.18.15.md) (2026-12-20)
 
 - Assign a primary instance per service and environment through the existing instance editor or registration API.

@@ -1090,7 +1090,8 @@ export async function createInstance(input: {
 
 export async function updateInstance(input: {
   environments?: { environmentIds: string[] };
-  primary?: { environmentId: string; enabled: boolean };
+  primary?: { allEnvironments: true; enabled: boolean };
+  name?: string;
   id: string;
   address: string;
   port: number;
@@ -1130,6 +1131,7 @@ export async function registerServiceInstance(input: {
     description: string;
     enabled: boolean;
     primary?: boolean;
+    primaryAllEnvironments?: boolean;
   };
   endpoints: {
     name: string;

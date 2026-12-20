@@ -367,11 +367,11 @@ function AuthenticatedApp({
   const [testingChannelId, setTestingChannelId] = useState("");
   const [authToken] = useState("");
   const [error, setError] = useState("");
-  const [registrationSuccess, setRegistrationSuccess] = useState("");
   const [registeredRuntime, setRegisteredRuntime] = useState<{
     name: string;
     address: string;
     instanceId: string;
+    enabled: boolean;
     endpoints: Endpoint[];
   } | null>(null);
   const [serviceForm, setServiceForm] = useState({
@@ -388,21 +388,22 @@ function AuthenticatedApp({
     categoryId: undefined as string | undefined,
     technologyId: "",
   });
-  const [registrationStep, setRegistrationStep] = useState(0);
   const [registrationForm, setRegistrationForm] = useState({
     environmentIds: [] as string[],
-    instanceName: "",
+    name: "",
     address: "",
     description: "",
     endpoints: [newRegistrationEndpoint()],
-    primary: false,
+    primary: null as boolean | null,
+    enabled: true,
   });
   const [instanceEditForm, setInstanceEditForm] = useState({
     environmentIds: [] as string[],
     address: "",
     description: "",
     enabled: true,
-    primaryEnvironmentId: "",
+    name: "",
+    primary: null as boolean | null,
   });
   const [endpointEditForm, setEndpointEditForm] = useState({
     name: "",
@@ -1043,13 +1044,10 @@ function AuthenticatedApp({
   }
 
   useEffect(() => {
-    setRegistrationForm((current) => {
-      const firstEnabled = environments.find(({ enabled }) => enabled);
-      const environmentIds = selectedEnvironmentId ? [selectedEnvironmentId] :
-        current.environmentIds.length ? current.environmentIds : firstEnabled ? [firstEnabled.id] : [];
-      return { ...current, environmentIds, primary: current.primary && environmentIds[0] === current.environmentIds[0] };
-    });
-  }, [environments, selectedEnvironmentId, selectedServiceId]);
+    if (showAddRuntime) return;
+    const defaultId = selectedEnvironmentId || environments.find(({ enabled }) => enabled)?.id;
+    setRegistrationForm((current) => ({ ...current, environmentIds: defaultId ? [defaultId] : [] }));
+  }, [environments, selectedEnvironmentId, showAddRuntime]);
 
   const showsServiceAvailability = !serviceDetailOpen || serviceTab === "overview" || serviceTab === "health";
   const hasSelectedService = catalogReady && services.some(({ id }) => id === selectedServiceId);
@@ -1213,73 +1211,6 @@ function AuthenticatedApp({
     );
   }
 
-  function updateRegistrationEndpoint(
-    index: number,
-    updates: Partial<ReturnType<typeof newRegistrationEndpoint>>,
-  ) {
-    setRegistrationForm((current) => ({
-      ...current,
-      endpoints: current.endpoints.map((endpoint, endpointIndex) =>
-        endpointIndex === index
-          ? { ...endpoint, ...updates }
-          : updates.primary
-            ? { ...endpoint, primary: false }
-            : endpoint,
-      ),
-    }));
-  }
-
-  function addRegistrationEndpoint() {
-    setRegistrationForm((current) => ({
-      ...current,
-      endpoints: [
-        ...current.endpoints,
-        newEndpoint(current.endpoints.map((endpoint) => endpoint.name.trim())),
-      ],
-    }));
-  }
-
-  function removeRegistrationEndpoint(index: number) {
-    setRegistrationForm((current) => {
-      const endpoints = current.endpoints.filter((_, item) => item !== index);
-      if (endpoints.length === 1 && !endpoints[0].primary) {
-        endpoints[0] = { ...endpoints[0], primary: true };
-      }
-      return { ...current, endpoints };
-    });
-  }
-
-  function setPrimaryRegistrationEndpoint(index: number) {
-    setRegistrationForm((current) => ({
-      ...current,
-      endpoints: current.endpoints.map((endpoint, endpointIndex) => ({
-        ...endpoint,
-        primary: endpointIndex === index,
-      })),
-    }));
-  }
-
-  function focusRegistrationForm() {
-    setShowAddRuntime(true);
-    setRegistrationStep(1);
-    window.setTimeout(() => {
-      document
-        .querySelector<HTMLInputElement>("[data-registration-instance-name]")
-        ?.focus();
-    }, 0);
-  }
-
-  function startEditInstance(instance: ServiceInstance) {
-    setEditingInstanceId(instance.id);
-    setInstanceEditForm({
-      environmentIds: environmentIdsForInstance(instance, deployments),
-      address: instance.address,
-      description: instance.description ?? "",
-      enabled: instance.enabled,
-      primaryEnvironmentId: "",
-    });
-  }
-
   function startEditEndpoint(endpoint: Endpoint) {
     setError("");
     setAddingEndpointInstanceId("");
@@ -1319,17 +1250,17 @@ function AuthenticatedApp({
     const current = instances.find(
       (instance) => instance.id === editingInstanceId,
     );
-    const primaryEnvironment = instanceEditForm.primaryEnvironmentId;
-    const primary = primaryEnvironment ? {
-      environmentId: primaryEnvironment,
-      enabled: !current?.primaryEnvironmentIds?.includes(primaryEnvironment),
-    } : undefined;
+    const primary = instanceEditForm.primary === null ? undefined : {
+      allEnvironments: true as const,
+      enabled: instanceEditForm.primary,
+    };
     setSavingRuntimeEdit(true);
     setError("");
     try {
       await updateInstance({
         id: editingInstanceId,
         primary,
+        name: instanceEditForm.name !== current?.name ? instanceEditForm.name.trim() : undefined,
         ...(current && JSON.stringify(environmentIdsForInstance(current, deployments)) !== JSON.stringify(instanceEditForm.environmentIds) ? { environments: { environmentIds: instanceEditForm.environmentIds } } : {}),
         address: instanceEditForm.address,
         port: current?.port ?? 0,
@@ -1479,7 +1410,7 @@ function AuthenticatedApp({
     );
     if (
       !registrationForm.environmentIds[0] ||
-      !registrationForm.instanceName.trim() ||
+      !registrationForm.name.trim() ||
       !registrationForm.address.trim()
     ) {
       setError("Choose an environment and enter instance details.");
@@ -1491,7 +1422,6 @@ function AuthenticatedApp({
     }
     setSavingRegistration(true);
     setError("");
-    setRegistrationSuccess("");
     try {
       const service = services.find((item) => item.id === serviceId);
       const environment = environments.find(
@@ -1502,13 +1432,13 @@ function AuthenticatedApp({
       const registration = await registerServiceInstance({
         service: service.name,
         environment: environment.key,
-        ...(registrationForm.environmentIds.length > 1 ? { environments: registrationForm.environmentIds.map((id) => environments.find((item) => item.id === id)?.key ?? id) } : {}),
+        environments: registrationForm.environmentIds.map((id) => environments.find((item) => item.id === id)?.key ?? id),
         instance: {
-          name: registrationForm.instanceName,
-          address: registrationForm.address,
+          name: registrationForm.name.trim(),
+          address: registrationForm.address.trim(),
           description: registrationForm.description,
-          enabled: true,
-          ...(registrationForm.primary ? { primary: true } : {}),
+          enabled: registrationForm.enabled,
+          ...(registrationForm.primary !== null ? { primary: registrationForm.primary, primaryAllEnvironments: true } : {}),
         },
         endpoints: registrationForm.endpoints.map((endpoint) => ({
           name: endpoint.name.trim(),
@@ -1522,13 +1452,13 @@ function AuthenticatedApp({
 
       setRegistrationForm((current) => ({
         ...current,
-        instanceName: "",
+        name: "",
         address: "",
         description: "",
         endpoints: [newRegistrationEndpoint()],
-        primary: false,
+        primary: null,
+        enabled: true,
       }));
-      setRegistrationStep(0);
 
       openService(serviceId, "instances");
       if (!registration.instance) {
@@ -1538,9 +1468,9 @@ function AuthenticatedApp({
         name: registration.instance.name,
         address: registration.instance.address,
         instanceId: registration.instance.id,
+        enabled: registration.instance.enabled ?? registrationForm.enabled,
         endpoints: registration.endpoints ?? [],
       });
-      setRegistrationSuccess("Instance added successfully.");
       notify.success(
         `Instance added successfully: ${registration.instance.name}.`,
       );
@@ -1557,15 +1487,14 @@ function AuthenticatedApp({
   function closeRuntimeDialog() {
     setShowAddRuntime(false);
     setRegisteredRuntime(null);
-    setRegistrationSuccess("");
-    setRegistrationStep(0);
     setRegistrationForm((current) => ({
       ...current,
-      instanceName: "",
+      name: "",
       address: "",
       description: "",
       endpoints: [newRegistrationEndpoint()],
-      primary: false,
+      primary: null,
+      enabled: true,
     }));
   }
 
@@ -1880,17 +1809,10 @@ function AuthenticatedApp({
   }
 
   void savingRuntimeEdit;
-  void registrationSuccess;
-  void registrationStep;
   void selectedEnvironment;
   void selectedEnvironmentInstances;
   void selectedServiceInstanceById;
-  void addRegistrationEndpoint;
-  void removeRegistrationEndpoint;
-  void setPrimaryRegistrationEndpoint;
-  void focusRegistrationForm;
   void RuntimeTopology;
-  void startEditInstance;
   void handleUpdateInstance;
   void handleDeleteInstance;
   void handleUpdateEndpoint;
@@ -2215,12 +2137,7 @@ function AuthenticatedApp({
             setShowAddRuntime={setShowAddRuntime}
             registrationForm={registrationForm}
             setRegistrationForm={setRegistrationForm}
-            registrationSuccess={registrationSuccess}
             savingRegistration={savingRegistration}
-            addRegistrationEndpoint={addRegistrationEndpoint}
-            removeRegistrationEndpoint={removeRegistrationEndpoint}
-            setPrimaryRegistrationEndpoint={setPrimaryRegistrationEndpoint}
-            updateRegistrationEndpoint={updateRegistrationEndpoint}
             handleRegisterInstance={handleRegisterInstance}
             closeRuntimeDialog={closeRuntimeDialog}
             registeredRuntime={registeredRuntime ?? undefined}

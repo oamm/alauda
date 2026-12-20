@@ -258,6 +258,9 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 	if strings.TrimSpace(input.Instance.Name) == "" {
 		fields["instance.name"] = []string{"Instance name is required."}
 	}
+	if input.Instance.PrimaryAllEnvironments && input.Instance.Primary == nil {
+		fields["instance.primaryAllEnvironments"] = []string{"Supply primary when applying it to every environment."}
+	}
 	if input.Instance.Address != nil && strings.TrimSpace(*input.Instance.Address) == "" {
 		fields["instance.address"] = []string{"Address must not be empty."}
 	}
