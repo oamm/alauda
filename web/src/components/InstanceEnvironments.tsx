@@ -8,7 +8,7 @@ export function InstanceEnvironmentPicker({ environments, value, onChange, disab
   disabled?: boolean;
 }) {
   return (
-    <FormField label="Environments" hint={value.length > 1 ? 'Shared across ' + value.length + ' environments.' : undefined}>
+    <FormField label="Environments" hint={value.length > 1 ? "Shared across " + value.length + " environments." : value.length === 1 ? "1 environment selected." : undefined}>
       <MultiSelect aria-label="Environments" value={value} onValueChange={onChange} disabled={disabled}
         placeholder="Select environments" searchLabel={environments.length > 8 ? "Search environments" : undefined}
         options={environments.map(({ id, name, enabled }) => ({ value: id, label: name, disabled: !enabled && !value.includes(id) }))} />

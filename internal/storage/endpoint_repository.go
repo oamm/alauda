@@ -26,24 +26,6 @@ func NewEndpointRepository(db *Database) *EndpointRepository {
 }
 
 func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateEndpointRequest) (*registryv1.Endpoint, error) {
-	name := strings.TrimSpace(req.GetName())
-	if name == "" {
-		return nil, fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
-	}
-	if err := address.ValidateEndpoint(req.GetKind().String(), req.GetPort(), req.GetPath()); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidEndpoint, err)
-	}
-	id := uuid.NewString()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	tagsJSON, err := json.Marshal(req.GetTags())
-	if err != nil {
-		return nil, err
-	}
-	metadataJSON, err := json.Marshal(req.GetMetadata())
-	if err != nil {
-		return nil, err
-	}
-
 	tx, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return nil, err
@@ -52,17 +34,46 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 	if err := lockHealthAssociations(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := instanceMutationAllowed(ctx, tx, req.GetInstanceId()); err != nil {
+	id, err := createEndpoint(ctx, tx, req, req.GetInstanceId())
+	if err != nil {
 		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, id)
+}
+
+func createEndpoint(ctx context.Context, tx *Tx, req *registryv1.CreateEndpointRequest, instanceID string) (string, error) {
+	name := strings.TrimSpace(req.GetName())
+	if name == "" {
+		return "", fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
+	}
+	if err := address.ValidateEndpoint(req.GetKind().String(), req.GetPort(), req.GetPath()); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidEndpoint, err)
+	}
+	id := uuid.NewString()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tagsJSON, err := json.Marshal(req.GetTags())
+	if err != nil {
+		return "", err
+	}
+	metadataJSON, err := json.Marshal(req.GetMetadata())
+	if err != nil {
+		return "", err
+	}
+
+	if err := instanceMutationAllowed(ctx, tx, instanceID); err != nil {
+		return "", err
 	}
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE endpoints
 		SET primary_endpoint = FALSE, updated_at = ?
 		WHERE instance_id = ? AND deleted_at IS NULL AND ? = TRUE
-	`, now, req.GetInstanceId(), req.GetPrimary())
+	`, now, instanceID, req.GetPrimary())
 	if err != nil {
-		return nil, fmt.Errorf("failed to clear existing primary endpoint: %w", err)
+		return "", fmt.Errorf("failed to clear existing primary endpoint: %w", err)
 	}
 
 	// Deleted rows retain their unique name; restore them without changing identity.
@@ -70,9 +81,9 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM endpoints
 		WHERE instance_id = ? AND name = ? AND deleted_at IS NOT NULL
-	`, req.GetInstanceId(), name).Scan(&deletedID)
+	`, instanceID, name).Scan(&deletedID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("failed to find deleted endpoint: %w", err)
+		return "", fmt.Errorf("failed to find deleted endpoint: %w", err)
 	}
 	if err == nil {
 		id = deletedID
@@ -87,16 +98,13 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO endpoints (id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, req.GetInstanceId(), name, int32(req.GetKind()),
+		`, id, instanceID, name, int32(req.GetKind()),
 			req.GetPort(), req.GetPath(), req.GetEnabled(), string(tagsJSON), string(metadataJSON), req.GetPrimary(), now, now)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to create endpoint: %w", err)
+		return "", fmt.Errorf("failed to create endpoint: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return r.Get(ctx, id)
+	return id, nil
 }
 
 func (r *EndpointRepository) Get(ctx context.Context, id string) (*registryv1.Endpoint, error) {
@@ -170,7 +178,25 @@ func (r *EndpointRepository) Update(ctx context.Context, req *registryv1.UpdateE
 	return r.UpdateIfMatch(ctx, req, "")
 }
 func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.UpdateEndpointRequest, etag string) (*registryv1.Endpoint, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := r.db.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := lockHealthAssociations(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	if err := updateEndpoint(ctx, tx, req, etag, ""); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, req.GetId())
+}
+
+func updateEndpoint(ctx context.Context, tx *Tx, req *registryv1.UpdateEndpointRequest, etag, instanceID string) error {
 	query := `
 		UPDATE endpoints
 		SET name = COALESCE(?, name),
@@ -186,7 +212,7 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 	if req.Name != nil {
 		trimmed := strings.TrimSpace(req.GetName())
 		if trimmed == "" {
-			return nil, fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
+			return fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
 		}
 		name = &trimmed
 	}
@@ -204,27 +230,20 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		path = &req.Path
 	}
 
-	tx, err := r.db.BeginTx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	if err := lockHealthAssociations(ctx, tx); err != nil {
-		return nil, err
-	}
-
-	var instanceID string
 	var revision string
 	current, err := scanEndpoint(tx.QueryRowContext(ctx, `SELECT id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint,updated_at FROM endpoints WHERE id=? AND deleted_at IS NULL`, req.GetId()), &revision)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if instanceID != "" && current.InstanceId != instanceID {
+		return ErrAdminInvalid
 	}
 	if err := instanceMutationAllowed(ctx, tx, current.InstanceId); err != nil {
-		return nil, err
+		return err
 	}
-	now = nextRevisionTime(revision)
+	now := nextRevisionTime(revision)
 	if etag != "" && etag != strconv.Quote(revision) {
-		return nil, ErrAdminConflict
+		return ErrAdminConflict
 	}
 	kind, endpointPort, endpointPath := current.Kind, current.Port, address.PublicPath(current.Kind.String(), current.Path)
 	if req.GetKind() != 0 {
@@ -241,7 +260,7 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		endpointPath = ""
 	}
 	if err := address.ValidateEndpoint(kind.String(), endpointPort, endpointPath); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidEndpoint, err)
+		return fmt.Errorf("%w: %v", ErrInvalidEndpoint, err)
 	}
 	path = &endpointPath
 	var primary *bool
@@ -249,36 +268,28 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		primary = req.Primary
 	}
 	if primary != nil && *primary {
-		if err := tx.QueryRowContext(ctx, `
-			SELECT instance_id FROM endpoints WHERE id = ? AND deleted_at IS NULL
-		`, req.GetId()).Scan(&instanceID); err != nil {
-			return nil, fmt.Errorf("failed to load endpoint instance: %w", err)
-		}
 		_, err := tx.ExecContext(ctx, `
 			UPDATE endpoints
 			SET primary_endpoint = FALSE, updated_at = ?
 			WHERE instance_id = ? AND id != ? AND deleted_at IS NULL
-		`, now, instanceID, req.GetId())
+		`, now, current.InstanceId, req.GetId())
 		if err != nil {
-			return nil, fmt.Errorf("failed to clear existing primary endpoint: %w", err)
+			return fmt.Errorf("failed to clear existing primary endpoint: %w", err)
 		}
 	}
 
 	result, err := tx.ExecContext(ctx, query, name, proto, port, path, req.Enabled, primary, now, req.GetId(), revision)
 	if err != nil {
-		return nil, fmt.Errorf("failed to update endpoint: %w", err)
+		return fmt.Errorf("failed to update endpoint: %w", err)
 	}
 	rows, err := result.RowsAffected()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if rows != 1 {
-		return nil, ErrAdminConflict
+		return ErrAdminConflict
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return r.Get(ctx, req.GetId())
+	return nil
 }
 
 func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
@@ -290,14 +301,24 @@ func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
 	if err = lockHealthAssociations(ctx, tx); err != nil {
 		return err
 	}
+	if err := deleteEndpoint(ctx, tx, id, ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func deleteEndpoint(ctx context.Context, tx *Tx, id, ownerID string) error {
 	var instanceID string
 	if err := tx.QueryRowContext(ctx, "SELECT instance_id FROM endpoints WHERE id=? AND deleted_at IS NULL", id).Scan(&instanceID); err != nil {
 		return err
 	}
+	if ownerID != "" && instanceID != ownerID {
+		return ErrAdminInvalid
+	}
 	if err := instanceMutationAllowed(ctx, tx, instanceID); err != nil {
 		return err
 	}
-	if err = guardHealthAssociation(ctx, tx, "endpoint_id", id); err != nil {
+	if err := guardHealthAssociation(ctx, tx, "endpoint_id", id); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -315,7 +336,7 @@ func (r *EndpointRepository) Delete(ctx context.Context, id string) error {
 	if rows == 0 {
 		return sql.ErrNoRows
 	}
-	return tx.Commit()
+	return nil
 }
 
 func scanEndpoint(scanner interface{ Scan(...interface{}) error }, extra ...any) (*registryv1.Endpoint, error) {

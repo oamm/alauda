@@ -143,6 +143,7 @@ AGENT_AUTONOMY = b"056_agent_monitor_dispatch.sql\n057_autonomous_agent_schedule
 AGENT_EXECUTION_REQUESTS = b"058_agent_execution_requests.sql\n"
 AGENT_NETWORK_POLICY = b"059_agent_network_policy.sql\n"
 PRIMARY_INSTANCES = b"060_primary_instances.sql\n"
+PRIMARY_INSTANCE_BACKFILL = b"061_backfill_primary_instances.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -151,6 +152,36 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.17" and source_version.startswith("registry version 0.18.16 "):
+        if not schema.endswith(PRIMARY_INSTANCES):
+            raise RuntimeError("The v0.18.17 upgrade requires migration 060 as the source schema head")
+        # Derive the expected result from the source without executing the migration.
+        expected_assignments = rows(
+            """instance_environments membership
+            LEFT JOIN instance_environment_scope scope
+                ON scope.instance_id=membership.instance_id AND scope.environment_id=membership.environment_id
+            LEFT JOIN service_instances instance ON instance.id=scope.instance_id
+            LEFT JOIN services service ON service.id=scope.service_id AND service.deleted_at IS NULL""",
+            """membership.instance_id, membership.environment_id,
+            CASE WHEN membership.primary_deployment_id IS NOT NULL THEN membership.primary_deployment_id
+                 WHEN instance.enabled AND service.id IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM instance_environment_scope peer
+                                      WHERE peer.deployment_id=scope.deployment_id AND peer.instance_id<>scope.instance_id)
+                      AND NOT EXISTS (SELECT 1 FROM instance_environments slot
+                                      WHERE slot.primary_deployment_id=scope.deployment_id)
+                 THEN scope.deployment_id END AS primary_deployment_id""",
+            "membership.instance_id,membership.environment_id",
+        )
+        instances = rows("service_instances", "id,deployment_id,name,address,port,description,enabled,tags,metadata,deleted_at")
+        endpoints = rows("endpoints", "id,instance_id,name,kind,port,path,enabled,tags,metadata,primary_endpoint,deleted_at")
+        checks += [
+            ("instance memberships and primary assignments", expected_assignments,
+             rows("instance_environments", "instance_id,environment_id,primary_deployment_id", "instance_id,environment_id")),
+            ("instance registrations", instances, instances),
+            ("endpoint registrations", endpoints, endpoints),
+            ("credential bindings", BINDINGS, BINDINGS),
+        ]
+        return schema + PRIMARY_INSTANCE_BACKFILL, checks
     if target_version == "v0.18.15" and source_version.startswith("registry version 0.18.14 "):
         if not schema.endswith(AGENT_NETWORK_POLICY):
             raise RuntimeError("The v0.18.15 upgrade requires migration 059 as the source schema head")

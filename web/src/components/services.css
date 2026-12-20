@@ -346,43 +346,223 @@ tr:hover .service-address > button.alauda-icon-button,
   }
 }
 
-.alauda-dialog.instance-config-dialog {
-  max-width: 65rem;
+/* Instance and endpoint dialogs share the console controls at form density. */
+.alauda-dialog.instance-management-dialog {
+  width: calc(100vw - var(--space-8));
+  max-width: 1040px;
+  max-height: calc(100dvh - var(--space-8));
+  border-radius: var(--radius-dialog);
+  container-type: inline-size;
+  font: var(--type-table-cell);
 }
-.instance-config-body,
+.alauda-dialog.instance-endpoint-dialog {
+  max-width: 600px;
+  z-index: 81;
+}
+/* A restored row-action tooltip must not intercept the next action. Radix writes pointer events inline. */
+body:has(.instance-management-dialog) [data-radix-popper-content-wrapper]:has(> .alauda-tooltip),
+body:has(.instance-management-dialog) .alauda-tooltip {
+  pointer-events: none !important;
+}
+.alauda-dialog-overlay.instance-endpoint-overlay {
+  z-index: 80;
+}
+.instance-management-dialog > .alauda-dialog-scroll {
+  min-height: 0;
+}
+.instance-management-dialog .alauda-dialog-body {
+  padding: var(--space-card) var(--space-5);
+}
+.instance-management-dialog .instance-management-header {
+  padding: 14px calc(var(--space-5) + var(--control-md)) 14px var(--space-5);
+}
+.instance-management-dialog .alauda-dialog-close {
+  top: var(--space-3);
+  right: var(--space-5);
+}
+.instance-management-dialog h2 {
+  font: var(--type-dialog);
+  overflow-wrap: anywhere;
+}
+.instance-management-dialog h3,
+.instance-management-dialog .alauda-section-header h3 {
+  font: var(--type-detail-summary);
+}
+.instance-management-dialog .alauda-field {
+  gap: 6px;
+  font: var(--type-label);
+}
+.instance-management-dialog .alauda-control {
+  font: var(--type-table-cell);
+  min-width: 0;
+}
+.instance-management-dialog :is(.alauda-control:not(textarea), .alauda-button:not(.alauda-icon-button):not([data-variant="link"])) {
+  min-height: var(--control-md);
+}
+.instance-management-dialog .instance-management-footer {
+  align-items: center;
+  padding: 13px var(--space-5) 14px;
+}
+.instance-form-footer > .instance-secondary {
+  margin-inline-end: auto;
+}
+.instance-secondary {
+  font: var(--type-meta);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.instance-config-body {
+  display: grid;
+  gap: var(--space-5);
+}
+.instance-config-columns,
+.instance-config-switches,
+.instance-endpoint-fields,
+.instance-endpoint-switches {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+.instance-config-columns {
+  gap: var(--space-5);
+}
 .instance-config-fields {
   display: grid;
   gap: var(--space-4);
+  min-width: 0;
 }
-.instance-config-columns,
-.instance-config-switches {
+.instance-config-description {
+  height: 80px;
+}
+.instance-primary-settings {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-5);
-  align-items: start;
+  gap: 6px;
 }
-.instance-config-actions,
-.instance-endpoint-actions {
+.instance-primary-settings .instance-secondary p + p {
+  margin-top: 6px;
+}
+.instance-config-body .instance-operational-section {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+.instance-operational-section > .alauda-section-header {
+  align-items: center;
+}
+.instance-endpoint-table,
+.instance-monitor-table {
+  table-layout: fixed;
+  min-width: 580px;
+}
+.instance-endpoint-table col:nth-child(1) { width: 24%; }
+.instance-endpoint-table col:nth-child(2) { width: 18%; }
+.instance-endpoint-table col:nth-child(3) { width: 10%; }
+.instance-endpoint-table col:nth-child(4) { width: 12%; }
+.instance-endpoint-table col:nth-child(5) { width: 20%; }
+.instance-endpoint-table col:nth-child(6) { width: 16%; }
+.instance-management-dialog .alauda-table td {
+  height: var(--space-8);
+}
+.instance-endpoint-row-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  flex-wrap: nowrap;
+  gap: var(--space-1);
 }
-.instance-config-actions {
-  margin-top: var(--space-2);
+.instance-endpoint-row-actions .alauda-icon-button {
+  flex: 0 0 auto;
 }
-.instance-endpoint-actions {
-  justify-content: flex-end;
+.instance-empty {
+  padding-block: var(--space-3);
+  color: var(--text-muted);
 }
-.instance-endpoint-editor {
+.instance-endpoint-form {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+  gap: var(--space-5);
 }
-@media (width < 640px) {
+.instance-endpoint-port {
+  grid-column: 1 / -1;
+}
+.instance-endpoint-switches {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+.instance-identity-header,
+.instance-identity,
+.instance-identity-title,
+.instance-identity-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.instance-identity-header {
+  justify-content: space-between;
+}
+.instance-identity {
+  gap: var(--space-3);
+}
+.instance-identity > svg,
+.instance-identity-actions {
+  flex-shrink: 0;
+}
+.instance-identity-title {
+  flex-wrap: wrap;
+  gap: 6px var(--space-2);
+}
+.instance-management-dialog .instance-details-body {
+  padding: 0;
+}
+.instance-metadata {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-card) var(--space-5) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+.instance-metadata-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3) var(--space-5);
+}
+.instance-metadata-grid dt {
+  margin-bottom: 6px;
+}
+.instance-metadata-grid .alauda-button[data-variant="link"],
+.instance-monitor-table .alauda-button[data-variant="link"] {
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+}
+.instance-details-tabs {
+  padding-inline: var(--space-5);
+}
+.instance-details-tabs .tab-trigger {
+  min-height: var(--control-lg);
+}
+.instance-details-panel {
+  padding: var(--space-card) var(--space-5);
+}
+@container (width < 758px) {
   .instance-config-columns {
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-4);
+  }
+  .instance-metadata-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  }
+}
+@container (width < 518px) {
+  .instance-endpoint-fields,
+  .instance-endpoint-switches {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .instance-identity-header {
+    flex-wrap: wrap;
+  }
+  .instance-identity-actions {
+    justify-content: end;
+    flex: 1 1 auto;
+  }
+  .instance-form-footer > .instance-secondary {
+    flex: 1 0 100%;
   }
 }

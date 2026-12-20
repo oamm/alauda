@@ -146,6 +146,7 @@ function formSnapshot(content: HTMLElement | null) {
 
 export function DialogContent({
   className,
+  overlayClassName,
   children,
   size = "md",
   placement = "center",
@@ -160,6 +161,7 @@ export function DialogContent({
   formKey,
   ...props
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+  overlayClassName?: string;
   size?: "sm" | "md" | "lg";
   placement?: "center" | "right";
   density?: "compact";
@@ -221,7 +223,7 @@ export function DialogContent({
     opener.current = activeElement;
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="alauda-dialog-overlay" />
+      <DialogPrimitive.Overlay className={cn("alauda-dialog-overlay", overlayClassName)} />
       <DialogPrimitive.Content
         ref={content}
         data-time-overlay-root=""

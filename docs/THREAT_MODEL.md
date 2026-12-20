@@ -342,6 +342,17 @@ through its existing registration authority. Discovery respects the caller's
 health policy and returns an error for an unavailable assigned primary while
 alternate instances remain available through explicit lookup and listing.
 
+Migration 061 initializes empty primary slots for existing service and
+environment memberships with exactly one enabled registered instance. Disabled
+registrations count toward ambiguity. Existing assignments are preserved, even
+when their instance is unavailable. The migration journal prevents later
+startups from filling slots that administrators have cleared.
+
+An instance save can contain pending endpoint changes. Core binds each operation
+to the saved instance and applies the existing endpoint validation, membership
+checks, and health dependency checks inside the instance transaction. A rejected
+endpoint change rolls back the instance, membership, and primary changes.
+
 A caller with access to one member environment could try to redirect a shared
 endpoint or execute a monitor approved in a different environment. Registry
 mutations verify every affected association in the transaction. The execution

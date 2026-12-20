@@ -236,9 +236,12 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 			return nil, err
 		}
 	}
+	if err := applyInstanceEndpointChanges(ctx, tx, req.GetId(), req.GetEndpointChanges()); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// Name and designation edits can leave the other registered settings alone.
-	if (name != nil || req.Primary != nil && req.Environments == nil) && req.Address == "" &&
+	// Name, designation and endpoint edits can leave the other registered settings alone.
+	if (name != nil || req.Primary != nil && req.Environments == nil || len(req.EndpointChanges) > 0) && req.Address == "" &&
 		req.Port == 0 && req.Description == "" && !req.Enabled && req.Tags == nil && req.Metadata == nil {
 		if name != nil {
 			if _, err := tx.ExecContext(ctx, "UPDATE service_instances SET name=?,updated_at=? WHERE id=?", *name, now, req.Id); err != nil {
@@ -272,6 +275,35 @@ func (r *InstanceRepository) Update(ctx context.Context, req *registryv1.UpdateI
 		return nil, err
 	}
 	return r.Get(ctx, req.GetId())
+}
+
+func applyInstanceEndpointChanges(ctx context.Context, tx *Tx, instanceID string, changes []*registryv1.InstanceEndpointChange) error {
+	if len(changes) > 512 {
+		return ErrAdminInvalid
+	}
+	for _, change := range changes {
+		switch {
+		case change.GetCreate() != nil:
+			request := change.GetCreate()
+			if request.GetInstanceId() != "" && request.GetInstanceId() != instanceID {
+				return ErrAdminInvalid
+			}
+			if _, err := createEndpoint(ctx, tx, request, instanceID); err != nil {
+				return err
+			}
+		case change.GetUpdate() != nil:
+			if err := updateEndpoint(ctx, tx, change.GetUpdate(), "", instanceID); err != nil {
+				return err
+			}
+		case change.GetRemove() != nil:
+			if err := deleteEndpoint(ctx, tx, change.GetRemove().GetId(), instanceID); err != nil {
+				return err
+			}
+		default:
+			return ErrAdminInvalid
+		}
+	}
+	return nil
 }
 
 func (r *InstanceRepository) Delete(ctx context.Context, id string) error {
