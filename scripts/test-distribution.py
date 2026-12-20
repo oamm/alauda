@@ -323,9 +323,10 @@ agents:
                 if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
                 elif migration == "060":
+                    cli("environments", "create", "--key", "primary-fixture", "--display-name", "Primary fixture")
                     cli("services", "create", "--name", "PrimaryFixture")
                     for name, port in [("default", "8081"), ("canary", "8082")]:
-                        cli("services", "register", "--name", "PrimaryFixture", "--environment", "source",
+                        cli("services", "register", "--name", "PrimaryFixture", "--environment", "primary-fixture",
                             "--instance", name, "--address", "fixture.example", "--kind", "http", "--port", port)
                 elif migration in ("053", "055", "057", "058", "059"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
@@ -386,13 +387,13 @@ agents:
                 if migration or http_policy_upgrade:
                     verify_migration()
                 if migration == "060":
-                    resolve = "/api/v1/discovery/PrimaryFixture/resolve?environment=source"
+                    resolve = "/api/v1/discovery/PrimaryFixture/resolve?environment=primary-fixture"
                     legacy = api(resolve)
                     assert legacy["instance"]["name"] == "default" and not legacy["instance"]["primary"]
                     api("/api/v1/services/PrimaryFixture/instances", {
-                        "environment": "source", "instance": {"name": "canary", "primary": True},
+                        "environment": "primary-fixture", "instance": {"name": "canary", "primary": True},
                     })
-                    assert cli("services", "resolve", "PrimaryFixture", "--environment", "source", value=True) == "http://fixture.example:8082"
+                    assert cli("services", "resolve", "PrimaryFixture", "--environment", "primary-fixture", value=True) == "http://fixture.example:8082"
                     named = api(resolve + "&instance=default")
                     assert named["instance"]["name"] == "default" and named["endpoint"]["port"] == 8081
                     print("PASS migration 060 discovery: legacy fallback, primary assignment and explicit instance selection.", flush=True)
@@ -550,7 +551,7 @@ agents:
             review = cli("environment", "delete", source["id"], "--preview")
             assert review["blocked"], "Missing destination accepted"
             review = cli("environment", "delete", source["id"], "--preview", "--destination-id", dest["id"])
-            assert not review["blocked"] and review["services"] == 1 and review["instances"] == 1
+            assert not review["blocked"] and review["services"] == 1 and review["instances"] == 1, "Environment transfer fixture inventory changed"
             cli("environment", "delete", source["id"], "--destination-id", dest["id"], "--confirm-name", review["name"], "--revision", review["revision"])
             assert cli("services", "resolve", "SmokeRedis", "--environment", "destination", value=True) == expected_endpoint
             cli("services", "resolve", "SmokeRedis", "--environment", "source", expected=5)

@@ -204,7 +204,8 @@ func TestWorkerPollingIdentityAndOutage(t *testing.T) {
 		runctx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() { done <- run(runctx) }()
-		deadline := time.Now().Add(3 * time.Second)
+		// Startup jitter can take almost three seconds before any HTTP request.
+		deadline := time.Now().Add(10 * time.Second)
 		for (poll.Load() < next || completed.Load() == 0) && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
