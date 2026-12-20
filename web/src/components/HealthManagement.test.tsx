@@ -755,6 +755,25 @@ describe("Canonical health-check editor", () => {
       ).violations,
     ).toEqual([]);
   });
+
+  it("selects registered endpoints by ID while displaying their names and types", async () => {
+    const pool = { ...endpoint, kind: "POSTGRES", name: "pgbouncer", port: 6432, path: "" };
+    const direct = { ...pool, id: "e2", name: "postgres-direct", port: 5432 };
+    render(
+      <HealthCheckForm
+        {...context}
+        endpoints={[pool, direct]}
+        check={check}
+        onSaved={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const selector = screen.getByRole("combobox", { name: "Endpoint" });
+    expect(selector).toHaveTextContent("pgbouncer — PostgreSQL :6432");
+    fireEvent.click(selector);
+    fireEvent.click(await screen.findByRole("option", { name: "postgres-direct — PostgreSQL :5432" }));
+    expect(screen.getByRole("combobox", { name: "Endpoint" })).toHaveTextContent("postgres-direct — PostgreSQL :5432");
+  });
   it.each(["http", "https"])("requires synchronization before an Agent can execute a new %s monitor", async (scheme) => {
     const onSaved = vi.fn();
     vi.mocked(fetch).mockImplementation(async (input, init) => {

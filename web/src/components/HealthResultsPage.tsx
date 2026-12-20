@@ -52,6 +52,7 @@ import {
   Pagination,
 } from "./ui";
 import { environmentIdsForInstance } from "../lib/instance-environments";
+import { formatEndpointLabel } from "../lib/endpoint-form";
 
 function relativeTime(value: string) {
   const delta = Math.round((Date.now() - Date.parse(value)) / 60000);
@@ -377,7 +378,14 @@ export function HealthResultsPage(props: Props) {
           </FormField>
           {select("environmentId", "Environment", props.environments)}
           {select("instanceId", "Instance", scopedInstances)}
-          {select("endpointId", "Endpoint", scopedEndpoints)}
+          {select("endpointId", "Endpoint", scopedEndpoints.map((endpoint) => {
+            const label = formatEndpointLabel(endpoint);
+            const instance = scopedInstances.find((item) => item.id === endpoint.instanceId);
+            return {
+              id: endpoint.id,
+              name: !get("instanceId") && instance ? `${label} · ${instance.name}` : label,
+            };
+          }))}
           <FormField label="Port">
             <Input
               type="number"

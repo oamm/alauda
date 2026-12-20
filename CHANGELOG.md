@@ -1,5 +1,11 @@
 # Alauda changelog
 
+## [0.18.14](docs/releases/v0.18.14.md) (2026-12-20)
+
+- Show registered endpoint names in instance details, monitor configuration, and endpoint selectors.
+- Rename endpoints in place with inline validation for duplicate names within an instance.
+- Preserve endpoint identity, enabled and primary settings, inherited monitor bindings, and execution history during a rename.
+
 ## [0.18.13](docs/releases/v0.18.13.md) (2026-12-10)
 
 - Build Core and Agent with Go 1.26.12 to address the current standard-library security advisories.

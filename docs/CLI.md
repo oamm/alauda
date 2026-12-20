@@ -71,6 +71,8 @@ alauda health results list --service Authentication.Grpc --environment stg --fro
 
 Management lists use registry routes, not discovery; disabled/unhealthy resources remain manageable. Deregistration is idempotent and retains history, endpoints and checks. Re-registration restores identity while preserving omitted state.
 
+To rename a registered endpoint in place, use `alauda endpoint update ENDPOINT_ID --name NEW_NAME` with management credentials. Get the endpoint ID from `alauda services endpoints SERVICE --instance INSTANCE`. Omit `--enabled` to keep its current state. Names are unique within each instance. Existing monitors and results retain the endpoint ID. Discovery clients that explicitly select the endpoint by name must use the new name.
+
 ## Health check configuration
 
 Use repeatable `--set` flags for non-secret settings. Health check configuration

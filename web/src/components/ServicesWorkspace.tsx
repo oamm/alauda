@@ -19,7 +19,8 @@ import {
   endpointKinds,
   validateEndpointCollection,
   endpointPath,
-  getEndpointKindCapabilities,
+  formatEndpointLabel,
+  formatEndpointType,
   type EndpointFormValue,
 } from "../lib/endpoint-form";
 import {
@@ -212,6 +213,7 @@ type ServicesWorkspaceProps = {
   editingEndpointId: string;
   addingEndpointInstanceId: string;
   startAddEndpoint: (instance: ServiceInstance) => void;
+  startEditEndpoint: (endpoint: Endpoint) => void;
   setEditingEndpointId: (value: string) => void;
   setAddingEndpointInstanceId: (value: string) => void;
   endpointEditForm: EndpointEditForm;
@@ -510,7 +512,7 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                 {section === "topology" ? (
                   <div className="cockpit-topology-tab">
                     <Suspense fallback={<LoadingState label="Loading topology" />}>
-                      <TopologyView key={scopeKey} service={selectedService.name} environment={discoveryEnvironment} onNavigate={props.onNavigateToService} />
+                      <TopologyView key={scopeKey} service={selectedService.name} environment={discoveryEnvironment} onNavigate={props.onNavigateToService} endpoints={props.endpoints} />
                     </Suspense>
                   </div>
                 ) : (
@@ -970,10 +972,10 @@ function InstanceDetails(
                       <Table aria-label="Instance endpoints">
                         <TableHeader>
                           <TableRow>
-                            <TableHead>kind</TableHead>
+                            <TableHead>Name</TableHead>
+                            <TableHead>Type</TableHead>
                             <TableHead>Port</TableHead>
                             <TableHead>Path</TableHead>
-                            <TableHead>Primary</TableHead>
                             <TableHead>Status</TableHead>
                             <TableHead>Actions</TableHead>
                           </TableRow>
@@ -981,14 +983,17 @@ function InstanceDetails(
                         <TableBody>
                           {endpoints.map((endpoint) => (
                             <TableRow key={endpoint.id}>
-                              <TableCell>{formatKind(endpoint.kind)}</TableCell>
+                              <TableCell>
+                                <div className="font-medium">{endpoint.name}</div>
+                                {endpoint.primary && (
+                                  <div className="text-xs text-[var(--text-muted)]">Primary</div>
+                                )}
+                              </TableCell>
+                              <TableCell>{formatEndpointType(endpoint.kind)}</TableCell>
                               <TableCell>:{endpoint.port}</TableCell>
                               <TableCell>
                                 {endpointPath(endpoint.kind, endpoint.path) ||
                                   "-"}
-                              </TableCell>
-                              <TableCell>
-                                {endpoint.primary ? "Primary" : "-"}
                               </TableCell>
                               <TableCell>
                                 <StatusIndicator domain="configuration"
@@ -1002,22 +1007,7 @@ function InstanceDetails(
                                   <IconButton
                                     label={`Edit endpoint ${endpoint.name}`}
                                     variant="ghost"
-                                    onClick={() => {
-                                      props.setError("");
-                                      props.setAddingEndpointInstanceId("");
-                                      props.setEditingEndpointId(endpoint.id);
-                                      props.setEndpointEditForm({
-                                        name: endpoint.name,
-                                        kind: endpoint.kind,
-                                        port: endpoint.port,
-                                        path: endpointPath(
-                                          endpoint.kind,
-                                          endpoint.path,
-                                        ),
-                                        primary: endpoint.primary,
-                                        enabled: endpoint.enabled,
-                                      });
-                                    }}
+                                    onClick={() => props.startEditEndpoint(endpoint)}
                                   >
                                     <Pencil size={14} />
                                   </IconButton>
@@ -1556,8 +1546,7 @@ function RegisteredInstanceSuccess(
               <strong>Endpoints</strong>
               {runtime.endpoints.map((e) => (
                 <span key={e.id}>
-                  {e.name} · {formatKind(e.kind)} :{e.port}
-                  {e.path || ""}
+                  {formatEndpointLabel(e)}
                 </span>
               ))}
               <p role="status">
@@ -1611,7 +1600,4 @@ function HealthDialog(
 }
 function serviceStatus(service: Service) {
   return (service.healthStatus || "Unknown").toLowerCase();
-}
-function formatKind(value: string) {
-  return getEndpointKindCapabilities(value)?.displayName ?? value;
 }

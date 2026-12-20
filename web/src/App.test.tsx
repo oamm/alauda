@@ -1157,7 +1157,7 @@ describe("App", () => {
       within(dialog).getByRole("table", { name: "Instance endpoints" }),
     ).toHaveTextContent("/healthz");
     expect(
-      within(dialog).getByRole("cell", { name: "Primary" }),
+      within(dialog).getByRole("cell", { name: /healthz.*primary/i }),
     ).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monitoring" }));
     expect(
@@ -1362,39 +1362,27 @@ describe("App", () => {
     });
   });
 
-  it("rejects duplicate endpoint renames while excluding the current endpoint", async () => {
+  it("shows distinct names for the same endpoint type and persists a valid rename", async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (input, init) =>
-      input.toString().includes("ListEndpoints")
-        ? new Response(
-            JSON.stringify({
-              endpoints: [
-                {
-                  id: "end-1",
-                  instanceId: "inst-1",
-                  name: "default",
-                  kind: "HTTP",
-                  port: 8080,
-                  path: "/",
-                  enabled: true,
-                  primary: true,
-                },
-                {
-                  id: "end-2",
-                  instanceId: "inst-1",
-                  name: "metrics",
-                  kind: "HTTP",
-                  port: 8081,
-                  path: "/metrics",
-                  enabled: true,
-                  primary: false,
-                },
-              ],
-            }),
-            { status: 200 },
-          )
-        : original(input, init),
-    );
+    const endpoint = {
+      id: "end-1", instanceId: "inst-1", name: "default", kind: "HTTP",
+      port: 8080, path: "/", primary: true,
+    };
+    const endpoints = [
+      endpoint,
+      { id: "end-2", instanceId: "inst-1", name: "metrics", kind: "HTTP", port: 8081, path: "/metrics", enabled: true },
+      { id: "end-3", instanceId: "inst-other", name: "admin", kind: "HTTP", port: 8080 },
+    ];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = input.toString();
+      if (url.includes("ListEndpoints")) return Response.json({ endpoints });
+      if (url.includes("UpdateEndpoint")) {
+        const update = JSON.parse(init?.body?.toString() ?? "{}");
+        endpoint.name = update.name;
+        return Response.json({ endpoint });
+      }
+      return original(input, init);
+    });
     render(<App />);
     await screen.findByText("Checkout service created");
     fireEvent.click(screen.getByRole("button", { name: "Services" }));
@@ -1403,6 +1391,15 @@ describe("App", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "View details for checkout-a" }),
     );
+    const table = within(screen.getByRole("table", { name: "Instance endpoints" }));
+    expect(table.getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Name", "Type", "Port", "Path", "Status", "Actions",
+    ]);
+    const rows = table.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell"));
+    expect(rows[0][0]).toHaveTextContent("default");
+    expect(rows[0][0]).toHaveTextContent("Primary");
+    expect(rows[1][0]).toHaveTextContent("metrics");
+    expect(rows.map((cells) => cells[1].textContent)).toEqual(["HTTP", "HTTP"]);
     fireEvent.click(
       screen.getByRole("button", { name: "Edit endpoint default" }),
     );
@@ -1410,6 +1407,7 @@ describe("App", () => {
     const name = within(editor).getByLabelText("Name");
     expect(name).toHaveValue("default");
     expect(name).not.toHaveAttribute("aria-invalid", "true");
+    expect(within(editor).getByRole("switch", { name: "Enabled" })).not.toBeChecked();
     fireEvent.change(name, { target: { value: "metrics" } });
     fireEvent.click(within(editor).getByRole("button", { name: "Save" }));
     expect(name).toHaveAttribute("aria-invalid", "true");
@@ -1422,13 +1420,16 @@ describe("App", () => {
     ).toHaveLength(0);
     fireEvent.change(name, { target: { value: "admin" } });
     fireEvent.click(within(editor).getByRole("button", { name: "Save" }));
-    await screen.findByRole("dialog", { name: "checkout-a" });
+    const details = await screen.findByRole("dialog", { name: "checkout-a" });
+    expect(await within(details).findByRole("cell", { name: /admin.*primary/i })).toBeVisible();
     const call = vi
       .mocked(fetch)
       .mock.calls.find(([url]) => url.toString().includes("UpdateEndpoint"));
     expect(JSON.parse(call?.[1]?.body?.toString() ?? "{}")).toMatchObject({
       id: "end-1",
       name: "admin",
+      enabled: false,
+      primary: true,
     });
   });
 

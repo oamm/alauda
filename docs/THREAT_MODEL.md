@@ -60,6 +60,8 @@ Legacy internal process overrides retain their recorded precedence. The operatio
 
 Authenticate privileged entry points, including diagnostic and infrastructure endpoints. Match permission, resource, environment, executor, operation and current revision. Treat human-issued tokens, app keys and agent credentials as distinct. Never expand local privileges from Core. Reject uncertain network decisions before dialing. Validate all DNS answers, the actual peer and TLS identity. Only a predefined operation may consume a bound secret. Persist only its sanitized result. Keep application and agent evidence distinct and expire it. Constrain allocations, retries, queue capacity, concurrent work and consumer impact. Lifecycle migrations must preserve live state, audit and evidence semantics.
 
+Endpoint names select targets when scoped health policies materialize new checks. Reconciliation of an existing check under the same policy keeps the saved endpoint ID, including when the endpoint is disabled. Reusing an old name cannot redirect the existing check. Explicit selector changes and policy overrides still resolve targets in the owning deployment, and execution still requires the existing environment and network admission.
+
 ## Assessment references
 
 The review uses the following specifications as engineering references. The repository has no formal certification. [NIST SP 800-207](https://doi.org/10.6028/NIST.SP.800-207), [OWASP ASVS 5](https://asvs.owasp.org/), [OWASP API Security Top 10 2023](https://api-security.owasp.org/editions/2023/en/0x11-t10/), [CWE-862](https://cwe.mitre.org/data/definitions/862.html).

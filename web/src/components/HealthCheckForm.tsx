@@ -1,4 +1,5 @@
 import { environmentIdsForInstance } from "../lib/instance-environments";
+import { formatEndpointLabel } from "../lib/endpoint-form";
 import { agentsURL, agentOperationIssue, type Agent } from "./Agents";
 import { Choice, useAdminData } from "./AdministrationUI";
 import { executionReason, requestMonitorExecution, type MonitorSynchronization } from "./ExecutionQueue";
@@ -973,7 +974,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
               placeholder="Instance address"
               choices={endpoints.map((endpoint) => ({
                 value: endpoint.id,
-                label: `${endpoint.name} · :${endpoint.port}`,
+                label: formatEndpointLabel(endpoint),
               }))}
             />
             {!editing && !props.instanceId && selectedService && deployment && memberships.length < 2 && (

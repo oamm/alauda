@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -25,6 +26,10 @@ func NewEndpointRepository(db *Database) *EndpointRepository {
 }
 
 func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateEndpointRequest) (*registryv1.Endpoint, error) {
+	name := strings.TrimSpace(req.GetName())
+	if name == "" {
+		return nil, fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
+	}
 	if err := address.ValidateEndpoint(req.GetKind().String(), req.GetPort(), req.GetPath()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidEndpoint, err)
 	}
@@ -65,7 +70,7 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM endpoints
 		WHERE instance_id = ? AND name = ? AND deleted_at IS NOT NULL
-	`, req.GetInstanceId(), req.GetName()).Scan(&deletedID)
+	`, req.GetInstanceId(), name).Scan(&deletedID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("failed to find deleted endpoint: %w", err)
 	}
@@ -82,7 +87,7 @@ func (r *EndpointRepository) Create(ctx context.Context, req *registryv1.CreateE
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO endpoints (id, instance_id, name, kind, port, path, enabled, tags, metadata, primary_endpoint, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, req.GetInstanceId(), req.GetName(), int32(req.GetKind()),
+		`, id, req.GetInstanceId(), name, int32(req.GetKind()),
 			req.GetPort(), req.GetPath(), req.GetEnabled(), string(tagsJSON), string(metadataJSON), req.GetPrimary(), now, now)
 	}
 	if err != nil {
@@ -172,14 +177,18 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		    kind = COALESCE(?, kind),
 		    port = COALESCE(?, port),
 		    path = COALESCE(?, path),
-		    enabled = ?,
+		    enabled = COALESCE(?, enabled),
 		    primary_endpoint = COALESCE(?, primary_endpoint),
 		    updated_at = ?
 		WHERE id = ? AND deleted_at IS NULL AND updated_at=?
 	`
 	var name *string
-	if req.GetName() != "" {
-		name = &req.Name
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(req.GetName())
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: endpoint name is required", ErrInvalidEndpoint)
+		}
+		name = &trimmed
 	}
 	var proto *int32
 	if req.GetKind() != 0 {
@@ -255,7 +264,7 @@ func (r *EndpointRepository) UpdateIfMatch(ctx context.Context, req *registryv1.
 		}
 	}
 
-	result, err := tx.ExecContext(ctx, query, name, proto, port, path, req.GetEnabled(), primary, now, req.GetId(), revision)
+	result, err := tx.ExecContext(ctx, query, name, proto, port, path, req.Enabled, primary, now, req.GetId(), revision)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update endpoint: %w", err)
 	}

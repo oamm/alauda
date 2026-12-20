@@ -17,7 +17,7 @@ import {
 } from "../api";
 import { displayObservedAvailability } from "../lib/observed-availability";
 import { formatTimestamp, pluralize } from "../utils/format";
-import { getEndpointKindCapabilities } from "../lib/endpoint-form";
+import { formatEndpointLabel } from "../lib/endpoint-form";
 import {
   DialogFeedback,
   Alert,
@@ -99,7 +99,8 @@ function resultObservation(result: HealthResult) {
 function ReportedHealth({
   serviceKey,
   environmentKey,
-}: Pick<Props, "serviceKey" | "environmentKey">) {
+  endpoints,
+}: Pick<Props, "serviceKey" | "environmentKey" | "endpoints">) {
   const [items, setItems] = useState<HealthObservation[]>();
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -169,7 +170,14 @@ function ReportedHealth({
                   </span>
                   {item.diagnosticMessage && <span>{item.diagnosticMessage}</span>}
                   <span>{item.evidenceSource || "Application"} {"\u00b7"} {item.verificationLevel || "Verification level unavailable"} {"\u00b7"} Expires {formatTimestamp(item.expiresAt)}</span>
-                  {item.targetInstanceId&&<span>Instance {item.targetInstanceId}{item.targetEndpointId ? " / endpoint "+item.targetEndpointId : ""}</span>}
+                  {item.targetInstanceId && (
+                    <span>
+                      Instance {item.targetInstanceId}
+                      {item.targetEndpointId && (
+                        <> / endpoint {endpoints.find(({id}) => id === item.targetEndpointId)?.name ?? item.targetEndpointId}</>
+                      )}
+                    </span>
+                  )}
                   {(statuses.get(groupKey(item))?.size ?? 0) > 1 && (
                     <span>Conflicting reports in this environment.</span>
                   )}
@@ -347,7 +355,7 @@ export function ServiceHealthView(props: Props) {
       (endpoint) => endpoint.id === check.endpointId,
     );
     return instance
-      ? `${instance.name} · ${instance.address}${endpoint ? ` · ${getEndpointKindCapabilities(endpoint.kind)?.displayName ?? endpoint.kind} :${endpoint.port}${endpoint.path || ""}` : instance.port ? `:${instance.port}` : ""}`
+      ? `${instance.name} · ${instance.address}${endpoint ? ` · ${formatEndpointLabel(endpoint)}` : instance.port ? `:${instance.port}` : ""}`
       : "Target not available in this scope";
   }
   async function run(check: HealthCheck) {
@@ -488,6 +496,7 @@ export function ServiceHealthView(props: Props) {
               </TableHeader>
               <TableBody>
                 {props.checks.slice(0, 5).map((check) => {
+                  const endpoint = props.endpoints.find(({ id }) => id === check.endpointId);
                   const latest = results.find(
                     (result) => result.healthCheckId === check.id,
                   );
@@ -521,6 +530,7 @@ export function ServiceHealthView(props: Props) {
                           {props.instances.find(
                             (instance) => instance.id === check.instanceId,
                           )?.name || "Instance unavailable"}
+                          {endpoint && <div>{formatEndpointLabel(endpoint)}</div>}
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-nowrap">{checkType(check)}</TableCell>
@@ -590,6 +600,7 @@ export function ServiceHealthView(props: Props) {
       <ReportedHealth
         serviceKey={props.serviceKey}
         environmentKey={props.environmentKey}
+        endpoints={props.endpoints}
       />
       {props.checks.length > 0 ? (
         <Section

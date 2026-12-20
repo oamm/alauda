@@ -251,11 +251,11 @@ message ListEndpointsResponse {
 }
 message UpdateEndpointRequest {
   string id = 1;
-  string name = 2;
+  optional string name = 2;
   EndpointKind kind = 3;
   int32 port = 4;
   string path = 5;
-  bool enabled = 6;
+  optional bool enabled = 6;
   map<string, string> tags = 7;
   map<string, string> metadata = 8;
   optional bool primary = 9;

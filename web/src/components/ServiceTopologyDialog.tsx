@@ -35,7 +35,8 @@ import {
   useTopologyEdgeVisibility,
   type TopologyFlowEdge,
 } from "./AnimatedTopologyEdge";
-import { getServiceTopology } from "../api";
+import { getServiceTopology, type Endpoint } from "../api";
+import { formatEndpointLabel } from "../lib/endpoint-form";
 import {
   layoutTopology,
   nodeHeight,
@@ -160,6 +161,7 @@ type Props = {
   environment?: string;
   onNavigate: (id: string) => void;
   inline?: boolean;
+  endpoints?: Endpoint[];
 };
 
 export default function ServiceTopologyDialog(props: Props) {
@@ -174,7 +176,7 @@ export function ServiceTopologyView(props: Props) {
   return <ServiceTopologyDialog {...props} inline />;
 }
 
-function TopologyContent({ service, environment, onNavigate, inline }: Props) {
+function TopologyContent({ service, environment, onNavigate, inline, endpoints }: Props) {
   const flow = useReactFlow<FlowNode, TopologyFlowEdge>();
   const [root, setRoot] = useState(service);
   const [depth, setDepth] = useState<number>();
@@ -294,6 +296,9 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
     (edge) => edge.id === (selection?.kind === "edge" ? selection.id : hovered),
   );
   const inspectedEdge = selection?.kind === "edge" ? activeEdge : undefined;
+  const observedEndpoint = endpoints?.find(
+    ({ id }) => id === inspectedEdge?.reportedHealth?.targetEndpointId,
+  );
   const [, refreshEvidenceExpiry] = useState(0);
   const observationExpiry = inspectedEdge?.reportedHealth?.expiresAt;
   useEffect(() => {
@@ -941,7 +946,7 @@ function TopologyContent({ service, environment, onNavigate, inline }: Props) {
                       <dt>Target instance</dt><dd>{inspectedEdge.reportedHealth.targetInstanceId}</dd>
                     </>}
                     {inspectedEdge.reportedHealth.targetEndpointId && <>
-                      <dt>Target endpoint</dt><dd>{inspectedEdge.reportedHealth.targetEndpointId}</dd>
+                      <dt>Target endpoint</dt><dd>{observedEndpoint ? formatEndpointLabel(observedEndpoint) : inspectedEdge.reportedHealth.targetEndpointId}</dd>
                     </>}
                     <dt>Observed at</dt>
                     <dd>{formatTimestamp(inspectedEdge.reportedHealth.observedAt)}</dd>

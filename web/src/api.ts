@@ -1177,7 +1177,13 @@ function connectEndpointKind(kind: string) {
 }
 
 function normalizeEndpoint(endpoint: Endpoint): Endpoint {
-  return { ...endpoint, kind: formEndpointKind(endpoint.kind) };
+  return {
+    ...endpoint,
+    kind: formEndpointKind(endpoint.kind),
+    path: endpoint.path ?? "",
+    primary: endpoint.primary ?? false,
+    enabled: endpoint.enabled ?? false,
+  };
 }
 
 export async function listEndpoints(instanceId?: string): Promise<Endpoint[]> {
