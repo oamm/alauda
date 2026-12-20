@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -42,6 +43,9 @@ func TestMachineRegistryWriterRequiresDeployedServiceAndEnvironmentBinding(t *te
 	}
 	if w := f.request("POST", "/registry.v1.EndpointService/UpdateEndpoint", `{}`); w.Code != 403 {
 		t.Fatal("machine admitted to an unbound registry mutation", w.Code)
+	}
+	if w := f.request("POST", registerRoute, strings.Replace(initialRegistration, `"address"`, `"primary":true,"address"`, 1)); w.Code != 403 {
+		t.Fatal("runtime writer changed the primary designation", w.Code)
 	}
 }
 

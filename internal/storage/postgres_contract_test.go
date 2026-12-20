@@ -74,6 +74,7 @@ func runPostgresCategoryContract(t *testing.T, upgrade bool) {
 	runConsumerStorageContract(t, ctx, db)
 	runTopologyStorageContract(t, ctx, db)
 	runMonitoringStorageContract(t, ctx, db)
+	runPrimaryInstanceContract(t, ctx, db)
 }
 
 func TestSQLiteStorageContract(t *testing.T) {
@@ -92,6 +93,7 @@ func TestSQLiteStorageContract(t *testing.T) {
 	runConsumerStorageContract(t, ctx, db)
 	runTopologyStorageContract(t, ctx, db)
 	runMonitoringStorageContract(t, ctx, db)
+	runPrimaryInstanceContract(t, ctx, db)
 }
 
 func runSharedStorageContract(t *testing.T, ctx context.Context, db *Database) {

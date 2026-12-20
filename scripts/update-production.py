@@ -142,6 +142,7 @@ AGENT_EXECUTION = b"054_agent_execution_capabilities.sql\n055_agent_draft_jobs.s
 AGENT_AUTONOMY = b"056_agent_monitor_dispatch.sql\n057_autonomous_agent_schedule.sql\n"
 AGENT_EXECUTION_REQUESTS = b"058_agent_execution_requests.sql\n"
 AGENT_NETWORK_POLICY = b"059_agent_network_policy.sql\n"
+PRIMARY_INSTANCES = b"060_primary_instances.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -150,6 +151,21 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.15" and source_version.startswith("registry version 0.18.14 "):
+        if not schema.endswith(AGENT_NETWORK_POLICY):
+            raise RuntimeError("The v0.18.15 upgrade requires migration 059 as the source schema head")
+        memberships = "instance_id,environment_id"
+        instances = rows("service_instances", "id,deployment_id,name,address,port,description,enabled,tags,metadata,deleted_at")
+        endpoints = rows("endpoints", "id,instance_id,name,kind,port,path,enabled,tags,metadata,primary_endpoint,deleted_at")
+        checks += [
+            ("instance memberships and unassigned primaries",
+             rows("instance_environments", memberships + ",NULL::text AS primary_deployment_id", memberships),
+             rows("instance_environments", memberships + ",primary_deployment_id", memberships)),
+            ("instance registrations", instances, instances),
+            ("endpoint registrations", endpoints, endpoints),
+            ("credential bindings", BINDINGS, BINDINGS),
+        ]
+        return schema + PRIMARY_INSTANCES, checks
     if target_version == "v0.18.13" and source_version.startswith("registry version 0.18.12 "):
         if not schema.endswith(AGENT_EXECUTION_REQUESTS):
             raise RuntimeError("The v0.18.13 upgrade requires migration 058 as the source schema head")

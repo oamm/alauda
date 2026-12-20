@@ -160,7 +160,10 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 		writeJSON(w, 200, data)
 		return
 	}
-	query := "SELECT si.id,si.name,si.address,COALESCE(si.description,''),si.enabled,si.tags,si.metadata FROM service_instances si JOIN instance_environment_scope d ON d.instance_id=si.id WHERE d.service_id=? AND d.environment_id=? AND si.deleted_at IS NULL"
+	query := `SELECT si.id,si.name,si.address,COALESCE(si.description,''),si.enabled,si.tags,si.metadata,COALESCE(m.primary_deployment_id=d.deployment_id,FALSE)
+		FROM service_instances si JOIN instance_environment_scope d ON d.instance_id=si.id
+		JOIN instance_environments m ON m.instance_id=d.instance_id AND m.environment_id=d.environment_id
+		WHERE d.service_id=? AND d.environment_id=? AND si.deleted_at IS NULL`
 	snapshot, err := storage.NewHealthRepository(a.db).CurrentHealth(r.Context(), env.Id)
 	if err != nil {
 		publicStorageError(w, err)
@@ -187,7 +190,7 @@ func (a *publicContractAPI) management(w http.ResponseWriter, r *http.Request, p
 	for rows.Next() {
 		var item publicInstance
 		var tags, metadata string
-		if err = rows.Scan(&item.ID, &item.Name, &item.Address, &item.Description, &item.Enabled, &tags, &metadata); err != nil {
+		if err = rows.Scan(&item.ID, &item.Name, &item.Address, &item.Description, &item.Enabled, &tags, &metadata, &item.Primary); err != nil {
 			rows.Close()
 			publicStorageError(w, err)
 			return

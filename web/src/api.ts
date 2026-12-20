@@ -177,6 +177,7 @@ export type ServiceDeployment = {
 };
 
 export type ServiceInstance = {
+  primaryEnvironmentIds?: string[];
   environmentIds?: string[];
   serviceId?: string;
   id: string;
@@ -1089,6 +1090,7 @@ export async function createInstance(input: {
 
 export async function updateInstance(input: {
   environments?: { environmentIds: string[] };
+  primary?: { environmentId: string; enabled: boolean };
   id: string;
   address: string;
   port: number;
@@ -1127,6 +1129,7 @@ export async function registerServiceInstance(input: {
     address: string;
     description: string;
     enabled: boolean;
+    primary?: boolean;
   };
   endpoints: {
     name: string;

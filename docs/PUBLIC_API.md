@@ -73,6 +73,14 @@ Concurrent UPSERTs are serialized transactionally; later successful updates win 
 
 For a new Instance, one endpoint with Primary omitted defaults Primary=true. Incremental singleton updates never infer promotion. Explicit true atomically demotes the previous Primary; explicit false is respected. Zero Primary endpoints are permitted and discovery uses deterministic endpoint-name fallback. `mode` may be omitted or `upsert`; other modes are rejected. Service/Environment must already exist; disabled Environments cannot register or discover.
 
+An administrator can supply `instance.primary` in registration to assign or
+clear that instance as primary in the registration environment. Omitting it
+preserves the assignment. A shared instance can be primary independently in
+each of its environments. Management and discovery results expose `primary`
+for the environment requested. An assigned primary stays reserved through
+disablement and deregistration until replaced, cleared, or detached from that
+environment.
+
 Deregistration soft-deletes only the Instance, preserving endpoints, checks and history. Repeated deletion returns 204. Re-registration restores the same identity and retained resources without re-enabling explicitly disabled resources; explicit replacement retires omitted endpoints. Checks bound to inactive endpoints are never executed through the Instance's fallback port. History is intentionally retained. Internal association restoration is automatic and does not appear in the public contract.
 
 ## Discovery
@@ -97,7 +105,14 @@ Connection strings are client responsibility. For PostgreSQL, Redis, Kafka and s
 
 `GET /api/v1/discovery/{serviceKey}?environment=stg` returns all enabled instances and endpoints. Known unhealthy and disabled health states are excluded by default; unknown health is usable until a check reports otherwise. Add `health=all` to inspect all enabled candidates.
 
-`GET /api/v1/discovery/{serviceKey}/resolve?environment=stg&endpoint=grpc` returns one structured endpoint. A named endpoint is selected when supplied; otherwise the enabled primary endpoint is selected, falling back to the first enabled endpoint in deterministic name order. Healthy Instances rank before other eligible states; ties use Instance name order. This is deterministic selection, not load balancing. See [SERVICE_DISCOVERY.md](SERVICE_DISCOVERY.md) for the canonical health policy and freshness rules.
+`GET /api/v1/discovery/{serviceKey}/resolve?environment=stg` returns one structured
+endpoint. Use `instance=api-02` for exact instance selection and `endpoint=grpc`
+when an explicit interface is needed. Without an explicit instance, Core
+prefers the assigned primary, then an eligible instance named `default` when
+there is no assignment. Missing explicit instances return `instance_not_found`.
+If an assigned primary is unavailable, Core returns
+`primary_instance_unavailable`. Lists remain available for selecting other
+eligible replicas. [Selection and health policies](SERVICE_DISCOVERY.md)
 
 `DELETE /api/v1/services/{serviceKey}/instances/{instanceName}?environment=stg` deregisters by human-readable identity.
 

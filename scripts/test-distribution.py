@@ -113,7 +113,8 @@ def migration_probe(query, source_version, target_tag, migration):
                         "Agent environment grants", "Health Check targets", "Agent jobs and evidence",
                         "Agent monitor assignments and due times", "Agent snapshots", "Agent authorization grants",
                         "network rule documents", "Agent monitor acknowledgments",
-                        "HTTP source policy"):
+                        "HTTP source policy", "instance memberships and unassigned primaries",
+                        "instance registrations", "endpoint registrations"):
                 reject(destination, "did not preserve " + name)
         print(f"PASS {label} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
@@ -161,6 +162,8 @@ def exercise(image, database, transport, previous_image):
                 elif source_version.startswith("registry version 0.18.12 ") and target_tag == "v0.18.13":
                     migration = "059"
                     http_policy_upgrade = True
+                elif source_version.startswith("registry version 0.18.14 ") and target_tag == "v0.18.15":
+                    migration = "060"
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -319,6 +322,11 @@ agents:
                 }, expected=201)
                 if migration == "052":
                     seed_secret_bindings(api, dest["id"], redis_ip)
+                elif migration == "060":
+                    cli("services", "create", "--name", "PrimaryFixture")
+                    for name, port in [("default", "8081"), ("canary", "8082")]:
+                        cli("services", "register", "--name", "PrimaryFixture", "--environment", "source",
+                            "--instance", name, "--address", "fixture.example", "--kind", "http", "--port", port)
                 elif migration in ("053", "055", "057", "058", "059"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
@@ -377,6 +385,17 @@ agents:
                 create(image)
                 if migration or http_policy_upgrade:
                     verify_migration()
+                if migration == "060":
+                    resolve = "/api/v1/discovery/PrimaryFixture/resolve?environment=source"
+                    legacy = api(resolve)
+                    assert legacy["instance"]["name"] == "default" and not legacy["instance"]["primary"]
+                    api("/api/v1/services/PrimaryFixture/instances", {
+                        "environment": "source", "instance": {"name": "canary", "primary": True},
+                    })
+                    assert cli("services", "resolve", "PrimaryFixture", "--environment", "source", value=True) == "http://fixture.example:8082"
+                    named = api(resolve + "&instance=default")
+                    assert named["instance"]["name"] == "default" and named["endpoint"]["port"] == 8081
+                    print("PASS migration 060 discovery: legacy fallback, primary assignment and explicit instance selection.", flush=True)
                 if migration in ("053", "055", "057", "058", "059"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
                 if migration in ("055", "057", "058", "059"):

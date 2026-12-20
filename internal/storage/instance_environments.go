@@ -32,6 +32,65 @@ func instanceEnvironmentIDs(ctx context.Context, query func(context.Context, str
 	return ids, rows.Err()
 }
 
+func primaryEnvironmentIDs(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), id string) ([]string, error) {
+	rows, err := query(ctx, `SELECT environment_id FROM instance_environments
+		WHERE instance_id=? AND primary_deployment_id IS NOT NULL ORDER BY environment_id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var environment string
+		if err := rows.Scan(&environment); err != nil {
+			return nil, err
+		}
+		ids = append(ids, environment)
+	}
+	return ids, rows.Err()
+}
+
+// Call under the same transaction and lock as membership changes. The deployment
+// is the existing unique service/environment identity.
+func setInstancePrimary(ctx context.Context, tx *Tx, instanceID, environmentID string, enabled bool) error {
+	if environmentID == "" {
+		return ErrAdminInvalid
+	}
+	if !allowsInstanceEnvironments(ctx, []string{environmentID}) {
+		return ErrAdminPermission
+	}
+	var deploymentID, previous string
+	err := tx.QueryRowContext(ctx, `SELECT m.deployment_id, COALESCE((SELECT instance_id FROM instance_environments
+		WHERE primary_deployment_id=m.deployment_id), '') FROM instance_environment_scope m
+		WHERE m.instance_id=? AND m.environment_id=?`, instanceID, environmentID).Scan(&deploymentID, &previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: primary environment must belong to the instance", ErrAdminInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	if enabled && previous == instanceID || !enabled && previous != instanceID {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE instance_environments SET primary_deployment_id=NULL WHERE primary_deployment_id=?`, deploymentID); err != nil {
+		return err
+	}
+	current := ""
+	if enabled {
+		if _, err := tx.ExecContext(ctx, `UPDATE instance_environments SET primary_deployment_id=?
+			WHERE instance_id=? AND environment_id=?`, deploymentID, instanceID, environmentID); err != nil {
+			return err
+		}
+		current = instanceID
+	}
+	if actor, ok := ctx.Value(registryActorKey{}).(AdminActor); ok {
+		return adminAudit(ctx, tx, actor, "registry.instance.primary", "deployment", deploymentID, "Primary instance changed", "success",
+			map[string]string{"environmentId": environmentID, "instanceId": previous},
+			map[string]string{"environmentId": environmentID, "instanceId": current})
+	}
+	return nil
+}
+
 func (d *Database) InstanceEnvironmentIDs(ctx context.Context, id string) ([]string, error) {
 	return instanceEnvironmentIDs(ctx, d.Query, id)
 }
@@ -71,7 +130,9 @@ func hydrateInstance(ctx context.Context, query instanceEnvironmentReader, item 
 		}
 	}
 	item.EnvironmentIds = ids
-	return nil
+	primary, err := primaryEnvironmentIDs(ctx, query.Query, item.Id)
+	item.PrimaryEnvironmentIds = slices.DeleteFunc(primary, func(id string) bool { return !slices.Contains(ids, id) })
+	return err
 }
 
 func (r *RuntimeRepository) environmentDeployments(ctx context.Context, tx *Tx, serviceID string, ids []string) (map[string]string, error) {

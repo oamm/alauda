@@ -7,10 +7,35 @@ import (
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/storage"
 )
 
+func instancePrimaryActor(ctx context.Context) (storage.AdminActor, bool) {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || p.UserID == "" || p.ApplicationKeyID != "" || p.Role != auth.RoleAdministrator ||
+		!auth.HasScope(p.Scopes, auth.ScopeAdmin) {
+		return storage.AdminActor{}, false
+	}
+	return storage.AdminActor{ID: p.UserID, Name: p.Username, CorrelationID: auth.AdministrationCorrelationID(ctx)}, true
+}
+
+func authorizeInstancePrimary(ctx context.Context, requested bool) (context.Context, error) {
+	if !requested {
+		return ctx, nil
+	}
+	actor, allowed := instancePrimaryActor(ctx)
+	if !allowed {
+		return ctx, connect.NewError(connect.CodePermissionDenied, errors.New("Administrator permission is required to change the primary instance."))
+	}
+	return storage.WithRegistryActor(ctx, actor), nil
+}
+
 func (h *instanceHandler) RegisterRuntime(ctx context.Context, req *connect.Request[registryv1.RegisterRuntimeRequest]) (*connect.Response[registryv1.RegisterRuntimeResponse], error) {
+	ctx, err := authorizeInstancePrimary(ctx, req.Msg.GetInstance() != nil && req.Msg.GetInstance().Primary != nil)
+	if err != nil {
+		return nil, err
+	}
 	item, err := h.runtimeRepo.RegisterRuntime(ctx, req.Msg)
 	if err != nil {
 		code := codeForStorageError(err)
@@ -25,6 +50,10 @@ func (h *instanceHandler) RegisterRuntime(ctx context.Context, req *connect.Requ
 func (h *instanceHandler) CreateInstance(ctx context.Context, req *connect.Request[registryv1.CreateInstanceRequest]) (*connect.Response[registryv1.CreateInstanceResponse], error) {
 	if req.Msg.GetDeploymentId() == "" && (req.Msg.GetServiceId() == "" || len(req.Msg.GetEnvironmentIds()) == 0) || req.Msg.GetName() == "" || req.Msg.GetAddress() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("service, environments, name, and address are required"))
+	}
+	ctx, err := authorizeInstancePrimary(ctx, req.Msg.Primary != nil)
+	if err != nil {
+		return nil, err
 	}
 	item, err := h.repo.Create(ctx, req.Msg)
 	if err != nil {
@@ -71,6 +100,10 @@ func (h *instanceHandler) ListInstances(ctx context.Context, req *connect.Reques
 func (h *instanceHandler) UpdateInstance(ctx context.Context, req *connect.Request[registryv1.UpdateInstanceRequest]) (*connect.Response[registryv1.UpdateInstanceResponse], error) {
 	if req.Msg.GetId() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("id is required"))
+	}
+	ctx, err := authorizeInstancePrimary(ctx, req.Msg.Primary != nil)
+	if err != nil {
+		return nil, err
 	}
 	item, err := h.repo.Update(ctx, req.Msg)
 	if err != nil {

@@ -74,6 +74,7 @@ message ServiceInstance {
   google.protobuf.Timestamp last_seen_at = 12;
   repeated string environment_ids = 13;
   string service_id = 14;
+  repeated string primary_environment_ids = 15;
 }
 
 message Endpoint {
@@ -170,6 +171,7 @@ message CreateInstanceRequest {
   map<string, string> metadata = 8;
   repeated string environment_ids = 9;
   string service_id = 10;
+  InstancePrimary primary = 11;
 }
 message CreateInstanceResponse { ServiceInstance instance = 1; }
 message RuntimeInstanceRegistration {
@@ -179,6 +181,7 @@ message RuntimeInstanceRegistration {
   bool enabled = 4;
   map<string, string> tags = 5;
   map<string, string> metadata = 6;
+  optional bool primary = 7;
 }
 message RuntimeEndpointRegistration {
   string name = 1;
@@ -221,6 +224,11 @@ message UpdateInstanceRequest {
   map<string, string> tags = 6;
   map<string, string> metadata = 7;
   InstanceEnvironments environments = 8;
+  InstancePrimary primary = 9;
+}
+message InstancePrimary {
+  string environment_id = 1;
+  bool enabled = 2;
 }
 message InstanceEnvironments { repeated string environment_ids = 1; }
 message UpdateInstanceResponse { ServiceInstance instance = 1; }
