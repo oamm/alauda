@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -100,24 +101,57 @@ func (r *EventRepository) List(ctx context.Context, filters EventFilters, pageSi
 	return items, nextToken, nil
 }
 
-func (r *EventRepository) ListSince(ctx context.Context, filters EventFilters, after time.Time, limit int) ([]*registryv1.Event, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
+type StreamEvent struct {
+	Event    *registryv1.Event
+	Position int64
+}
+
+type eventStreamScanner struct {
+	scanner
+	position *int64
+}
+
+func (r eventStreamScanner) Scan(values ...any) error {
+	return r.scanner.Scan(append(values, r.position)...)
+}
+
+func (r *EventRepository) StreamTail(ctx context.Context) (int64, error) {
+	var position int64
+	err := r.db.QueryRow(ctx, "SELECT position FROM event_stream_tail WHERE id=1").Scan(&position)
+	return position, err
+}
+
+func (r *EventRepository) StreamPosition(ctx context.Context, filters EventFilters, id string) (int64, error) {
 	query, args := eventListQuery(filters)
 	query, args = appendEnvironmentAccess(ctx, query, "environment_id", args)
-	query += ` AND julianday(timestamp) > julianday(?) ORDER BY julianday(timestamp) ASC, id ASC LIMIT ?`
-	args = append(args, after.Format(time.RFC3339Nano), limit)
+	query = "SELECT stream_position FROM (" + strings.Replace(query, "SELECT id,", "SELECT stream_position,id,", 1) +
+		" AND id=?) anchor"
+	var position int64
+	err := r.db.QueryRow(ctx, query, append(args, id)...).Scan(&position)
+	return position, err
+}
 
-	rows, err := r.db.Query(ctx, query, args...)
+// StreamAfter reads commit-ordered history. A position is assigned inside the
+// same event transaction, holding the allocator lock until commit.
+func (r *EventRepository) StreamAfter(ctx context.Context, filters EventFilters, after, through int64) ([]StreamEvent, error) {
+	query, args := eventListQuery(filters)
+	query = strings.Replace(query, "changes, metadata", "changes, metadata, stream_position", 1)
+	query, args = appendEnvironmentAccess(ctx, query, "environment_id", args)
+	query += " AND stream_position>?"
+	args = append(args, after)
+	if through > 0 {
+		query += " AND stream_position<=?"
+		args = append(args, through)
+	}
+	rows, err := r.db.Query(ctx, query+" ORDER BY stream_position LIMIT 50", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	items := make([]*registryv1.Event, 0, limit)
+	items := make([]StreamEvent, 0, 50)
 	for rows.Next() {
-		item, err := scanEvent(rows)
+		var item StreamEvent
+		item.Event, err = scanEvent(eventStreamScanner{rows, &item.Position})
 		if err != nil {
 			return nil, err
 		}

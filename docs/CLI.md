@@ -254,6 +254,8 @@ For v0.18.10, use `--database postgres --transport https --previous-image oamm/a
 
 For v0.18.12, use `--database postgres --transport https --previous-image oamm/alauda:0.18.11` to exercise migration 058. The fixture preserves Agent assignments and credentials, confirms per-monitor acknowledgment, and exercises the shipped execution queue CLI.
 
+For v0.18.19, use `--database postgres --transport https --previous-image oamm/alauda:0.18.18` to exercise migration 062. The fixture writes two durable events on the old release, verifies their preserved data, and resumes the stream from a pre-upgrade event ID.
+
 Resources use unique names and a dedicated bridge, with the API published only on loopback. The script supports local Docker and SSH Docker contexts through a bounded loopback forwarding process. It does not reuse existing databases or container configuration. Synthetic credentials stay in memory; the private CA is explicitly trusted rather than disabling TLS validation. Readiness uses bounded probes. Fixture containers, volumes, forwarding processes and temporary files are removed on completion or failure. A failure returns nonzero without dumping credentials or API bodies. CI runs this smoke against its exact candidate before scanning/exporting the image for publication.
 
 Reviewed lifecycle example, using identifiers from actual `environments list --output json` output:

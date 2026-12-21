@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/company/service-registry/internal/telemetry/perf"
 )
 
 type HealthStatusSnapshot struct {
@@ -115,6 +117,8 @@ func currentInstanceHealthTx(ctx context.Context, tx transaction, instanceID str
 }
 
 func currentHealth(ctx context.Context, queryer healthStatusQueryer, environmentID, instanceID string, allowedEnvironments, serviceIDs []string) (HealthStatusSnapshot, error) {
+	started := time.Now()
+	defer func() { perf.Phase["current_health"].Observe(time.Since(started)) }()
 	snapshot := HealthStatusSnapshot{
 		Services: map[string]string{}, Instances: map[string]string{}, Monitored: map[string]bool{},
 		ActiveChecks:      map[string]int{},
@@ -132,14 +136,15 @@ func currentHealth(ctx context.Context, queryer healthStatusQueryer, environment
 	 ep.enabled, ep.deleted_at, ep.port, si.port,
 	 CASE WHEN hr.error_type='policy_denied' THEN NULL ELSE hr.success END, hr.timestamp, hr.metadata, hc.metadata, evaluation.status
 	 FROM service_instances si
-	 JOIN instance_environment_scope m ON m.instance_id=si.id
-     JOIN service_deployments d ON d.id=m.deployment_id
+	 JOIN instance_environments m ON m.instance_id=si.id
+	 JOIN service_deployments owner ON owner.id=si.deployment_id
+	 JOIN service_deployments d ON d.service_id=owner.service_id AND d.environment_id=m.environment_id AND d.deleted_at IS NULL
 	 JOIN services s ON s.id=d.service_id AND s.deleted_at IS NULL
 	 JOIN environments env ON env.id=d.environment_id AND env.deleted_at IS NULL
 	 LEFT JOIN health_checks hc ON hc.instance_id=si.id AND hc.execution_environment_id=d.environment_id AND hc.deleted_at IS NULL
 	 LEFT JOIN endpoints ep ON ep.id=hc.endpoint_id
 	 LEFT JOIN health_check_evaluations evaluation ON evaluation.check_id=hc.id
-	 LEFT JOIN health_results hr ON hr.id=CASE WHEN hc.enabled=1 THEN COALESCE(
+	 LEFT JOIN health_results hr ON hr.id=CASE WHEN hc.enabled=1 AND si.enabled=1 AND d.health_enabled=1 AND env.enabled=1 THEN COALESCE(
 	     (SELECT latest.id FROM (
 	         SELECT latest.id, latest.instance_id, latest.timestamp, latest.metadata
 	         FROM health_results latest WHERE latest.health_check_id=hc.id

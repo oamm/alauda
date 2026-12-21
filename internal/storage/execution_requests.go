@@ -20,6 +20,17 @@ const (
 	executionRequestRetention = 7 * 24 * time.Hour
 )
 
+func (d *Database) PendingExecutionStats(ctx context.Context, now time.Time) (int, time.Duration, error) {
+	var depth int
+	var oldest sql.NullInt64
+	err := d.QueryRow(ctx, `SELECT COUNT(*),MIN(requested_at) FROM monitoring_agent_jobs
+		WHERE request_kind<>'' AND state='Pending' AND deadline>?`, now.UnixMilli()).Scan(&depth, &oldest)
+	if err != nil || !oldest.Valid {
+		return depth, 0, err
+	}
+	return depth, max(0, now.Sub(time.UnixMilli(oldest.Int64))), nil
+}
+
 func (d *Database) SetAgentRequestPoll(ctx context.Context, actor AdminActor, id string, seconds int) error {
 	if seconds != 0 && !(agentwire.RuntimeSettings{RequestPollSeconds: seconds}).Valid() {
 		return ErrAdminInvalid

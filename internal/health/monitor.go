@@ -2,13 +2,17 @@ package health
 
 import (
 	"context"
-	"github.com/company/service-registry/internal/secrets"
+	"hash/fnv"
 	"log/slog"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/secrets"
+	"github.com/company/service-registry/internal/telemetry/perf"
 )
 
 type Store interface {
@@ -18,6 +22,21 @@ type Store interface {
 
 type scheduledClaims interface {
 	ClaimHealthCheck(context.Context, *registryv1.HealthCheck, bool) (func(), bool, error)
+}
+
+type scheduleLookahead interface {
+	ListHealthCheckSchedule(context.Context, time.Time, int) ([]Target, error)
+}
+
+func ScheduleDelay(check *registryv1.HealthCheck) time.Duration {
+	interval := time.Duration(check.IntervalSeconds) * time.Second
+	jitter, _ := strconv.Atoi(check.Metadata["jitterSeconds"])
+	if jitter > 0 && jitter <= 3600 {
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(check.Id))
+		interval += time.Duration(hash.Sum32()%uint32(jitter+1)) * time.Second
+	}
+	return interval
 }
 
 type MonitorConfig struct {
@@ -115,16 +134,62 @@ func (m *Monitor) Stop() {
 func (m *Monitor) schedule(ctx context.Context, queue chan<- Target) {
 	ticker := time.NewTicker(time.Duration(m.interval.Load()))
 	defer ticker.Stop()
+	due := time.NewTimer(time.Hour)
+	due.Stop()
+	defer due.Stop()
+	var pending []Target
+	var dueSignal <-chan time.Time
+	dispatch := func() {
+		due.Stop()
+		dueSignal = nil
+		for len(pending) > 0 {
+			target := pending[0]
+			if delay := time.Until(target.DueAt); delay > 0 {
+				due.Reset(delay)
+				dueSignal = due.C
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case queue <- target:
+				perf.QueueDepth.Store(int64(len(queue)))
+				pending = pending[1:]
+			default:
+				slog.Warn("health check queue full")
+				return
+			}
+		}
+	}
+	refresh := func() {
+		planner, ok := m.store.(scheduleLookahead)
+		if !ok {
+			m.enqueueDue(ctx, queue)
+			return
+		}
+		through := time.Now().Add(time.Duration(m.interval.Load()))
+		targets, err := planner.ListHealthCheckSchedule(ctx, through, m.cfg.BatchSize)
+		if err != nil {
+			slog.Warn("failed to load health check schedule", slog.Any("error", err))
+			return
+		}
+		pending = targets
+		slices.SortStableFunc(pending, func(a, b Target) int { return a.DueAt.Compare(b.DueAt) })
+		dispatch()
+	}
 
-	m.enqueueDue(ctx, queue)
+	refresh()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.reschedule:
 			ticker.Reset(time.Duration(m.interval.Load()))
+			refresh()
 		case <-ticker.C:
-			m.enqueueDue(ctx, queue)
+			refresh()
+		case <-dueSignal:
+			dispatch()
 		}
 	}
 }
@@ -156,6 +221,12 @@ func (m *Monitor) worker(ctx context.Context, queue <-chan Target) {
 		case target, ok := <-queue:
 			if !ok {
 				return
+			}
+			perf.QueueDepth.Store(int64(len(queue)))
+			if !target.DueAt.IsZero() {
+				delay := max(0, time.Since(target.DueAt))
+				perf.LastDispatchDelayMillis.Store(delay.Milliseconds())
+				perf.Phase["scheduler_delay"].Observe(delay)
 			}
 			m.executeScheduled(ctx, target)
 		}

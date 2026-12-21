@@ -1,0 +1,2754 @@
+{
+  "kind": "read-only production observations and separate disposable-fixture observations",
+  "production": {
+    "version": "0.18.18",
+    "window_start_utc": "2026-12-20T23:03:17.76139Z",
+    "window_end_utc": "2026-12-20T23:05:19.840524Z",
+    "window_seconds": 122.079134,
+    "postgresql": "17.5",
+    "max_connections": 100,
+    "autovacuum": true,
+    "track_io_timing": false,
+    "pg_stat_statements": false,
+    "active_and_idle": [
+      {
+        "other_active": 0,
+        "other_idle": 2,
+        "blocked": 0
+      },
+      {
+        "other_active": 0,
+        "other_idle": 2,
+        "blocked": 0
+      }
+    ],
+    "delta": {
+      "commits": 342,
+      "rollbacks": 0,
+      "blocks_read": 30,
+      "shared_blocks_hit": 201152,
+      "inserts": 24,
+      "updates": 82,
+      "deletes": 6,
+      "temp_files": 0,
+      "temp_bytes": 0,
+      "deadlocks": 0,
+      "cluster_wal_bytes": 287090,
+      "cluster_wal_records": 378,
+      "cluster_full_page_images": 52
+    },
+    "sql_activity_indicators": {
+      "health_checks_sequential_scan_count": 155,
+      "health_checks_sequential_tuples": 1029,
+      "service_instances_deployment_index_scans": 42014,
+      "application_key_updates": 16
+    },
+    "table_total_bytes_at_start": {
+      "audit_logs": 228917248,
+      "health_results": 169869312
+    },
+    "http_window": {
+      "GET 200": 18
+    },
+    "http_trailing_sample": {
+      "window": "20m",
+      "requests": 134,
+      "by_method_status": {
+        "GET 200": 134
+      },
+      "success_duration": {
+        "GET": {
+          "n": 134,
+          "p50_ms": 11.56,
+          "p95_ms": 25.67,
+          "p99_ms": 50.7
+        }
+      }
+    },
+    "incident": {
+      "original_query_statement_cap_ms": 3500,
+      "original_query_timed_out": true,
+      "indexed_variant_planning_ms": 196.279,
+      "indexed_variant_execution_ms": 39.825,
+      "live_probe_samples_per_version": 15,
+      "v0_18_17_live_median_ms": 1973,
+      "v0_18_18_live_median_ms": 31,
+      "v0_18_18_live_max_ms": 60
+    }
+  },
+  "fixtures": {
+    "sqlite": [
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 7,
+        "commits": 7,
+        "engine": "sqlite",
+        "gc_pause_ms": 0,
+        "gc_runs": 0,
+        "heap_mib": 9.64764404296875,
+        "http": {
+          "discovery": [
+            26,
+            1.1174,
+            14.4594,
+            16.1127
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 17,
+        "phase": "A",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 137,
+        "runtime_cpu_seconds": 0,
+        "seconds": 26.0009234,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          760,
+          760
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 7,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 3074500
+        },
+        "status": {
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 38000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 7000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 0
+          },
+          {
+            "Name": "INSERT discovery_insight_writers",
+            "Calls": 2,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 0
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 3,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 0
+          },
+          {
+            "Name": "UPDATE cleanup_schedule",
+            "Calls": 2,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 0
+          }
+        ],
+        "wal_bytes": 4132392,
+        "wal_bytes_before": 4132392,
+        "writes": 37
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 31,
+        "commits": 31,
+        "engine": "sqlite",
+        "gc_pause_ms": 0,
+        "gc_runs": 0,
+        "heap_mib": 11.13446044921875,
+        "http": {
+          "agent": [
+            32,
+            0.5213,
+            4.6584,
+            6.3838
+          ],
+          "discovery": [
+            26,
+            1.1414,
+            12.0739,
+            21.9274
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 28,
+        "phase": "B",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 0,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 177,
+        "runtime_cpu_seconds": 0,
+        "seconds": 26.0009903,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          8,
+          8
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 31,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 9465200
+        },
+        "status": {
+          "agent": {
+            "200": 8,
+            "204": 24
+          },
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 39000000
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 96,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 7000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 4000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 3000000
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          },
+          {
+            "Name": "INSERT health_checks",
+            "Calls": 3,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          }
+        ],
+        "wal_bytes": 4132392,
+        "wal_bytes_before": 4132392,
+        "writes": 201
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 39,
+        "commits": 39,
+        "engine": "sqlite",
+        "gc_pause_ms": 0,
+        "gc_runs": 1,
+        "heap_mib": 8.62347412109375,
+        "http": {
+          "discovery": [
+            26,
+            1.1582,
+            5.3,
+            10.6434
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 16,
+        "peak_goroutines": 18,
+        "phase": "C",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 10.0209,
+        "pool_waits": 23,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 217,
+        "runtime_cpu_seconds": 0.17565880000000011,
+        "seconds": 26.0007087,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          88,
+          88
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 39,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 225981700
+        },
+        "status": {
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "BEGIN",
+            "Calls": 39,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 199000000
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 12000000
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 19,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 11000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 42,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 5000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 4000000
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 3000000
+          },
+          {
+            "Name": "DELETE health_check_leases",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 3000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          }
+        ],
+        "wal_bytes": 4173592,
+        "wal_bytes_before": 4165352,
+        "writes": 117
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 63,
+        "commits": 63,
+        "engine": "sqlite",
+        "gc_pause_ms": 0,
+        "gc_runs": 1,
+        "heap_mib": 12.128067016601562,
+        "http": {
+          "agent": [
+            32,
+            0.6206,
+            1.5775,
+            43.6885
+          ],
+          "discovery": [
+            26,
+            1.1517,
+            16.6221,
+            53.138
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 16,
+        "peak_goroutines": 28,
+        "phase": "D",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 40.8387,
+        "pool_waits": 56,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 257,
+        "runtime_cpu_seconds": 0.09489499999999973,
+        "seconds": 25.9998035,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          319,
+          319
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 63,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 166130800
+        },
+        "status": {
+          "agent": {
+            "200": 8,
+            "204": 24
+          },
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "BEGIN",
+            "Calls": 63,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 134000000
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 76000000
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 96,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 49000000
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 35,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 17000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 42,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 11000000
+          },
+          {
+            "Name": "INSERT monitoring_agent_schedule_snapshots",
+            "Calls": 8,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          },
+          {
+            "Name": "DELETE health_check_leases",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1000000
+          }
+        ],
+        "wal_bytes": 4247752,
+        "wal_bytes_before": 4165352,
+        "writes": 281
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 11,
+        "commits": 11,
+        "engine": "sqlite",
+        "gc_pause_ms": 1.0618,
+        "gc_runs": 5,
+        "heap_mib": 33.74949645996094,
+        "http": {
+          "discovery": [
+            45,
+            1.1586,
+            8.4114,
+            10.9102
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 63,
+        "phase": "E",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 50.9109,
+        "pool_waits": 478,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 1587,
+        "runtime_cpu_seconds": 0.5471185999999997,
+        "seconds": 45.0011574,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          999,
+          999
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 11,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 26221900
+        },
+        "status": {
+          "discovery": {
+            "200": 45
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 151,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 158000000
+          },
+          {
+            "Name": "INSERT availability_history",
+            "Calls": 18,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 46000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 69,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 34000000
+          },
+          {
+            "Name": "BEGIN",
+            "Calls": 11,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 24000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 151,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 12000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 339,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 7000000
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 60,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 6000000
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 51,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 6000000
+          }
+        ],
+        "wal_bytes": 4132392,
+        "wal_bytes_before": 4132392,
+        "writes": 196
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 23,
+        "commits": 23,
+        "engine": "sqlite",
+        "gc_pause_ms": 1.7462,
+        "gc_runs": 9,
+        "heap_mib": 13.529449462890625,
+        "http": {
+          "discovery": [
+            208,
+            4.3321,
+            22.3261,
+            37.922
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 4008,
+        "peak_goroutines": 33,
+        "phase": "F",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 180.1435,
+        "pool_waits": 598,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 1087,
+        "runtime_cpu_seconds": 1.0624466999999997,
+        "seconds": 26.0011535,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          66,
+          66
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 23,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 36138000
+        },
+        "status": {
+          "discovery": {
+            "200": 208
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 208,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 619000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 216,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 42000000
+          },
+          {
+            "Name": "BEGIN",
+            "Calls": 23,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 21000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 208,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 15000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 208,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 9000000
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 11,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 6000000
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 208,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 4000000
+          },
+          {
+            "Name": "COMMIT",
+            "Calls": 23,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          }
+        ],
+        "wal_bytes": 4445512,
+        "wal_bytes_before": 4445512,
+        "writes": 259
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 47,
+        "commits": 47,
+        "engine": "sqlite",
+        "gc_pause_ms": 0.5461,
+        "gc_runs": 2,
+        "heap_mib": 10.574760437011719,
+        "http": {
+          "agent": [
+            57,
+            1.0322,
+            3.3116,
+            4.502
+          ],
+          "discovery": [
+            26,
+            1.1668,
+            30.7196,
+            31.4663
+          ],
+          "queue_submit": [
+            6,
+            3.9094,
+            7.4535,
+            7.4535
+          ],
+          "queue_ui": [
+            26,
+            1.1404,
+            38.4086,
+            45.9841
+          ]
+        },
+        "mean_queue_start_delay_ms": 8.166666666666666,
+        "observations": 0,
+        "peak_goroutines": 30,
+        "phase": "G",
+        "pool_idle": 4,
+        "pool_open": 4,
+        "pool_peak_in_use": 0,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 6,
+        "queue_pending": 0,
+        "reads": 412,
+        "runtime_cpu_seconds": 0.47988929999999996,
+        "seconds": 26.0008065,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          276,
+          276
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 47,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 47433300
+        },
+        "status": {
+          "agent": {
+            "200": 19,
+            "204": 38
+          },
+          "discovery": {
+            "200": 26
+          },
+          "queue_submit": {
+            "202": 6
+          },
+          "queue_ui": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 58,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 319000000
+          },
+          {
+            "Name": "BEGIN",
+            "Calls": 47,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 20000000
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 86,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 13000000
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 149,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 6000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 3000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          },
+          {
+            "Name": "UPDATE monitoring_agent_jobs",
+            "Calls": 59,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          },
+          {
+            "Name": "COMMIT",
+            "Calls": 47,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 2000000
+          }
+        ],
+        "wal_bytes": 4157112,
+        "wal_bytes_before": 4132392,
+        "writes": 360
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 104,
+        "commits": 104,
+        "engine": "sqlite",
+        "gc_pause_ms": 3.8469,
+        "gc_runs": 26,
+        "heap_mib": 12.212821960449219,
+        "http": {
+          "agent": [
+            88,
+            1.0468,
+            5.2636,
+            16.6342
+          ],
+          "discovery": [
+            360,
+            4.3994,
+            19.2988,
+            34.2469
+          ],
+          "queue_submit": [
+            9,
+            6.6303,
+            18.7494,
+            18.7494
+          ],
+          "queue_ui": [
+            45,
+            3.8606,
+            16.8574,
+            40.3334
+          ]
+        },
+        "mean_queue_start_delay_ms": 9.444444444444445,
+        "observations": 4016,
+        "peak_goroutines": 87,
+        "phase": "H",
+        "pool_idle": 2,
+        "pool_open": 4,
+        "pool_peak_in_use": 3,
+        "pool_wait_ms": 594.8478,
+        "pool_waits": 1892,
+        "queue_completed": 9,
+        "queue_pending": 0,
+        "reads": 3686,
+        "runtime_cpu_seconds": 3.2599067999999995,
+        "seconds": 45.0014441,
+        "sqlite_busy": 0,
+        "sqlite_final_passive_checkpoint": [
+          0,
+          231,
+          231
+        ],
+        "sqlite_pragmas": [
+          "wal",
+          5000,
+          1000
+        ],
+        "sqlite_tx_window": {
+          "Calls": 104,
+          "Errors": 0,
+          "Busy": 0,
+          "Elapsed": 168199500
+        },
+        "status": {
+          "agent": {
+            "200": 29,
+            "204": 59
+          },
+          "discovery": {
+            "200": 360
+          },
+          "queue_submit": {
+            "202": 9
+          },
+          "queue_ui": {
+            "200": 45
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 521,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 921000000
+          },
+          {
+            "Name": "SELECT health_results",
+            "Calls": 9,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 149000000
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 400,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 97000000
+          },
+          {
+            "Name": "BEGIN",
+            "Calls": 104,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 96000000
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 159,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 58000000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 654,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 41000000
+          },
+          {
+            "Name": "INSERT availability_history",
+            "Calls": 18,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 26000000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 522,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 19000000
+          }
+        ],
+        "wal_bytes": 4441392,
+        "wal_bytes_before": 4441392,
+        "writes": 1093
+      }
+    ],
+    "postgres": [
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 7,
+        "commits": 7,
+        "engine": "postgres",
+        "gc_pause_ms": 0.5332,
+        "gc_runs": 3,
+        "heap_mib": 11.97381591796875,
+        "http": {
+          "discovery": [
+            26,
+            4.0207,
+            25.7077,
+            144.8525
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 18,
+        "phase": "A",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 140,
+        "runtime_cpu_seconds": 0.08496990000000015,
+        "seconds": 26.0016409,
+        "sqlite_busy": 0,
+        "status": {
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 272420100
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 31865100
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 3,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 18851800
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 17877800
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 16077000
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 14298700
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 11050500
+          },
+          {
+            "Name": "SELECT cleanup_executions",
+            "Calls": 2,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 7446200
+          }
+        ],
+        "writes": 37
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 31,
+        "commits": 31,
+        "engine": "postgres",
+        "gc_pause_ms": 0,
+        "gc_runs": 6,
+        "heap_mib": 10.517051696777344,
+        "http": {
+          "agent": [
+            32,
+            3.125,
+            23.2529,
+            31.9626
+          ],
+          "discovery": [
+            26,
+            14.2826,
+            26.5274,
+            92.5451
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 31,
+        "phase": "B",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 180,
+        "runtime_cpu_seconds": 0.18945730000000016,
+        "seconds": 26.0017917,
+        "sqlite_busy": 0,
+        "status": {
+          "agent": {
+            "200": 8,
+            "204": 24
+          },
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 227392800
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 96,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 57533400
+          },
+          {
+            "Name": "INSERT health_checks",
+            "Calls": 3,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 49546200
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 19,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 43488100
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 31373800
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 23191900
+          },
+          {
+            "Name": "DELETE monitoring_agent_jobs",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 14021800
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 10652500
+          }
+        ],
+        "writes": 201
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 39,
+        "commits": 39,
+        "engine": "postgres",
+        "gc_pause_ms": 0,
+        "gc_runs": 6,
+        "heap_mib": 9.803855895996094,
+        "http": {
+          "discovery": [
+            26,
+            15.2614,
+            20.7795,
+            129.064
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 16,
+        "peak_goroutines": 21,
+        "phase": "C",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 4,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 252,
+        "runtime_cpu_seconds": 0.18595989999999984,
+        "seconds": 26.0084086,
+        "sqlite_busy": 0,
+        "status": {
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 42,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 467370300
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 51,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 255096800
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 33343200
+          },
+          {
+            "Name": "INSERT health_check_leases",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 27730900
+          },
+          {
+            "Name": "SELECT health_states",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 21930600
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 20477100
+          },
+          {
+            "Name": "COMMIT",
+            "Calls": 39,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 18296800
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 13579900
+          }
+        ],
+        "writes": 117
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 63,
+        "commits": 63,
+        "engine": "postgres",
+        "gc_pause_ms": 0.5273,
+        "gc_runs": 9,
+        "heap_mib": 10.698966979980469,
+        "http": {
+          "agent": [
+            32,
+            3.8024,
+            21.1661,
+            39.4828
+          ],
+          "discovery": [
+            26,
+            16.3411,
+            59.3816,
+            94.8348
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 16,
+        "peak_goroutines": 30,
+        "phase": "D",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 4,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 292,
+        "runtime_cpu_seconds": 0.36086870000000015,
+        "seconds": 26.0089897,
+        "sqlite_busy": 0,
+        "status": {
+          "agent": {
+            "200": 8,
+            "204": 24
+          },
+          "discovery": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 67,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 576432300
+          },
+          {
+            "Name": "SELECT current_health",
+            "Calls": 42,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 528778000
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 96,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 80337900
+          },
+          {
+            "Name": "INSERT health_checks",
+            "Calls": 3,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 50923300
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 34375800
+          },
+          {
+            "Name": "INSERT health_check_leases",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 33205000
+          },
+          {
+            "Name": "COMMIT",
+            "Calls": 63,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 21591100
+          },
+          {
+            "Name": "SELECT health_states",
+            "Calls": 16,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 17250400
+          }
+        ],
+        "writes": 281
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 11,
+        "commits": 11,
+        "engine": "postgres",
+        "gc_pause_ms": 2.597,
+        "gc_runs": 24,
+        "heap_mib": 13.066940307617188,
+        "http": {
+          "discovery": [
+            45,
+            4.7995,
+            23.3379,
+            126.5262
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 0,
+        "peak_goroutines": 73,
+        "phase": "E",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 25,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 1592,
+        "runtime_cpu_seconds": 1.0855074,
+        "seconds": 45.0027713,
+        "sqlite_busy": 0,
+        "status": {
+          "discovery": {
+            "200": 45
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 69,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 830353000
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 151,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 167193400
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 151,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 158994600
+          },
+          {
+            "Name": "SELECT instance_environments",
+            "Calls": 576,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 102162900
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 339,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 82262300
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 14,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 79638700
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 60,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 46193100
+          },
+          {
+            "Name": "SELECT endpoints",
+            "Calls": 6,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 39351300
+          }
+        ],
+        "writes": 196
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 23,
+        "commits": 23,
+        "engine": "postgres",
+        "gc_pause_ms": 7.4077,
+        "gc_runs": 39,
+        "heap_mib": 12.39837646484375,
+        "http": {
+          "discovery": [
+            208,
+            54.8683,
+            112.9036,
+            174.5846
+          ]
+        },
+        "mean_queue_start_delay_ms": 0,
+        "observations": 4008,
+        "peak_goroutines": 46,
+        "phase": "F",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 6,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 0,
+        "queue_pending": 0,
+        "reads": 1116,
+        "runtime_cpu_seconds": 1.8826009000000008,
+        "seconds": 26.029501,
+        "sqlite_busy": 0,
+        "status": {
+          "discovery": {
+            "200": 208
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 218,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 3381421900
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 27,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 575205600
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 210,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 325526400
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 210,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 310074400
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 210,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 164550300
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 210,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 127671600
+          },
+          {
+            "Name": "SELECT environments",
+            "Calls": 210,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 108749600
+          },
+          {
+            "Name": "INSERT health_check_leases",
+            "Calls": 8,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 23266600
+          }
+        ],
+        "writes": 261
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 47,
+        "commits": 47,
+        "engine": "postgres",
+        "gc_pause_ms": 0.5964,
+        "gc_runs": 11,
+        "heap_mib": 9.432388305664062,
+        "http": {
+          "agent": [
+            57,
+            3.2556,
+            22.3052,
+            72.8701
+          ],
+          "discovery": [
+            26,
+            4.3633,
+            32.2659,
+            59.413
+          ],
+          "queue_submit": [
+            6,
+            35.9077,
+            55.1283,
+            55.1283
+          ],
+          "queue_ui": [
+            26,
+            2.5209,
+            29.7538,
+            64.2547
+          ]
+        },
+        "mean_queue_start_delay_ms": 21.666666666666668,
+        "observations": 0,
+        "peak_goroutines": 31,
+        "phase": "G",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 1,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 6,
+        "queue_pending": 0,
+        "reads": 422,
+        "runtime_cpu_seconds": 0.420536000000002,
+        "seconds": 26.0061952,
+        "sqlite_busy": 0,
+        "status": {
+          "agent": {
+            "200": 19,
+            "204": 38
+          },
+          "discovery": {
+            "200": 26
+          },
+          "queue_submit": {
+            "202": 6
+          },
+          "queue_ui": {
+            "200": 26
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 184324300
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 93,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 129854800
+          },
+          {
+            "Name": "UPDATE monitoring_agents",
+            "Calls": 149,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 99075000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 58,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 66074400
+          },
+          {
+            "Name": "UPDATE monitoring_agent_jobs",
+            "Calls": 59,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 42393000
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 58,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 41279900
+          },
+          {
+            "Name": "SELECT monitoring_agent_jobs",
+            "Calls": 76,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 37152000
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 26,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 14482000
+          }
+        ],
+        "writes": 360
+      },
+      {
+        "agent_local_pool_wait_ms": 0,
+        "agent_local_pool_waits": 0,
+        "begins": 104,
+        "commits": 104,
+        "engine": "postgres",
+        "gc_pause_ms": 11.4572,
+        "gc_runs": 97,
+        "heap_mib": 11.461448669433594,
+        "http": {
+          "agent": [
+            88,
+            5.8396,
+            50.2674,
+            71.7197
+          ],
+          "discovery": [
+            360,
+            61.773,
+            81.8729,
+            102.0165
+          ],
+          "queue_submit": [
+            9,
+            47.1232,
+            73.4518,
+            73.4518
+          ],
+          "queue_ui": [
+            45,
+            5.8588,
+            50.9183,
+            101.3568
+          ]
+        },
+        "mean_queue_start_delay_ms": 59,
+        "observations": 4016,
+        "peak_goroutines": 94,
+        "phase": "H",
+        "pool_idle": 2,
+        "pool_open": 2,
+        "pool_peak_in_use": 21,
+        "pool_wait_ms": 0,
+        "pool_waits": 0,
+        "queue_completed": 9,
+        "queue_pending": 0,
+        "reads": 3729,
+        "runtime_cpu_seconds": 4.920149800000001,
+        "seconds": 45.0041028,
+        "sqlite_busy": 0,
+        "status": {
+          "agent": {
+            "200": 29,
+            "204": 59
+          },
+          "discovery": {
+            "200": 360
+          },
+          "queue_submit": {
+            "202": 9
+          },
+          "queue_ui": {
+            "200": 45
+          }
+        },
+        "top_by_driver_time": [
+          {
+            "Name": "SELECT current_health",
+            "Calls": 399,
+            "Errors": 1,
+            "Busy": 0,
+            "Elapsed": 8065679400
+          },
+          {
+            "Name": "SELECT health_checks",
+            "Calls": 202,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 1768813600
+          },
+          {
+            "Name": "UPDATE api_tokens",
+            "Calls": 520,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 789523000
+          },
+          {
+            "Name": "SELECT api_tokens",
+            "Calls": 520,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 744735500
+          },
+          {
+            "Name": "SELECT service_deployments",
+            "Calls": 654,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 371804600
+          },
+          {
+            "Name": "SELECT services",
+            "Calls": 375,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 306027800
+          },
+          {
+            "Name": "UPDATE monitoring_agent_jobs",
+            "Calls": 90,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 252353600
+          },
+          {
+            "Name": "SELECT health_results",
+            "Calls": 9,
+            "Errors": 0,
+            "Busy": 0,
+            "Elapsed": 234400600
+          }
+        ],
+        "writes": 1092
+      }
+    ]
+  },
+  "fixture_previous_release_postgres_f": {
+    "agent_local_pool_wait_ms": 0,
+    "agent_local_pool_waits": 0,
+    "begins": 23,
+    "commits": 23,
+    "engine": "postgres",
+    "gc_pause_ms": 7.8573,
+    "gc_runs": 42,
+    "heap_mib": 11.622474670410156,
+    "http": {
+      "discovery": [
+        208,
+        62.2513,
+        148.7776,
+        172.2909
+      ]
+    },
+    "mean_queue_start_delay_ms": 0,
+    "observations": 4008,
+    "peak_goroutines": 46,
+    "phase": "F",
+    "pool_idle": 2,
+    "pool_open": 2,
+    "pool_peak_in_use": 9,
+    "pool_wait_ms": 0,
+    "pool_waits": 0,
+    "queue_completed": 0,
+    "queue_pending": 0,
+    "reads": 1106,
+    "runtime_cpu_seconds": 2.0044687000000003,
+    "seconds": 26.0022035,
+    "sqlite_busy": 0,
+    "status": {
+      "discovery": {
+        "200": 208
+      }
+    },
+    "top_by_driver_time": [
+      {
+        "Name": "SELECT current_health",
+        "Calls": 216,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 4928886500
+      },
+      {
+        "Name": "SELECT health_checks",
+        "Calls": 27,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 624398400
+      },
+      {
+        "Name": "SELECT api_tokens",
+        "Calls": 208,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 425066100
+      },
+      {
+        "Name": "UPDATE api_tokens",
+        "Calls": 208,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 354702000
+      },
+      {
+        "Name": "SELECT services",
+        "Calls": 208,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 188313700
+      },
+      {
+        "Name": "SELECT service_deployments",
+        "Calls": 208,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 156567400
+      },
+      {
+        "Name": "SELECT environments",
+        "Calls": 208,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 120791400
+      },
+      {
+        "Name": "INSERT health_check_leases",
+        "Calls": 8,
+        "Errors": 0,
+        "Busy": 0,
+        "Elapsed": 24239200
+      }
+    ],
+    "writes": 259
+  },
+  "supplemental_monitor_check_gaps": {
+    "max_ms": 20038.8152,
+    "mean_ms": 19993.263075,
+    "pairs": 8
+  },
+  "query_plans": {
+    "sqlite": {
+      "current-health": [
+        "SEARCH d USING INDEX sqlite_autoindex_service_deployments_2 (service_id=? AND environment_id=?)",
+        "SEARCH s USING INDEX sqlite_autoindex_services_1 (id=?)",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "SEARCH d USING INDEX sqlite_autoindex_service_deployments_1 (id=?)",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "SEARCH m USING COVERING INDEX idx_instance_environments_environment (environment_id=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_service_instances_1 (id=?)",
+        "SEARCH si USING INDEX sqlite_autoindex_service_instances_1 (id=?)",
+        "SEARCH owner USING INDEX sqlite_autoindex_service_deployments_1 (id=?)",
+        "SEARCH hc USING INDEX idx_health_checks_execution_environment (execution_environment_id=? AND instance_id=?) LEFT-JOIN",
+        "SEARCH ep USING INDEX sqlite_autoindex_endpoints_1 (id=?) LEFT-JOIN",
+        "SEARCH evaluation USING INDEX sqlite_autoindex_health_check_evaluations_1 (check_id=?) LEFT-JOIN",
+        "SEARCH hr USING INDEX sqlite_autoindex_health_results_1 (id=?) LEFT-JOIN",
+        "CORRELATED SCALAR SUBQUERY 2",
+        "SEARCH latest USING INDEX idx_health_results_check_time_id (health_check_id=?)",
+        "SCAN latest",
+        "CORRELATED SCALAR SUBQUERY 3",
+        "SEARCH latest USING INDEX idx_health_results_check_time_id (health_check_id=?)"
+      ],
+      "discovery": [
+        "SEARCH d USING INDEX sqlite_autoindex_service_deployments_2 (service_id=? AND environment_id=?)",
+        "SEARCH m USING INDEX idx_instance_environments_environment (environment_id=?)",
+        "SEARCH si USING INDEX sqlite_autoindex_service_instances_1 (id=?)",
+        "SEARCH owner USING INDEX sqlite_autoindex_service_deployments_1 (id=?)",
+        "SEARCH e USING INDEX idx_endpoints_instance (instance_id=?) LEFT-JOIN",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "due-health": [
+        "MATERIALIZE instance_environment_scope",
+        "SCAN d USING INDEX idx_service_deployments_service",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "SEARCH m USING COVERING INDEX idx_instance_environments_environment (environment_id=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_service_instances_1 (id=?)",
+        "SEARCH owner USING INDEX sqlite_autoindex_service_deployments_1 (id=?)",
+        "SEARCH hc USING INDEX health_checks_agent_due (execution_agent_id=?)",
+        "SEARCH h USING INDEX sqlite_autoindex_health_checks_1 (id=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_service_instances_1 (id=?) LEFT-JOIN",
+        "SEARCH m USING AUTOMATIC COVERING INDEX (instance_id=? AND environment_id=?) LEFT-JOIN",
+        "SEARCH d USING INDEX sqlite_autoindex_service_deployments_1 (id=?) LEFT-JOIN",
+        "SEARCH s USING INDEX sqlite_autoindex_services_1 (id=?) LEFT-JOIN",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "SEARCH ep USING INDEX sqlite_autoindex_endpoints_1 (id=?) LEFT-JOIN",
+        "SEARCH latest USING INDEX sqlite_autoindex_health_results_1 (id=?) LEFT-JOIN",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH hr USING INDEX idx_health_results_check_time_id (health_check_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "due-agent": [
+        "MATERIALIZE instance_environment_scope",
+        "SCAN d USING INDEX idx_service_deployments_service",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "SEARCH m USING COVERING INDEX idx_instance_environments_environment (environment_id=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_service_instances_1 (id=?)",
+        "SEARCH owner USING INDEX sqlite_autoindex_service_deployments_1 (id=?)",
+        "SEARCH hc USING INDEX health_checks_agent_due (execution_agent_id=?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH a USING INDEX sqlite_autoindex_monitoring_agents_1 (id=?)",
+        "CORRELATED SCALAR SUBQUERY 2",
+        "SEARCH j USING INDEX monitoring_jobs_agent_time (agent_id=?)",
+        "SEARCH h USING INDEX sqlite_autoindex_health_checks_1 (id=?)",
+        "SEARCH i USING INDEX sqlite_autoindex_service_instances_1 (id=?) LEFT-JOIN",
+        "SEARCH m USING AUTOMATIC COVERING INDEX (instance_id=? AND environment_id=?) LEFT-JOIN",
+        "CORRELATED SCALAR SUBQUERY 3",
+        "SEARCH m USING COVERING INDEX sqlite_autoindex_monitoring_agent_environments_1 (agent_id=? AND environment_id=?)",
+        "SEARCH s USING INDEX sqlite_autoindex_services_1 (id=?) LEFT-JOIN",
+        "SEARCH env USING INDEX sqlite_autoindex_environments_1 (id=?)",
+        "CORRELATED SCALAR SUBQUERY 4",
+        "SEARCH j USING INDEX monitoring_jobs_agent_time (agent_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ]
+    },
+    "postgres": {
+      "current-health": [
+        "->  Index Scan using idx_service_deployments_environment on service_deployments d_1",
+        "->  Index Scan using service_deployments_service_id_environment_id_key on service_deployments owner",
+        "->  Index Scan using idx_instances_deployment on service_instances i",
+        "->  Index Only Scan using idx_instance_environments_environment on instance_environments m",
+        "->  Index Scan using service_instances_pkey on service_instances si",
+        "->  Index Scan using environments_pkey on environments env_1",
+        "->  Index Scan using service_deployments_service_id_environment_id_key on service_deployments d",
+        "->  Index Scan using idx_services_name on services s",
+        "->  Index Scan using idx_environments_enabled on environments env",
+        "->  Index Scan using idx_health_checks_execution_environment on health_checks hc",
+        "->  Index Scan using endpoints_pkey on endpoints ep",
+        "->  Index Scan using health_check_evaluations_pkey on health_check_evaluations evaluation",
+        "->  Index Scan using health_results_pkey on health_results hr",
+        "->  Subquery Scan on latest",
+        "->  Index Scan using idx_health_results_check_time_id on health_results latest_1",
+        "Sort Key: (alauda_admin_time(latest_2.\"timestamp\")) DESC, latest_2.id DESC",
+        "->  Bitmap Heap Scan on health_results latest_2",
+        "->  Bitmap Index Scan on idx_health_results_check_time_id",
+        "->  Bitmap Index Scan on idx_health_results_instance"
+      ],
+      "discovery": [
+        "Sort Key: si.name, e.name",
+        "->  Index Scan using idx_service_deployments_environment on service_deployments d",
+        "->  Index Scan using service_deployments_service_id_environment_id_key on service_deployments owner",
+        "->  Index Scan using service_instances_deployment_id_name_key on service_instances si",
+        "->  Index Scan using idx_instance_environments_environment on instance_environments m",
+        "->  Index Scan using idx_endpoints_instance on endpoints e"
+      ],
+      "due-health": [
+        "Sort Key: (COALESCE((latest.\"timestamp\")::timestamp with time zone, (hc.created_at)::timestamp with time zone))",
+        "->  Index Scan using health_checks_agent_due on health_checks hc",
+        "->  Index Scan using idx_health_checks_instance on health_checks h",
+        "->  Index Scan using idx_instances_last_seen on service_instances i",
+        "->  Bitmap Heap Scan on instance_environments m",
+        "->  Bitmap Index Scan on idx_instance_environments_environment",
+        "->  Index Scan using idx_service_deployments_environment on service_deployments d_1",
+        "->  Index Scan using service_deployments_service_id_environment_id_key on service_deployments owner",
+        "->  Index Scan using service_instances_pkey on service_instances i_1",
+        "->  Index Scan using environments_pkey on environments env_1",
+        "->  Index Scan using service_deployments_pkey on service_deployments d",
+        "->  Index Scan using services_pkey on services s",
+        "->  Index Scan using idx_environments_key on environments env",
+        "->  Index Scan using idx_endpoints_instance on endpoints ep",
+        "->  Index Scan using health_results_pkey on health_results latest",
+        "Sort Key: (alauda_admin_time(hr.\"timestamp\")) DESC, hr.id DESC",
+        "->  Bitmap Heap Scan on health_results hr",
+        "->  Bitmap Index Scan on idx_health_results_check_time_id"
+      ],
+      "due-agent": [
+        "Sort Key: (CASE WHEN (SubPlan 1) THEN 0 ELSE 1 END), hc.agent_next_due, hc.id",
+        "->  Index Scan using health_checks_agent_due on health_checks hc",
+        "->  Seq Scan on monitoring_agents a",
+        "->  Seq Scan on monitoring_agent_jobs j_1",
+        "->  Index Scan using idx_health_checks_instance on health_checks h",
+        "->  Index Scan using idx_instances_last_seen on service_instances i",
+        "->  Bitmap Heap Scan on instance_environments m_1",
+        "->  Bitmap Index Scan on idx_instance_environments_environment",
+        "->  Index Scan using idx_service_deployments_environment on service_deployments d",
+        "->  Index Scan using service_deployments_service_id_environment_id_key on service_deployments owner",
+        "->  Index Scan using service_instances_pkey on service_instances i_1",
+        "->  Index Scan using environments_pkey on environments env_1",
+        "->  Index Scan using services_pkey on services s",
+        "->  Index Scan using idx_environments_enabled on environments env",
+        "->  Index Only Scan using monitoring_agent_environment_lookup on monitoring_agent_environments m",
+        "->  Index Scan using monitoring_jobs_agent_time on monitoring_agent_jobs j"
+      ]
+    }
+  },
+  "browser_six_visible_sqlite": [
+    {
+      "screen": "Dashboard",
+      "location": "/dashboard",
+      "title": "Dashboard",
+      "visibility": "visible",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 30,
+        "p95_ms": 64,
+        "max_ms": 64
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 5,
+        "p95_ms": 5,
+        "max_ms": 5
+      }
+    },
+    {
+      "screen": "Agents",
+      "location": "/agents",
+      "title": "Agents",
+      "visibility": "visible",
+      "startup": {
+        "starts": 16,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/settings/agents": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 15
+        },
+        "p50_ms": 51,
+        "p95_ms": 62,
+        "max_ms": 62
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 5,
+        "p95_ms": 5,
+        "max_ms": 5
+      }
+    },
+    {
+      "screen": "Health",
+      "location": "/health/monitors",
+      "title": "Health",
+      "visibility": "visible",
+      "startup": {
+        "starts": 18,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/health/checks": 2,
+          "GET /api/v1/health/providers": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 17
+        },
+        "p50_ms": 39,
+        "p95_ms": 53,
+        "max_ms": 53
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 7,
+        "p95_ms": 7,
+        "max_ms": 7
+      }
+    },
+    {
+      "screen": "Queue",
+      "location": "/execution-queue",
+      "title": "Execution Queue",
+      "visibility": "visible",
+      "startup": {
+        "starts": 17,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/settings/execution-requests": 1,
+          "GET /api/v1/settings/agents": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 16
+        },
+        "p50_ms": 30,
+        "p95_ms": 68,
+        "max_ms": 68
+      },
+      "steady": {
+        "starts": 2,
+        "routes": {
+          "GET /api/v1/settings/execution-requests": 1,
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 2
+        },
+        "p50_ms": 3,
+        "p95_ms": 6,
+        "max_ms": 6
+      }
+    },
+    {
+      "screen": "Services",
+      "location": "/services",
+      "title": "Services",
+      "visibility": "visible",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 2,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1,
+          "GET /api/v1/services/audit-00/consumers": 1,
+          "GET /api/v1/services/audit-00/dependencies": 1,
+          "GET /api/v1/health/service-overview": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 23,
+        "p95_ms": 82,
+        "max_ms": 82
+      },
+      "steady": {
+        "starts": 4,
+        "routes": {
+          "GET /api/v1/health/status": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/services/audit-00/consumers": 1,
+          "GET /api/v1/services/audit-00/dependencies": 1
+        },
+        "response_counts": {
+          "200": 4
+        },
+        "p50_ms": 5,
+        "p95_ms": 5,
+        "max_ms": 5
+      }
+    },
+    {
+      "screen": "Events",
+      "location": "/events",
+      "title": "Events",
+      "visibility": "visible",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 34,
+        "p95_ms": 49,
+        "max_ms": 49
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 6,
+        "p95_ms": 6,
+        "max_ms": 6
+      }
+    }
+  ],
+  "browser_visibility_and_navigation_sqlite": [
+    {
+      "screen": "Dashboard",
+      "location": "/dashboard",
+      "title": "Dashboard",
+      "visibility": "hidden",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 47,
+        "p95_ms": 66,
+        "max_ms": 66
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 6,
+        "p95_ms": 6,
+        "max_ms": 6
+      }
+    },
+    {
+      "screen": "Agents",
+      "location": "/services",
+      "title": "Services",
+      "visibility": "visible",
+      "navigated_to": "/services",
+      "startup": {
+        "starts": 16,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/settings/agents": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 15
+        },
+        "p50_ms": 73,
+        "p95_ms": 80,
+        "max_ms": 80
+      },
+      "steady": {
+        "starts": 9,
+        "routes": {
+          "GET /api/v1/services": 2,
+          "GET /api/v1/services/audit-00/consumers": 2,
+          "GET /api/v1/services/audit-00/dependencies": 2,
+          "GET /api/v1/health/service-overview": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 9
+        },
+        "p50_ms": 7,
+        "p95_ms": 23,
+        "max_ms": 23
+      }
+    },
+    {
+      "screen": "Health",
+      "location": "/health/monitors",
+      "title": "Health",
+      "visibility": "visible",
+      "startup": {
+        "starts": 18,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/health/checks": 2,
+          "GET /api/v1/health/providers": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 17
+        },
+        "p50_ms": 66,
+        "p95_ms": 74,
+        "max_ms": 74
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 5,
+        "p95_ms": 5,
+        "max_ms": 5
+      }
+    },
+    {
+      "screen": "Queue",
+      "location": "/execution-queue",
+      "title": "Execution Queue",
+      "visibility": "hidden",
+      "startup": {
+        "starts": 17,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/settings/execution-requests": 1,
+          "GET /api/v1/settings/agents": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 16
+        },
+        "p50_ms": 46,
+        "p95_ms": 78,
+        "max_ms": 78
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 7,
+        "p95_ms": 7,
+        "max_ms": 7
+      }
+    },
+    {
+      "screen": "Services",
+      "location": "/services",
+      "title": "Services",
+      "visibility": "visible",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 2,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1,
+          "GET /api/v1/services/audit-00/consumers": 1,
+          "GET /api/v1/services/audit-00/dependencies": 1,
+          "GET /api/v1/health/service-overview": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 25,
+        "p95_ms": 70,
+        "max_ms": 70
+      },
+      "steady": {
+        "starts": 4,
+        "routes": {
+          "GET /api/v1/health/status": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/services/audit-00/consumers": 1,
+          "GET /api/v1/services/audit-00/dependencies": 1
+        },
+        "response_counts": {
+          "200": 4
+        },
+        "p50_ms": 4,
+        "p95_ms": 7,
+        "max_ms": 7
+      }
+    },
+    {
+      "screen": "Events",
+      "location": "/events",
+      "title": "Events",
+      "visibility": "visible",
+      "startup": {
+        "starts": 15,
+        "routes": {
+          "GET /api/v1/auth/me": 1,
+          "GET /api/v1/service-categories": 1,
+          "GET /api/v1/environments": 1,
+          "GET /api/v1/events/watch": 1,
+          "GET /api/v1/services": 1,
+          "GET /api/v1/health/status": 1,
+          "POST /registry.v1.HealthService/ListHealthChecks": 1,
+          "POST /registry.v1.IncidentService/ListIncidents": 1,
+          "POST /registry.v1.EventService/ListEvents": 1,
+          "POST /registry.v1.HealthService/GetAvailability": 1,
+          "POST /registry.v1.AlertService/ListAlertPolicies": 1,
+          "POST /registry.v1.AlertService/ListNotificationChannels": 1,
+          "POST /registry.v1.DeploymentService/ListDeployments": 1,
+          "POST /registry.v1.InstanceService/ListInstances": 1,
+          "POST /registry.v1.EndpointService/ListEndpoints": 1
+        },
+        "response_counts": {
+          "200": 14
+        },
+        "p50_ms": 53,
+        "p95_ms": 75,
+        "max_ms": 75
+      },
+      "steady": {
+        "starts": 1,
+        "routes": {
+          "GET /api/v1/health/status": 1
+        },
+        "response_counts": {
+          "200": 1
+        },
+        "p50_ms": 6,
+        "p95_ms": 6,
+        "max_ms": 6
+      }
+    }
+  ],
+  "sqlite_agent_poll_gate_microbenchmark": [
+    {
+      "agents": 100,
+      "polls_per_second": 2225,
+      "p95_ms": 3.095
+    },
+    {
+      "agents": 1000,
+      "polls_per_second": 15072,
+      "p95_ms": 1.052
+    },
+    {
+      "agents": 2000,
+      "polls_per_second": 20447,
+      "p95_ms": 1.04
+    }
+  ],
+  "browser_fixture_profiles": {
+    "event_stream_blocked_goroutine_seconds": 214.81,
+    "total_mutex_sample_ms": 243.07,
+    "fixture_mime_init_mutex_sample_ms": 205.56
+  }
+}

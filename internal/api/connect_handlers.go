@@ -13,7 +13,7 @@ import (
 
 type agentHealthTLSKey struct{}
 
-func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender, agentsEnabled bool) {
+func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func(http.Handler) http.Handler, insights insightsOptions, executor *healthsvc.Executor, sender *alerts.Sender, agentsEnabled bool, eventRepo *storage.EventRepository, feed *eventFeed) {
 	alertRepo := storage.NewAlertRepository(db)
 	alertEngine := alerts.NewEngine(alertRepo, sender)
 
@@ -57,7 +57,7 @@ func registerConnectHandlers(mux *http.ServeMux, db *storage.Database, wrap func
 	path, handler = registryv1connect.NewAlertServiceHandler(&alertHandler{repo: alertRepo, engine: alertEngine})
 	mux.Handle(path, wrap(handler))
 
-	path, handler = registryv1connect.NewEventServiceHandler(&eventHandler{repo: storage.NewEventRepository(db)})
+	path, handler = registryv1connect.NewEventServiceHandler(&eventHandler{repo: eventRepo, feed: feed})
 	mux.Handle(path, wrap(handler))
 
 }
@@ -114,4 +114,5 @@ type alertHandler struct {
 type eventHandler struct {
 	registryv1connect.UnimplementedEventServiceHandler
 	repo *storage.EventRepository
+	feed *eventFeed
 }

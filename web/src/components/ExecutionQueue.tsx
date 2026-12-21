@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Environment } from "../api";
 import { AdminTable, Choice, DetailsList, errorText, send, settingsURL, useAdminData, useAdminPage } from "./AdministrationUI";
 import { agentsURL } from "./agent-inventory";
@@ -89,11 +89,20 @@ export function ExecutionQueue({ environments }: { environments: Environment[] }
   const agents = useAdminData<{ agents: {id: string; name: string}[] }>(agentsURL + "?pageSize=100");
   const envName = (id: string) => environments.find((item) => item.id === id)?.name ?? id;
   const agentName = (id: string) => agents.data?.agents?.find((item) => item.id === id)?.name ?? id;
+  const loading = useRef(false);
+  loading.current = page.loading || detail.loading;
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refresh((value) => value + 1);
-    }, 20_000);
-    return () => window.clearInterval(timer);
+    const refreshVisible = () => {
+      if (document.hidden || loading.current) return;
+      loading.current = true;
+      refresh((value) => value + 1);
+    };
+    const timer = window.setInterval(refreshVisible, 20_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, []);
   async function cancel() {
     if (!detail.data || busy) return;

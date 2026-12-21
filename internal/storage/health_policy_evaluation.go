@@ -4,11 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"hash/fnv"
-	"strconv"
 	"time"
 
 	v1 "github.com/company/service-registry/gen/go/api/registry/v1"
+	"github.com/company/service-registry/internal/health"
 	"github.com/google/uuid"
 )
 
@@ -60,16 +59,9 @@ func (r *HealthRepository) ClaimHealthCheck(ctx context.Context, check *v1.Healt
 		args = append(args, revision)
 	}
 	if scheduled {
-		jitter, _ := strconv.Atoi(check.Metadata["jitterSeconds"])
-		delay := int64(check.IntervalSeconds)
-		if jitter > 0 && jitter <= 3600 {
-			hash := fnv.New32a()
-			_, _ = hash.Write([]byte(check.Id))
-			delay += int64(hash.Sum32() % uint32(jitter+1))
-		}
 		query += ` AND NOT EXISTS (SELECT 1 FROM health_results result WHERE result.health_check_id=hc.id AND julianday(result.timestamp)>julianday(?)
 		 AND (hc.measurement_started_at IS NULL OR julianday(result.timestamp)>=julianday(hc.measurement_started_at)))`
-		args = append(args, now.Add(-time.Duration(delay)*time.Second).Format(time.RFC3339Nano))
+		args = append(args, now.Add(-health.ScheduleDelay(check)).Format(time.RFC3339Nano))
 	}
 	query += ` ON CONFLICT(check_id) DO UPDATE SET holder=excluded.holder,expires_at_us=excluded.expires_at_us WHERE health_check_leases.expires_at_us<=?`
 	args = append(args, now.UnixMicro())
@@ -142,7 +134,10 @@ func updateHealthEvaluation(ctx context.Context, tx transaction, check *v1.Healt
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO health_check_evaluations(check_id,status,failures,successes) VALUES(?,?,?,?)
-		ON CONFLICT(check_id) DO UPDATE SET status=excluded.status,failures=excluded.failures,successes=excluded.successes`,
+		ON CONFLICT(check_id) DO UPDATE SET status=excluded.status,failures=excluded.failures,successes=excluded.successes
+		WHERE health_check_evaluations.status IS DISTINCT FROM excluded.status
+		   OR health_check_evaluations.failures IS DISTINCT FROM excluded.failures
+		   OR health_check_evaluations.successes IS DISTINCT FROM excluded.successes`,
 		check.Id, prior, failures, successes)
 	return err
 }

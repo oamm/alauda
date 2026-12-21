@@ -15,6 +15,8 @@ Use `ALAUDA_STORAGE_PROVIDER` to select `sqlite` or `postgres`. Set `ALAUDA_DATA
 
 SQLite turns on foreign keys for each connection and uses WAL on writable files. The default busy timeout is five seconds. Four pooled connections support concurrent reads while write transactions obtain the writer lock before reading state they intend to change. SQLite allows one writer at a time. Use local storage with reliable file locking and dedicate the file to one Core instance. New files on Unix use owner-only permissions and new data directories are private. On Windows, protect the directory with inherited access controls. Review the permissions on existing databases and their directory.
 
+Each Core can retain up to 12 idle PostgreSQL sessions between request bursts. A session becomes eligible for closure after one idle minute. Account for these sessions per replica when sizing PostgreSQL connection capacity. The protected metrics endpoint reports closures caused by the idle limit and by idle expiration separately.
+
 ## Development
 
 ```sh

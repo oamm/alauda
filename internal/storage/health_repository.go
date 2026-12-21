@@ -25,6 +25,7 @@ type HealthRepository struct {
 }
 
 type HealthCheckTarget struct {
+	DueAt         time.Time
 	EnvironmentID string
 	ServiceID     string
 	Check         *registryv1.HealthCheck
@@ -630,11 +631,15 @@ func (r *HealthRepository) ListHealthResults(ctx context.Context, healthCheckID,
 }
 
 func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit int) ([]HealthCheckTarget, error) {
+	return r.ListHealthCheckSchedule(ctx, time.Now().UTC(), limit)
+}
+
+func (r *HealthRepository) ListHealthCheckSchedule(ctx context.Context, through time.Time, limit int) ([]HealthCheckTarget, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
 
-	rows, err := r.db.Query(ctx, `SELECT `+healthCheckTargetFields+`
+	rows, err := r.db.Query(ctx, `SELECT `+healthCheckTargetFields+`,latest.timestamp
 		FROM health_checks hc JOIN health_check_scope scope ON scope.check_id=hc.id
 		LEFT JOIN health_results latest ON latest.id = (
 			SELECT hr.id FROM health_results hr WHERE hr.health_check_id = hc.id AND COALESCE(NULLIF(json_extract(hr.metadata,'$.registryEnvironmentId'),''),scope.environment_id)=scope.environment_id
@@ -646,11 +651,11 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
           AND hc.execution_agent_id IS NULL AND hc.agent_authorized_until<=?
 		  AND (
 			latest.timestamp IS NULL
-			OR julianday(latest.timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)
+			OR julianday(latest.timestamp) <= julianday(?) - (CAST(hc.interval_seconds AS REAL) / 86400.0)
 		  )
 		ORDER BY julianday(COALESCE(latest.timestamp, hc.created_at)) ASC
 		LIMIT ?
-	`, time.Now().UnixMilli(), limit)
+	`, time.Now().UnixMilli(), through.UTC().Format(time.RFC3339Nano), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -658,9 +663,21 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 
 	targets := make([]HealthCheckTarget, 0, limit)
 	for rows.Next() {
-		target, err := scanHealthCheckTarget(rows)
+		var last sql.NullString
+		target, err := scanHealthCheckTarget(scheduledTargetScanner{rows, &last})
 		if err != nil {
 			return nil, err
+		}
+		target.DueAt = time.Now().UTC()
+		if last.Valid {
+			observed, err := time.Parse(time.RFC3339Nano, last.String)
+			if err != nil {
+				return nil, err
+			}
+			target.DueAt = observed.Add(health.ScheduleDelay(target.Check))
+			if target.DueAt.After(through) {
+				continue
+			}
 		}
 		targets = append(targets, target)
 	}
@@ -668,6 +685,15 @@ func (r *HealthRepository) ListDueHealthCheckTargets(ctx context.Context, limit 
 		return nil, err
 	}
 	return targets, nil
+}
+
+type scheduledTargetScanner struct {
+	scanner
+	latest *sql.NullString
+}
+
+func (s scheduledTargetScanner) Scan(dest ...any) error {
+	return s.scanner.Scan(append(dest, s.latest)...)
 }
 
 func (r *HealthRepository) GetHealthCheckTarget(ctx context.Context, id string) (HealthCheckTarget, error) {

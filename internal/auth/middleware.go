@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"strings"
+	"time"
+
 	"github.com/company/service-registry/internal/problem"
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/servertls"
-	"net/http"
-	"strings"
+	"github.com/company/service-registry/internal/telemetry/perf"
 )
 
 type contextKey string
@@ -38,6 +41,13 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 			next.ServeHTTP(w, r)
 			return
 		}
+		started := time.Now()
+		measured := false
+		defer func() {
+			if !measured {
+				perf.Phase["authentication"].Observe(time.Since(started))
+			}
+		}()
 		if !enabled || service == nil {
 			problem.Write(w, 503, "temporarily_unavailable", "Authentication is not configured.", nil)
 			return
@@ -54,16 +64,29 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 			writeAuthError(w, http.StatusUnauthorized, "missing authentication")
 			return
 		}
-		principal, err := service.AuthenticateToken(r.Context(), secret)
-		if strings.HasPrefix(secret, "ak_") {
-			principal, err = service.AuthenticateApplicationKey(r.Context(), secret)
-		}
-		if credentialType == "session" {
+		var principal *Principal
+		var err error
+		switch {
+		case credentialType == "session":
 			principal, err = service.AuthenticateSession(r.Context(), secret)
-		} else if errors.Is(err, sql.ErrNoRows) {
+		case strings.HasPrefix(secret, "ak_"):
+			principal, err = service.AuthenticateApplicationKey(r.Context(), secret)
+		default:
+			principal, err = service.AuthenticateToken(r.Context(), secret)
+		}
+		if credentialType != "session" && errors.Is(err, sql.ErrNoRows) {
 			// CLI clients may use the compatibility token returned by login; it is a hashed session secret.
 			principal, err = service.AuthenticateSession(r.Context(), secret)
 		}
+		perf.Phase["authentication"].Observe(time.Since(started))
+		measured = true
+		authorizationStarted := time.Now()
+		var allowed bool
+		defer func() {
+			if !allowed {
+				perf.Phase["authorization"].Observe(time.Since(authorizationStarted))
+			}
+		}()
 		if err != nil {
 			if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrInvalidCredentials) {
 				problem.Write(w, 503, "temporarily_unavailable", "Authentication is temporarily unavailable.", nil)
@@ -127,6 +150,8 @@ func MiddlewareWithCookieName(enabled bool, service *Service, cookieName string,
 		} else {
 			ctx = secrets.WithAuthority(ctx, secrets.Authority{Actor: actor})
 		}
+		perf.Phase["authorization"].Observe(time.Since(authorizationStarted))
+		allowed = true
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

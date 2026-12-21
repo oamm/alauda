@@ -132,6 +132,8 @@ type ServicesWorkspaceProps = {
   instances: ServiceInstance[];
   endpoints: Endpoint[];
   healthChecks: HealthCheck[];
+  healthChecksLoading: boolean;
+  healthChecksError?: string;
   healthStates: HealthStateView[];
   operationalProps: Omit<OperationalWorkspaceProps, "view">;
   onVerifyIncident: (id: string) => Promise<void>;
@@ -568,6 +570,8 @@ export function ServicesWorkspace(props: ServicesWorkspaceProps) {
                     }
                     onChecks={() => props.onHealthChecks?.(selectedService.id)}
                     checks={selectedHealthChecks}
+                    checksLoading={props.healthChecksLoading}
+                    checksError={props.healthChecksError}
                     states={props.healthStates}
                     instances={selectedInstances}
                     endpoints={selectedEndpoints}
@@ -1282,6 +1286,7 @@ function InstanceDetails(
                 environmentIds={environmentIds}
                 environments={props.environments}
                 count={checks.length}
+                monitoringStatus={props.healthChecksLoading ? "Loading" : props.healthChecksError ? "Unavailable" : undefined}
                 onMonitoring={() => setTab("monitoring")}
               />
               <Tabs value={tab} onValueChange={setTab}>
@@ -1306,6 +1311,8 @@ function InstanceDetails(
                     <InstanceMonitoring
                       instanceId={instance.id}
                       checks={checks}
+                      checksLoading={props.healthChecksLoading}
+                      checksError={props.healthChecksError}
                       revision={props.refreshVersion}
                       onCreate={
                         props.canConfigureHealth ? configureHealth : undefined
@@ -1405,12 +1412,14 @@ function InstanceMetadata({
   environmentIds,
   environments,
   count,
+  monitoringStatus,
   onMonitoring,
 }: {
   instance: ServiceInstance;
   environmentIds: string[];
   environments: Environment[];
   count: number;
+  monitoringStatus?: string;
   onMonitoring: () => void;
 }) {
   const primaryIds = environmentIds.filter((id) =>
@@ -1448,13 +1457,13 @@ function InstanceMetadata({
         <div>
           <dt className="instance-secondary">Monitoring</dt>
           <dd>
-            {count ? (
+            {monitoringStatus ?? (count ? (
               <Button variant="link" size="sm" onClick={onMonitoring}>
                 {pluralize(count, "health check")}
               </Button>
             ) : (
               "Not configured"
-            )}
+            ))}
           </dd>
         </div>
       </dl>
@@ -1468,6 +1477,8 @@ function InstanceMetadata({
 function InstanceMonitoring({
   instanceId,
   checks,
+  checksLoading,
+  checksError,
   revision,
   onCreate,
   onView,
@@ -1475,6 +1486,8 @@ function InstanceMonitoring({
 }: {
   instanceId: string;
   checks: HealthCheck[];
+  checksLoading: boolean;
+  checksError?: string;
   revision: number;
   onCreate?: () => void;
   onView: (id: string) => void;
@@ -1496,7 +1509,7 @@ function InstanceMonitoring({
       divider={false}
       className="instance-operational-section"
       action={
-        checks.length ? (
+        checksLoading || checksError ? undefined : checks.length ? (
           <Button onClick={onViewService}>View service health</Button>
         ) : (
           onCreate && (
@@ -1512,7 +1525,8 @@ function InstanceMonitoring({
           {monitors.error}
         </Alert>
       )}
-      {checks.length ? (
+      {checksLoading ? <LoadingState label="Loading instance monitors" /> : checksError ?
+        <Alert title="Instance monitors unavailable" tone="danger">{checksError}</Alert> : checks.length ? (
         <Table
           aria-label="Instance monitors"
           className="instance-monitor-table"

@@ -660,6 +660,7 @@ export function ServiceCockpit({
   >({});
   const [retry, setRetry] = useState(0);
   const retryLoad = () => setRetry((value) => value + 1);
+  const discoveryRevision = expanded ? service.discoveryInsights?.lastDiscoveredAt : undefined;
   useEffect(() => {
     if (!hasDiscovery) return;
     const controller = new AbortController();
@@ -689,7 +690,7 @@ export function ServiceCockpit({
     service.name,
     environmentKey,
     hasDiscovery,
-    service.discoveryInsights?.lastDiscoveredAt,
+    discoveryRevision,
     refreshVersion,
     retry,
   ]);

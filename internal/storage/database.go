@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/company/service-registry/internal/config"
+	"github.com/company/service-registry/internal/telemetry/perf"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -82,6 +83,7 @@ func openPostgres(ctx context.Context, connection string) (*Database, error) {
 		}
 	}
 	db := stdlib.OpenDB(*options)
+	configurePostgresPool(db)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, errors.New("PostgreSQL connection failed; verify the server, certificates and identity")
@@ -117,12 +119,23 @@ func newStorage(ctx context.Context, provider, connection string, busyTimeout ti
 		// busy_timeout serialize the few concurrent writes without pool starvation.
 		db.SetMaxOpenConns(4)
 		db.SetMaxIdleConns(4)
+	} else {
+		configurePostgresPool(db)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping %s database: %w", provider, err)
 	}
 	return &Database{db: db, provider: provider}, nil
+}
+
+const postgresIdleConnections = 12
+
+func configurePostgresPool(db *sql.DB) {
+	// Keep sessions across short request bursts without increasing active
+	// concurrency. Release idle capacity after the burst has subsided.
+	db.SetMaxIdleConns(postgresIdleConnections)
+	db.SetConnMaxIdleTime(time.Minute)
 }
 
 func sqliteDSN(path string, busyTimeout time.Duration) (string, error) {
@@ -300,7 +313,8 @@ func (d *Database) applyMigration(ctx context.Context, name, up string, rebuild 
 	if name == "046_health_operations.sql" || name == "047_status_history_default.sql" || name == "048_independent_health_checks.sql" ||
 		name == "049_registered_secrets.sql" || name == "050_secret_cache.sql" || name == "051_instance_environments.sql" ||
 		name == "052_secret_environment_scope.sql" || name == "053_agent_host_pin.sql" || name == "054_agent_execution_capabilities.sql" || name == "055_agent_draft_jobs.sql" || name == "056_agent_monitor_dispatch.sql" || name == "057_autonomous_agent_schedule.sql" || name == "058_agent_execution_requests.sql" ||
-		name == "059_agent_network_policy.sql" || name == "060_primary_instances.sql" || name == "061_backfill_primary_instances.sql" {
+		name == "059_agent_network_policy.sql" || name == "060_primary_instances.sql" || name == "061_backfill_primary_instances.sql" ||
+		name == "062_event_stream_position.sql" {
 		// Recheck after obtaining the migration lock. Other startup attempts
 		// may have completed the upgrade after the initial check.
 		if d.provider == "postgres" {
@@ -397,12 +411,16 @@ func (d *Database) QueryRow(ctx context.Context, q string, args ...any) *sql.Row
 	return d.db.QueryRowContext(ctx, d.query(q), args...)
 }
 func (d *Database) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
-	return d.db.QueryContext(ctx, d.query(q), args...)
+	return d.Query(ctx, q, args...)
 }
 func (d *Database) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	started := time.Now()
+	defer func() { perf.Phase["sql_query"].Observe(time.Since(started)) }()
 	return d.db.QueryContext(ctx, d.query(q), args...)
 }
 func (d *Database) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	started := time.Now()
+	defer func() { perf.Phase["sql_execute"].Observe(time.Since(started)) }()
 	return d.db.ExecContext(ctx, d.query(q), args...)
 }
 func (d *Database) BeginTx(ctx context.Context) (*Tx, error) {
@@ -435,9 +453,13 @@ func (t *Tx) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Ro
 	return t.tx.QueryRowContext(ctx, dialectQuery(q, t.provider), args...)
 }
 func (t *Tx) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	started := time.Now()
+	defer func() { perf.Phase["sql_query"].Observe(time.Since(started)) }()
 	return t.tx.QueryContext(ctx, dialectQuery(q, t.provider), args...)
 }
 func (t *Tx) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	started := time.Now()
+	defer func() { perf.Phase["sql_execute"].Observe(time.Since(started)) }()
 	return t.tx.ExecContext(ctx, dialectQuery(q, t.provider), args...)
 }
 func (t *Tx) Commit() error   { return t.tx.Commit() }
@@ -454,6 +476,7 @@ func dialectQuery(query, provider string) string {
 		return query
 	}
 	query = strings.ReplaceAll(query, "julianday(latest.timestamp) <= julianday('now') - (CAST(hc.interval_seconds AS REAL) / 86400.0)", "latest.timestamp::timestamptz <= now() - (hc.interval_seconds * INTERVAL '1 second')")
+	query = strings.ReplaceAll(query, "julianday(latest.timestamp) <= julianday(?) - (CAST(hc.interval_seconds AS REAL) / 86400.0)", "latest.timestamp::timestamptz <= ?::timestamptz - (hc.interval_seconds * INTERVAL '1 second')")
 	query = strings.ReplaceAll(query, "CAST((julianday(?) - julianday(opened_at)) * 86400 AS INTEGER)", "CAST(EXTRACT(EPOCH FROM (?::timestamptz - opened_at::timestamptz)) AS INTEGER)")
 	query = strings.ReplaceAll(query, "julianday(COALESCE(resolved_at, ?))", "COALESCE(resolved_at::timestamptz, ?::timestamptz)")
 	query = strings.ReplaceAll(query, "julianday(COALESCE(latest.timestamp, hc.created_at))", "COALESCE(latest.timestamp::timestamptz, hc.created_at::timestamptz)")

@@ -13,6 +13,9 @@ func environmentAccess(ctx context.Context) []string {
 	ids, _ := ctx.Value(environmentAccessKey{}).([]string)
 	return ids
 }
+func EnvironmentAccess(ctx context.Context) []string {
+	return append([]string(nil), environmentAccess(ctx)...)
+}
 func appendEnvironmentAccess(ctx context.Context, query, column string, args []any) (string, []any) {
 	ids := environmentAccess(ctx)
 	if len(ids) == 0 {

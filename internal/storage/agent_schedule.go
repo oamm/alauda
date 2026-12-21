@@ -78,8 +78,18 @@ func (d *Database) SynchronizeAgentSchedule(ctx context.Context, executor *healt
 			return response, err
 		}
 	}
-	if err := exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET autonomous=TRUE WHERE id=? AND status='Enabled' AND access_hash=? AND policy_rev=? AND readiness='Ready' AND heartbeat>?", a.ID, access, a.Policy, now.Unix()-agentHeartbeatWindow)); err != nil {
+	agentLock := "SELECT autonomous FROM monitoring_agents WHERE id=? AND status='Enabled' AND access_hash=? AND policy_rev=? AND readiness='Ready' AND heartbeat>?"
+	if tx.provider == "postgres" {
+		agentLock += " FOR UPDATE"
+	}
+	var autonomous bool
+	if err := tx.QueryRowContext(ctx, agentLock, a.ID, access, a.Policy, now.Unix()-agentHeartbeatWindow).Scan(&autonomous); err != nil {
 		return response, err
+	}
+	if !autonomous {
+		if _, err := tx.ExecContext(ctx, "UPDATE monitoring_agents SET autonomous=TRUE WHERE id=?", a.ID); err != nil {
+			return response, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM monitoring_agent_check_issues WHERE agent_id=?", a.ID); err != nil {
 		return response, err

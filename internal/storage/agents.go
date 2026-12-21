@@ -385,7 +385,18 @@ func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agen
 		return err
 	}
 	defer tx.Rollback()
-	if err = exactlyOne(tx.ExecContext(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=?,hostname=COALESCE(NULLIF(?,''),hostname) WHERE id=? AND access_hash=? AND status='Enabled'"+activeAgentEnvironment, time.Now().Unix(), b.Version, b.Hostname, id, access)); err != nil {
+	type runtimeMetadata struct {
+		readiness, policy, config, executor, check, pin, dns, environment, definitions, destinations, ceiling string
+		timeout                                                                                               int
+		http, dnsSupported                                                                                    bool
+	}
+	var before runtimeMetadata
+	if err = tx.QueryRowContext(ctx, "UPDATE monitoring_agents SET heartbeat=?,version=?,hostname=COALESCE(NULLIF(?,''),hostname) WHERE id=? AND access_hash=? AND status='Enabled'"+activeAgentEnvironment+`
+		RETURNING readiness,policy_rev,config_rev,executor_id,local_check,local_host_pin,local_dns_name,local_environment,
+		          local_definitions,local_destinations,deployment_ceiling,local_timeout,http_supported,dns_supported`,
+		time.Now().Unix(), b.Version, b.Hostname, id, access).Scan(
+		&before.readiness, &before.policy, &before.config, &before.executor, &before.check, &before.pin, &before.dns, &before.environment,
+		&before.definitions, &before.destinations, &before.ceiling, &before.timeout, &before.http, &before.dnsSupported); err != nil {
 		return err
 	}
 	if b.Readiness == "Ready" && b.Check != "" {
@@ -412,6 +423,14 @@ func (d *Database) AgentHeartbeat(ctx context.Context, id, access string, b agen
 	ceiling, err := json.Marshal(b.CentralPolicy)
 	if err != nil {
 		return err
+	}
+	after := runtimeMetadata{
+		readiness: b.Readiness, policy: b.Policy, config: b.Configuration, executor: b.Executor, check: b.Check, pin: b.HostPin,
+		dns: b.DNSName, environment: b.Environment, definitions: string(definitions), destinations: string(destinations), ceiling: string(ceiling),
+		timeout: b.Timeout, http: b.HTTP, dnsSupported: b.DNS,
+	}
+	if before == after {
+		return tx.Commit()
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE monitoring_agents SET readiness=?,policy_rev=?,config_rev=?,executor_id=?,local_check=?,local_timeout=?,local_host_pin=?,local_dns_name=?,local_environment=?,http_supported=?,dns_supported=?,local_definitions=?,local_destinations=?,deployment_ceiling=? WHERE id=?",
 		b.Readiness, b.Policy, b.Configuration, b.Executor, b.Check, b.Timeout, b.HostPin, b.DNSName, b.Environment, b.HTTP, b.DNS, string(definitions), string(destinations), string(ceiling), id); err != nil {
