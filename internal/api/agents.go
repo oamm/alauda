@@ -20,6 +20,7 @@ import (
 	"github.com/company/service-registry/internal/health"
 	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
+	"github.com/company/service-registry/internal/telemetry/perf"
 	"github.com/google/uuid"
 )
 
@@ -473,6 +474,8 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 	agentLimit := &rateLimiter{clients: map[string]*rateBucket{}, rate: 2, burst: 30, now: time.Now}
 	globalLimit := &rateLimiter{clients: map[string]*rateBucket{}, rate: 600, burst: 600, now: time.Now}
 	machine := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		defer func() { perf.HTTP["agent"].Observe(time.Since(started)) }()
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.Method != "POST" || r.URL.RawQuery != "" {
 			http.Error(w, "Secure agent transport required", 403)
@@ -654,6 +657,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 		}
 		switch path {
 		case "heartbeat":
+			perf.Activity["agent_heartbeat"].Add(1)
 			var b agentwire.Beat
 			if !boundedAgentBody(w, r, &b, 32768) {
 				return
@@ -677,6 +681,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				w.WriteHeader(204)
 			}
 		case "schedule/sync":
+			perf.Activity["agent_sync"].Add(1)
 			var request agentwire.ScheduleRequest
 			if !agentBody(w, r, &request) {
 				return
@@ -690,6 +695,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				writeJSON(w, 200, grant)
 			}
 		case "schedule/ack":
+			perf.Activity["agent_ack"].Add(1)
 			var ack agentwire.ScheduleAcknowledgement
 			if agentBody(w, r, &ack) && !adminError(w, db.AcknowledgeAgentSchedule(ctx, a.ID, hash, ack)) {
 				w.WriteHeader(204)
@@ -704,6 +710,7 @@ func registerAgents(root, admin *http.ServeMux, db *storage.Database, cfg *confi
 				writeJSON(w, 200, ack)
 			}
 		case "jobs/poll":
+			perf.Activity["agent_poll"].Add(1)
 			if a.Readiness != "Ready" {
 				w.WriteHeader(204)
 				return

@@ -144,6 +144,7 @@ AGENT_EXECUTION_REQUESTS = b"058_agent_execution_requests.sql\n"
 AGENT_NETWORK_POLICY = b"059_agent_network_policy.sql\n"
 PRIMARY_INSTANCES = b"060_primary_instances.sql\n"
 PRIMARY_INSTANCE_BACKFILL = b"061_backfill_primary_instances.sql\n"
+EVENT_STREAM_POSITION = b"062_event_stream_position.sql\n"
 
 
 def rows(table, fields, order="id"):
@@ -152,6 +153,19 @@ def rows(table, fields, order="id"):
 
 def preservation_plan(source_version, target_version, schema):
     checks = [("health definitions", DEFINITIONS, DEFINITIONS), ("Network policy", POLICY, POLICY)]
+    if target_version == "v0.18.19" and source_version.startswith("registry version 0.18.18 "):
+        if not schema.endswith(PRIMARY_INSTANCE_BACKFILL):
+            raise RuntimeError("The v0.18.19 upgrade requires migration 061 as the source schema head")
+        memberships = rows("instance_environments", "instance_id,environment_id,primary_deployment_id", "instance_id,environment_id")
+        checks += [
+            ("instance memberships and primary assignments", memberships, memberships),
+            ("credential bindings", BINDINGS, BINDINGS),
+            ("event stream positions", "SELECT 'valid'", """SELECT 'valid'
+                WHERE EXISTS (SELECT 1 FROM event_stream_tail WHERE id=1 AND position>=
+                    COALESCE((SELECT MAX(stream_position) FROM events WHERE stream_position>0),0))
+                AND NOT EXISTS (SELECT 1 FROM events WHERE stream_position<=0)"""),
+        ]
+        return schema + EVENT_STREAM_POSITION, checks
     if target_version == "v0.18.17" and source_version.startswith("registry version 0.18.16 "):
         if not schema.endswith(PRIMARY_INSTANCES):
             raise RuntimeError("The v0.18.17 upgrade requires migration 060 as the source schema head")

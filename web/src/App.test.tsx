@@ -342,9 +342,15 @@ describe("App", () => {
     scroll.scrollTop = 83;
     const initialLoads = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/ListInstances")).length;
     updated = true;
+    await act(async () => {
+      catalogEvent?.(new MessageEvent("registry-event", { data: JSON.stringify({ id: "health-only", type: "health.changed" }) }));
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+    });
+    expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/ListInstances")))
+      .toHaveLength(initialLoads);
     act(() => {
       for (let index = 0; index < 3; index++) {
-        catalogEvent?.(new MessageEvent("registry-event", { data: JSON.stringify({ id: `event-${index}` }) }));
+        catalogEvent?.(new MessageEvent("registry-event", { data: JSON.stringify({ id: `event-${index}`, type: "catalog.updated" }) }));
       }
     });
     expect(await screen.findByRole("button", { name: "Service 50 updated" })).toBeInTheDocument();
@@ -665,7 +671,7 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("State"), {
       target: { value: "open" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Verify recovery" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Verify recovery" }));
     expect(
       await screen.findByText(
         "Recovery verified. The Incident has been resolved.",
@@ -1115,7 +1121,7 @@ describe("App", () => {
       screen.queryByRole("button", { name: "Add instance" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("table", { name: "Health checks" }),
+      await screen.findByRole("table", { name: "Health checks" }),
     ).toHaveTextContent("checkout-a");
   });
 
@@ -1144,7 +1150,7 @@ describe("App", () => {
     ).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monitoring" }));
     expect(
-      within(dialog).getByRole("table", { name: "Instance monitors" }),
+      await within(dialog).findByRole("table", { name: "Instance monitors" }),
     ).toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", { name: "View service health" }),
@@ -1627,7 +1633,7 @@ describe("App", () => {
     );
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monitoring" }));
     expect(
-      within(dialog).getByText("No monitoring configured"),
+      await within(dialog).findByText("No monitoring configured"),
     ).toBeInTheDocument();
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Create health check" }),

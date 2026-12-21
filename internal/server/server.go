@@ -27,6 +27,7 @@ import (
 	"github.com/company/service-registry/internal/secrets"
 	"github.com/company/service-registry/internal/servertls"
 	"github.com/company/service-registry/internal/storage"
+	"github.com/company/service-registry/internal/telemetry/perf"
 )
 
 // Server represents the registry HTTP server
@@ -392,6 +393,16 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "registry_health_worker_count %d\n", s.cfg.Health.WorkerCount)
 	auth.WriteRejectionMetrics(w)
 	secrets.Metrics.Write(w)
+	pool := s.db.GetDB().Stats()
+	fmt.Fprintf(w, "registry_database_pool_open %d\nregistry_database_pool_in_use %d\nregistry_database_pool_idle %d\nregistry_database_pool_wait_total %d\nregistry_database_pool_wait_seconds_total %.9f\n",
+		pool.OpenConnections, pool.InUse, pool.Idle, pool.WaitCount, pool.WaitDuration.Seconds())
+	fmt.Fprintf(w, "# TYPE registry_database_pool_idle_limit_closed_total counter\nregistry_database_pool_idle_limit_closed_total %d\n"+
+		"# TYPE registry_database_pool_idle_timeout_closed_total counter\nregistry_database_pool_idle_timeout_closed_total %d\n",
+		pool.MaxIdleClosed, pool.MaxIdleTimeClosed)
+	if depth, oldest, err := s.db.PendingExecutionStats(ctx, time.Now()); err == nil {
+		fmt.Fprintf(w, "registry_queue_depth{queue=\"agent_execution\"} %d\nregistry_queue_oldest_seconds{queue=\"agent_execution\"} %.3f\n", depth, oldest.Seconds())
+	}
+	perf.WritePerformance(w)
 }
 
 type healthStore struct {
@@ -403,16 +414,21 @@ func (s healthStore) ClaimHealthCheck(ctx context.Context, check *registryv1.Hea
 }
 
 func (s healthStore) ListDueHealthCheckTargets(ctx context.Context, limit int) ([]health.Target, error) {
+	return s.ListHealthCheckSchedule(ctx, time.Now().UTC(), limit)
+}
+
+func (s healthStore) ListHealthCheckSchedule(ctx context.Context, through time.Time, limit int) ([]health.Target, error) {
 	if err := s.repo.ReconcileHealthPolicies(ctx); err != nil {
 		return nil, err
 	}
-	targets, err := s.repo.ListDueHealthCheckTargets(ctx, limit)
+	targets, err := s.repo.ListHealthCheckSchedule(ctx, through, limit)
 	if err != nil {
 		return nil, err
 	}
 	mapped := make([]health.Target, 0, len(targets))
 	for _, target := range targets {
 		mapped = append(mapped, health.Target{
+			DueAt:     target.DueAt,
 			ServiceID: target.ServiceID, EnvironmentID: target.EnvironmentID,
 			Check:   target.Check,
 			Address: target.Address,

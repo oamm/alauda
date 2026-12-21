@@ -1,15 +1,21 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
-	"time"
+	"strings"
 
 	"github.com/company/service-registry/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func registerEventSSE(mux *http.ServeMux, eventRepo *storage.EventRepository) {
+	registerEventStream(mux, newEventFeed(eventRepo))
+}
+
+func registerEventStream(mux *http.ServeMux, feed *eventFeed) {
 	mux.HandleFunc("/api/v1/events/watch", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)
@@ -31,37 +37,26 @@ func registerEventSSE(mux *http.ServeMux, eventRepo *storage.EventRepository) {
 			DeploymentID:  firstQueryValue(r, "deploymentId", "deployment_id"),
 			InstanceID:    firstQueryValue(r, "instanceId", "instance_id"),
 		}
-		cursor := time.Now().UTC().Add(-time.Nanosecond)
-		if r.URL.Query().Get("replay") == "true" {
-			cursor = time.Unix(0, 0).UTC()
-		}
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-
-		for {
-			events, err := eventRepo.ListSince(r.Context(), filters, cursor, 50)
-			if err != nil {
-				fmt.Fprintf(w, "event: error\ndata: %q\n\n", "Unable to read events")
-				flusher.Flush()
-				return
-			}
-			for _, event := range events {
-				if event.GetTimestamp() != nil {
-					cursor = event.GetTimestamp().AsTime().UTC()
-				}
-				payload, err := protojson.Marshal(event)
+		flusher.Flush()
+		err := feed.watch(r.Context(), filters, r.Header.Get("Last-Event-ID"), r.URL.Query().Get("replay") == "true",
+			func(item storage.StreamEvent) error {
+				payload, err := protojson.Marshal(item.Event)
 				if err != nil {
-					continue
+					return err
 				}
-				fmt.Fprintf(w, "event: registry-event\ndata: %s\n\n", payload)
+				id := item.Event.GetId()
+				if strings.ContainsAny(id, "\r\n\x00") {
+					return errors.New("event ID cannot be used as a stream cursor")
+				}
+				if _, err = fmt.Fprintf(w, "id: %s\nevent: registry-event\ndata: %s\n\n", id, payload); err != nil {
+					return err
+				}
 				flusher.Flush()
-			}
-
-			select {
-			case <-r.Context().Done():
-				return
-			case <-ticker.C:
-			}
+				return nil
+			})
+		if errors.Is(err, sql.ErrNoRows) && r.Context().Err() == nil {
+			fmt.Fprint(w, "id:\nevent: stream-reset\ndata: {}\n\n")
+			flusher.Flush()
 		}
 	})
 }

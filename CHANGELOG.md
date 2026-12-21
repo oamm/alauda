@@ -1,5 +1,12 @@
 # Alauda changelog
 
+## [0.18.19](docs/releases/v0.18.19.md) (2026-12-20)
+
+- Reuse PostgreSQL connections across request bursts to reduce discovery latency.
+- Reduce repeated credential metadata writes, share event readers across equivalent authorized streams, and defer console loading until a screen needs it.
+- Dispatch health checks closer to their configured intervals and reduce idle Agent and maintenance database work.
+- Add protected performance counters and migration 062 for durable event stream positions.
+
 ## [0.18.18](docs/releases/v0.18.18.md) (2026-12-20)
 
 - Limit discovery health lookups to the requested service and environment.

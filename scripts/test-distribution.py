@@ -114,7 +114,8 @@ def migration_probe(query, source_version, target_tag, migration):
                         "Agent monitor assignments and due times", "Agent snapshots", "Agent authorization grants",
                         "network rule documents", "Agent monitor acknowledgments",
                         "HTTP source policy", "instance memberships and unassigned primaries",
-                        "instance memberships and primary assignments", "instance registrations", "endpoint registrations"):
+                        "instance memberships and primary assignments", "instance registrations", "endpoint registrations",
+                        "event stream positions"):
                 reject(destination, "did not preserve " + name)
         print(f"PASS {label} preservation and mismatch checks (PostgreSQL/HTTPS).", flush=True)
 
@@ -166,6 +167,8 @@ def exercise(image, database, transport, previous_image):
                     migration = "060"
                 elif source_version.startswith("registry version 0.18.16 ") and target_tag == "v0.18.17":
                     migration = "061"
+                elif source_version.startswith("registry version 0.18.18 ") and target_tag == "v0.18.19":
+                    migration = "062"
             config = root / "config.yaml"
             legacy_boundary = (
                 f"  allowedNetworks: ['{redis_ip}/32']\n  allowedNetworksAsBoundary: true\n  allowedPorts: [6379]\n"
@@ -347,6 +350,21 @@ agents:
                     })
                     before_backfill = "/api/v1/discovery/PrimaryBackfill/resolve?instance=shared&environment="
                     assert not api(before_backfill + "backfill-prod")["instance"]["primary"]
+                elif migration == "062":
+                    event_environments = []
+                    for key in ("event-stream-first", "event-stream-second"):
+                        event_environment = cli("environments", "create", "--key", key, "--display-name", key)
+                        event_environments.append(event_environment["id"])
+                        review = cli("environment", "delete", event_environment["id"], "--preview")
+                        cli("environment", "delete", event_environment["id"], "--confirm-name", key,
+                            "--revision", review["revision"])
+
+                    def upgrade_events():
+                        listed = api("/registry.v1.EventService/ListEvents", {"type": "environment.deleted"})["events"]
+                        return [next(event for event in listed if event["resourceId"] == environment)
+                                for environment in event_environments]
+
+                    legacy_events = upgrade_events()
                 elif migration in ("053", "055", "057", "058", "059"):
                     agent_home = cli("environments", "create", "--key", "agent-home", "--display-name", "Smoke Agent home")
                     invitation = api("/api/v1/settings/agents/enrollments", {
@@ -420,6 +438,14 @@ agents:
                     assert not api(before_backfill + "backfill-stage")["instance"]["primary"]
                     assert api(before_backfill + "backfill-prod")["instance"]["primary"]
                     print("PASS migration 061: shared singleton assigned only in its unambiguous environment.", flush=True)
+                if migration == "062":
+                    assert upgrade_events() == legacy_events, "Migration changed durable event history"
+                    resume = urllib.request.Request(origin() + "/api/v1/events/watch", headers={
+                        "Authorization": "Bearer " + token, "Last-Event-ID": legacy_events[0]["id"],
+                    })
+                    with urllib.request.urlopen(resume, context=tls, timeout=6) as stream:
+                        assert stream.readline().strip() == b"id: " + legacy_events[1]["id"].encode()
+                    print("PASS migration 062: legacy event IDs, data and ordered stream replay.", flush=True)
                 if migration in ("053", "055", "057", "058", "059"):
                     api("/agent/v1/auth/status", method="POST", expected=204, machine_token=prior_identity["credential"])
                 if migration in ("055", "057", "058", "059"):

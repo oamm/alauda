@@ -26,6 +26,29 @@ afterEach(() => {
 });
 
 describe("Public browser contract", () => {
+  it("shares reads while allowing obsolete consumers to cancel independently", async () => {
+    let complete!: (value: Response) => void;
+    const fetch = vi.fn((_path: string, _request: RequestInit) =>
+      new Promise<Response>((resolve) => { complete = resolve; }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const previous = new AbortController();
+    const current = new AbortController();
+    const obsolete = restRequest("/api/v1/environments", { signal: previous.signal });
+    const live = restRequest("/api/v1/environments", { signal: current.signal });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    previous.abort();
+    await expect(obsolete).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch.mock.calls[0][1].signal?.aborted).toBe(false);
+    complete(response({ environments: [] }));
+    await expect(live).resolves.toEqual({ environments: [] });
+
+    const departed = restRequest("/api/v1/environments", { signal: current.signal });
+    current.abort();
+    await expect(departed).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch.mock.calls[1][1].signal?.aborted).toBe(true);
+    complete(response({ environments: [] }));
+  });
   it("accepts an empty 204 response to a confirmed agent deletion", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
     await expect(restRequest<void>("/api/v1/settings/agents/fixture", { method: "DELETE" })).resolves.toBeUndefined();

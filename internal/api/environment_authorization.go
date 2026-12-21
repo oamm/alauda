@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/company/service-registry/internal/auth"
 	"github.com/company/service-registry/internal/problem"
 	"github.com/company/service-registry/internal/storage"
+	"github.com/company/service-registry/internal/telemetry/perf"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -24,13 +26,24 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			next.ServeHTTP(w, r)
 			return
 		}
+		started := time.Now()
+		authorize := func(w http.ResponseWriter, r *http.Request) {
+			perf.Phase["environment_authorization"].Observe(time.Since(started))
+			started = time.Time{}
+			next.ServeHTTP(w, r)
+		}
+		defer func() {
+			if !started.IsZero() {
+				perf.Phase["environment_authorization"].Observe(time.Since(started))
+			}
+		}()
 		r = r.WithContext(storage.WithEnvironmentAccess(r.Context(), p.EnvironmentIDs))
 		deny := func() {
 			problem.Write(w, 403, "permission_denied", "Credential is not authorized for this resource or requires an explicit environment filter.", nil)
 		}
 		path := r.URL.Path
 		if path == agentsAPI || strings.HasPrefix(path, agentsAPI+"/") {
-			next.ServeHTTP(w, r)
+			authorize(w, r)
 			return
 		}
 		if auth.AdministrationPath(path) {
@@ -39,7 +52,7 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 		}
 		if strings.HasPrefix(path, "/api/v1/auth/") {
 			if path == "/api/v1/auth/me" || path == "/api/v1/auth/logout" || path == "/api/v1/auth/password" {
-				next.ServeHTTP(w, r)
+				authorize(w, r)
 			} else {
 				deny()
 			}
@@ -255,6 +268,6 @@ func environmentAuthorization(db *storage.Database, next http.Handler) http.Hand
 			deny()
 			return
 		}
-		next.ServeHTTP(w, r)
+		authorize(w, r)
 	})
 }

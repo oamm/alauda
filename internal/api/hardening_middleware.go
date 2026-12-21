@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/company/service-registry/internal/telemetry/perf"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -26,6 +27,7 @@ func hardeningMiddleware(next http.Handler) http.Handler {
 				slog.Error("Request handler panicked", slog.String("method", r.Method))
 				http.Error(rec, "internal server error", http.StatusInternalServerError)
 			}
+			perf.ObserveHTTP(r.URL.Path, time.Since(startedAt))
 			span.SetAttributes(
 				attribute.String("http.method", r.Method),
 

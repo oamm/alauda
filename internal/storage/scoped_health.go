@@ -87,6 +87,10 @@ func (r *HealthRepository) MaterializedHealthCheck(ctx context.Context, instance
 }
 
 func (r *HealthRepository) ReconcileHealthPolicies(ctx context.Context) error {
+	var configured bool
+	if err := r.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM scoped_health_policies)").Scan(&configured); err != nil || !configured {
+		return err
+	}
 	tx, err := r.db.BeginTx(ctx)
 	if err != nil {
 		return err

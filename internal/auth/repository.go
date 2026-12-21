@@ -183,18 +183,20 @@ func (r *Repository) findToken(ctx context.Context, verifier string, touch bool)
 		JOIN users u ON u.id = t.user_id AND u.deleted_at IS NULL
 		WHERE t.token_hash = ?
 	`, verifier)
-	token, user, err := scanTokenAndUser(row)
+	var lastUse sql.NullString
+	token, user, err := scanTokenAndUser(row, &lastUse)
 	if err != nil {
 		return nil, nil, err
 	}
-	if token.ExpiresAt != nil && time.Now().UTC().After(*token.ExpiresAt) {
+	now := time.Now().UTC()
+	if token.ExpiresAt != nil && now.After(*token.ExpiresAt) {
 		return nil, nil, sql.ErrNoRows
 	}
 	if !token.Enabled || !user.Enabled {
 		return nil, nil, sql.ErrNoRows
 	}
 	if touch {
-		_, _ = r.db.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), token.ID)
+		r.touchLastUse(ctx, touchToken, token.ID, lastUse, now)
 	}
 	return token, user, nil
 }
@@ -286,15 +288,17 @@ func (r *Repository) FindApplicationKeyBySecret(ctx context.Context, secret stri
 
 func (r *Repository) findApplicationKey(ctx context.Context, verifier string, touch bool) (*ApplicationKey, error) {
 	row := r.db.QueryRow(ctx, `SELECT id, name, secret_hash, scopes, environment_ids, expires_at, last_used_at, enabled, created_at, created_by FROM application_keys WHERE secret_hash = ?`, verifier)
-	key, err := scanApplicationKey(row)
+	var lastUse sql.NullString
+	key, err := scanApplicationKeyWithLastUse(row, &lastUse)
 	if err != nil {
 		return nil, err
 	}
-	if (key.ExpiresAt != nil && time.Now().UTC().After(*key.ExpiresAt)) || !key.Enabled {
+	now := time.Now().UTC()
+	if (key.ExpiresAt != nil && now.After(*key.ExpiresAt)) || !key.Enabled {
 		return nil, sql.ErrNoRows
 	}
 	if touch {
-		_, _ = r.db.Exec(ctx, `UPDATE application_keys SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), key.ID)
+		r.touchLastUse(ctx, touchApplicationKey, key.ID, lastUse, now)
 	}
 	return key, nil
 }
@@ -383,17 +387,17 @@ func scanToken(row interface{ Scan(...any) error }) (*APIToken, error) {
 	return &token, nil
 }
 
-func scanTokenAndUser(row interface{ Scan(...any) error }) (*APIToken, *User, error) {
+func scanTokenAndUser(row interface{ Scan(...any) error }, lastUsedRaw *sql.NullString) (*APIToken, *User, error) {
 	var token APIToken
 	var user User
 	var scopesRaw string
-	var envRaw, expiresRaw, lastUsedRaw sql.NullString
+	var envRaw, expiresRaw sql.NullString
 	var tokenCreatedRaw string
 	var tagsRaw string
 	var userCreatedRaw, userUpdatedRaw string
 	var lastLoginRaw sql.NullString
 	err := row.Scan(
-		&token.ID, &token.UserID, &token.Name, &token.TokenHash, &scopesRaw, &envRaw, &expiresRaw, &lastUsedRaw,
+		&token.ID, &token.UserID, &token.Name, &token.TokenHash, &scopesRaw, &envRaw, &expiresRaw, lastUsedRaw,
 		&token.Enabled, &tokenCreatedRaw, &token.CreatedBy,
 		&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.PasswordHash, &user.Role, &user.Enabled, &user.MustChangePassword, &tagsRaw,
 		&userCreatedRaw, &userUpdatedRaw, &lastLoginRaw,
@@ -426,11 +430,16 @@ func scanTokenAndUser(row interface{ Scan(...any) error }) (*APIToken, *User, er
 }
 
 func scanApplicationKey(row interface{ Scan(...any) error }) (*ApplicationKey, error) {
+	var lastUsedRaw sql.NullString
+	return scanApplicationKeyWithLastUse(row, &lastUsedRaw)
+}
+
+func scanApplicationKeyWithLastUse(row interface{ Scan(...any) error }, lastUsedRaw *sql.NullString) (*ApplicationKey, error) {
 	var key ApplicationKey
 	var scopesRaw, environmentsRaw string
-	var expiresRaw, lastUsedRaw sql.NullString
+	var expiresRaw sql.NullString
 	var createdRaw string
-	if err := row.Scan(&key.ID, &key.Name, &key.SecretHash, &scopesRaw, &environmentsRaw, &expiresRaw, &lastUsedRaw, &key.Enabled, &createdRaw, &key.CreatedBy); err != nil {
+	if err := row.Scan(&key.ID, &key.Name, &key.SecretHash, &scopesRaw, &environmentsRaw, &expiresRaw, lastUsedRaw, &key.Enabled, &createdRaw, &key.CreatedBy); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(scopesRaw), &key.Scopes)

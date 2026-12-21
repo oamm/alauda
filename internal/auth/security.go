@@ -206,11 +206,12 @@ func (r *Repository) findSession(ctx context.Context, verifier string, touch boo
 		value := parseTime(lastLogin.String)
 		user.LastLoginAt = &value
 	}
-	if !user.Enabled || session.RevokedAt != nil || time.Now().UTC().After(session.ExpiresAt) {
+	now := time.Now().UTC()
+	if !user.Enabled || session.RevokedAt != nil || now.After(session.ExpiresAt) {
 		return nil, nil, sql.ErrNoRows
 	}
 	if touch {
-		_, _ = r.db.Exec(ctx, "UPDATE sessions SET last_activity_at = ? WHERE id = ?", time.Now().UTC().Format(time.RFC3339Nano), session.ID)
+		r.touchLastUse(ctx, touchSession, session.ID, activity, now)
 	}
 	return &session, &user, nil
 }

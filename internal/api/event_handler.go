@@ -2,7 +2,8 @@ package api
 
 import (
 	"context"
-	"time"
+	"database/sql"
+	"errors"
 
 	"connectrpc.com/connect"
 	registryv1 "github.com/company/service-registry/gen/go/api/registry/v1"
@@ -39,29 +40,20 @@ func (h *eventHandler) WatchEvents(ctx context.Context, req *connect.Request[reg
 		DeploymentID:  req.Msg.GetDeploymentId(),
 		InstanceID:    req.Msg.GetInstanceId(),
 	}
-	cursor := time.Now().UTC().Add(-time.Nanosecond)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-
-	for {
-		events, err := h.repo.ListSince(ctx, filters, cursor, 50)
-		if err != nil {
-			return safeConnectError(connect.CodeInternal, err)
-		}
-		for _, event := range events {
-			if event.GetTimestamp() != nil {
-				cursor = event.GetTimestamp().AsTime().UTC()
-			}
-			if err := stream.Send(event); err != nil {
-				return err
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
+	err := h.feed.watch(ctx, filters, req.Header().Get("Last-Event-ID"), false, func(item storage.StreamEvent) error {
+		return stream.Send(item.Event)
+	})
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, sql.ErrNoRows):
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("Event cursor unavailable for this stream."))
+	case errors.Is(err, errEventCapacity):
+		return connect.NewError(connect.CodeResourceExhausted, err)
+	case errors.Is(err, errEventInterrupted):
+		return connect.NewError(connect.CodeUnavailable, err)
+	default:
+		return safeConnectError(connect.CodeInternal, err)
 	}
 }
 

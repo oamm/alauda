@@ -52,6 +52,8 @@ type Props = {
   serviceKey?: string;
   environmentKey?: string;
   checks: HealthCheck[];
+  checksLoading?: boolean;
+  checksError?: string;
   states: HealthStateView[];
   instances: ServiceInstance[];
   endpoints: Endpoint[];
@@ -478,7 +480,8 @@ export function ServiceHealthView(props: Props) {
           ) : null
         }
       >
-        {props.checks.length ? (
+        {props.checksLoading ? <Skeleton className="h-16" aria-label="Loading health checks" /> : props.checksError ?
+          <Alert title="Health checks unavailable" tone="danger">{props.checksError}</Alert> : props.checks.length ? (
           <>
             <Table aria-label="Health checks" className="min-w-[48rem]">
               <TableHeader>

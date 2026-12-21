@@ -273,6 +273,13 @@ func (d *Database) RunRetention(ctx context.Context) {
 }
 
 func (d *Database) cleanupStep(ctx context.Context) (bool, CleanupExecution, error) {
+	var work bool
+	if err := d.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cleanup_schedule WHERE id=1 AND enabled=TRUE AND next_run_us<=?)
+		OR EXISTS(SELECT 1 FROM cleanup_executions WHERE status IN ('Pending','Running'))`, time.Now().UTC().UnixMicro()).Scan(&work); err != nil || !work {
+		return false, CleanupExecution{}, err
+	}
+	// Multiple replicas can see the same work. The locked transaction below
+	// rechecks scheduling, policy and execution state before any mutation.
 	tx, err := d.BeginTx(ctx)
 	if err != nil {
 		return false, CleanupExecution{}, err

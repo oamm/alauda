@@ -147,7 +147,8 @@ func (s *Store) Apply(ctx context.Context, agent, policy string, grant agentwire
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if grant.Unchanged {
+	unchanged := grant.Unchanged
+	if unchanged {
 		if previous.Revision != grant.Revision || grant.Checks != nil || grant.Network != nil {
 			return ErrInvalidSchedule
 		}
@@ -164,6 +165,11 @@ func (s *Store) Apply(ctx context.Context, agent, policy string, grant agentwire
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schedule(slot,agent,document,suspended) VALUES(1,?,?,0)
 		ON CONFLICT(slot) DO UPDATE SET agent=excluded.agent,document=excluded.document,suspended=0`, agent, string(raw)); err != nil {
 		return err
+	}
+	// The previously applied schedule and its due rows were saved atomically.
+	// A grant renewal with identical definitions only changes its envelope.
+	if unchanged && previous.Agent == agent {
+		return tx.Commit()
 	}
 	if previous.Agent != agent {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM due"); err != nil {

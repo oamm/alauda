@@ -3,8 +3,55 @@ import type { ServiceTopology } from "./lib/service-topology";
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
 let bearerToken = "";
 let authenticationFailureHandler: (() => void) | undefined;
+const activeReads = new Map<string, { controller: AbortController; promise: Promise<unknown>; users: number }>();
+
+function sharedRead<T>(key: string, signal: AbortSignal | null | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  let entry = activeReads.get(key);
+  if (!entry) {
+    if (activeReads.size >= 128) return run(signal ?? new AbortController().signal);
+    const controller = new AbortController();
+    entry = { controller, users: 0, promise: run(controller.signal).finally(() => {
+      if (activeReads.get(key)?.controller === controller) activeReads.delete(key);
+    }) };
+    activeReads.set(key, entry);
+  }
+  const current = entry;
+  current.users++;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    function release() {
+      if (settled) return false;
+      settled = true;
+      signal?.removeEventListener("abort", abort);
+      if (--current.users === 0 && activeReads.get(key) === current) {
+        activeReads.delete(key);
+        current.controller.abort();
+      }
+      return true;
+    }
+    function abort() {
+      if (release()) reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    current.promise.then(
+      (value) => {
+        if (!release()) return;
+        if (current.controller.signal.aborted) reject(current.controller.signal.reason);
+        else resolve(value as T);
+      },
+      (error: unknown) => { if (release()) reject(error); },
+    );
+  });
+}
+
+function invalidateActiveReads() {
+  for (const { controller } of activeReads.values()) controller.abort();
+  activeReads.clear();
+}
 
 export function setBearerToken(token: string) {
+  if (bearerToken !== token) invalidateActiveReads();
   bearerToken = token;
 }
 
@@ -698,6 +745,13 @@ export async function restRequest<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  if ((init.method ?? "GET").toUpperCase() === "GET" && !init.headers) {
+    return sharedRead(`GET ${path}`, init.signal, (signal) => restJSON<T>(path, { ...init, signal }));
+  }
+  return restJSON<T>(path, init);
+}
+
+async function restJSON<T>(path: string, init: RequestInit): Promise<T> {
   const response = await authenticatedFetch(`${apiBaseUrl}${path}`, {
     ...init,
     headers: {
@@ -785,6 +839,7 @@ async function listPublicPages<T>(
   path: string,
   field: string,
   query = new URLSearchParams(),
+  signal?: AbortSignal,
 ): Promise<T[]> {
   const items: T[] = [];
   const seen = new Set<string>();
@@ -800,7 +855,7 @@ async function listPublicPages<T>(
     if (pageToken) params.set("pageToken", pageToken);
     const response = await restRequest<
       Record<string, unknown> & { nextPageToken?: string }
-    >(`${path}?${params}`);
+    >(`${path}?${params}`, { signal });
     if (!Array.isArray(response[field]))
       throw new Error("Invalid resource list response.");
     items.push(...(response[field] as T[]));
@@ -814,6 +869,13 @@ async function connectRequest<TResponse>(
   body: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<TResponse> {
+  if (/\/(?:List[A-Z][A-Za-z]+|GetAvailability)$/.test(path)) {
+    return sharedRead(`POST ${path} ${JSON.stringify(body)}`, signal, (sharedSignal) => connectJSON<TResponse>(path, body, sharedSignal));
+  }
+  return connectJSON<TResponse>(path, body, signal);
+}
+
+async function connectJSON<TResponse>(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<TResponse> {
   const response = await authenticatedFetch(`${apiBaseUrl}${path}`, {
     method: "POST",
     headers: {
@@ -839,14 +901,14 @@ async function authenticatedFetch(
   init?: RequestInit,
 ) {
   const response = await fetch(input, { ...init, credentials: "include" });
-  if (response.status === 401) {
+  if (response.status === 401 && !init?.signal?.aborted) {
     authenticationFailureHandler?.();
   }
   return response;
 }
 
-export async function listEnvironments(): Promise<Environment[]> {
-  return listPublicPages<Environment>("/api/v1/environments", "environments");
+export async function listEnvironments(signal?: AbortSignal): Promise<Environment[]> {
+  return listPublicPages<Environment>("/api/v1/environments", "environments", undefined, signal);
 }
 
 export async function createEnvironment(input: {
@@ -886,6 +948,7 @@ async function listTopologyPages<T>(
   path: string,
   field: string,
   input: Record<string, unknown> = {},
+  signal?: AbortSignal,
 ): Promise<T[]> {
   const items: T[] = [];
   const seen = new Set<string>();
@@ -903,7 +966,7 @@ async function listTopologyPages<T>(
     >(path, {
       ...input,
       pagination: { pageSize: 100, pageToken: pageToken || undefined },
-    });
+    }, signal);
     items.push(...((response[field] as T[] | undefined) || []));
     pageToken = response.pagination?.nextPageToken || "";
   } while (pageToken);
@@ -918,10 +981,10 @@ export async function listEnvironmentTopology() {
   return { deployments, instances };
 }
 
-export async function listServices(environment?: string): Promise<Service[]> {
+export async function listServices(environment?: string, signal?: AbortSignal): Promise<Service[]> {
   const query = new URLSearchParams();
   if (environment) query.set("environment", environment);
-  return listPublicPages<Service>("/api/v1/services", "services", query);
+  return listPublicPages<Service>("/api/v1/services", "services", query, signal);
 }
 
 export function listServicesPage(
@@ -932,7 +995,7 @@ export function listServicesPage(
   return restRequest(`/api/v1/services?${query}`, { signal });
 }
 
-export async function getHealthStatus(environment?: string): Promise<{
+export async function getHealthStatus(environment?: string, signal?: AbortSignal): Promise<{
   services: Record<string, string>;
   instances: Record<string, string>;
   monitored: Record<string, boolean>;
@@ -943,7 +1006,7 @@ export async function getHealthStatus(environment?: string): Promise<{
 }> {
   const query = new URLSearchParams();
   if (environment) query.set("environment", environment);
-  return restRequest(`/api/v1/health/status${query.size ? `?${query}` : ""}`);
+  return restRequest(`/api/v1/health/status${query.size ? `?${query}` : ""}`, { signal });
 }
 
 export async function createService(input: {
@@ -1033,11 +1096,11 @@ export async function deleteService(id: string): Promise<void> {
 export function listDeployments(input: {
   serviceId?: string;
   environmentId?: string;
-} = {}): Promise<ServiceDeployment[]> {
+} = {}, signal?: AbortSignal): Promise<ServiceDeployment[]> {
   return listTopologyPages<ServiceDeployment>(
     "/registry.v1.DeploymentService/ListDeployments",
     "deployments",
-    input,
+    input, signal,
   );
 }
 
@@ -1059,12 +1122,12 @@ export async function createDeployment(input: {
 }
 
 export function listInstances(
-  deploymentId?: string, environmentId?: string,
+  deploymentId?: string, environmentId?: string, signal?: AbortSignal,
 ): Promise<ServiceInstance[]> {
   return listTopologyPages<ServiceInstance>(
     "/registry.v1.InstanceService/ListInstances",
     "instances",
-    { deploymentId, environmentId },
+    { deploymentId, environmentId }, signal,
   );
 }
 
@@ -1206,11 +1269,11 @@ function normalizeEndpoint(endpoint: Endpoint): Endpoint {
   };
 }
 
-export async function listEndpoints(instanceId?: string): Promise<Endpoint[]> {
+export async function listEndpoints(instanceId?: string, signal?: AbortSignal): Promise<Endpoint[]> {
   const endpoints = await listTopologyPages<Endpoint>(
     "/registry.v1.EndpointService/ListEndpoints",
     "endpoints",
-    { instanceId },
+    { instanceId }, signal,
   );
   return endpoints.map(normalizeEndpoint);
 }
@@ -1270,6 +1333,7 @@ export async function deleteEndpoint(id: string): Promise<void> {
 export async function listHealthChecks(
   instanceId?: string,
   environmentId?: string,
+  signal?: AbortSignal,
 ): Promise<HealthCheck[]> {
   const response = await connectRequest<ListHealthChecksResponse>(
     "/registry.v1.HealthService/ListHealthChecks",
@@ -1278,7 +1342,7 @@ export async function listHealthChecks(
       environmentId,
       includeDisabled: true,
       pagination: { pageSize: 100 },
-    },
+    }, signal,
   );
   return response.healthChecks ?? [];
 }
@@ -1293,13 +1357,12 @@ export async function queryHealthChecks(
   pageSize: number;
   summary?: Record<string, number>;
 }> {
-  const response = await authenticatedFetch(
-    `${apiBaseUrl}/api/v1/health/checks?${params}`,
-    { headers: authHeaders(), signal },
-  );
-  if (!response.ok)
-    throw await responseError(response, "Unable to load health checks");
-  const value = await response.json();
+  const path = `/api/v1/health/checks?${params}`;
+  const value = await sharedRead(`GET ${path}`, signal, async (sharedSignal) => {
+    const response = await authenticatedFetch(`${apiBaseUrl}${path}`, { headers: authHeaders(), signal: sharedSignal });
+    if (!response.ok) throw await responseError(response, "Unable to load health checks");
+    return response.json();
+  });
   if (!value || !Array.isArray(value.items) || typeof value.total !== "number")
     throw new Error("Invalid monitor catalog response.");
   return value;
@@ -1705,14 +1768,14 @@ export function eventStreamUrl(input: {
   return `${apiBaseUrl}/api/v1/events/watch${query ? `?${query}` : ""}`;
 }
 
-export async function listNotificationChannels(): Promise<
+export async function listNotificationChannels(signal?: AbortSignal): Promise<
   NotificationChannel[]
 > {
   const response = await connectRequest<ListNotificationChannelsResponse>(
     "/registry.v1.AlertService/ListNotificationChannels",
     {
       pagination: { pageSize: 100 },
-    },
+    }, signal,
   );
   return response.channels ?? [];
 }
@@ -1758,13 +1821,13 @@ export async function updateNotificationChannel(input: {
 export async function listAlertPolicies(input: {
   environmentId?: string;
   deploymentId?: string;
-}): Promise<AlertPolicy[]> {
+}, signal?: AbortSignal): Promise<AlertPolicy[]> {
   const response = await connectRequest<ListAlertPoliciesResponse>(
     "/registry.v1.AlertService/ListAlertPolicies",
     {
       ...input,
       pagination: { pageSize: 100 },
-    },
+    }, signal,
   );
   return response.policies ?? [];
 }
@@ -1835,6 +1898,7 @@ export async function login(input: {
   username: string;
   password: string;
 }): Promise<LoginResponse> {
+  invalidateActiveReads();
   const response = await authenticatedFetch(`${apiBaseUrl}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1855,6 +1919,7 @@ export async function getCurrentSession(): Promise<CurrentSessionResponse> {
 }
 
 export async function logout(): Promise<void> {
+  invalidateActiveReads();
   const response = await authenticatedFetch(
     `${apiBaseUrl}/api/v1/auth/logout`,
     {

@@ -229,6 +229,7 @@ function AuthenticatedApp({
   const [instances, setInstances] = useState<ServiceInstance[]>([]);
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [healthChecks, setHealthChecks] = useState<HealthCheck[]>([]);
+  const [serviceMonitoring, setServiceMonitoring] = useState<{ scope: string; checks: HealthCheck[]; error?: string }>();
   const [healthStates, setHealthStates] = useState<HealthStateView[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
@@ -300,6 +301,7 @@ function AuthenticatedApp({
     },
   );
   const [loadedCatalogScope, setLoadedCatalogScope] = useState<string>();
+  const loadedCatalog = useRef<string>();
   const [catalogError, setCatalogError] = useState("");
   const [instanceCounts, setInstanceCounts] = useState<
     ReadonlyMap<string, number>
@@ -341,8 +343,8 @@ function AuthenticatedApp({
   const [refreshing, setRefreshing] = useState(false);
   const [healthResultsRefresh, setHealthResultsRefresh] = useState(0);
   const loadSequence = useRef(0);
+  const catalogLoad = useRef<{ key: string; controller: AbortController; request: Promise<void> }>();
   const catalogScope = useRef(selectedEnvironmentId);
-  const operationalScope = useRef<string>();
   const [confirmation, setConfirmation] = useState<{
     title: string;
     description: string;
@@ -478,7 +480,12 @@ function AuthenticatedApp({
       ),
     [selectedServiceInstances],
   );
-  const catalogReady = loadedCatalogScope === selectedEnvironmentId;
+  const serviceChecksVisible = activeView === "services" && serviceDetailOpen &&
+    (serviceTab === "health" || serviceTab === "instances");
+  const scopedMonitoring = serviceMonitoring?.scope === selectedEnvironmentId ? serviceMonitoring : undefined;
+  const catalogRoute = `${activeView}/${activeView === "health" ? healthRoute : ""}`;
+  const catalogReady = loadedCatalogScope === selectedEnvironmentId &&
+    loadedCatalog.current === JSON.stringify([catalogRoute, selectedEnvironmentId]);
   const canSortByInstances =
     catalogReady && instanceCounts.size === services.length;
   const serviceSort =
@@ -635,11 +642,27 @@ function AuthenticatedApp({
     const query=new URLSearchParams(window.location.search);
     if(query.get("environmentId")===id){query.delete("environmentId");window.history.replaceState({},"",window.location.pathname+(query.size?`?${query}`:""));}
   }
-  async function loadCatalog(environmentId = selectedEnvironmentId):Promise<void> {
+  function loadCatalog(environmentId = selectedEnvironmentId): Promise<void> {
+    const key = JSON.stringify([catalogRoute, environmentId]);
+    if (catalogLoad.current?.key === key && !catalogLoad.current.controller.signal.aborted) {
+      return catalogLoad.current.request;
+    }
+    catalogLoad.current?.controller.abort();
+    const controller = new AbortController();
+    const request = loadRouteData(environmentId, key, controller.signal).finally(() => {
+      if (catalogLoad.current?.controller === controller) catalogLoad.current = undefined;
+    });
+    catalogLoad.current = { key, controller, request };
+    return request;
+  }
+  const liveCatalogLoad = useRef(loadCatalog);
+  liveCatalogLoad.current = loadCatalog;
+
+  async function loadRouteData(environmentId: string, key: string, signal: AbortSignal): Promise<void> {
     const sequence = ++loadSequence.current;
-    const isCurrentLoad = () => sequence === loadSequence.current &&
+    const isCurrentLoad = () => !signal.aborted && sequence === loadSequence.current &&
       environmentId === catalogScope.current;
-    const nextEnvironments = await listEnvironments();
+    const nextEnvironments = await listEnvironments(signal);
     if (!isCurrentLoad()) return;
     setEnvironments(nextEnvironments);
     const environmentKey = nextEnvironments.find(
@@ -647,9 +670,17 @@ function AuthenticatedApp({
     )?.key;
     if (environmentId && !environmentKey) {
       clearRemovedEnvironment(environmentId);
-      return loadCatalog("");
+      return;
     }
-    const includeOperationalData = parseApplicationPath(window.location.pathname).view !== "services";
+    const dashboard = activeView === "dashboard";
+    const showTopology = activeView === "services" || activeView === "environments" || activeView === "health";
+    const showServices = dashboard || showTopology || ["security", "network", "incidents", "alerts", "events"].includes(activeView);
+    const showHealth = dashboard || activeView === "services" || activeView === "health" && healthRoute === "coverage";
+    const showChecks = activeView === "incidents" || activeView === "health" && healthRoute !== "monitors";
+    const showIncidents = dashboard || activeView === "incidents";
+    const showEvents = dashboard || activeView === "events";
+    const showAvailability = dashboard || activeView === "incidents";
+    const showAlerts = canAdmin && (dashboard || activeView === "alerts");
     const scope = { environmentId: environmentId || undefined };
     const [
       nextServices,
@@ -661,19 +692,19 @@ function AuthenticatedApp({
       visibleInstances,
       visibleEndpoints,
     ] = await Promise.all([
-      listServices(environmentKey),
-      getHealthStatus(environmentKey).catch(() => undefined),
-      listHealthChecks(undefined, environmentId || undefined),
-      includeOperationalData ? Promise.allSettled([
-        listIncidents(scope),
-        listEvents(scope),
-        getAvailability(scope),
-        canAdmin ? listAlertPolicies(scope) : Promise.resolve([]),
-      ]) : undefined,
-      includeOperationalData && canAdmin ? listNotificationChannels() : undefined,
-      listDeployments({ environmentId: environmentId || undefined }),
-      listInstances(undefined, environmentId || undefined),
-      listEndpoints(),
+      showServices ? listServices(environmentKey, signal) : [],
+      showHealth ? getHealthStatus(environmentKey, signal).catch(() => undefined) : undefined,
+      showChecks ? listHealthChecks(undefined, environmentId || undefined, signal) : [],
+      Promise.allSettled([
+        showIncidents ? listIncidents(scope, signal) : Promise.resolve([]),
+        showEvents ? listEvents(scope, 100, signal) : Promise.resolve([]),
+        showAvailability ? getAvailability(scope, signal) : Promise.resolve({}),
+        showAlerts ? listAlertPolicies(scope, signal) : Promise.resolve([]),
+      ]),
+      canAdmin && activeView === "alerts" ? listNotificationChannels(signal) : [],
+      showTopology ? listDeployments({ environmentId: environmentId || undefined }, signal) : [],
+      showTopology || dashboard || activeView === "incidents" ? listInstances(undefined, environmentId || undefined, signal) : [],
+      showTopology ? listEndpoints(undefined, signal) : [],
     ]);
     if (!isCurrentLoad()) return;
     const counts = new Map(nextServices.map(({ id }) => [id, 0]));
@@ -684,8 +715,8 @@ function AuthenticatedApp({
     const serviceByDeployment = new Map(
       scopedDeployments.map(({ id, serviceId }) => [id, serviceId]),
     );
-    const nextInstances = [];
-    for (const instance of visibleInstances) {
+    const nextInstances: ServiceInstance[] = showTopology ? [] : visibleInstances;
+    for (const instance of showTopology ? visibleInstances : []) {
       const serviceId = instance.serviceId ?? serviceByDeployment.get(instance.deploymentId);
       if (serviceId === undefined || !counts.has(serviceId) || environmentId && !environmentIdsForInstance(instance, nextDeployments).includes(environmentId)) continue;
       nextInstances.push(instance);
@@ -694,47 +725,45 @@ function AuthenticatedApp({
     const instanceIds = new Set(nextInstances.map(({ id }) => id));
     const nextEndpoints = visibleEndpoints.filter(({ instanceId }) => instanceIds.has(instanceId));
     setServices(nextStatus ? nextServices.map((service) => applyHealthSnapshot(service, nextStatus)) :
-      nextServices.map((service) => ({ ...service, healthStatus: "Unknown" })));
-    setHealthChecks(nextHealthChecks);
-    if (operational) {
-      const [nextIncidents, nextEvents, nextAvailability, nextPolicies] = operational;
-      setIncidents(nextIncidents.status === "fulfilled" ? nextIncidents.value : []);
-      setEvents(nextEvents.status === "fulfilled" ? nextEvents.value : []);
-      setAvailability(nextAvailability.status === "fulfilled" ? nextAvailability.value : {});
-      setNotificationChannels(nextChannels ?? []);
-      setAlertPolicies(nextPolicies?.status === "fulfilled" ? nextPolicies.value : []);
-      setDashboardErrors({
-        health: !nextStatus,
-        incidents: nextIncidents.status === "rejected",
-        events: nextEvents.status === "rejected",
-        availability: nextAvailability.status === "rejected",
-        policies: nextPolicies?.status === "rejected",
-      });
-      operationalScope.current = environmentId;
-    } else {
-      operationalScope.current = undefined;
-      setDashboardErrors({ health: !nextStatus });
+      showHealth ? nextServices.map((service) => ({ ...service, healthStatus: "Unknown" })) : nextServices);
+    if (activeView !== "services") setHealthChecks(nextHealthChecks);
+    const [nextIncidents, nextEvents, nextAvailability, nextPolicies] = operational;
+    if (showIncidents) setIncidents(nextIncidents.status === "fulfilled" ? nextIncidents.value : []);
+    if (showEvents) setEvents(nextEvents.status === "fulfilled" ? nextEvents.value : []);
+    if (showAvailability) setAvailability(nextAvailability.status === "fulfilled" ? nextAvailability.value : {});
+    if (showAlerts) {
+      setNotificationChannels(nextChannels);
+      setAlertPolicies(nextPolicies.status === "fulfilled" ? nextPolicies.value : []);
     }
+    setDashboardErrors({
+      health: showHealth && !nextStatus,
+      incidents: nextIncidents.status === "rejected",
+      events: nextEvents.status === "rejected",
+      availability: nextAvailability.status === "rejected",
+      policies: nextPolicies.status === "rejected",
+    });
     const nextHealthStates = nextStatus ? healthStateViews(nextStatus) : [];
     setDeployments(scopedDeployments);
     setInstances(nextInstances);
     setEndpoints(nextEndpoints);
     setHealthStates(nextHealthStates);
+    if (loadedCatalog.current === key) setCatalogRevision((current) => current + 1);
+    loadedCatalog.current = key;
     setLoadedCatalogScope(environmentId);
     setInstanceCounts(counts);
-    setCatalogRevision((current) => current + 1);
     setDiscoveryNow(Date.now());
     setCatalogError("");
     setCatalogUnavailable(false);
     setLoading(false);
   }
 
-  async function loadOperationalData(environmentId = selectedEnvironmentId) {
+  async function loadOperationalData(environmentId = selectedEnvironmentId, signal?: AbortSignal) {
     const [nextIncidents, nextEvents, nextAvailability] = await Promise.all([
-      listIncidents({ environmentId: environmentId || undefined }),
-      listEvents({ environmentId: environmentId || undefined }),
-      getAvailability({ environmentId: environmentId || undefined }),
+      listIncidents({ environmentId: environmentId || undefined }, signal),
+      listEvents({ environmentId: environmentId || undefined }, 100, signal),
+      getAvailability({ environmentId: environmentId || undefined }, signal),
     ]);
+    if (signal?.aborted || environmentId !== catalogScope.current) return;
     setIncidents(nextIncidents);
     setEvents(nextEvents);
     setAvailability(nextAvailability);
@@ -742,9 +771,10 @@ function AuthenticatedApp({
 
   useEffect(() => {
     const request = loadCatalog();
+    const load = catalogLoad.current;
     const sequence = loadSequence.current;
     void request.catch((err: unknown) => {
-      if (sequence !== loadSequence.current) return;
+      if (load?.controller.signal.aborted || sequence !== loadSequence.current) return;
       setError(err instanceof Error ? err.message : "Failed to load catalog");
       setCatalogError(
         err instanceof Error ? err.message : "Failed to load catalog",
@@ -752,78 +782,134 @@ function AuthenticatedApp({
       setCatalogUnavailable(true);
       setLoading(false);
     });
-  }, []);
+    return () => {
+      if (catalogLoad.current?.key === load?.key) catalogLoad.current?.controller.abort();
+    };
+  }, [catalogRoute, selectedEnvironmentId]);
 
   useEffect(() => {
-    if (!catalogReady || operationalScope.current === selectedEnvironmentId) return;
-    if (!["dashboard", "incidents", "events", "alerts"].includes(activeView)) return;
-    void refreshCatalog(selectedEnvironmentId);
-  }, [activeView, catalogReady, selectedEnvironmentId]);
-
-  useEffect(() => {
-    if (!environments.length) return;
+    if (!serviceChecksVisible) return;
     const controller = new AbortController();
-    const timer = window.setInterval(async () => {
+    const { signal } = controller;
+    void listHealthChecks(undefined, selectedEnvironmentId || undefined, signal).then((checks) => {
+      if (!signal.aborted && selectedEnvironmentId === catalogScope.current) {
+        setServiceMonitoring({ scope: selectedEnvironmentId, checks });
+      }
+    }).catch((err: unknown) => {
+      if (!signal.aborted && selectedEnvironmentId === catalogScope.current) {
+        setServiceMonitoring({
+          scope: selectedEnvironmentId,
+          checks: [],
+          error: err instanceof Error ? err.message : "Health checks could not be loaded.",
+        });
+      }
+    });
+    return () => controller.abort();
+  }, [serviceChecksVisible, selectedEnvironmentId, catalogRevision]);
+
+  useEffect(() => {
+    if (!environments.length || !(activeView === "dashboard" || activeView === "services" || activeView === "health" && healthRoute === "coverage")) return;
+    const controller = new AbortController();
+    let activePoll: AbortController | undefined;
+    const refreshHealth = async () => {
+      if (document.hidden || activePoll || controller.signal.aborted) return;
+      const request = new AbortController();
+      activePoll = request;
+      const signal = request.signal;
       const environmentKey = environments.find(
         (item) => item.id === selectedEnvironmentId,
       )?.key;
       setDiscoveryNow(Date.now());
       const poll = discoveryPoll.current;
-      if (poll?.environmentId === selectedEnvironmentId && poll.ids.length) {
-        void listServicesPage({
+      const membership = poll?.environmentId === selectedEnvironmentId && poll.ids.length ? listServicesPage({
           ...(environmentKey ? { environment: environmentKey } : {}),
           ids: poll.ids.join(","),
           pageSize: String(poll.ids.length),
-        }, controller.signal).then(({ services: updates }) => {
-          if (!controller.signal.aborted && selectedEnvironmentId === catalogScope.current) {
+        }, signal).then(({ services: updates }) => {
+          if (!signal.aborted && selectedEnvironmentId === catalogScope.current) {
             setServices((current) => mergeDiscoveryInsights(current, updates));
           }
-        }).catch(() => undefined);
-      }
+        }).catch(() => undefined) : undefined;
       try {
-        const snapshot = await getHealthStatus(environmentKey);
-        if (controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
+        const snapshot = await getHealthStatus(environmentKey, signal);
+        if (signal.aborted || controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
         setServices((current) => current.map((service) => applyHealthSnapshot(service, snapshot)));
         setHealthStates(healthStateViews(snapshot));
         setDashboardErrors((current) => current?.health ? { ...current, health: false } : current);
       } catch {
-        if (controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
+        if (signal.aborted || controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
         setServices((current) =>
           current.map((service) => ({ ...service, healthStatus: "Unknown", monitoring: undefined })),
         );
         setHealthStates([]);
         setDashboardErrors((current) => ({ ...current, health: true }));
+      } finally {
+        await membership;
+        if (activePoll === request) activePoll = undefined;
       }
-    }, 30_000);
+    };
+    const visibility = () => {
+      if (document.hidden) {
+        activePoll?.abort();
+        activePoll = undefined;
+      } else void refreshHealth();
+    };
+    const timer = window.setInterval(refreshHealth, 30_000);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      activePoll?.abort();
       controller.abort();
     };
-  }, [environments, selectedEnvironmentId]);
+  }, [environments, selectedEnvironmentId, activeView, healthRoute]);
 
   useEffect(() => {
+    if (!["dashboard", "events", "incidents", "services", "environments"].includes(activeView)) return;
+    const controller = new AbortController();
     const source = new EventSource(
       eventStreamUrl({ environmentId: selectedEnvironmentId || undefined }),
     );
     let refreshTimer: number | undefined;
+    let catalogChanged = false;
+    let incidentsChanged = false;
+    source.addEventListener("stream-reset", () => {
+      if (controller.signal.aborted || selectedEnvironmentId !== catalogScope.current) return;
+      if (activeView === "events" || activeView === "dashboard") {
+        void listEvents({ environmentId: selectedEnvironmentId || undefined }, 100, controller.signal).then((history) => {
+          if (!controller.signal.aborted && selectedEnvironmentId === catalogScope.current)
+            setEvents((current) => [...current.filter((event) => !history.some(({ id }) => id === event.id)), ...history].slice(0, 100));
+        }).catch(() => undefined);
+      }
+      if (activeView === "services" || activeView === "environments") void liveCatalogLoad.current().catch(() => undefined);
+    });
     source.addEventListener("registry-event", (message) => {
       const event = JSON.parse((message as MessageEvent).data) as EventRecord;
-      setEvents((current) => [event, ...current].slice(0, 100));
+      if (activeView === "events" || activeView === "dashboard") {
+        setEvents((current) => [event, ...current.filter((previous) => previous.id !== event.id)].slice(0, 100));
+      }
+      catalogChanged ||= (activeView === "services" || activeView === "environments" || activeView === "dashboard") &&
+        (!event.type || /^(catalog|service|deployment|instance|endpoint|environment)\./.test(event.type) || event.type === "registry.reassigned");
+      incidentsChanged ||= (activeView === "dashboard" || activeView === "incidents") && Boolean(event.type?.startsWith("incident."));
+      if (!catalogChanged && !incidentsChanged) return;
       if (refreshTimer !== undefined || selectedEnvironmentId !== catalogScope.current) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        if (selectedEnvironmentId === catalogScope.current)
-          void loadCatalog().catch(() => undefined);
+        const refreshCatalogData = catalogChanged;
+        const refreshIncidents = incidentsChanged;
+        catalogChanged = incidentsChanged = false;
+        if (selectedEnvironmentId !== catalogScope.current || controller.signal.aborted) return;
+        if (refreshCatalogData) void liveCatalogLoad.current().catch(() => undefined);
+        else if (refreshIncidents)
+          void loadOperationalData(selectedEnvironmentId, controller.signal).catch(() => undefined);
       }, 250);
     });
-    source.onerror = () => {
-      source.close();
-    };
     return () => {
+      controller.abort();
       window.clearTimeout(refreshTimer);
       source.close();
     };
-  }, [selectedEnvironmentId]);
+  }, [selectedEnvironmentId, activeView]);
 
   useEffect(() => {
     setServicePage(1);
@@ -1067,7 +1153,7 @@ function AuthenticatedApp({
     try {
       await loadCatalog(environmentId);
     } catch (err) {
-      if (environmentId !== catalogScope.current) return;
+      if (environmentId !== catalogScope.current || err instanceof DOMException && err.name === "AbortError") return;
       const message =
         err instanceof Error ? err.message : "Failed to load catalog";
       setCatalogError(message);
@@ -1177,11 +1263,20 @@ function AuthenticatedApp({
     }
   }
 
-  function handleDeleteService(service: Service) {
+  async function handleDeleteService(service: Service) {
     const instanceIDs = new Set(instances.filter((instance) =>
       instance.serviceId === service.id || deployments.some((deployment) => deployment.id === instance.deploymentId && deployment.serviceId === service.id)
     ).map((instance) => instance.id));
-    if (healthChecks.some((check) => instanceIDs.has(check.instanceId))) {
+    let checks: HealthCheck[];
+    try {
+      checks = await listHealthChecks(undefined, selectedEnvironmentId || undefined);
+    } catch (err) {
+      if (selectedEnvironmentId === catalogScope.current)
+        setError(err instanceof Error ? err.message : "Health checks could not be loaded.");
+      return;
+    }
+    if (selectedEnvironmentId !== catalogScope.current) return;
+    if (checks.some((check) => instanceIDs.has(check.instanceId))) {
       reviewHealthDependencies("Health checks use this service", { serviceId: service.id });
       return;
     }
@@ -1248,7 +1343,7 @@ function AuthenticatedApp({
     const relatedEndpoints = endpoints.filter(
       (endpoint) => endpoint.instanceId === instance.id,
     ).length;
-    const relatedChecks = healthChecks.filter(
+    const relatedChecks = scopedMonitoring?.checks.filter(
       (check) => check.instanceId === instance.id,
     ).length;
     if (relatedChecks) {
@@ -1295,7 +1390,7 @@ function AuthenticatedApp({
   }
 
   async function handleDeleteEndpoint(endpoint: Endpoint) {
-    const relatedChecks = healthChecks.filter(
+    const relatedChecks = scopedMonitoring?.checks.filter(
       (check) => check.endpointId === endpoint.id,
     ).length;
     if (relatedChecks) {
@@ -1781,7 +1876,6 @@ function AuthenticatedApp({
       setServicePage(1);
       const scope=selectedEnvironmentId===id?"":selectedEnvironmentId;
       await loadCatalog(scope);
-      await loadOperationalData(scope);
     },
     onEnvironmentSaved: async (environment: Environment, created: boolean) => {
       const scope = created ? environment.id : selectedEnvironmentId;
@@ -1928,7 +2022,9 @@ function AuthenticatedApp({
             deployments={deployments}
             instances={instances}
             endpoints={endpoints}
-            healthChecks={healthChecks}
+            healthChecks={scopedMonitoring?.checks ?? []}
+            healthChecksLoading={serviceChecksVisible && !scopedMonitoring}
+            healthChecksError={scopedMonitoring?.error}
             healthStates={healthStates}
             operationalProps={operationalProps}
             onVerifyIncident={handleVerifyIncident}
