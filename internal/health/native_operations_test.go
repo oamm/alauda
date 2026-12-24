@@ -244,17 +244,16 @@ func TestSMTPNativeOperationAndTLS(t *testing.T) {
 	}
 }
 
+const amqpStartFrame = "\x01\x00\x00\x00\x00\x00\x1c\x00\x0a\x00\x0a\x00\x09\x00\x00\x00\x00\x00\x00\x00\x05PLAIN\x00\x00\x00\x05en_US\xce"
+
 func TestKafkaAndAMQPFrames(t *testing.T) {
-	amqp := []byte{0, 10, 0, 10, 0, 9, 0, 0, 0, 0, 0, 0, 0, 5, 'P', 'L', 'A', 'I', 'N', 0, 0, 0, 5, 'e', 'n', '_', 'U', 'S'}
-	amqpResponse := append([]byte{1, 0, 0, 0, 0, 0, byte(len(amqp))}, amqp...)
-	amqpResponse = append(amqpResponse, 0xce)
 	kafkaResponse := []byte{0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 18, 0, 0, 0, 4}
 	for _, tc := range []struct {
 		provider, operation string
 		request, response   []byte
 	}{
 		{"kafka", OperationKafka, []byte{0, 0, 0, 10, 0, 18, 0, 0, 0, 0, 0, 1, 0xff, 0xff}, kafkaResponse},
-		{"rabbitmq", OperationAMQP, []byte("AMQP\x00\x00\x09\x01"), amqpResponse},
+		{"rabbitmq", OperationAMQP, []byte("AMQP\x00\x00\x09\x01"), []byte(amqpStartFrame)},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			for _, valid := range []bool{true, false} {
@@ -281,6 +280,44 @@ func TestKafkaAndAMQPFrames(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAMQPSHandshake(t *testing.T) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer fixture.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	var requests atomic.Int32
+	addr := evidenceListener(t, &tls.Config{Certificates: fixture.TLS.Certificates}, func(conn net.Conn) {
+		var request [8]byte
+		if _, err := io.ReadFull(conn, request[:]); err != nil {
+			return
+		}
+		if string(request[:]) != "AMQP\x00\x00\x09\x01" {
+			t.Errorf("unexpected AMQP header: %x", request)
+			return
+		}
+		requests.Add(1)
+		_, _ = io.WriteString(conn, amqpStartFrame)
+	})
+	for _, tc := range []struct {
+		name, outcome string
+		roots         *x509.CertPool
+	}{
+		{"trusted", "Passed", roots},
+		{"untrusted", "Failed", x509.NewCertPool()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := fixturePolicyExecutor(TargetPolicy{Networks: []string{"127.0.0.1/32"}, MonitoringRoots: tc.roots, MinimumTLSMode: TLSVerifyFull})
+			d := executeEvidence(t, executor, addr, "rabbitmq", OperationAMQP, map[string]string{TLSModeKey: TLSVerifyFull})
+			if d.Evidence.Outcome != tc.outcome || d.Evidence.TLSMode != TLSVerifyFull {
+				t.Fatalf("unexpected result: %+v", d.Evidence)
+			}
+		})
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("AMQP requests received: %d, want 1", requests.Load())
 	}
 }
 

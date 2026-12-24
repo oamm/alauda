@@ -217,7 +217,7 @@ func newPublicRegisterCommand() *cobra.Command {
 	c.Flags().StringArrayVar(&endpoints, "endpoint", nil, "Repeat: name,kind,port[,path], or name with --port")
 	c.Flags().StringArrayVar(&endpoints, "endpoints", nil, "Legacy alias for --endpoint")
 	_ = c.Flags().MarkDeprecated("endpoints", "use repeated --endpoint")
-	c.Flags().StringVar(&kind, "kind", "http", "Shorthand endpoint kind: http|https|grpc|postgres|redis|tcp|udp|custom")
+	c.Flags().StringVar(&kind, "kind", "http", "Shorthand endpoint kind: http|https|grpc|postgres|redis|amqp|amqps|tcp|udp|custom")
 	c.Flags().StringVar(&path, "path", "", "HTTP/HTTPS endpoint path; omitted for non-HTTP kinds")
 	c.Flags().Int64Var(&port, "port", 0, "Endpoint port 1..65535")
 	c.Flags().StringVar(&description, "description", "", "Instance description; empty explicitly clears")

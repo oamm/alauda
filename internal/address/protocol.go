@@ -14,11 +14,14 @@ type EndpointCapabilities struct {
 }
 
 func Capabilities(kind string) (EndpointCapabilities, error) {
-	switch strings.ToLower(strings.TrimPrefix(kind, "ENDPOINT_KIND_")) {
+	kind = strings.ToLower(strings.TrimPrefix(kind, "ENDPOINT_KIND_"))
+	switch kind {
 	case "http":
 		return EndpointCapabilities{SupportsPath: true, HasURIScheme: true, URIScheme: "http"}, nil
 	case "https":
 		return EndpointCapabilities{SupportsPath: true, HasURIScheme: true, URIScheme: "https"}, nil
+	case "amqp", "amqps":
+		return EndpointCapabilities{HasURIScheme: true, URIScheme: kind}, nil
 	case "tcp", "udp", "grpc", "postgres", "redis", "custom":
 		return EndpointCapabilities{}, nil
 	default:

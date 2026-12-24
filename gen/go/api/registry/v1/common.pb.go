@@ -193,20 +193,24 @@ const (
 	EndpointKind_ENDPOINT_KIND_POSTGRES    EndpointKind = 6
 	EndpointKind_ENDPOINT_KIND_REDIS       EndpointKind = 7
 	EndpointKind_ENDPOINT_KIND_CUSTOM      EndpointKind = 8
+	EndpointKind_ENDPOINT_KIND_AMQP        EndpointKind = 9
+	EndpointKind_ENDPOINT_KIND_AMQPS       EndpointKind = 10
 )
 
 // Enum value maps for EndpointKind.
 var (
 	EndpointKind_name = map[int32]string{
-		0: "ENDPOINT_KIND_UNSPECIFIED",
-		1: "ENDPOINT_KIND_HTTP",
-		2: "ENDPOINT_KIND_HTTPS",
-		3: "ENDPOINT_KIND_GRPC",
-		4: "ENDPOINT_KIND_TCP",
-		5: "ENDPOINT_KIND_UDP",
-		6: "ENDPOINT_KIND_POSTGRES",
-		7: "ENDPOINT_KIND_REDIS",
-		8: "ENDPOINT_KIND_CUSTOM",
+		0:  "ENDPOINT_KIND_UNSPECIFIED",
+		1:  "ENDPOINT_KIND_HTTP",
+		2:  "ENDPOINT_KIND_HTTPS",
+		3:  "ENDPOINT_KIND_GRPC",
+		4:  "ENDPOINT_KIND_TCP",
+		5:  "ENDPOINT_KIND_UDP",
+		6:  "ENDPOINT_KIND_POSTGRES",
+		7:  "ENDPOINT_KIND_REDIS",
+		8:  "ENDPOINT_KIND_CUSTOM",
+		9:  "ENDPOINT_KIND_AMQP",
+		10: "ENDPOINT_KIND_AMQPS",
 	}
 	EndpointKind_value = map[string]int32{
 		"ENDPOINT_KIND_UNSPECIFIED": 0,
@@ -218,6 +222,8 @@ var (
 		"ENDPOINT_KIND_POSTGRES":    6,
 		"ENDPOINT_KIND_REDIS":       7,
 		"ENDPOINT_KIND_CUSTOM":      8,
+		"ENDPOINT_KIND_AMQP":        9,
+		"ENDPOINT_KIND_AMQPS":       10,
 	}
 )
 
@@ -689,7 +695,7 @@ const file_api_registry_v1_common_proto_rawDesc = "" +
 	"\x1aHEALTH_CHECK_TYPE_RABBITMQ\x10\x0f\x12\x1a\n" +
 	"\x16HEALTH_CHECK_TYPE_NATS\x10\x10\x12\x1a\n" +
 	"\x16HEALTH_CHECK_TYPE_SMTP\x10\x11\x12\x1b\n" +
-	"\x17HEALTH_CHECK_TYPE_KAFKA\x10\x12*\xf3\x01\n" +
+	"\x17HEALTH_CHECK_TYPE_KAFKA\x10\x12*\xa4\x02\n" +
 	"\fEndpointKind\x12\x1d\n" +
 	"\x19ENDPOINT_KIND_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12ENDPOINT_KIND_HTTP\x10\x01\x12\x17\n" +
@@ -699,7 +705,10 @@ const file_api_registry_v1_common_proto_rawDesc = "" +
 	"\x11ENDPOINT_KIND_UDP\x10\x05\x12\x1a\n" +
 	"\x16ENDPOINT_KIND_POSTGRES\x10\x06\x12\x17\n" +
 	"\x13ENDPOINT_KIND_REDIS\x10\a\x12\x18\n" +
-	"\x14ENDPOINT_KIND_CUSTOM\x10\b*e\n" +
+	"\x14ENDPOINT_KIND_CUSTOM\x10\b\x12\x16\n" +
+	"\x12ENDPOINT_KIND_AMQP\x10\t\x12\x17\n" +
+	"\x13ENDPOINT_KIND_AMQPS\x10\n" +
+	"*e\n" +
 	"\rIncidentState\x12\x1e\n" +
 	"\x1aINCIDENT_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13INCIDENT_STATE_OPEN\x10\x01\x12\x1b\n" +

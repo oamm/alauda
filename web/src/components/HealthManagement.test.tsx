@@ -803,6 +803,32 @@ describe("Canonical health-check editor", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(JSON.parse(String(mutations()[0][1]?.body))).toMatchObject({agentId: "runner"});
   });
+  it("suggests the RabbitMQ port for the selected operation and TLS mode", async () => {
+    vi.mocked(fetch).mockImplementation(async () => response({
+      providers: [{
+        id: "rabbitmq",
+        type: "HEALTH_CHECK_TYPE_RABBITMQ",
+        name: "RabbitMQ",
+        category: "Messaging",
+        defaultOperation: "connect",
+        operations: ["connect", "amqp-handshake"],
+        suggestedPorts: [5672, 5671],
+        fields: [{ key: "tlsMode", options: ["disable", "require", "verify-ca", "verify-full"] }],
+      }],
+    }));
+    render(<HealthCheckForm {...context} environmentId="env1" onSaved={vi.fn()} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
+    fireEvent.click(await screen.findByRole("option", { name: "RabbitMQ" }));
+    const port = screen.getByLabelText("Port");
+    expect(port).toHaveAttribute("placeholder", "5672");
+    fireEvent.change(screen.getByLabelText("Operation"), { target: { value: "amqp-handshake" } });
+    expect(port).toHaveAttribute("placeholder", "5671");
+    fireEvent.change(port, { target: { value: "15671" } });
+    fireEvent.change(screen.getByLabelText("TLS mode"), { target: { value: "disable" } });
+    expect(port).toHaveAttribute("placeholder", "5672");
+    expect(port).toHaveValue(15671);
+  });
+
   it("uses the selected environment and the same direct target for testing and creating", async () => {
     const onSaved = vi.fn();
     vi.mocked(fetch).mockImplementation(async (input, init) => {

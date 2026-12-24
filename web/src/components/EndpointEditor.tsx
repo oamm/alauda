@@ -1,6 +1,7 @@
 import { FormField, Input, Select, Switch } from "./ui";
 import {
   endpointKinds,
+  getEndpointKindCapabilities,
   supportsEndpointPath,
   endpointPath,
   validateEndpoint,
@@ -24,6 +25,7 @@ export function EndpointEditor({
   primaryLocked?: boolean;
 }) {
   const validation = { ...validateEndpoint(value, existingNames), ...errors };
+  const suggestedPort = getEndpointKindCapabilities(value.kind)?.suggestedPort;
   const change = (patch: Partial<EndpointFormValue>) =>
     onChange({ ...value, ...patch });
   return (
@@ -61,6 +63,7 @@ export function EndpointEditor({
         </FormField>
         <FormField
           label="Port"
+          hint={suggestedPort ? `Typical port ${suggestedPort}.` : undefined}
           error={validation.port}
           className={
             supportsEndpointPath(value.kind)

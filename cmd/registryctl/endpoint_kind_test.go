@@ -26,7 +26,7 @@ func TestPublicRegistrationKindPaths(t *testing.T) {
 		cmd.SetArgs(append([]string{"services", "register", "--name", "Database", "--environment", "dev", "--address", "host", "--port", "5432", "--quiet", "--server", server.URL}, extra...))
 		return cmd.Execute()
 	}
-	for _, kind := range []string{"tcp", "udp", "grpc", "postgres", "redis", "custom"} {
+	for _, kind := range []string{"tcp", "udp", "grpc", "postgres", "redis", "amqp", "amqps", "custom"} {
 		if err := run("--kind", kind); err != nil {
 			t.Fatal(err)
 		}

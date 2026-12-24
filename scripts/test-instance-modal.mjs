@@ -346,6 +346,11 @@ try {
       await page.keyboard.press("Tab");
       await currentFocus(page, child.getByLabel("Endpoint type"));
       await child.getByLabel("Endpoint name").fill("metrics");
+      for (const [kind, port] of [["AMQP", 5672], ["AMQPS", 5671]]) {
+        await child.getByLabel("Endpoint type").selectOption(kind);
+        await child.getByText(`Typical port ${port}.`, { exact: true }).waitFor();
+        assert.equal(await child.getByLabel("Path", { exact: true }).count(), 0);
+      }
       await child.getByLabel("Endpoint type").selectOption("POSTGRES");
       await child.getByLabel("Port").fill("6432");
       await screenshot("03-add-with-endpoint-dialog");

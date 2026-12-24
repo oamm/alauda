@@ -6,6 +6,8 @@ export type EndpointKind =
   | "GRPC"
   | "POSTGRES"
   | "REDIS"
+  | "AMQP"
+  | "AMQPS"
   | "TCP"
   | "UDP"
   | "CUSTOM";
@@ -16,6 +18,8 @@ export const endpointKinds = [
   ["GRPC", "gRPC"],
   ["POSTGRES", "PostgreSQL"],
   ["REDIS", "Redis"],
+  ["AMQP", "AMQP (RabbitMQ)"],
+  ["AMQPS", "AMQPS (RabbitMQ over TLS)"],
   ["TCP", "TCP"],
   ["UDP", "UDP"],
   ["CUSTOM", "Custom"],
@@ -25,6 +29,7 @@ type EndpointKindCapabilities = {
   supportsPath: boolean;
   displayName: string;
   valueFormat: "uri" | "hostPort";
+  suggestedPort?: number;
 };
 
 export const endpointCapabilities: Record<
@@ -40,6 +45,8 @@ export const endpointCapabilities: Record<
     valueFormat: "hostPort",
   },
   REDIS: { supportsPath: false, displayName: "Redis", valueFormat: "hostPort" },
+  AMQP: { supportsPath: false, displayName: "AMQP", valueFormat: "uri", suggestedPort: 5672 },
+  AMQPS: { supportsPath: false, displayName: "AMQPS", valueFormat: "uri", suggestedPort: 5671 },
   TCP: { supportsPath: false, displayName: "TCP", valueFormat: "hostPort" },
   UDP: { supportsPath: false, displayName: "UDP", valueFormat: "hostPort" },
   CUSTOM: {

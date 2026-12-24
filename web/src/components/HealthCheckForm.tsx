@@ -307,6 +307,7 @@ export function HealthCheckForm(props: HealthCheckFormProps) {
     ? options.scheme === "https" ? 443 : 80
     : provider?.id === "https" ? 443
     : provider?.id === "smtp" && options.smtpTransport === "implicit" ? 465
+    : provider?.id === "rabbitmq" && operation !== "connect" && actualMode !== "disable" ? 5671
     : provider?.suggestedPorts?.[0]);
   const effectivePort = directTargeting
     ? directPort || defaultPort
