@@ -51,6 +51,8 @@ enum EndpointKind {
   ENDPOINT_KIND_POSTGRES = 6;
   ENDPOINT_KIND_REDIS = 7;
   ENDPOINT_KIND_CUSTOM = 8;
+  ENDPOINT_KIND_AMQP = 9;
+  ENDPOINT_KIND_AMQPS = 10;
 }
 
 // Incident state enumeration

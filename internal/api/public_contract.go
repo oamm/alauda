@@ -292,7 +292,7 @@ func (a *publicContractAPI) register(w http.ResponseWriter, r *http.Request, ser
 		seen[ep.Name] = true
 		if ep.Kind != nil {
 			if _, ok := publicKind(*ep.Kind); !ok {
-				fields[key+".kind"] = []string{"Kind must be http, https, grpc, postgres, redis, tcp, udp or custom."}
+				fields[key+".kind"] = []string{"Kind must be http, https, grpc, postgres, redis, amqp, amqps, tcp, udp or custom."}
 			}
 		}
 		if ep.Port != nil && (*ep.Port < 1 || *ep.Port > 65535) {
@@ -780,6 +780,10 @@ func publicKind(value string) (registryv1.EndpointKind, bool) {
 		return registryv1.EndpointKind_ENDPOINT_KIND_POSTGRES, true
 	case "redis":
 		return registryv1.EndpointKind_ENDPOINT_KIND_REDIS, true
+	case "amqp":
+		return registryv1.EndpointKind_ENDPOINT_KIND_AMQP, true
+	case "amqps":
+		return registryv1.EndpointKind_ENDPOINT_KIND_AMQPS, true
 	case "custom":
 		return registryv1.EndpointKind_ENDPOINT_KIND_CUSTOM, true
 	}
@@ -803,6 +807,10 @@ func kindFromDB(value string) string {
 		return "redis"
 	case "8", "ENDPOINT_KIND_CUSTOM":
 		return "custom"
+	case "9", "ENDPOINT_KIND_AMQP":
+		return "amqp"
+	case "10", "ENDPOINT_KIND_AMQPS":
+		return "amqps"
 	}
 	return strings.ToLower(strings.TrimPrefix(value, "ENDPOINT_KIND_"))
 }

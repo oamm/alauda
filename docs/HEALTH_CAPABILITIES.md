@@ -30,6 +30,8 @@ Service technology is optional classification stored in the existing `alauda.tec
 
 For protocol-specific TLS modes, `require` encrypts, `verify-ca` checks the certificate chain, and `verify-full` also checks the server identity. The deployment TLS floor applies. Selecting TLS never causes a plaintext retry. HTTP operations retain existing HTTP transport settings and use verified HTTPS when selected.
 
+For AMQPS monitoring, choose RabbitMQ, the AMQP 0-9-1 handshake, and Verify full. Use the broker's TLS listener, typically port 5671. Both AMQP transports use the `rabbitmq` Network Policy protocol. Registering an AMQP or AMQPS endpoint adds discovery metadata. The check controls the operation and transport independently. [RabbitMQ networking](https://www.rabbitmq.com/docs/networking)
+
 Core uses the existing policy decision, full-answer DNS validation, pinned peer verification, and execution deadline. HTTP checks do not follow redirects. The fixed HTTP operations use the wire protocol in Network Policies (`http` or `https`). Native checks use `nats`, `smtp`, `kafka`, or `rabbitmq`. Existing RabbitMQ reachability keeps its `tcp` scope. Direct and external HTTP credentials remain bound to the actual request path. Changing the fixed operation requires approval for the updated check. Independent and Agent executors continue to support their existing TCP and TLS subset.
 
 Fixed HTTP operations are selected under the existing HTTP or HTTPS provider. Their path and method are fixed. The cluster-health operations accept one setting, `acceptedClusterHealth=green|yellow`. New wire operations do not discover peers, publish messages, create topics or queues, send mail, or accept an executable payload. The native reads are capped by frame or line size and the check deadline. HTTP validation reads at most the existing assertion limit.
@@ -41,6 +43,7 @@ Use an authorized environment and destination. Pass the existing authentication 
 ```powershell
 alauda services create --name Broker --technology nats
 alauda health checks create --target-source direct --environment staging --name broker-ping --type nats --address broker.example.test --port 4222 --set tlsMode=disable
+alauda health checks create --target-source direct --environment staging --name broker-amqps --type rabbitmq --address broker.example.test --port 5671 --set operation=amqp-handshake --set tlsMode=verify-full
 alauda health checks create --target-source direct --environment staging --name search-health --type https --address search.example.test --port 9200 --set operation=opensearch-cluster-health --set acceptedClusterHealth=yellow
 alauda health checks run --check-id CHECK_ID --output json
 ```

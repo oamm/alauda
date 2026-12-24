@@ -38,7 +38,7 @@ If the development launcher reports that a named rule was blocked by an empty le
 
 ## Admission, revocation and historical evidence
 
-Core reads the current revision after waiting for a concurrency slot and immediately before each physical dial. It checks expiry after the read, validates every original DNS answer, and verifies the connected peer before passing the socket to the protocol adapter. HTTP redirects are disabled. SQL Server, MongoDB and RabbitMQ perform the fixed TCP connection operation. Migration 046 converts former gRPC transport checks to TCP, preserving their effective TCP policy scope. Exact standalone DNS questions use the installed resolver restrictions and confer no socket access.
+Core reads the current revision after waiting for a concurrency slot and immediately before each physical dial. It checks expiry after the read, validates every original DNS answer, and verifies the connected peer before passing the socket to the protocol adapter. HTTP redirects are disabled. SQL Server and MongoDB perform the fixed TCP connection operation. RabbitMQ TCP reachability uses `tcp` policy scope. The AMQP handshake uses `rabbitmq` policy scope with or without TLS. Migration 046 converts former gRPC transport checks to TCP, preserving their effective TCP policy scope. Exact standalone DNS questions use the installed resolver restrictions and confer no socket access.
 
 Agent dispatch validates the persisted revision in its lease transaction. An expiring central Allow caps the dispatched deadline. A disconnected agent cannot acquire a new job. An already issued lease can finish within its deadline, subject to installed executor restrictions. Core does not close established connections or recall issued leases on a policy edit.
 

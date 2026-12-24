@@ -134,7 +134,7 @@ func buildPublicOpenAPI() schemaMap {
 	rp["environments"] = schemaMap{"type": "array", "items": key, "minItems": 1, "maxItems": 256, "uniqueItems": true, "description": "Complete environment membership by key. The first key selects the registration scope when environment is omitted."}
 	rp["mode"] = schemaMap{"type": "string", "enum": []string{"upsert"}, "default": "upsert"}
 	rp["replaceEndpoints"] = schemaMap{"type": "boolean", "default": false}
-	kindEnum := []string{"HTTP", "HTTPS", "GRPC", "POSTGRES", "REDIS", "TCP", "UDP", "CUSTOM"}
+	kindEnum := []string{"HTTP", "HTTPS", "GRPC", "POSTGRES", "REDIS", "TCP", "UDP", "CUSTOM", "AMQP", "AMQPS"}
 	schemas["EndpointKind"] = schemaMap{"type": "string", "enum": kindEnum, "description": "The endpoint kind describes the semantic type of a registered endpoint. It does not necessarily correspond to a URI scheme."}
 	ep := rp["endpoints"].(schemaMap)["items"].(schemaMap)["properties"].(schemaMap)
 	ep["port"] = schemaMap{"type": "integer", "minimum": 1, "maximum": 65535, "nullable": true}
@@ -150,7 +150,7 @@ func buildPublicOpenAPI() schemaMap {
 	schemas["RegistrationEndpoint"] = rp["endpoints"].(schemaMap)["items"]
 	schemas["DiscoveryEndpoint"] = objectSchema(schemaMap{"name": key, "kind": schemaRef("EndpointKind"), "port": schemaMap{"type": "integer", "minimum": 1, "maximum": 65535}, "path": schemaMap{"type": "string", "description": "Optional resource path. Supported only by endpoint kinds whose capability model includes path semantics, such as HTTP and HTTPS."}, "primary": schemaMap{"type": "boolean"}, "enabled": schemaMap{"type": "boolean"}}, "name", "kind", "port", "primary", "enabled")
 	schemas["DiscoveryInstance"] = objectSchema(schemaMap{"name": key, "address": schemaMap{"type": "string", "description": "Hostname or IP address. URI schemes are not accepted."}, "healthState": schemaMap{"type": "string", "enum": []string{"Healthy", "Unknown", "Degraded", "Unhealthy", "Disabled"}}, "primary": schemaMap{"type": "boolean", "description": "Primary instance in the requested environment."}}, "name", "address")
-	schemas["Resolve"] = objectSchema(schemaMap{"service": stringSchema(), "environment": stringSchema(), "instance": schemaRef("DiscoveryInstance"), "endpoint": schemaRef("DiscoveryEndpoint"), "resolvedValue": schemaMap{"type": "string", "description": "Convenience value: HTTP/HTTPS URI, otherwise host:port. Structured instance and endpoint fields are authoritative."}}, "service", "environment", "instance", "endpoint")
+	schemas["Resolve"] = objectSchema(schemaMap{"service": stringSchema(), "environment": stringSchema(), "instance": schemaRef("DiscoveryInstance"), "endpoint": schemaRef("DiscoveryEndpoint"), "resolvedValue": schemaMap{"type": "string", "description": "Convenience value: HTTP, HTTPS, AMQP or AMQPS URI, otherwise host:port. Structured instance and endpoint fields are authoritative."}}, "service", "environment", "instance", "endpoint")
 	healthStatus := schemaMap{"type": "string", "enum": []string{"Healthy", "Degraded", "Unhealthy", "Unknown", "Disabled"}}
 	discoveryStatuses := []string{"RECENT", "IDLE", "INACTIVE", "NEVER_DISCOVERED"}
 	schemas["DiscoveryInsights"] = objectSchema(schemaMap{

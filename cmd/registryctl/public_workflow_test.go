@@ -102,6 +102,11 @@ func TestAuthenticatedPublicCLIWorkflow(t *testing.T) {
 	if value != "http://lynx-authentication.lynx:81\n" {
 		t.Fatalf("value=%q", value)
 	}
+	require("services", "create", "--name", "RabbitMQ", "--technology", "rabbitmq", "--quiet")
+	require("services", "register", "--name", "RabbitMQ", "--address", "broker.example", "--kind", "amqps", "--port", "5671", "--quiet")
+	if value := require("services", "resolve", "RabbitMQ", "--output", "value", "--quiet"); value != "amqps://broker.example:5671\n" {
+		t.Fatalf("AMQPS value=%q", value)
+	}
 	instanceID, endpointID := a.Instance.ID, a.Endpoints[0].ID
 	createdEndpoint := require("endpoint", "create", "--instance-id", instanceID, "--name", "pool", "--kind", "1", "--port", "82", "--enabled=false", "--output", "json")
 	var endpoint struct {

@@ -47,14 +47,15 @@ the requested environment as their execution context.
 
 Service is the logical resource; Instance is the running/network location; Endpoint is a consumable interface of that Instance. EndpointKind describes the interface and is passed with `--kind`. Address is hostname/IP only, port is separate, and path is accepted only for HTTP/HTTPS. PostgreSQL `db.internal:5432`, gRPC `lynx-authentication.lynx:81`, and HTTP `http://api.internal:8080/api` are value outputs, not stored addresses.
 
-Path applies only to HTTP/HTTPS. gRPC, PostgreSQL, Redis, TCP, UDP and Custom registration omit it automatically; explicitly supplying a nonempty incompatible path fails before submission. The same rule applies to repeated endpoints and registration files when kind is specified; partial file updates resolve omitted kinds on the server. `--protocol` and file `protocol` are not supported.
+Path applies only to HTTP/HTTPS. gRPC, PostgreSQL, Redis, AMQP, AMQPS, TCP, UDP and Custom registration omit it automatically. Explicitly supplying a nonempty incompatible path fails before submission. The same rule applies to repeated endpoints and registration files when kind is specified. Partial file updates resolve omitted kinds on the server.
 
 ```sh
 alauda services register --name PostgreSQL --environment development --instance postgres-01 --address 192.168.0.109 --kind postgres --port 5432
 alauda services register --name Web --environment development --address web.internal --kind http --port 8080 --path /api
+alauda services register --name RabbitMQ --environment development --address broker.internal --kind amqps --port 5671
 ```
 
-Resolve `--output value` prints HTTP/HTTPS as URIs and non-URI endpoint kinds as `host:port`: PostgreSQL `192.168.0.109:5432`, Redis `redis.internal:6379`, gRPC `lynx-authentication.lynx:81`, TCP/UDP `host:port`. Alauda does not generate database, Redis, Kafka or gRPC transport connection strings; applications combine the discovered endpoint with their own credentials, database names, TLS policy and secrets. Internal numeric endpoint commands use HTTP=1, HTTPS=2, GRPC=3, TCP=4, UDP=5, POSTGRES=6, REDIS=7, CUSTOM=8.
+Resolve `--output value` prints HTTP, HTTPS, AMQP and AMQPS as URIs. Other endpoint kinds use `host:port`. RabbitMQ discovery produces an address such as `amqps://broker.internal:5671`. Applications supply their own credentials, virtual host and TLS settings. Clients with a closed endpoint-kind enum need support for `AMQP` and `AMQPS` before they can read responses containing those values. Internal numeric endpoint commands use HTTP=1, HTTPS=2, GRPC=3, TCP=4, UDP=5, POSTGRES=6, REDIS=7, CUSTOM=8, AMQP=9, AMQPS=10.
 
 ```bash
 alauda services register --name Authentication.Grpc --environment stg --instance auth-01 --address lynx-authentication.lynx --endpoint default,http,81,/ --endpoint metrics,http,9090,/metrics
