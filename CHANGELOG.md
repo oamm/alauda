@@ -5,6 +5,7 @@
 - Register and discover RabbitMQ endpoints as AMQP or AMQPS through the Web Console, API, and CLI.
 - Suggest port 5671 for the RabbitMQ handshake when TLS is enabled and port 5672 for plaintext AMQP.
 - Return scheme-specific discovery values with the configured host and port.
+- Update the frontend test and build dependencies `parse5` and `semver` to patched versions.
 
 ## [0.18.19](docs/releases/v0.18.19.md) (2026-12-20)
 
