@@ -496,12 +496,19 @@ type RegistrationResponse = {
   endpoints: Endpoint[];
 };
 
+type ConnectEndpoint = Omit<Endpoint, "kind" | "path" | "primary" | "enabled"> & {
+  kind?: string | number | null;
+  path?: string;
+  primary?: boolean;
+  enabled?: boolean;
+};
+
 type CreateEndpointResponse = {
-  endpoint?: Endpoint;
+  endpoint?: ConnectEndpoint;
 };
 
 type UpdateEndpointResponse = {
-  endpoint?: Endpoint;
+  endpoint?: ConnectEndpoint;
 };
 
 type DeleteEndpointResponse = Record<string, never>;
@@ -1259,10 +1266,32 @@ function connectEndpointKind(kind: string) {
   return value ? `ENDPOINT_KIND_${value}` : value;
 }
 
-function normalizeEndpoint(endpoint: Endpoint): Endpoint {
+// Protobuf JSON emits unrecognized enum values as numbers. Keep these
+// assignments aligned with EndpointKind in api/registry/v1/common.proto.
+const endpointKindByNumber: Partial<Record<number, string>> = {
+  0: "UNSPECIFIED",
+  1: "HTTP",
+  2: "HTTPS",
+  3: "GRPC",
+  4: "TCP",
+  5: "UDP",
+  6: "POSTGRES",
+  7: "REDIS",
+  8: "CUSTOM",
+  9: "AMQP",
+  10: "AMQPS",
+};
+
+function readEndpointKind(kind: ConnectEndpoint["kind"]): string {
+  if (typeof kind === "string") return formEndpointKind(kind);
+  if (typeof kind === "number") return endpointKindByNumber[kind] ?? `Unknown (${kind})`;
+  return "UNSPECIFIED";
+}
+
+function normalizeEndpoint(endpoint: ConnectEndpoint): Endpoint {
   return {
     ...endpoint,
-    kind: formEndpointKind(endpoint.kind),
+    kind: readEndpointKind(endpoint.kind),
     path: endpoint.path ?? "",
     primary: endpoint.primary ?? false,
     enabled: endpoint.enabled ?? false,
@@ -1270,7 +1299,7 @@ function normalizeEndpoint(endpoint: Endpoint): Endpoint {
 }
 
 export async function listEndpoints(instanceId?: string, signal?: AbortSignal): Promise<Endpoint[]> {
-  const endpoints = await listTopologyPages<Endpoint>(
+  const endpoints = await listTopologyPages<ConnectEndpoint>(
     "/registry.v1.EndpointService/ListEndpoints",
     "endpoints",
     { instanceId }, signal,
