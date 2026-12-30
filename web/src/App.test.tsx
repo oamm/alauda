@@ -28,6 +28,34 @@ class MockEventSource {
 }
 
 describe("App", () => {
+  it("keeps the services catalog available when Connect returns numeric endpoint kinds", async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!input.toString().endsWith("/ListEndpoints")) return original(input, init);
+      return Response.json({
+        endpoints: [
+          { id: "known-kind", instanceId: "inst-1", name: "broker", kind: 9, port: 5672 },
+          { id: "unknown-kind", instanceId: "inst-1", name: "legacy", kind: 99, port: 9000 },
+          { id: "missing-kind", instanceId: "inst-1", name: "unspecified", port: 9001 },
+          { id: "named-kind", instanceId: "inst-1", name: "healthz", kind: "ENDPOINT_KIND_HTTP", port: 8080 },
+        ],
+      });
+    });
+
+    window.history.replaceState({}, "", "/services");
+    render(<App />);
+
+    await screen.findByRole("list", { name: "Services catalog" });
+    fireEvent.click(screen.getByRole("button", { name: "Open service details" }));
+    fireEvent.click(screen.getByRole("link", { name: "Instances" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View details for checkout-a" }));
+    const drawer = within(await screen.findByRole("dialog", { name: "checkout-a" }));
+    expect(drawer.getByRole("row", { name: /broker.*AMQP/ })).toBeInTheDocument();
+    expect(drawer.getByRole("row", { name: /legacy.*Unknown \(99\)/ })).toBeInTheDocument();
+    expect(drawer.getByRole("row", { name: /unspecified.*Unspecified/i })).toBeInTheDocument();
+    expect(drawer.getByRole("row", { name: /healthz.*HTTP/ })).toBeInTheDocument();
+  });
+
   it.each([23, 103])("loads instances and endpoints for %i services by page", async (size) => {
     const records = Array.from({ length: size }, (_, index) => ({
       service: { id: `svc-${index}`, name: `service-${index}` },
