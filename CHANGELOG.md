@@ -1,5 +1,10 @@
 # Alauda changelog
 
+## [0.18.21](docs/releases/v0.18.21.md) (2026-12-29)
+
+- Keep the Services catalog available when the endpoint API returns numeric or unspecified endpoint kinds.
+- Display recognized endpoint kinds by name and preserve the numeric value for unfamiliar kinds.
+
 ## [0.18.20](docs/releases/v0.18.20.md) (2026-12-24)
 
 - Register and discover RabbitMQ endpoints as AMQP or AMQPS through the Web Console, API, and CLI.
